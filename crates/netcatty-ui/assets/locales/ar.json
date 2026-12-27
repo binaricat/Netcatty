@@ -3969,7 +3969,7 @@
   "ai.providers.sponsor.marucode.name": "MaruCode",
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
-  "ai.providers.sponsor.marucode.description": "خدمة API بإدارة ذاتية توفر نماذج Codex (GPT 6.3 Astra Sol) وClaude (Fable 5.2 وOpus 5.5) وGPT Image 2.6 مع دعم WebSocket وأسعار شفافة (Codex 0.045x وClaude 0.25x) وأسعار صرف فورية وفحص بصمة النموذج.",
+  "ai.providers.sponsor.marucode.description": "خدمة API بإدارة ذاتية توفر نماذج Codex (GPT 6.3 Astra / GPT 6.2 Sol) وClaude (Fable 5.2 وOpus 5.5) وGPT Image 2.6 مع دعم WebSocket وأسعار شفافة (Codex 0.045x وClaude 0.25x) وأسعار صرف فورية وفحص بصمة النموذج.",
   "ai.providers.sponsor.marucode.cta": "التسجيل",
   "ai.providers.active": "نشط",
   "ai.providers.apiKeyConfigured": "تم تكوين مفتاح API",

@@ -142,7 +142,9 @@ pub fn build_model_suggestions(
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
         .collect();
-    if value.trim().is_empty() {
+    // A prefilled model is the current selection. Keep alternatives visible
+    // when the picker opens, and filter once the user enters a partial ID.
+    if value.trim().is_empty() || preset_models.contains(&value.trim()) {
         return all;
     }
     let q = value.to_ascii_lowercase();

@@ -239,7 +239,6 @@ pub struct ProviderPreset {
     pub default_base_url: &'static str,
     pub models_endpoint: Option<&'static str>,
     pub default_models: &'static [&'static str],
-    pub sponsor_url: Option<&'static str>,
     pub fixed_protocol: bool,
     pub model_protocols: &'static [(&'static str, FixedModelProtocol)],
 }
@@ -351,7 +350,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.hualong.online/v1",
             models_endpoint: Some("/models"),
             default_models: HUALONG_DEFAULT_MODELS,
-            sponsor_url: Some("https://netcatty.hualong-ai.com/"),
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -361,7 +359,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.zhenapi.ai/v1",
             models_endpoint: Some("/models"),
             default_models: &["gpt-6.2-sol", "claude-sonnet-5-5", "deepseek-flash"],
-            sponsor_url: Some("https://zhenapi.ai/p/netcatty"),
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -370,8 +367,7 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             name: "MaruCode",
             default_base_url: "https://api.muteki.site/v1",
             models_endpoint: Some("/models"),
-            default_models: &["gpt-6.3-astra-sol", "claude-fable-5-2", "claude-opus-5-5"],
-            sponsor_url: Some("https://api.muteki.site/register?aff=NETCATTY"),
+            default_models: &["gpt-6.3-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-opus-5-5"],
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -381,7 +377,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.openai.com/v1",
             models_endpoint: Some("/models"),
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -391,7 +386,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.anthropic.com",
             models_endpoint: Some("/v1/models"),
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -401,7 +395,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://generativelanguage.googleapis.com/v1beta",
             models_endpoint: None,
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -411,7 +404,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "http://localhost:11434/v1",
             models_endpoint: Some("/models"),
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -421,7 +413,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://openrouter.ai/api/v1",
             models_endpoint: Some("/models"),
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -431,7 +422,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://opencode.ai/inference/go/openai/v1",
             models_endpoint: Some("/models"),
             default_models: OPENCODE_GO_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: true,
             model_protocols: OPENCODE_GO_MODEL_PROTOCOLS,
         },
@@ -441,7 +431,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             models_endpoint: Some("/models"),
             default_models: QWEN_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -451,7 +440,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.deepseek.com/v1",
             models_endpoint: Some("/models"),
             default_models: DEEPSEEK_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -461,7 +449,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.moonshot.ai/v1",
             models_endpoint: Some("/models"),
             default_models: KIMI_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -471,7 +458,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://open.bigmodel.cn/api/paas/v4",
             models_endpoint: Some("/models"),
             default_models: ZHIPU_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -481,7 +467,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
             models_endpoint: Some("/models"),
             default_models: DOUBAO_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -491,7 +476,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "https://api.xiaomimimo.com/v1",
             models_endpoint: Some("/models"),
             default_models: MIMO_DEFAULT_MODELS,
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -501,7 +485,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             default_base_url: "",
             models_endpoint: None,
             default_models: &[],
-            sponsor_url: None,
             fixed_protocol: false,
             model_protocols: &[],
         },
@@ -509,230 +492,113 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ProviderCatalogEntry {
+struct BuiltinEntry {
     pub provider_id: AiProviderId,
     pub category: ProviderCatalogCategory,
     pub domain: &'static str,
     pub aliases: &'static [&'static str],
     pub display_name: Option<&'static str>,
     pub subtitle: Option<&'static str>,
-    pub is_sponsor: bool,
-    pub sponsor_url: Option<&'static str>,
-    pub sponsor_badge: Option<&'static str>,
-    pub sponsor_description: Option<&'static str>,
-    pub sponsor_cta: Option<&'static str>,
 }
 
-pub const PROVIDER_CATALOG: &[ProviderCatalogEntry] = &[
-    ProviderCatalogEntry {
-        provider_id: AiProviderId::Hualong,
-        category: ProviderCatalogCategory::Sponsor,
-        domain: "api.hualong.online",
-        aliases: &[
-            "hualong",
-            "hualongai",
-            "hualong-ai",
-            "codex",
-            "claude",
-            "deepseek",
-            "relay",
-            "sponsor",
-            "partner",
-            "openai",
-        ],
-        display_name: Some("HuaLongAI"),
-        subtitle: Some("Codex, DeepSeek & Claude relay with SLA > 99.2%"),
-        is_sponsor: true,
-        sponsor_url: Some("https://netcatty.hualong-ai.com/"),
-        sponsor_badge: Some("Partner"),
-        sponsor_description: Some(
-            "Official Netcatty partner relay with multi-model access (Codex, DeepSeek, Claude) and high-availability routing.",
-        ),
-        sponsor_cta: Some("Get API Key"),
-    },
-    ProviderCatalogEntry {
-        provider_id: AiProviderId::Zhenapi,
-        category: ProviderCatalogCategory::Sponsor,
-        domain: "api.zhenapi.ai",
-        aliases: &["zhenapi", "zhen-api", "claude", "codex", "gpt", "gemini", "grok", "deepseek", "glm", "relay", "gateway", "sponsor", "partner", "openai"],
-        display_name: Some("ZhenAPI"),
-        subtitle: Some("Claude · Codex · Gemini · DeepSeek"),
-        is_sponsor: true,
-        sponsor_url: Some("https://zhenapi.ai/p/netcatty"),
-        sponsor_badge: Some("¥5 Free"),
-        sponsor_description: Some("Enterprise-grade AI API gateway for official Claude, Codex/GPT, Gemini, Grok, and DeepSeek models. Side-by-side official rate comparison, zero prompt logging, ¥0 charge on errors, non-expiring balance, and corporate invoicing."),
-        sponsor_cta: Some("Claim ¥5 Credit"),
-    },
-    ProviderCatalogEntry {
-        provider_id: AiProviderId::Marucode,
-        category: ProviderCatalogCategory::Sponsor,
-        domain: "api.muteki.site",
-        aliases: &["marucode", "maru", "muteki", "claude", "codex", "gpt", "websocket", "relay", "gateway", "sponsor", "partner", "openai"],
-        display_name: Some("MaruCode"),
-        subtitle: Some("Codex · Claude · WebSocket"),
-        is_sponsor: true,
-        sponsor_url: Some("https://api.muteki.site/register?aff=NETCATTY"),
-        sponsor_badge: Some("Codex 0.045x"),
-        sponsor_description: Some("Self-managed API relay offering Codex (GPT 6.3 Astra Sol), Claude (Fable 5.2, Opus 5.5), and GPT Image 2.6 with WebSocket support, transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection."),
-        sponsor_cta: Some("Register"),
-    },
-    ProviderCatalogEntry {
+const BUILTINS: &[BuiltinEntry] = &[
+    BuiltinEntry {
         provider_id: AiProviderId::OpenAi,
         category: ProviderCatalogCategory::Official,
         domain: "api.openai.com",
         aliases: &["gpt", "chatgpt", "o1", "o3", "o4", "codex", "responses"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Anthropic,
         category: ProviderCatalogCategory::Official,
         domain: "api.anthropic.com",
         aliases: &["claude", "opus", "sonnet", "haiku"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Google,
         category: ProviderCatalogCategory::Official,
         domain: "generativelanguage.googleapis.com",
         aliases: &["gemini", "google ai", "aistudio", "vertex"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::OpenRouter,
         category: ProviderCatalogCategory::Gateway,
         domain: "openrouter.ai",
         aliases: &["router", "aggregator", "gateway", "multi-model"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::OpencodeGo,
         category: ProviderCatalogCategory::Gateway,
         domain: "opencode.ai",
         aliases: &["opencode", "zen", "go", "gateway"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::DeepSeek,
         category: ProviderCatalogCategory::Cn,
         domain: "api.deepseek.com",
         aliases: &["deepseek", "r1", "v3", "v4"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Qwen,
         category: ProviderCatalogCategory::Cn,
         domain: "dashscope.aliyuncs.com",
         aliases: &["qwen", "tongyi", "alibaba", "aliyun", "dashscope"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Kimi,
         category: ProviderCatalogCategory::Cn,
         domain: "api.moonshot.ai",
         aliases: &["kimi", "moonshot", "k2"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Zhipu,
         category: ProviderCatalogCategory::Cn,
         domain: "open.bigmodel.cn",
         aliases: &["zhipu", "glm", "chatglm", "bigmodel"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Doubao,
         category: ProviderCatalogCategory::Cn,
         domain: "ark.cn-beijing.volces.com",
         aliases: &["doubao", "volcengine", "volces", "bytedance", "ark", "seed"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Mimo,
         category: ProviderCatalogCategory::Cn,
         domain: "api.xiaomimimo.com",
         aliases: &["xiaomi", "mimo"],
         display_name: None,
         subtitle: None,
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Ollama,
         category: ProviderCatalogCategory::LocalCustom,
         domain: "localhost:11434",
         aliases: &["ollama", "local", "self-hosted", "llama"],
         display_name: None,
         subtitle: Some("Local models via localhost:11434"),
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
-    ProviderCatalogEntry {
+    BuiltinEntry {
         provider_id: AiProviderId::Custom,
         category: ProviderCatalogCategory::LocalCustom,
         domain: "",
@@ -746,35 +612,34 @@ pub const PROVIDER_CATALOG: &[ProviderCatalogEntry] = &[
         ],
         display_name: Some("Custom Provider"),
         subtitle: Some("Any OpenAI, Anthropic, or Google-compatible endpoint"),
-        is_sponsor: false,
-        sponsor_url: None,
-        sponsor_badge: None,
-        sponsor_description: None,
-        sponsor_cta: None,
     },
 ];
 
-impl ProviderCatalogEntry {
-    pub fn sponsor_text(&self, messages: Messages, suffix: &str) -> Option<&'static str> {
-        if !self.is_sponsor { return None; }
-        messages.lookup(&format!("ai.providers.sponsor.{}.{suffix}", self.provider_id.as_str()))
-    }
-
-    pub fn name(&self, messages: Messages) -> &'static str {
+impl BuiltinEntry {
+    fn name(&self, messages: Messages) -> &'static str {
         if self.provider_id == AiProviderId::Custom {
             return messages.text("ai.providers.modal.customName");
         }
-        self.sponsor_text(messages, "name").or(self.display_name)
-            .unwrap_or_else(|| provider_preset(self.provider_id).name)
+        self.display_name.unwrap_or_else(|| provider_preset(self.provider_id).name)
     }
 
-    pub fn subtitle(&self, messages: Messages) -> &'static str {
+    fn subtitle(&self, messages: Messages) -> &'static str {
         match self.provider_id {
             AiProviderId::Custom => messages.text("ai.providers.modal.subtitle.custom"),
             AiProviderId::Ollama => messages.text("ai.providers.modal.subtitle.ollama"),
-            _ => self.sponsor_text(messages, "tagline").or(self.subtitle).unwrap_or(self.domain),
+            _ => self.subtitle.unwrap_or(self.domain),
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct ProviderCatalogEntry {
+    pub provider_id: AiProviderId,
+    pub category: ProviderCatalogCategory,
+    pub key: String,
+    pub name: String,
+    pub subtitle: String,
+    pub sponsor: Option<std::sync::Arc<sponsors::Sponsor>>,
 }
 
 /// Port of `domain/aiProviderCatalog.ts:extractProviderDomain`.
@@ -797,43 +662,58 @@ pub fn extract_provider_domain(base_url: Option<&str>) -> String {
     host_port.to_string()
 }
 
-/// Port of `domain/aiProviderCatalog.ts:matchesProviderCatalogQuery`.
-pub fn filter_provider_catalog(query: &str, messages: Messages) -> Vec<&'static ProviderCatalogEntry> {
+pub(super) fn filter_provider_catalog(query: &str, messages: Messages) -> Vec<ProviderCatalogEntry> {
     let normalized = query.to_lowercase();
     let terms: Vec<_> = normalized.split_whitespace().collect();
-    if terms.is_empty() {
-        return PROVIDER_CATALOG.iter().collect();
+    let mut rows = Vec::new();
+    for sponsor in sponsors::all() {
+        if !sponsor.matches(&terms, messages) { continue; }
+        let copy = sponsor.localized(messages);
+        rows.push(ProviderCatalogEntry {
+            provider_id: AiProviderId::from_wire(&sponsor.id),
+            category: ProviderCatalogCategory::Sponsor,
+            key: sponsor.id.clone(),
+            name: copy.name.clone(),
+            subtitle: copy.tagline.clone(),
+            sponsor: Some(sponsor),
+        });
     }
-    PROVIDER_CATALOG.iter().filter(|entry| {
-        let mut parts = vec![
-            entry.provider_id.as_str(),
-            provider_preset(entry.provider_id).name,
-            entry.domain,
-            entry.name(messages),
-            entry.subtitle(messages),
-            entry.category.as_tab().label(messages),
-        ];
-        parts.extend(entry.aliases.iter().copied());
-        parts.extend(entry.sponsor_text(messages, "description").or(entry.sponsor_description));
-        let haystack = parts.join(" ").to_lowercase();
-        terms.iter().all(|term| haystack.contains(term))
-    }).collect()
+    for entry in BUILTINS {
+        let name = entry.name(messages);
+        let subtitle = entry.subtitle(messages);
+        if !terms.is_empty() {
+            let mut parts = vec![entry.provider_id.as_str(), provider_preset(entry.provider_id).name,
+                entry.domain, name, subtitle, entry.category.as_tab().label(messages)];
+            parts.extend(entry.aliases.iter().copied());
+            let haystack = parts.join(" ").to_lowercase();
+            if !terms.iter().all(|term| haystack.contains(term)) { continue; }
+        }
+        rows.push(ProviderCatalogEntry {
+            provider_id: entry.provider_id,
+            category: entry.category,
+            key: entry.provider_id.as_str().to_owned(),
+            name: name.to_owned(),
+            subtitle: subtitle.to_owned(),
+            sponsor: None,
+        });
+    }
+    rows
 }
 
-pub struct ProviderCatalogSection {
+pub(super) struct ProviderCatalogSection {
     pub category: ProviderCatalogCategory,
-    pub entries: Vec<&'static ProviderCatalogEntry>,
+    pub entries: Vec<ProviderCatalogEntry>,
 }
 
-pub fn group_provider_catalog(
-    entries: &[&'static ProviderCatalogEntry],
+pub(super) fn group_provider_catalog(
+    entries: &[ProviderCatalogEntry],
 ) -> Vec<ProviderCatalogSection> {
     let mut sections = Vec::new();
     for &category in PROVIDER_CATALOG_CATEGORY_ORDER {
-        let matching: Vec<&'static ProviderCatalogEntry> = entries
+        let matching: Vec<ProviderCatalogEntry> = entries
             .iter()
-            .copied()
             .filter(|e| e.category == category)
+            .cloned()
             .collect();
         if !matching.is_empty() {
             sections.push(ProviderCatalogSection {
@@ -845,8 +725,8 @@ pub fn group_provider_catalog(
     sections
 }
 
-pub fn count_provider_catalog_by_tab(
-    entries: &[&'static ProviderCatalogEntry],
+pub(super) fn count_provider_catalog_by_tab(
+    entries: &[ProviderCatalogEntry],
 ) -> HashMap<ProviderPickerTab, usize> {
     let mut counts = HashMap::new();
     counts.insert(ProviderPickerTab::All, entries.len());

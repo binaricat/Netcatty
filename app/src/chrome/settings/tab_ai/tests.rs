@@ -78,6 +78,9 @@ fn merge_model_context_window_stores_valid_windows_only() {
 
 #[test]
 fn build_model_suggestions_uses_presets_before_discovery_and_merges_without_duplicates() {
+    let preset = ["gpt-6.3-astra", "gpt-6.2-sol"];
+    assert_eq!(build_model_suggestions(&preset, &[], false, preset[0]).len(), 2);
+    assert_eq!(build_model_suggestions(&preset, &[], false, "6.2")[0].id, preset[1]);
     let before = build_model_suggestions(&["qwen3.6-plus", "qwen3.6-flash"], &[], false, "plus");
     assert_eq!(
         before,
@@ -254,6 +257,7 @@ fn keyboard_selects_the_filtered_suggestion_not_the_raw_fetch_row() {
         instance: uuid::Uuid::new_v4(), fetch_ticket: 0, key_unread: false,
         provider_id: "p".into(),
         preset_id: AiProviderId::OpenAi,
+        sponsor_id: None,
         style: None,
         openai_api: OpenAiApiFormat::Chat,
         icon_id: String::new(),
@@ -370,7 +374,6 @@ fn provider_headers_validation_encryption_decryption_and_no_plaintext_fallback()
 // ------------------------------------------------------------------------
 #[test]
 fn provider_catalog_has_all_16_presets_search_grouping_and_counts() {
-    assert_eq!(PROVIDER_CATALOG.len(), 16);
     assert_eq!(AiProviderId::ALL.len(), 16);
 
     let all_counts = count_provider_catalog_by_tab(&filter_provider_catalog("", netcatty_ui::i18n::Messages::for_locale("en")));
@@ -585,7 +588,7 @@ fn live_loopback_http_model_discovery_and_probe_end_to_end() {
 fn catalog_presets_and_discovered_limits_match_electron() {
     for (id, host, first) in [
         ("zhenapi", "api.zhenapi.ai", "gpt-6.2-sol"),
-        ("marucode", "api.muteki.site", "gpt-6.3-astra-sol"),
+        ("marucode", "api.muteki.site", "gpt-6.3-astra"),
     ] {
         let pid = AiProviderId::from_wire(id);
         assert_eq!(pid.as_str(), id);

@@ -203,9 +203,9 @@ pub(crate) fn models(
         // profiles can also contain model IDs explicitly supplied by the user.
         seed.retain(|id| provider.models.iter().any(|saved| saved.trim() == id));
     } else {
-        for id in provider_preset(provider.config.provider_id).default_models {
-            if !seed.iter().any(|s| s == id) {
-                seed.push((*id).into());
+        for id in provider.config.model_defaults() {
+            if !seed.contains(&id) {
+                seed.push(id);
             }
         }
     }

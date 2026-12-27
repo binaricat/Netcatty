@@ -13,6 +13,7 @@ pub struct ProviderEditorSession {
     pub key_unread: bool,
     pub provider_id: String,
     pub preset_id: AiProviderId,
+    pub sponsor_id: Option<String>,
     pub style: Option<ProviderStyle>,
     pub openai_api: OpenAiApiFormat,
     pub icon_id: String,
@@ -131,6 +132,7 @@ pub(super) fn ensure_ai_store_hydrated(view: &SettingsWindowView, entity_id: Ent
                     ProviderConfig {
                         id: lp.id.clone(),
                         provider_id: pid,
+                        sponsor_id: None,
                         name: lp.name.clone(),
                         style: None,
                         openai_api: None,
@@ -204,7 +206,7 @@ pub(super) fn open_external_https_url(url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
     }
 }
 
@@ -225,9 +227,9 @@ pub(super) fn cli_status_found(status: &str) -> bool {
 }
 
 pub(super) fn model_selector_key_action(editor: &mut ProviderEditorSession, key: &str, query: &str) -> Option<String> {
-    let preset = provider_preset(editor.preset_id);
+    let defaults = sponsors::models(editor.preset_id, editor.sponsor_id.as_deref());
     let suggestions = build_model_suggestions(
-        preset.default_models,
+        &defaults.iter().map(String::as_str).collect::<Vec<_>>(),
         &editor.discovery.models,
         editor.discovery.has_fetched,
         query,
@@ -471,6 +473,7 @@ pub(super) fn open_provider_config_editor(
         instance, fetch_ticket: 0, key_unread: false,
         provider_id: provider.id.clone(),
         preset_id: provider.provider_id,
+        sponsor_id: provider.sponsor_id.clone(),
         style: provider.style,
         openai_api: resolve_openai_api(
             provider.provider_id,

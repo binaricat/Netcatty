@@ -139,8 +139,7 @@ fn picker(
                     return;
                 };
                 let seed = provider.model_list().into_iter().next().or_else(|| {
-                    tab_ai::provider_preset(provider.config.provider_id)
-                        .default_models
+                    provider.config.model_defaults()
                         .first()
                         .map(|s| s.to_string())
                 });

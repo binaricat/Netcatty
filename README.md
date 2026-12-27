@@ -91,7 +91,7 @@
     </td>
     <td>
       Thanks to <strong>MaruCode API</strong> for sponsoring this project!<br />
-      MaruCode is a humble little API service that occasionally does a bit of charity work. With a self-managed account pool, it has been operating for over six months. <strong>No top-up gimmicks or marketing tricks.</strong> MaruCode provides access to mainstream models, including Codex (GPT 6.3 Astra Sol, etc.), Claude (Claude Fable 5.2, Opus 5.5, etc.), and GPT Image 2.6. It <strong>supports the WebSocket protocol</strong> and offers transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection. Schools, enterprises, studios, and individual developers are all welcome to integrate with our service.
+      MaruCode is a humble little API service that occasionally does a bit of charity work. With a self-managed account pool, it has been operating for over six months. <strong>No top-up gimmicks or marketing tricks.</strong> MaruCode provides access to mainstream models, including Codex (GPT 6.3 Astra / GPT 6.2 Sol, etc.), Claude (Claude Fable 5.2, Opus 5.5, etc.), and GPT Image 2.6. It <strong>supports the WebSocket protocol</strong> and offers transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection. Schools, enterprises, studios, and individual developers are all welcome to integrate with our service.
       <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">Click here to register</a>
     </td>
   </tr>

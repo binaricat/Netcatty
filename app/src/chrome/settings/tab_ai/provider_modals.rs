@@ -119,8 +119,8 @@ pub(super) fn render_add_provider_modal(
     let messages = crate::chrome::i18n::Messages::current(cx);
     let entity_id = cx.entity_id();
     let (is_open, active_tab, configured_ids) = with_ai_store(entity_id, |store| {
-        let configured: HashSet<AiProviderId> =
-            store.providers.iter().map(|p| p.provider_id).collect();
+        let configured: HashSet<String> =
+            store.providers.iter().map(|p| p.sponsor_key().to_owned()).collect();
         (store.add_modal_open, store.add_modal_tab, configured)
     });
     if !is_open {
@@ -140,7 +140,7 @@ pub(super) fn render_add_provider_modal(
     let is_searching = !query.trim().is_empty();
     let matching = filter_provider_catalog(&query, messages);
     let counts = count_provider_catalog_by_tab(&matching);
-    let scoped: Vec<&'static ProviderCatalogEntry> = match active_tab.category() {
+    let scoped: Vec<ProviderCatalogEntry> = match active_tab.category() {
         None => matching,
         Some(cat) => matching.into_iter().filter(|e| e.category == cat).collect(),
     };
@@ -303,10 +303,13 @@ pub(super) fn render_add_provider_modal(
                 .gap(px(8.0));
             for entry in sec.entries {
                 let pid = entry.provider_id;
-                let is_configured = configured_ids.contains(&pid);
-                let display_name = entry.name(messages);
-                let subtitle = entry.subtitle(messages);
-                let hover_bg = if entry.is_sponsor {
+                let is_configured = configured_ids.contains(&entry.key);
+                let display_name = entry.name;
+                let key = entry.key.clone();
+                let selected = entry.sponsor.clone();
+                let badge = entry.sponsor.as_ref().map(|s| s.localized(messages).badge.clone()).filter(|b| !b.is_empty());
+                let subtitle = entry.subtitle;
+                let hover_bg = if entry.sponsor.is_some() {
                     tokens.primary.alpha(0.08)
                 } else {
                     tokens.accent.alpha(0.45)
@@ -316,19 +319,19 @@ pub(super) fn render_add_provider_modal(
                     div()
                         .id(SharedString::from(format!(
                             "ai-modal-pick-{}",
-                            pid.as_str()
+                            entry.key
                         )))
-                        .debug_selector(move || format!("ai-modal-pick-{}", pid.as_str()))
+                        .debug_selector(move || format!("ai-modal-pick-{}", key))
                         .relative()
                         .min_w_0()
                         .rounded(px(RADIUS_MD))
                         .border_1()
-                        .border_color(if entry.is_sponsor {
+                        .border_color(if entry.sponsor.is_some() {
                             tokens.primary.alpha(0.25)
                         } else {
                             tokens.border.alpha(0.75)
                         })
-                        .bg(if entry.is_sponsor {
+                        .bg(if entry.sponsor.is_some() {
                             tokens.primary.alpha(0.03)
                         } else {
                             tokens.card.alpha(0.75)
@@ -340,15 +343,15 @@ pub(super) fn render_add_provider_modal(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(if entry.is_sponsor { 10. } else { 12. }))
+                        .gap(px(if entry.sponsor.is_some() { 10. } else { 12. }))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            select_catalog_provider(this, pid, window, cx);
+                            select_provider(this, pid, selected.as_deref(), window, cx);
                         }))
                         .child(render_provider_icon_badge(
                             pid,
                             None,
-                            None,
-                            display_name,
+                            entry.sponsor.as_ref().map(|s| s.icon.as_str()),
+                            &display_name,
                             32.0,
                         ))
                         .child(
@@ -374,9 +377,7 @@ pub(super) fn render_add_provider_modal(
                                                 .child(display_name),
                                         )
                                         .when_some(
-                                            entry
-                                                .sponsor_text(messages, "badge")
-                                                .or(entry.sponsor_badge),
+                                            badge,
                                             |el, badge| {
                                                 el.child(
                                                     div()
@@ -412,12 +413,12 @@ pub(super) fn render_add_provider_modal(
                                     )
                                 }),
                         )
-                        .when_some(entry.sponsor_url, |el, surl| {
+                        .when_some(entry.sponsor.as_ref().map(|s| s.url.clone()), |el, surl| {
                             el.child(
                                 div()
                                     .id(SharedString::from(format!(
                                         "ai-modal-sponsor-link-{}",
-                                        pid.as_str()
+                                        entry.key
                                     )))
                                     .w(px(24.0))
                                     .h(px(24.0))
@@ -435,12 +436,12 @@ pub(super) fn render_add_provider_modal(
                                     })
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
-                                        open_external_https_url(surl);
+                                        open_external_https_url(&surl);
                                     })
                                     .child(Icon::new(IconName::ExternalLink).size(px(12.0))),
                             )
                         })
-                        .when(entry.sponsor_url.is_none(), |el| {
+                        .when(entry.sponsor.is_none(), |el| {
                             el.child(
                                 Icon::new(IconName::Plus)
                                     .size(px(13.0))
@@ -636,6 +637,16 @@ pub(super) fn select_catalog_provider(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
+    select_provider(this, provider_id, None, window, cx);
+}
+
+fn select_provider(
+    this: &mut SettingsWindowView,
+    provider_id: AiProviderId,
+    sponsor: Option<&sponsors::Sponsor>,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindowView>,
+) {
     let eid = cx.entity_id();
     let ts = chrono::Utc::now().timestamp_millis();
     let rand4: String = uuid::Uuid::new_v4()
@@ -645,7 +656,14 @@ pub(super) fn select_catalog_provider(
         .take(4)
         .collect();
     let id = format!("provider_{ts}_{rand4}");
-    let created = ProviderConfig::from_preset(id, provider_id);
+    let mut created = ProviderConfig::from_preset(id, provider_id);
+    if let Some(sponsor) = sponsor {
+        if !sponsor.active_at(chrono::Utc::now().timestamp()) {
+            cx.notify();
+            return;
+        }
+        sponsor.apply(&mut created, crate::chrome::i18n::Messages::current(cx));
+    }
     if !persist_provider_change(this, eid, ProviderChange::Add(&created), cx) { return; }
     with_ai_store(eid, |store| store.add_modal_open = false);
     open_provider_config_editor(this, &created, window, cx);

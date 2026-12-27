@@ -71,6 +71,8 @@ impl NetcattyShell {
             }
         }
         if let Some(ref rt) = settings_runtime {
+            #[cfg(not(test))]
+            crate::chrome::settings::tab_ai::sponsors::start(rt.root_dir(), cx);
             if let Err(err) =
                 netcatty_transport::local_pty::configure_temp_dir_preference(rt.root_dir())
             {

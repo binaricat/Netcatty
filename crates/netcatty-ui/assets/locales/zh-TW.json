@@ -946,7 +946,7 @@
   "ai.webSearch.apiKey.description": "所選搜尋供應商的 API 金鑰。",
   "ai.webSearch.apiKey.placeholder": "輸入 API 金鑰...",
   "ai.webSearch.enable": "啟用網路搜尋",
-  "ai.webSearch.enable.description": "允許 AI 代理搜尋網際網路取得最新資訊。",
+  "ai.webSearch.enable.description": "允許 AI Agent搜尋網際網路取得最新資訊。",
   "ai.webSearch.maxResults": "最大結果數",
   "ai.webSearch.maxResults.description": "搜尋傳回的最大結果數（1-20）。",
   "ai.webSearch.provider": "搜尋供應商",
@@ -5329,6 +5329,6 @@
   "ai.providers.sponsor.marucode.name": "MaruCode",
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
-  "ai.providers.sponsor.marucode.description": "自營號池 API 服務，不搞儲值行銷套路，提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支援 WebSocket 協定、明碼標價（Codex 0.045x、Claude 0.25x）、即時匯率與 Model 指紋檢測。",
+  "ai.providers.sponsor.marucode.description": "自營號池 API 服務，不搞儲值行銷套路，提供 Codex（GPT 6.3 Astra / GPT 6.2 Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支援 WebSocket 協定、明碼標價（Codex 0.045x、Claude 0.25x）、即時匯率與 Model 指紋檢測。",
   "ai.providers.sponsor.marucode.cta": "立即註冊"
 }

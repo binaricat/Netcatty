@@ -255,6 +255,7 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
         let next = ProviderConfig {
             id: existing.id.clone(),
             provider_id: existing.provider_id,
+            sponsor_id: existing.sponsor_id.clone(),
             name: final_name,
             style: if fixed_protocol { None } else { ed.style },
             openai_api: if !fixed_protocol

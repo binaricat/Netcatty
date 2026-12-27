@@ -64,6 +64,7 @@ impl ProviderAdvancedParams {
 pub struct ProviderConfig {
     pub id: String,
     pub provider_id: AiProviderId,
+    pub sponsor_id: Option<String>,
     pub name: String,
     pub style: Option<ProviderStyle>,
     pub openai_api: Option<OpenAiApiFormat>,
@@ -81,11 +82,20 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    pub fn sponsor_key(&self) -> &str {
+        self.sponsor_id.as_deref().unwrap_or(self.provider_id.as_str())
+    }
+
+    pub fn model_defaults(&self) -> Vec<String> {
+        sponsors::models(self.provider_id, self.sponsor_id.as_deref())
+    }
+
     pub fn from_preset(id: String, provider_id: AiProviderId) -> Self {
         let preset = provider_preset(provider_id);
         Self {
             id,
             provider_id,
+            sponsor_id: None,
             name: preset.name.to_string(),
             style: None,
             openai_api: None,
@@ -110,6 +120,9 @@ impl ProviderConfig {
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("id".into(), json!(self.id));
+        if let Some(ref key) = self.sponsor_id {
+            m.insert("sponsorId".into(), json!(key));
+        }
         m.insert("providerId".into(), json!(self.provider_id.as_str()));
         m.insert("name".into(), json!(self.name));
         if let Some(style) = self.style {
@@ -250,6 +263,7 @@ impl ProviderConfig {
         Some(Self {
             id,
             provider_id,
+            sponsor_id: v.get("sponsorId").and_then(Value::as_str).map(str::to_owned),
             name,
             style,
             openai_api,

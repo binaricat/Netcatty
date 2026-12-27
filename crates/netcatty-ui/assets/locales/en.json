@@ -5329,6 +5329,6 @@
   "ai.providers.sponsor.marucode.name": "MaruCode",
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
-  "ai.providers.sponsor.marucode.description": "Self-managed API relay offering Codex (GPT 6.3 Astra Sol), Claude (Fable 5.2, Opus 5.5), and GPT Image 2.6 with WebSocket support, transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection.",
+  "ai.providers.sponsor.marucode.description": "Self-managed API relay offering Codex (GPT 6.3 Astra / GPT 6.2 Sol), Claude (Fable 5.2, Opus 5.5), and GPT Image 2.6 with WebSocket support, transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection.",
   "ai.providers.sponsor.marucode.cta": "Register"
 }

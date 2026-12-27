@@ -88,7 +88,7 @@
     </td>
     <td>
       感謝 <strong>MaruCode API</strong> 贊助本專案！<br />
-      MaruCode 是一家偶爾做做慈善的小破站 API，自營號池，已營運半年有餘，<strong>本站不搞儲值行銷套路</strong>，主要提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，<strong>支援 WebSocket 協定</strong>，明碼標價（Codex 0.045x、Claude 0.25x），即時匯率，支援 Model 指紋檢測，歡迎學校、企業、工作室及個人對接，<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">點擊此處註冊</a>
+      MaruCode 是一家偶爾做做慈善的小破站 API，自營號池，已營運半年有餘，<strong>本站不搞儲值行銷套路</strong>，主要提供 Codex（GPT 6.3 Astra / GPT 6.2 Sol 等）、Claude（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，<strong>支援 WebSocket 協定</strong>，明碼標價（Codex 0.045x、Claude 0.25x），即時匯率，支援 Model 指紋檢測，歡迎學校、企業、工作室及個人對接，<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">點擊此處註冊</a>
     </td>
   </tr>
 </table>

@@ -946,7 +946,7 @@
   "ai.webSearch.apiKey.description": "所选搜索供应商的 API 密钥。",
   "ai.webSearch.apiKey.placeholder": "输入 API 密钥...",
   "ai.webSearch.enable": "启用网络搜索",
-  "ai.webSearch.enable.description": "允许 AI 代理搜索互联网获取最新信息。",
+  "ai.webSearch.enable.description": "允许 AI Agent 搜索互联网，获取最新信息。",
   "ai.webSearch.maxResults": "最大结果数",
   "ai.webSearch.maxResults.description": "搜索返回的最大结果数（1-20）。",
   "ai.webSearch.provider": "搜索供应商",
@@ -1482,7 +1482,7 @@
   "hostDetails.credential.missing": "凭据不存在",
   "hostDetails.deviceType": "网络设备模式",
   "hostDetails.deviceType.desc": "适用于通过 SSH 连接的网络设备（交换机、路由器、防火墙）。命令将原样发送，不进行 Shell 包装，兼容华为 VRP、Cisco IOS 等厂商 CLI。",
-  "hostDetails.deviceType.warning": "AI 代理命令将直接发送，无法获取退出码。仅建议在设备不运行标准 Shell 时启用。",
+  "hostDetails.deviceType.warning": "AI Agent 命令将直接发送，无法获取退出码。仅建议在设备不运行标准 Shell 时启用。",
   "hostDetails.distro.detectedLabel": "当前值",
   "hostDetails.distro.mode": "来源",
   "hostDetails.distro.mode.auto": "自动探测",
@@ -5329,6 +5329,6 @@
   "ai.providers.sponsor.marucode.name": "MaruCode",
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
-  "ai.providers.sponsor.marucode.description": "自营号池 API 服务，不搞充值营销套路，提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支持 WebSocket 协议、明码标价（Codex 0.045x、Claude 0.25x）、实时汇率与 Model 指纹检测。",
+  "ai.providers.sponsor.marucode.description": "自营号池 API 服务，不搞充值营销套路，提供 Codex（GPT 6.3 Astra / GPT 6.2 Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支持 WebSocket 协议、明码标价（Codex 0.045x、Claude 0.25x）、实时汇率与 Model 指纹检测。",
   "ai.providers.sponsor.marucode.cta": "立即注册"
 }

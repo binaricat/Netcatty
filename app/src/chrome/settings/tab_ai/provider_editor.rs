@@ -200,11 +200,12 @@ pub(super) fn render_provider_config_form(
         && !ed.headers_loading
         && !ed.headers_load_error
         && headers_valid;
-    let has_preset_models = !preset.default_models.is_empty();
+    let defaults = provider.model_defaults();
+    let has_preset_models = !defaults.is_empty();
     let can_suggest = can_fetch || has_preset_models;
 
     let suggestions = build_model_suggestions(
-        preset.default_models,
+        &defaults.iter().map(String::as_str).collect::<Vec<_>>(),
         &ed.discovery.models,
         ed.discovery.has_fetched,
         &live_model,
@@ -618,10 +619,13 @@ pub(super) fn render_provider_config_form(
                         .on_click(|_, _, _| { open_external_https_url("https://opencode.ai/console"); })
                         .child(messages.text("ai.providers.opencodeGo.getKey"))))
             })
-            .when_some(preset.sponsor_url, |el, url| {
-                let key = format!("ai.providers.sponsor.{}", provider.provider_id.as_str());
+            .when_some(sponsors::get(provider.sponsor_key()), |el, sponsor| {
+                let copy = sponsor.localized(messages);
+                let url = sponsor.url.clone();
                 el.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .rounded(px(RADIUS_MD))
                         .border_1()
                         .border_color(tokens.primary.alpha(0.25))
@@ -636,19 +640,22 @@ pub(super) fn render_provider_config_form(
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .line_height(px(17.))
                                 .text_size(px(11.0))
                                 .text_color(tokens.muted_foreground)
-                                .child(messages.lookup(&format!("{key}.description")).unwrap_or(preset.name)),
+                                .child(copy.description.clone()),
                         )
                         .child(
-                            NcButton::new("ai-sponsor-cta", &ui)
+                            div().flex_shrink_0().child(NcButton::new("ai-sponsor-cta", &ui)
                                 .variant(NcButtonVariant::Outline)
                                 .size(NcButtonSize::Xs)
                                 .icon(IconName::ExternalLink)
-                                .label(messages.lookup(&format!("{key}.cta")).unwrap_or("Get API Key"))
+                                .label(copy.cta.clone())
                                 .on_click(move |_, _, _| {
-                                    open_external_https_url(url);
-                                }),
+                                    open_external_https_url(&url);
+                                })),
                         ),
                 )
             }),

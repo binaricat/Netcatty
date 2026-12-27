@@ -88,7 +88,7 @@
     </td>
     <td>
       本プロジェクトをご支援いただいている <strong>MaruCode API</strong> に感謝いたします！<br />
-      MaruCode は自社管理のアカウントプールで半年以上運営している API サービスです。<strong>チャージ系の駆け引きや誇張マーケティングは一切なし</strong>。Codex（GPT 6.3 Astra Sol など）、Claude（Claude Fable 5.2、Opus 5.5 など）、GPT Image 2.6 などの主要モデルを提供し、<strong>WebSocket プロトコル対応</strong>・明朗価格（Codex 0.045x、Claude 0.25x）・リアルタイム為替・モデルフィンガープリント検証を備えています。学校・企業・スタジオ・個人開発者のご利用を歓迎します。<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">こちらから登録</a>
+      MaruCode は自社管理のアカウントプールで半年以上運営している API サービスです。<strong>チャージ系の駆け引きや誇張マーケティングは一切なし</strong>。Codex（GPT 6.3 Astra / GPT 6.2 Sol など）、Claude（Claude Fable 5.2、Opus 5.5 など）、GPT Image 2.6 などの主要モデルを提供し、<strong>WebSocket プロトコル対応</strong>・明朗価格（Codex 0.045x、Claude 0.25x）・リアルタイム為替・モデルフィンガープリント検証を備えています。学校・企業・スタジオ・個人開発者のご利用を歓迎します。<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">こちらから登録</a>
     </td>
   </tr>
 </table>

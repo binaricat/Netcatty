@@ -46,6 +46,7 @@ mod agent_fields;
 mod agents_section;
 pub(crate) mod codex_auth;
 mod catalog;
+pub(crate) mod sponsors;
 pub(crate) mod cursor;
 pub(crate) mod claude_config;
 pub(crate) mod codebuddy_config;

@@ -5329,6 +5329,6 @@
   "ai.providers.sponsor.marucode.name": "MaruCode",
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
-  "ai.providers.sponsor.marucode.description": "Servicio API con pool autogestionado que ofrece Codex (GPT 6.3 Astra Sol), Claude (Fable 5.2, Opus 5.5) y GPT Image 2.6 con soporte WebSocket, precios transparentes (Codex 0.045x, Claude 0.25x), tipo de cambio en tiempo real y detección de huella de modelo.",
+  "ai.providers.sponsor.marucode.description": "Servicio API con pool autogestionado que ofrece Codex (GPT 6.3 Astra / GPT 6.2 Sol), Claude (Fable 5.2, Opus 5.5) y GPT Image 2.6 con soporte WebSocket, precios transparentes (Codex 0.045x, Claude 0.25x), tipo de cambio en tiempo real y detección de huella de modelo.",
   "ai.providers.sponsor.marucode.cta": "Registrarse"
 }
