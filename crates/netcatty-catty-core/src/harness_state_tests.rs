@@ -181,3 +181,19 @@ fn session_state_store_tracks_live_goals_tools_files_plan_and_exempts_readiness_
     assert!(state.terminal_read_cursors.is_empty());
     assert!(state.active_jobs.is_empty());
 }
+
+
+#[test]
+fn retained_user_task_reinjection_keeps_newest_amendment_after_legacy_cap() {
+    let mut store = SessionStateStore::default();
+    let task = format!("Original user request: {}\nSubsequent user request: {}\nSubsequent user request: newest batch B3",
+        "initial constraint ".repeat(20), "old amendment ".repeat(24));
+    assert!(task.chars().count() > 500 && task.chars().count() < 1600);
+    store.merge_from_retained_user_task("catty", &task);
+    let block = store.format_reinjection_block("catty", true).unwrap();
+    assert!(block.contains(&task));
+    assert!(block.contains("newest batch B3"));
+    assert!(store.format_reinjection_block("catty", false).is_none());
+    store.merge_from_user_goal("external", &task);
+    assert_eq!(store.get("external").unwrap().user_goal.as_ref().unwrap().chars().count(),500);
+}

@@ -618,7 +618,7 @@ pub(super) fn submit_prompt_or_command(
                 if let Some(chat_key) = rt.active_session_id.as_deref() {
                     let mut coord = rt.coordinator.lock();
                     if let Some(goal) = user_goal.as_deref() {
-                        coord.record_user_goal(chat_key, goal);
+                        coord.record_retained_user_task(chat_key, goal);
                     }
                     // Transport restores a missing goal as a user message after pruning.
                     if let Some(state_block) = coord.reinjection_block(chat_key, user_goal.is_none()) {
