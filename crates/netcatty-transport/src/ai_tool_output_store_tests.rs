@@ -430,3 +430,59 @@ fn terminal_denials_survive_sparse_to_dense_transition() {
         assert!(denied.contains(None, Some(&i.to_string())));
     }
 }
+
+
+#[test]
+fn unavailable_large_user_input_handle_does_not_omit_instructions() {
+    let store = ToolOutputStore::new();
+    let paste = format!("{}\nCRITICAL_INSTRUCTION_KEEP_READ_ONLY\n{}", "H".repeat(15_000), "T".repeat(15_000));
+    store.prune_session("closed");
+    assert!(store.fit_large_user_input_for_budget("closed",&paste,|text|text.len()<480).is_none());
+    let fitted = store.fit_large_user_input_for_model("closed", &paste);
+    assert!(store.list_pending_handles("closed").is_empty());
+    assert!(fitted.contains("CRITICAL_INSTRUCTION_KEEP_READ_ONLY"), "input shortened without recoverable handle: {} -> {} chars",paste.len(),fitted.len());
+    assert_eq!(fitted.len(),paste.len());
+}
+
+#[test]
+fn oversized_large_user_input_never_claims_partial_handle_is_complete_or_evicts_old_output() {
+    let mut store = ToolOutputStore::new();
+    store.max_handle_chars = 25_000;
+    store.max_chars_per_session = 25_000;
+    let old = store.store(input("owner",None,"previous recoverable output")).unwrap();
+    let paste = format!("{}\nCRITICAL_INSTRUCTION_KEEP_READ_ONLY\n{}", "H".repeat(15_000), "T".repeat(15_000));
+    assert!(store.fit_large_user_input_for_budget("owner",&paste,|text|text.len()<480).is_none());
+    assert_eq!(store.fit_large_user_input_for_model("owner",&paste).len(),paste.len());
+    assert!(store.get("owner",&old.id).is_some());
+    assert_eq!(store.list_pending_handles("owner").len(),1);
+}
+
+#[test]
+fn budgeted_large_user_input_uses_only_complete_recoverable_handles() {
+    let store = ToolOutputStore::new();
+    let paste = format!("{}\nCRITICAL_INSTRUCTION_KEEP_READ_ONLY\n{}", "H".repeat(6000), "T".repeat(6000));
+    let fitted = store.fit_large_user_input_for_budget("owner", &paste, |value| value.len() <= 480).unwrap();
+    assert!(fitted.len() <= 480 && fitted.contains("tool_output_read"));
+    let handle=store.list_pending_handles("owner").remove(0);
+    assert_eq!(handle.stored_chars,paste.encode_utf16().count());
+    assert!(!handle.source_truncated);
+    let mut read=request(&handle,ToolOutputReadMode::Search);
+    read.query=Some("CRITICAL_INSTRUCTION_KEEP_READ_ONLY".into());
+    assert!(store.read_chunk("owner",&read).unwrap().content.contains("CRITICAL_INSTRUCTION_KEEP_READ_ONLY"));
+    store.prune_session("closed");
+    assert_eq!(store.fit_large_user_input_for_budget("closed",&paste,|value|value.len()<=480),None);
+    assert_eq!(store.fit_large_user_input_for_budget("closed",&paste,|value|value.len()<=20_000).as_deref(),Some(paste.as_str()));
+}
+
+#[test]
+fn impossible_large_user_input_preview_or_utf16_quota_leaves_other_handles_intact() {
+    let mut store=ToolOutputStore::new();
+    store.max_handle_chars=40_000;
+    let old=store.store(input("owner",None,"existing output")).unwrap();
+    let paste="😀".repeat(26_000);
+    assert!(store.fit_large_user_input_for_budget("owner",&paste,|value|value.len()<=450).is_none());
+    let possible="A".repeat(26_000);
+    assert!(store.fit_large_user_input_for_budget("owner",&possible,|value|value.len()<=20).is_none());
+    assert!(store.get("owner",&old.id).is_some());
+    assert_eq!(store.list_pending_handles("owner").len(),1);
+}

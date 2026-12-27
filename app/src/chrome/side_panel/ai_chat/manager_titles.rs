@@ -28,7 +28,7 @@ fn prompt(chat: &Value) -> String {
         .flatten()
         .filter_map(|m| {
             let role = m["role"].as_str()?;
-            if !matches!(role, "user" | "assistant") {
+            if !matches!(role, "user" | "assistant") || m["cattyInputRejected"] == true {
                 return None;
             }
             let text = netcatty_domain::chat_text_file::split_offers(m["content"].as_str()?, true)

@@ -1620,3 +1620,31 @@ for line in sys.stdin:
         assert!(!cont["reasoningParts"][0]["text"].as_str().unwrap().contains("10.20.30.40"));
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn unavailable_large_user_input_rejects_locally_without_provider_request() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1",0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address=listener.local_addr().unwrap();
+    let raw=format!("{}\nCRITICAL_READ_ONLY_CONSTRAINT\n{}", "猫".repeat(9_000), "文".repeat(9_000));
+    let request=serde_json::from_value(json!({
+        "provider":AiProviderKind::OpenAiCompatible,"baseUrl":format!("http://{address}/v1"),
+        "apiKey":"fixture","model":"fixture","messages":[{"role":"user","content":raw}],
+        "contextBudget":{"providerId":"openai","contextWindow":4000},
+        "tools":[],"permissionMode":"observer","idleTimeoutSecs":1
+    })).unwrap();
+    let rx=CattyAiService::new().unwrap().stream_turn_with_executor(request,CancellationToken::new(),None).await.unwrap();
+    let mut rejected=false;
+    let mut error=false;
+    while let Ok(chunk)=tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap() {
+        match chunk {
+            AiStreamChunk::UserInputRejected => rejected=true,
+            AiStreamChunk::Error(message) => error=message.contains("original message remains in this chat"),
+            AiStreamChunk::ModelCallStart {..} => panic!("rejected input began a model call"),
+            _=>{}
+        }
+    }
+    assert!(rejected && error);
+    assert!(matches!(listener.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
+}

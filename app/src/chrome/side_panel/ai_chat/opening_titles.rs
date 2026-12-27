@@ -34,7 +34,7 @@ fn prompt(record: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
+        .filter(|m| m["role"] == "user" && m["cattyInputRejected"] != true)
         .take(2)
     {
         let raw = message["content"].as_str().unwrap_or_default();

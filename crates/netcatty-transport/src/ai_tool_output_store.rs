@@ -401,38 +401,51 @@ impl ToolOutputStore {
         }
     }
 
-    /// Spill large user inputs (`>25k` chars) into a deterministic FNV-1a handle
-    /// and return a 12k head + 4k tail model-facing summary (`AI-09`).
+    /// Compatibility for fixed-threshold callers. Never replace the input
+    /// with a partial preview if its complete model-visible copy cannot be saved.
     pub fn fit_large_user_input_for_model(&self, chat: &str, input: &str) -> String {
-        let total_chars = input.chars().count();
-        if total_chars <= LARGE_USER_INPUT_THRESHOLD || chat.trim().is_empty() {
-            return input.to_owned();
-        }
-        let handle_id = format!("user-input-{:016x}", fnv1a_64(input.as_bytes()));
-        let saved = self.store_with_id(
-            StoreToolOutputInput {
-                chat_session_id: chat.to_owned(),
-                capability_id: "user_input".into(),
-                session_id: None,
-                content: RedactedModelOutput(input.to_owned()),
-                preview_chars: Some(240),
-            },
-            Some(handle_id),
-        );
-        let head: String = input.chars().take(LARGE_USER_INPUT_HEAD_CHARS).collect();
-        let tail_skip = total_chars.saturating_sub(LARGE_USER_INPUT_TAIL_CHARS);
-        let tail: String = input.chars().skip(tail_skip).collect();
-        let omitted = total_chars
-            .saturating_sub(LARGE_USER_INPUT_HEAD_CHARS)
-            .saturating_sub(LARGE_USER_INPUT_TAIL_CHARS);
-        if let Some(h) = saved {
-            format!(
-                "{head}\n\n[... {omitted} characters omitted from large user input ({total_chars} chars total). Full input saved as handle \"{}\" — use tool_output_read(handleId=\"{}\", mode=\"range\", offset=..., maxChars=...) to inspect the omitted section ...]\n\n{tail}",
-                h.id, h.id
-            )
-        } else {
-            format!("{head}\n\n[... {omitted} characters omitted ...]\n\n{tail}")
-        }
+        self.fit_large_user_input_for_budget(chat, input, |text| text.chars().count() <= LARGE_USER_INPUT_THRESHOLD)
+            .unwrap_or_else(|| input.to_owned())
+    }
+
+    /// Return a model-visible input that fits the caller's budget, or None
+    /// if it cannot be preserved in full. Test the full-storage quota before
+    /// creating a handle so an unsavable paste cannot evict older outputs.
+    pub fn fit_large_user_input_for_budget(
+        &self,
+        chat: &str,
+        input: &str,
+        fits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if fits(input) { return Some(input.to_owned()); }
+        let max_complete_units = self.max_handle_chars.min(self.max_chars_per_session).min(self.max_chars_global);
+        if chat.trim().is_empty() || self.max_handles_per_session == 0 || self.max_handles_global == 0
+            || input.encode_utf16().take(max_complete_units.saturating_add(1)).count() > max_complete_units
+        { return None; }
+        // The original transcript stays in chat history; credentials must not
+        // enter the saved-output store as unmasked model-facing data.
+        let safe = super::secret_redaction::redact_secrets_for_model(input, Some(chat));
+        if fits(&safe) { return Some(safe); }
+        let units = safe.encode_utf16().count();
+        if units > max_complete_units { return None; }
+        let total_chars = safe.chars().count();
+        let handle_id = format!("user-input-{:016x}", fnv1a_64(safe.as_bytes()));
+        let notice = format!("[Large user input saved in full (model-visible copy, {total_chars} characters) as handle \"{handle_id}\" — use tool_output_read(handleId=\"{handle_id}\", mode=\"range\", offset=..., maxChars=...) to read omitted instructions or constraints before acting.]");
+        let preview = |head: usize, tail: usize| {
+            let head = safe.chars().take(head).collect::<String>();
+            let tail = safe.chars().skip(total_chars.saturating_sub(tail)).collect::<String>();
+            format!("{head}\n\n{notice}\n\n{tail}")
+        };
+        // Do not consume quota before checking that a complete handle reference fits.
+        let fitted = [preview(LARGE_USER_INPUT_HEAD_CHARS, LARGE_USER_INPUT_TAIL_CHARS), preview(256, 256), notice]
+            .into_iter().find(|text| text.len() < safe.len() && fits(text))?;
+        let saved = self.store_with_id(StoreToolOutputInput {
+            chat_session_id: chat.to_owned(), capability_id: "user_input".into(),
+            session_id: None, content: RedactedModelOutput(safe), preview_chars: Some(240),
+        }, Some(handle_id))?;
+        let current = self.get(chat, &saved.id)?;
+        if current.source_truncated || current.stored_chars != units || current.total_chars != units { return None; }
+        Some(fitted)
     }
 
     fn is_handle_denied(inner: &ToolOutputStoreInner, chat: &str, session_id: Option<&str>) -> bool {

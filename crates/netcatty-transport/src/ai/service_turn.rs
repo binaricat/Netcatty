@@ -145,6 +145,12 @@ impl CattyAiService {
             let mut omit_images = false;
             let mut total_usage=netcatty_domain::agent_activity::AgentUsage::default();
             let mut pre_turn_compaction_done = false;
+            if let Err(error) = context_live::normalize_history(&mut request, outputs.as_deref()) {
+                let _ = tx.send(AiStreamChunk::UserInputRejected).await;
+                let _ = tx.send(AiStreamChunk::TurnEnd { turn_id: turn_id.clone(), ok: false }).await;
+                let _ = tx.send(AiStreamChunk::Error(error.to_string())).await;
+                return;
+            }
 
             for step in 0..max_steps {
                 if cancel.is_cancelled() {
@@ -159,7 +165,6 @@ impl CattyAiService {
                 let step_result = loop {
                     let summary_override = if step == 0 && !omit_images && !pre_turn_compaction_done {
                         pre_turn_compaction_done = true;
-                        context_live::normalize_history(&mut request, outputs.as_deref());
                         if let Some(summary_input) =
                             context_live::pre_turn_summary_input(&request, outputs.as_deref())
                         {

@@ -109,6 +109,7 @@ impl LiveChatMessage {
             streaming: false,
             status_text: None,
             iteration_limit: row["iterationLimit"].as_u64().and_then(|v| v.try_into().ok()),
+            catty_input_rejected: role == AiMessageRole::User && row["cattyInputRejected"] == true,
             error: serde_json::from_value(row["errorInfo"].clone()).ok(),
             tool_calls,
             tool_group_expanded: false,
@@ -144,6 +145,7 @@ impl LiveChatMessage {
             "assistant"
         });
         row["content"] = json!(self.content);
+        if self.role == AiMessageRole::User && self.catty_input_rejected { row["cattyInputRejected"] = json!(true); }
         if self.role == AiMessageRole::User && !self.selected_skill_slugs.is_empty() {
             row["selectedUserSkillSlugs"] = json!(self.selected_skill_slugs);
         }

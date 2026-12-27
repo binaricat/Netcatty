@@ -13,7 +13,9 @@ use netcatty_catty_core::harness_state::{
     AGENT_TURN_BUSY,
 };
 use netcatty_domain::agent_activity::{ActivityDetail, ActivityStatus};
-use netcatty_transport::types::AiStreamChunk;
+use netcatty_transport::types::{AiStreamChunk, AiTurnRequest};
+
+use super::{AiMessageRole, LiveChatMessage};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -118,6 +120,17 @@ impl TurnCoordinator {
 
     pub(super) fn record_retained_user_task(&mut self, chat_session_id: &str, task: &str) {
         self.session_state.merge_from_retained_user_task(chat_session_id, task);
+    }
+
+    pub(super) fn reconcile_rejected_task(&mut self, chat_session_id: &str, messages: &[LiveChatMessage]) {
+        let task = AiTurnRequest::retained_user_task(messages.iter()
+            .filter(|m| m.role == AiMessageRole::User && !m.catty_input_rejected)
+            .map(|m| m.content.as_str()));
+        if let Some(task) = task {
+            self.session_state.merge_from_retained_user_task(chat_session_id, &task);
+        } else {
+            self.session_state.clear_user_goal(chat_session_id);
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

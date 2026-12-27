@@ -366,3 +366,26 @@ fn entering_pending_approval_sets_scroll_target_and_codex_approvals_register_by_
         netcatty_transport::ai::approval_gate::global_approval_gate().pending_approvals();
     assert!(!remaining.iter().any(|(id, _)| id == &id1 || id == &id2));
 }
+
+#[::core::prelude::v1::test]
+fn locally_rejected_paste_remains_visible_but_is_not_replayed_or_reinjected() {
+    let mut panel = LiveAiPanelRuntime::default();
+    panel.active_session_id = Some("chat".into());
+    panel.reply = running(&[]);
+    let raw = "PRIVATE-REJECTED-LARGE-INPUT".repeat(1000);
+    panel.reply.messages.insert(0,LiveChatMessage::new(AiMessageRole::User,"rejected".into(),raw.clone()));
+    panel.coordinator.lock().record_retained_user_task("chat","PRIVATE-REJECTED-LARGE-INPUT");
+    panel.apply_reply_chunk("chat","step",AiStreamChunk::UserInputRejected,AiAgentKind::Catty);
+    assert_eq!(panel.reply.messages[0].content,raw);
+    assert!(panel.reply.messages[0].catty_input_rejected);
+    assert!(panel.coordinator.lock().reinjection_block("chat",true).is_none());
+    let rows = serde_json::json!([{"id":"rejected","role":"user","content":raw,"cattyInputRejected":true},{"id":"next","role":"user","content":"new task"}]);
+    let messages = LiveChatSession::paired_messages(rows.as_array().unwrap());
+    assert!(messages[0].catty_input_rejected);
+    assert_eq!(messages[0].content,raw);
+    panel.reply.messages = messages;
+    let history = compaction::replay(&panel,"next",&[]);
+    assert_eq!(history.len(),1);
+    assert_eq!(history[0].content,"new task");
+    assert_eq!(LiveAiPanelRuntime::title_from_messages(&panel.reply.messages),"new task");
+}
