@@ -3,6 +3,9 @@ use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
+#[path = "install_archive.rs"]
+mod archive;
+
 pub(crate) const HELPER: &str =
     "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt";
 pub(crate) const MAIN: &str = "Contents/MacOS/netcatty-gpui";
@@ -139,21 +142,7 @@ fn unpack(path: &Path, digest: &str, parent: &Path) -> io::Result<tempfile::Temp
     }
     copy.rewind()?;
     let mut zip = zip::ZipArchive::new(copy).map_err(Error::other)?;
-    let mut size = 0u64;
-    for i in 0..zip.len() {
-        let entry = zip.by_index_raw(i).map_err(Error::other)?;
-        size = size.saturating_add(entry.size());
-        if size > 4 << 30
-            || entry.is_symlink()
-            || !entry
-                .enclosed_name()
-                .is_some_and(|p| p.starts_with("Netcatty.app"))
-            || entry.name().split('/').any(|s| s == "..")
-        {
-            return Err(Error::other("Unsafe GPUI archive"));
-        }
-    }
-    zip.extract(stage.path()).map_err(Error::other)?;
+    archive::extract(&mut zip, stage.path())?;
     Ok(stage)
 }
 
