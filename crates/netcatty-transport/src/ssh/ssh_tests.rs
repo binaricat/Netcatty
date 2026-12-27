@@ -1937,3 +1937,96 @@ fn terminal_cwd_busybox_without_ps_options_tracks_nested_shells_and_stops_when_b
         }
     }
 }
+
+#[tokio::test]
+async fn ssh_loopback_deep_link_negotiates_legacy_kex_on_first_connection() {
+    use netcatty_domain::deep_link::{
+        parse_ssh_deep_link, plan_ssh_deep_link, SshDeepLinkPlan,
+    };
+    use russh::keys::ssh_key::{PrivateKey, private::Ed25519Keypair};
+    use russh::server::{self, Auth, Handler};
+
+    struct OneShotBastion;
+    impl Handler for OneShotBastion {
+        type Error = russh::Error;
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            Ok(if user == "test" && password == "one-time" {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            })
+        }
+    }
+
+    // No retry: each listener accepts only one TCP connection and then closes.
+    // Strict host-key verification remains enabled, using the fixture's key.
+    for enabled in [false, true] {
+        let key: PrivateKey = Ed25519Keypair::from_seed(&[41u8; 32]).into();
+        let pubkey = key.public_key().clone();
+        let mut server_cfg = server::Config::default();
+        server_cfg.auth_rejection_time = Duration::ZERO;
+        server_cfg.auth_rejection_time_initial = Some(Duration::ZERO);
+        server_cfg.keys.push(key);
+        server_cfg.preferred.kex = Cow::Owned(vec![kex::DH_G1_SHA1]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(listener);
+            if let Ok(session) =
+                server::run_stream(Arc::new(server_cfg), stream, OneShotBastion).await
+            {
+                let _ = session.await;
+            }
+        });
+
+        let target = parse_ssh_deep_link(&format!("ssh://test:one-time@127.0.0.1:{port}")).unwrap();
+        let saved = (!enabled).then(|| netcatty_domain::models::Host {
+            id: "saved".into(),
+            hostname: target.hostname.clone(),
+            username: "test".into(),
+            port: Some(port),
+            legacy_algorithms: Some(false),
+            ..Default::default()
+        });
+        let SshDeepLinkPlan::ConnectEphemeral(host) =
+            plan_ssh_deep_link(&target, saved.as_ref(), saved.as_ref(), "temporary", 1)
+        else {
+            panic!("expected ephemeral link");
+        };
+        let cfg = SshConnectConfig {
+            hostname: host.hostname,
+            port: host.port.unwrap(),
+            username: host.username,
+            password: host.password,
+            auth_method: SshAuthMethod::Password,
+            legacy_algorithms: host.legacy_algorithms.unwrap_or(false),
+            use_ssh_agent: false,
+            host_key_policy: HostKeyPolicy::Strict,
+            connect_timeout_secs: 5,
+            auth_timeout_secs: 5,
+            ..Default::default()
+        };
+        assert_eq!(cfg.legacy_algorithms, enabled);
+        let store: Arc<dyn HostKeyStore> = Arc::new(InMemoryHostKeyStore::new());
+        store.save(KnownHostRecord {
+            hostname: "127.0.0.1".into(),
+            port,
+            key_type: "ssh-ed25519".into(),
+            fingerprint_sha256: pubkey.fingerprint(HashAlg::Sha256).to_string(),
+            public_key_openssh: pubkey.to_openssh().unwrap(),
+        });
+        let (tx, _rx) = async_channel::unbounded();
+        let result = SshClientConnection::connect(&cfg, store, tx).await;
+        if enabled {
+            let conn = result.expect("legacy KEX must negotiate on the only connection");
+            let _ = conn.disconnect().await;
+        } else {
+            assert!(
+                result.is_err(),
+                "explicit legacy opt-out must not negotiate DH-SHA1"
+            );
+        }
+        server.abort();
+    }
+}

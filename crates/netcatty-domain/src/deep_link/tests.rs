@@ -494,3 +494,79 @@ fn deep_link_unmatched_connection_uses_protocol_specific_draft_defaults() {
         assert!(host_is_ephemeral(&draft));
     }
 }
+
+#[test]
+fn ssh_loopback_deep_link_legacy_policy_is_scoped_and_respects_saved_choices() {
+    for (hostname, expected) in [
+        ("127.0.0.1", Some(true)),
+        ("LOCALHOST", Some(true)),
+        ("[::1]", Some(true)),
+        ("example.com", None),
+        ("127.0.0.1.example.com", None),
+        ("127.0.0.2", None),
+    ] {
+        let target = parse_ssh_deep_link(&format!("ssh://root@{hostname}:60609")).unwrap();
+        let password_target =
+            parse_ssh_deep_link(&format!("ssh://root:once@{hostname}:60609")).unwrap();
+        let draft = build_ssh_deep_link_host_draft(&target, "draft", 123);
+        assert_eq!(draft.legacy_algorithms, expected, "{hostname}");
+        for plan in [
+            plan_ssh_deep_link(&target, None, None, "draft", 123),
+            plan_ssh_deep_link(&password_target, None, None, "ephemeral", 123),
+        ] {
+            let host = match plan {
+                SshDeepLinkPlan::OpenDraft(host) | SshDeepLinkPlan::ConnectEphemeral(host) => host,
+                other => panic!("unexpected plan {other:?}"),
+            };
+            assert_eq!(host.legacy_algorithms, expected, "{hostname}");
+        }
+        for explicit in [None, Some(false), Some(true)] {
+            let mut saved = host("saved", &target.hostname, "root", Some(60609));
+            saved.legacy_algorithms = explicit;
+            assert_eq!(
+                build_ssh_deep_link_connection_host(&saved).legacy_algorithms,
+                explicit.or(expected)
+            );
+            for plan in [
+                plan_ssh_deep_link(&target, Some(&saved), Some(&saved), "new", 123),
+                plan_ssh_deep_link(&password_target, Some(&saved), Some(&saved), "new", 123),
+            ] {
+                let h = match plan {
+                    SshDeepLinkPlan::ConnectSaved(host)
+                    | SshDeepLinkPlan::ConnectEphemeral(host) => host,
+                    other => panic!("unexpected plan {other:?}"),
+                };
+                assert_eq!(h.legacy_algorithms, explicit.or(expected), "{hostname}");
+            }
+            assert_eq!(saved.legacy_algorithms, explicit);
+        }
+    }
+}
+
+#[test]
+fn ssh_loopback_deep_link_does_not_override_inherited_legacy_opt_out() {
+    let target = parse_ssh_deep_link("ssh://root@localhost:60609").unwrap();
+    let password_target = parse_ssh_deep_link("ssh://root:once@localhost:60609").unwrap();
+    let mut saved = host("saved", "localhost", "root", Some(60609));
+    saved.group = Some("bastion".into());
+    let groups = [crate::models::GroupConfig {
+        path: "bastion".into(),
+        legacy_algorithms: Some(false),
+        ..Default::default()
+    }];
+    let effective = crate::host_tree::resolve_effective_host(&saved, &groups, None).host;
+    assert_eq!(effective.legacy_algorithms, Some(false));
+    match plan_ssh_deep_link(&target, Some(&effective), Some(&saved), "new", 123) {
+        SshDeepLinkPlan::ConnectSaved(host) => {
+            assert_eq!(host.legacy_algorithms, None);
+            assert_eq!(host.group, saved.group);
+            let resolved = crate::host_tree::resolve_effective_host(&host, &groups, None).host;
+            assert_eq!(resolved.legacy_algorithms, Some(false));
+        }
+        other => panic!("unexpected plan {other:?}"),
+    }
+    match plan_ssh_deep_link(&password_target, Some(&effective), Some(&saved), "new", 123) {
+        SshDeepLinkPlan::ConnectEphemeral(host) => assert_eq!(host.legacy_algorithms, Some(false)),
+        other => panic!("unexpected plan {other:?}"),
+    }
+}

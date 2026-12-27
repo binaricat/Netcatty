@@ -120,11 +120,25 @@ pub fn find_ssh_deep_link_host<'a>(
     matched.next().is_none().then_some(first)
 }
 
+// A bastion's one-shot local forward can disappear after a failed first
+// handshake. Include the supported legacy algorithms on these SSH links
+// only, keeping modern algorithms first and explicit host choices intact.
+fn loopback_legacy_default(hostname: &str) -> Option<bool> {
+    matches!(
+        normalize_hostname(hostname).as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+    .then_some(true)
+}
+
 pub fn build_ssh_deep_link_connection_host(host: &Host) -> Host {
     let mut host = host.clone();
     host.protocol = Some(HostProtocol::BuiltIn(BuiltInHostProtocol::Ssh));
     host.mosh_enabled = Some(false);
     host.et_enabled = Some(false);
+    host.legacy_algorithms = host
+        .legacy_algorithms
+        .or_else(|| loopback_legacy_default(&host.hostname));
     host
 }
 
@@ -140,6 +154,7 @@ pub fn build_ssh_deep_link_host_draft(target: &SshDeepLinkTarget, id: &str, now:
         os: "linux".into(),
         protocol: Some(HostProtocol::BuiltIn(BuiltInHostProtocol::Ssh)),
         ssh_input_compatibility: Some(false),
+        legacy_algorithms: loopback_legacy_default(&target.hostname),
         created_at: Some(now),
         ..Host::default()
     }
@@ -190,6 +205,9 @@ pub fn build_ssh_deep_link_ephemeral_host_from_saved(
     host.protocol = Some(HostProtocol::BuiltIn(BuiltInHostProtocol::Ssh));
     host.mosh_enabled = Some(false);
     host.et_enabled = Some(false);
+    host.legacy_algorithms = host
+        .legacy_algorithms
+        .or_else(|| loopback_legacy_default(&target.hostname));
     mark_ephemeral(&mut host);
     host.backed_by_saved_host = Some(true);
     host
@@ -210,7 +228,15 @@ pub fn plan_ssh_deep_link(
         return SshDeepLinkPlan::ConnectEphemeral(host);
     }
     match original {
-        Some(saved) => SshDeepLinkPlan::ConnectSaved(build_ssh_deep_link_connection_host(saved)),
+        Some(saved) => {
+            let mut connection = build_ssh_deep_link_connection_host(saved);
+            // A saved connection resolves group defaults again when dialing.
+            // Do not install a synthetic host override over an inherited choice.
+            if matched_effective.is_some_and(|host| host.legacy_algorithms.is_some()) {
+                connection.legacy_algorithms = saved.legacy_algorithms;
+            }
+            SshDeepLinkPlan::ConnectSaved(connection)
+        }
         None => SshDeepLinkPlan::OpenDraft(build_ssh_deep_link_host_draft(target, id, now)),
     }
 }
