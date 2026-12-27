@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React, { act } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
+import { STORAGE_KEY_PF_LAST_USED, STORAGE_KEY_PORT_FORWARDING } from "../../infrastructure/config/storageKeys";
+import { applyForwardGroups, readForwardGroups } from "./portForwardingGroupsStorage";
 import { usePortForwardingLibrary } from "./usePortForwardingLibrary";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import {
@@ -33,6 +35,18 @@ function installDomGlobals() {
 
   setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setGlobal("localStorage", storage);
+  const lockRequests: string[] = [];
+  let tail = Promise.resolve();
+  setGlobal("navigator", {
+    locks: {
+      request(name: string, callback: () => Promise<unknown>) {
+        lockRequests.push(name);
+        const result = tail.then(callback);
+        tail = result.then(() => {}, () => {});
+        return result;
+      },
+    },
+  });
   setGlobal("window", {
     addEventListener() {},
     removeEventListener() {},
@@ -51,6 +65,8 @@ function installDomGlobals() {
 
   return {
     visibilityListeners,
+    lockRequests,
+    storage,
     async setVisibility(next: DocumentVisibilityState) {
       visibilityState = next;
       await act(async () => {
@@ -205,7 +221,7 @@ test("forwarding preferences and organization survive remount without mutating m
       for (const [label, localPort] of [["B", 9100], ["A", 1200], ["C", 8000]] as const) {
         api.addRule({ label, type: "local", localPort, bindAddress: "127.0.0.1" });
       }
-      library.saveGroup("Work");
+      await library.saveGroup("Work");
     });
     const ids = api.rules.map(r => r.id);
     keep = ids[0];
@@ -228,7 +244,7 @@ test("forwarding preferences and organization survive remount without mutating m
     await act(async () => {
       library.setSortMode("manual");
       library.updateFilters({});
-      library.removeGroup(library.groups[0].id);
+      await library.removeGroup(library.groups[0].id);
     });
     assert.deepEqual(library.matches.map(r => r.label), ["C","B","A"]);
     assert.ok(api.rules.every(rule => !rule.groupId));
@@ -241,5 +257,117 @@ test("forwarding preferences and organization survive remount without mutating m
   } finally {
     await unmount();
     env.restore();
+  }
+});
+
+test("group actions read inside the import lock and reorder only within the visible section", async t => {
+  const env = installDomGlobals();
+  resetPortForwardingStateForTests();
+  t.mock.method(netcattyBridge, "get", () => ({ listPortForwards: async () => [] }));
+  let api!: UsePortForwardingStateResult;
+  let library!: ReturnType<typeof usePortForwardingLibrary>;
+  function Probe() {
+    api = usePortForwardingState();
+    library = usePortForwardingLibrary(api, []);
+    return null;
+  }
+  let root: ReactTestRenderer | undefined;
+  try {
+    await act(async () => { root = create(<Probe />); });
+    const imported = { id: "remote", name: "Remote", order: 1, createdAt: 1 };
+    await act(async () => {
+      const sync = applyForwardGroups([imported], []);
+      const saves = [library.saveGroup("Work"), library.saveGroup("Home"), library.saveGroup("work")];
+      assert.deepEqual(readForwardGroups(), [], "no writer can bypass the waiting import");
+      await sync;
+      assert.deepEqual(await Promise.all(saves), [true, true, false]);
+    });
+    const groups = readForwardGroups();
+    assert.deepEqual(groups.map(g => g.name), ["Remote", "Work", "Home"]);
+    await act(async () => {
+      await Promise.all([
+        library.removeGroup(imported.id),
+        library.saveGroup("Office", groups[1]),
+        library.shiftGroup(groups[2].id, -1),
+      ]);
+      for (const [index, groupId] of [undefined, "remote", "also-missing", groups[1].id].entries()) {
+        api.addRule({ label: String(index), groupId, type: "dynamic", localPort: 9000 + index, bindAddress: "localhost" });
+      }
+    });
+    assert.deepEqual(env.lockRequests, Array(7).fill("netcatty:vault-import:vault"));
+    assert.deepEqual(library.groups.map(g => g.name), ["Home", "Office"]);
+    const [plain, orphan, otherOrphan, office] = api.rules;
+    const order = () => library.matches.map(r => r.label);
+    await act(async () => { library.reorderWithinSection(orphan.id, plain.id, "before"); });
+    assert.deepEqual(order(), ["1", "0", "2", "3"]);
+    await act(async () => { library.reorderWithinSection(otherOrphan.id, orphan.id, "before"); });
+    assert.deepEqual(order(), ["2", "1", "0", "3"]);
+    await act(async () => { library.reorderWithinSection(office.id, orphan.id, "before"); });
+    assert.deepEqual(order(), ["2", "1", "0", "3"], "cannot drag between distinct sections");
+  } finally {
+    await act(async () => { root?.unmount(); });
+    resetPortForwardingStateForTests();
+    env.restore();
+  }
+});
+
+test("recent usage counts a new activation once regardless of snapshot and callback order", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 10_000 });
+  const env = installDomGlobals();
+  resetPortForwardingStateForTests();
+  const config = JSON.stringify(["running", "first", "second"].map((id, i) => ({
+    id, label: id, status: "inactive", type: "dynamic", localPort: 9000 + i,
+    bindAddress: "localhost", createdAt: i + 1,
+  })));
+  env.storage.setItem(STORAGE_KEY_PORT_FORWARDING, config);
+  env.storage.setItem(STORAGE_KEY_PF_LAST_USED, JSON.stringify({ running: 5 }));
+  const recent = () => JSON.parse(env.storage.getItem(STORAGE_KEY_PF_LAST_USED)!);
+  const active = new Set(["running"]);
+  t.mock.method(netcattyBridge, "get", () => ({
+    listPortForwards: async () => [...active].map(ruleId => ({ ruleId, tunnelId: "t-" + ruleId, status: "active" })),
+  }));
+  let api!: UsePortForwardingStateResult;
+  let library!: ReturnType<typeof usePortForwardingLibrary>;
+  function Probe() {
+    api = usePortForwardingState();
+    library = usePortForwardingLibrary(api, []);
+    return null;
+  }
+  let root: ReactTestRenderer | undefined;
+  const tick = () => act(async () => t.mock.timers.tick(4_000));
+  try {
+    await act(async () => { root = create(<Probe />); });
+    assert.equal(api.rules[0].status, "active");
+    assert.deepEqual(recent(), { running: 5 }, "hydration must not count as a start");
+    await act(async () => {
+      library.setSortMode("lastUsed");
+      api.setRuleStatus("first", "connecting");
+    });
+    active.add("first");
+    await tick();
+    assert.deepEqual(recent(), { running: 5, first: 14_000 });
+    assert.equal(library.matches[0].id, "first");
+    await tick();
+    await act(async () => {
+      api.setRuleStatus("first", "active");
+      api.setRuleStatus("second", "active");
+    });
+    active.add("second");
+    await tick();
+    assert.deepEqual(recent(), { running: 5, first: 14_000, second: 18_000 });
+    assert.equal(library.matches[0].id, "second");
+    active.delete("first");
+    await tick();
+    active.add("first");
+    await tick();
+    assert.equal(recent().first, 30_000);
+    assert.equal(env.storage.getItem(STORAGE_KEY_PORT_FORWARDING), config);
+  } finally {
+    active.clear();
+    await tick();
+    await act(async () => { root?.unmount(); });
+    resetPortForwardingStateForTests();
+    env.restore();
+    t.mock.timers.reset();
   }
 });

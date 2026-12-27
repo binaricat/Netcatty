@@ -17,7 +17,7 @@ import {
   STORAGE_KEY_PF_SORT_MODE,
   STORAGE_KEY_PF_LAST_USED,
 } from "../../infrastructure/config/storageKeys";
-import { readForwardGroups, useForwardGroups, writeForwardGroups } from "./portForwardingGroupsStorage";
+import { mutateForwardGroups, useForwardGroups } from "./portForwardingGroupsStorage";
 import type { UsePortForwardingStateResult } from "./usePortForwardingState";
 import { useStoredBoolean } from "./useStoredBoolean";
 import { useStoredString } from "./useStoredString";
@@ -33,7 +33,7 @@ function readCollapsed(value: string) {
 }
 
 export function usePortForwardingLibrary(
-  { rules, updateMetadata }: Pick<UsePortForwardingStateResult, "rules" | "updateMetadata">,
+  { rules, updateMetadata, reorderRule }: Pick<UsePortForwardingStateResult, "rules" | "updateMetadata" | "reorderRule">,
   hosts: Host[],
 ) {
   const groups = useForwardGroups();
@@ -98,39 +98,53 @@ export function usePortForwardingLibrary(
     if (filtered) return setFilteredCollapsed(next);
     setCollapsed(JSON.stringify([...next].filter((key) => !key || groupById.has(key))));
   }
-  function saveGroup(name: string, existing?: Group) {
-    const current = readForwardGroups();
+  async function saveGroup(name: string, existing?: Group) {
     const value = name.trim();
-    if (!value || current.some((g) => g.id !== existing?.id && g.name.toLowerCase() === value.toLowerCase()))
-      return false;
-    if (existing) {
-      writeForwardGroups(current.map((g) => (g.id === existing.id ? { ...g, name: value } : g)));
-    } else {
-      const id = crypto.randomUUID();
-      writeForwardGroups([
+    const saved = await mutateForwardGroups((current) => {
+      if (!value || current.some((g) => g.id !== existing?.id && g.name.toLowerCase() === value.toLowerCase()))
+        return null;
+      if (existing) {
+        if (!current.some((g) => g.id === existing.id)) throw new Error("pf.manage.saveFailed");
+        return current.map((g) => (g.id === existing.id ? { ...g, name: value } : g));
+      }
+      return [
         ...current,
-        { id, name: value, order: getNextVaultOrder(current), createdAt: Date.now() },
-      ]);
+        { id: crypto.randomUUID(), name: value, order: getNextVaultOrder(current), createdAt: Date.now() },
+      ];
+    });
+    if (saved && !existing) {
       setGrouped(true);
       updateFilters({});
     }
-    return true;
+    return saved;
   }
-  function removeGroup(id: string) {
-    writeForwardGroups(readForwardGroups().filter((g) => g.id !== id));
+  async function removeGroup(id: string) {
+    await mutateForwardGroups((current) => current.filter((g) => g.id !== id));
     updateMetadata(
       rules.filter((r) => r.groupId === id).map((r) => r.id),
-      () => ({ groupId: undefined }),
+      (rule) => rule.groupId === id ? { groupId: undefined } : {},
     );
     if (filters.groupId === id) updateFilters({ ...filters, groupId: undefined });
   }
-  function shiftGroup(id: string, offset: -1 | 1) {
-    const current = readForwardGroups();
-    const index = current.findIndex((g) => g.id === id);
-    const target = current[index + offset];
-    if (index >= 0 && target)
-      writeForwardGroups(reorderVaultItems(current, id, target.id, offset < 0 ? "before" : "after"));
+  async function shiftGroup(id: string, offset: -1 | 1) {
+    await mutateForwardGroups((current) => {
+      const index = current.findIndex((g) => g.id === id);
+      const target = current[index + offset];
+      if (index < 0 || !target) return null;
+      return reorderVaultItems(current, id, target.id, offset < 0 ? "before" : "after");
+    });
   }
+  const reorderWithinSection: UsePortForwardingStateResult["reorderRule"] = (source, target, position) => {
+    if (showGroups) {
+      // Missing group definitions share the Ungrouped section with unassigned rules.
+      const groupFor = (id: string) => {
+        const groupId = rules.find((rule) => rule.id === id)?.groupId;
+        return groupId ? groupById.get(groupId)?.id : undefined;
+      };
+      if (groupFor(source) !== groupFor(target)) return;
+    }
+    reorderRule(source, target, position);
+  };
   function moveRules(ids: string[], groupId: string) {
     if (groupId && !groupById.has(groupId)) return;
     updateMetadata(ids, () => ({ groupId: groupId || undefined }));
@@ -173,6 +187,7 @@ export function usePortForwardingLibrary(
     saveGroup,
     removeGroup,
     shiftGroup,
+    reorderWithinSection,
     moveRules,
     editTags,
   };

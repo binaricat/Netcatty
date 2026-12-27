@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Host, Identity, KnownHost, PortForwardingRule, SSHKey } from "../../domain/models";
+import { Host, Identity, KnownHost, PortForwardingRule, SSHKey, TerminalSettings } from "../../domain/models";
 import {
   migratePortForwardingRulesFromStorage,
   toPersistedPortForwardingRules,
@@ -62,6 +62,7 @@ const isPortForwardingDocumentHidden = (): boolean => {
 
 export type { ViewMode };
 
+export type ForwardTerminalSettings = Pick<TerminalSettings, "verifyHostKeys" | "keepaliveInterval" | "keepaliveCountMax">;
 export type ForwardMetadata = Pick<PortForwardingRule, "tags" | "groupId">;
 
 export interface UsePortForwardingStateResult {
@@ -97,7 +98,7 @@ export interface UsePortForwardingStateResult {
     identities: Identity[],
     onStatusChange?: (status: PortForwardingRule["status"], error?: string) => void,
     enableReconnect?: boolean,
-    terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+    terminalSettings?: ForwardTerminalSettings,
     knownHosts?: KnownHost[],
   ) => Promise<{ success: boolean; error?: string }>;
   stopTunnel: (
@@ -110,7 +111,7 @@ export interface UsePortForwardingStateResult {
     hosts: Host[],
     keys: SSHKey[],
     identities: Identity[],
-    terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+    terminalSettings?: ForwardTerminalSettings,
     knownHosts?: KnownHost[],
     hostNotFoundMessage?: string,
   ) => Promise<StartAllPortForwardsResult>;
@@ -152,26 +153,11 @@ const runPortForwardingHeartbeatTick = async (): Promise<void> => {
   try {
     const reconciliation = await reconcileWithBackend();
     snapshotAvailable = reconciliation.snapshotAvailable;
-    if (!reconciliation.snapshotAvailable) {
-      // Snapshot failure must surface as unknown/stale — never as inactive.
-      applyRuntimeSnapshotProjection(new Set(), false);
-      return;
-    }
-    // Always re-derive the visible state from the live connection map.
-    // Runtime phases stay in memory only.
-    const normalizedRules = normalizeRulesWithConnections(
-      globalRules,
-      {
-        reconciledGoneRuleIds: new Set(reconciliation.gone),
-        snapshotAvailable: true,
-      },
+    applyRuntimeSnapshotProjection(
+      new Set(reconciliation.gone),
+      reconciliation.snapshotAvailable,
+      reconciliation.appeared,
     );
-    if (havePortForwardingRuntimeStatesChanged(globalRules, normalizedRules)) {
-      setRuntimeProjection(normalizedRules);
-    } else if (hasPortForwardingRuntimePresenceChanged(reconciliation)) {
-      globalRules = normalizedRules;
-      notifyListeners();
-    }
   } finally {
     heartbeatTickInFlight = false;
     syncPortForwardingHeartbeatTimer();
@@ -252,8 +238,35 @@ const setGlobalRules = (newRules: PortForwardingRule[]) => {
   persistPortForwardingConfig(globalRules);
 };
 
-/** Update the in-memory projection without touching localStorage. */
-const setRuntimeProjection = (newRules: PortForwardingRule[]) => {
+// The snapshot and the status callback can arrive in either order. Record
+// only the first transition and never count tunnels discovered at startup.
+const setRuntimeProjection = (
+  newRules: PortForwardingRule[],
+  source: "snapshot" | "callback" | "hydrate",
+) => {
+  const activated = new Set<string>();
+  if (source !== "hydrate") {
+    const previous = new Map(globalRules.map(rule => [rule.id, rule.status]));
+    for (const rule of newRules) {
+      if (rule.status !== "active") continue;
+      const before = previous.get(rule.id);
+      if (!before || before === "active") continue;
+      // A recovered snapshot may just be revealing an already running tunnel.
+      if (source === "snapshot" && before === "unknown") continue;
+      activated.add(rule.id);
+    }
+  }
+
+  if (activated.size) {
+    const now = Date.now();
+    const recent = localStorageAdapter.read<Record<string, number>>(STORAGE_KEY_PF_LAST_USED);
+    // Batch simultaneous activations and prune deleted rules in one local write.
+    localStorageAdapter.write(STORAGE_KEY_PF_LAST_USED, Object.fromEntries(newRules.flatMap(rule => {
+      const timestamp = activated.has(rule.id) ? now : recent?.[rule.id];
+      return Number.isFinite(timestamp) ? [[rule.id, timestamp]] : [];
+    })));
+    newRules = newRules.map(rule => activated.has(rule.id) ? { ...rule, lastUsedAt: now } : rule);
+  }
   globalRules = normalizeVaultOrder(newRules);
   notifyListeners();
 };
@@ -331,8 +344,8 @@ export const havePortForwardingRuntimeStatesChanged = (
 };
 
 export const hasPortForwardingRuntimePresenceChanged = (reconciliation: {
-  gone: string[];
-  appeared: string[];
+  gone: readonly string[];
+  appeared: readonly string[];
 }): boolean => reconciliation.gone.length > 0 || reconciliation.appeared.length > 0;
 
 const mergeRulesWithKnownConnections = (rules: PortForwardingRule[]): PortForwardingRule[] => {
@@ -362,27 +375,15 @@ export const applyPortForwardingRuntimeStatus = (
     }
   }
 
-  // Recency is device-local. Updating it must never rewrite the rule collection
-  // or publish a runtime phase to the vault.
-  const now = Date.now();
-  if (status === "active" && globalRules.some(rule => rule.id === ruleId && rule.status !== "active")) {
-    const previous = localStorageAdapter.read<Record<string, number>>(STORAGE_KEY_PF_LAST_USED);
-    const recent = Object.fromEntries(globalRules.flatMap(rule => {
-      const timestamp = rule.id === ruleId ? now : previous?.[rule.id];
-      return Number.isFinite(timestamp) ? [[rule.id, timestamp]] : [];
-    }));
-    localStorageAdapter.write(STORAGE_KEY_PF_LAST_USED, recent);
-  }
   const updated = globalRules.map((rule) => {
     if (rule.id !== ruleId) return rule;
     return {
       ...rule,
       status,
       error,
-      lastUsedAt: status === "active" && rule.status !== "active" ? now : rule.lastUsedAt,
     };
   });
-  setRuntimeProjection(updated);
+  setRuntimeProjection(updated, "callback");
 };
 
 const isPortForwardingStorageEvent = (event: Event): boolean => {
@@ -428,7 +429,7 @@ const applyRuntimeSnapshotProjection = (
     snapshotAvailable: authorityAvailable,
   });
   if (havePortForwardingRuntimeStatesChanged(globalRules, normalizedRules)) {
-    setRuntimeProjection(normalizedRules);
+    setRuntimeProjection(normalizedRules, "snapshot");
   } else if (hasPortForwardingRuntimePresenceChanged({
     gone: [...goneRuleIds],
     appeared: appearedRuleIds,
@@ -455,7 +456,7 @@ const initializeStore = async () => {
     const migrated = migratePortForwardingRulesFromStorage(saved);
     setRuntimeProjection(normalizeRulesWithConnections(migrated, {
       snapshotAvailable,
-    }));
+    }), "hydrate");
   }
   syncPortForwardingHeartbeatTimer();
 };
@@ -596,10 +597,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     if (typeof target.addEventListener !== "function") return;
 
     const handlers = createPortForwardingStorageSyncHandlers({
-      onRules: (newRules) => {
-        globalRules = newRules;
-        notifyListeners();
-      },
+      onRules: (newRules) => setRuntimeProjection(newRules, "snapshot"),
     });
 
     target.addEventListener(
@@ -841,7 +839,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
         error?: string,
       ) => void,
       enableReconnect = false,
-      terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+      terminalSettings?: ForwardTerminalSettings,
       knownHosts?: KnownHost[],
     ) => {
       return startPortForward(rule, host, hosts, keys, identities, (status, error) => {
@@ -881,7 +879,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
       hosts: Host[],
       keys: SSHKey[],
       identities: Identity[],
-      terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+      terminalSettings?: ForwardTerminalSettings,
       knownHosts?: KnownHost[],
       hostNotFoundMessage?: string,
     ) => {

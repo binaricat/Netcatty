@@ -18,14 +18,21 @@ export function writeForwardGroups(groups: Group[]) {
   }
 }
 
-export function applyForwardGroups(groups: Group[], base: Group[], replace = false) {
+// Read inside the same cross-window lock used by imports. A null result
+// rejects a mutation (for example, a duplicate name) without writing.
+export function mutateForwardGroups(update: (current: Group[]) => Group[] | null) {
   return withVaultImportLock("vault", async () => {
+    const next = update(readForwardGroups());
+    if (!next) return false;
+    writeForwardGroups(next);
+    return true;
+  });
+}
+
+export function applyForwardGroups(groups: Group[], base: Group[], replace = false) {
+  return mutateForwardGroups((local) => {
     const remote = normalizeForwardGroups(groups);
-    const local = readForwardGroups();
-    if (replace || JSON.stringify(local) === JSON.stringify(base)) {
-      writeForwardGroups(remote);
-      return;
-    }
+    if (replace || JSON.stringify(local) === JSON.stringify(base)) return remote;
     // Preserve changes made while preparing the incoming sync snapshot.
     const payload = (portForwardingGroups: Group[]) => ({
       hosts: [],
@@ -35,9 +42,7 @@ export function applyForwardGroups(groups: Group[], base: Group[], replace = fal
       syncedAt: 0,
       portForwardingGroups,
     });
-    writeForwardGroups(
-      mergeSyncPayloads(payload(base), payload(local), payload(remote)).payload.portForwardingGroups ?? [],
-    );
+    return mergeSyncPayloads(payload(base), payload(local), payload(remote)).payload.portForwardingGroups ?? [];
   });
 }
 

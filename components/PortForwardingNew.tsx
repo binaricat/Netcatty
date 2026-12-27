@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
-import { usePortForwardingState } from "../application/state/usePortForwardingState";
+import { usePortForwardingState, type ForwardTerminalSettings } from "../application/state/usePortForwardingState";
 import { STORAGE_KEY_PORT_FORWARDING_PANEL_WIDTH } from "../infrastructure/config/storageKeys";
 import {
   GroupConfig,
@@ -87,7 +87,7 @@ interface PortForwardingProps {
   onNewHost?: () => void;
   onSaveHost?: (host: Host) => void;
   onCreateGroup?: (groupPath: string) => void;
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: ForwardTerminalSettings;
 }
 
 const PortForwarding: React.FC<PortForwardingProps> = ({
@@ -112,7 +112,6 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
   };
   const forwards = usePortForwardingState();
   const {
-    rules,
     selectedRuleId,
     viewMode: storedViewMode,
     setSelectedRuleId,
@@ -121,7 +120,6 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     updateRule,
     deleteRule,
     duplicateRule,
-    reorderRule,
     setRuleStatus,
     startTunnel,
     stopTunnel,
@@ -156,10 +154,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     dragType: "rule-id",
     targetAttribute: "data-rule-id",
     disabled: filtered || sortMode !== "manual" || selected.length > 0 || !!bulkAction,
-    onReorder: (source, target, position) => {
-      if (library.showGroups && rules.find(r => r.id === source)?.groupId !== rules.find(r => r.id === target)?.groupId) return;
-      reorderRule(source, target, position);
-    },
+    onReorder: library.reorderWithinSection,
   });
 
   const resolveEffectiveHost = useCallback(

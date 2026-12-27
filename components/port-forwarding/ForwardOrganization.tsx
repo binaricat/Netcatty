@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ListFilter, ArrowDownWideNarrow } from "lucide-react";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useI18n } from "../../application/i18n/I18nProvider";
 import type { ForwardLibrary } from "../../application/state/usePortForwardingLibrary";
 import type { ForwardMetadata } from "../../application/state/usePortForwardingState";
@@ -51,7 +51,11 @@ function TagsField({
   onChange: (tags: string[]) => void;
 }) {
   const { t } = useI18n();
-  const [input, setInput] = useState(() => tags.join(", "));
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Preserve separators while typing, but drop the raw text when the parent
+  // replaces the draft (including reopening the very same rule).
+  const [typed, setTyped] = useState<{ text: string; tags: string[] } | null>(null);
+  const input = typed && typed.tags === tags ? typed.text : tags.join(", ");
   const [focus, setFocus] = useState(false);
   const parts = input.split(/[,\u060C\uFF0C]/);
   const last = parts.pop()?.trim() ?? "";
@@ -59,20 +63,26 @@ function TagsField({
     .filter((tag) => !tags.includes(tag) && tag.toLowerCase().includes(last.toLowerCase()))
     .slice(0, 8);
   const change = (value: string) => {
-    setInput(value);
-    onChange(normalizeForwardTags(value.split(/[,\u060C\uFF0C]/)));
+    const next = normalizeForwardTags(value.split(/[,\u060C\uFF0C]/));
+    setTyped({ text: value, tags: next });
+    onChange(next);
   };
   return (
-    <div className="relative space-y-1.5">
+    <div
+      className="relative space-y-1.5"
+      onFocus={() => setFocus(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
+      }}
+    >
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         {t("hostForm.field.tags")}
         <Input
+          ref={inputRef}
           value={input}
           className="h-9 text-sm text-foreground"
           placeholder={t("pf.manage.tagsHint")}
           onChange={(e) => change(e.target.value)}
-          onFocus={() => setFocus(true)}
-          onBlur={() => setFocus(false)}
           onKeyDown={(e) => {
             if (!e.nativeEvent.isComposing && e.key === "Enter") {
               e.preventDefault();
@@ -89,7 +99,10 @@ function TagsField({
               type="button"
               className="max-w-full truncate rounded bg-secondary/60 px-2 py-1 text-xs hover:bg-secondary"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => change([...normalizeForwardTags(parts), tag].join(", ") + ", ")}
+              onClick={() => {
+                inputRef.current?.focus();
+                change([...normalizeForwardTags(parts), tag].join(", ") + ", ");
+              }}
             >
               {tag}
             </button>
@@ -105,7 +118,7 @@ export function OrganizationFields({
   draft,
   onChange,
 }: {
-  library: ForwardLibrary;
+  library: Pick<ForwardLibrary, "groups" | "tags">;
   draft: ForwardMetadata;
   onChange: (patch: ForwardMetadata) => void;
 }) {
@@ -143,15 +156,15 @@ export function OrganizationDialog({
   const [value, setValue] = useState(action.kind === "rename" ? action.group.name : "");
   const [tags, setTags] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const [deleting, setDeleting] = useState(false);
+  const [pending, setPending] = useState(false);
   if (action.kind === "remove" || action.kind === "delete") {
     const remove = action.kind === "remove";
     return (
       <VaultDeleteConfirmDialog
         open
-        disabled={deleting}
+        disabled={pending}
         onOpenChange={(open) => {
-          if (!open && !deleting) close();
+          if (!open && !pending) close();
         }}
         title={t(remove ? "pf.manage.remove" : "action.delete")}
         description={
@@ -160,25 +173,28 @@ export function OrganizationDialog({
             : t("pf.manage.deleteDesc", { count: action.ids.length })
         }
         onConfirm={async () => {
-          setDeleting(true);
+          setPending(true);
           try {
-            if (remove) library.removeGroup(action.group.id);
+            if (remove) await library.removeGroup(action.group.id);
             else await onDelete(action.ids);
             close();
           } catch {
             toast.error(t("pf.manage.saveFailed"));
           } finally {
-            setDeleting(false);
+            setPending(false);
           }
         }}
       />
     );
   }
   const isName = action.kind === "create" || action.kind === "rename";
-  function save() {
+  async function save() {
+    if (pending) return;
+    setPending(true);
     try {
       if (action.kind === "create" || action.kind === "rename") {
-        if (!library.saveGroup(value, action.kind === "rename" ? action.group : undefined)) {
+        const saved = await library.saveGroup(value, action.kind === "rename" ? action.group : undefined);
+        if (!saved) {
           setError(t("pf.manage.duplicate"));
           return;
         }
@@ -189,15 +205,18 @@ export function OrganizationDialog({
       close();
     } catch {
       setError(t("pf.manage.saveFailed"));
+    } finally {
+      setPending(false);
     }
   }
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
+    <Dialog open onOpenChange={(open) => !open && !pending && close()}>
       <DialogContent className="max-w-sm" aria-describedby={undefined}>
         <DialogTitle>{t("pf.manage." + action.kind)}</DialogTitle>
         {isName ? (
           <Input
             autoFocus
+            disabled={pending}
             value={value}
             aria-label={t("hostForm.field.group")}
             onChange={(e) => {
@@ -205,7 +224,7 @@ export function OrganizationDialog({
               setError("");
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && value.trim()) save();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && value.trim()) void save();
             }}
           />
         ) : action.kind === "move" ? (
@@ -219,10 +238,10 @@ export function OrganizationDialog({
           </div>
         )}
         <DialogFooter>
-          <Button variant="ghost" onClick={close}>
+          <Button variant="ghost" disabled={pending} onClick={close}>
             {t("common.cancel")}
           </Button>
-          <Button disabled={isName ? !value.trim() : action.kind !== "move" && !tags.length} onClick={save}>
+          <Button disabled={pending || (isName ? !value.trim() : action.kind !== "move" && !tags.length)} onClick={save}>
             {t("common.save")}
           </Button>
         </DialogFooter>

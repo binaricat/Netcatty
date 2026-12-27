@@ -20,6 +20,7 @@ import type { PortForwardingGroup as Group, PortForwardingRule as Rule } from ".
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Dropdown, DropdownContent, DropdownTrigger } from "../ui/dropdown";
+import { toast } from "../ui/toast";
 import type { OrganizationAction } from "./ForwardOrganization";
 
 type Controls = {
@@ -322,10 +323,15 @@ export function ForwardGroupHeader({
                       (kind === "up" && index === 0) ||
                       (kind === "down" && index === library.groups.length - 1)
                     }
-                    onClick={() => {
+                    onClick={async () => {
                       setMenu(false);
-                      if (kind === "up" || kind === "down") library.shiftGroup(id, kind === "up" ? -1 : 1);
-                      else open({ kind, group });
+                      if (kind === "up" || kind === "down") {
+                        try {
+                          await library.shiftGroup(id, kind === "up" ? -1 : 1);
+                        } catch {
+                          toast.error(t("pf.manage.saveFailed"));
+                        }
+                      } else open({ kind, group });
                     }}
                   >
                     <Icon size={13} />
