@@ -71,7 +71,7 @@ done
 sign "$app"
 codesign --verify --deep --strict "$app"
 notarize() {
-  xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --timeout 30m
+  python3 scripts/packaging/notary-submit.py "$1"
   xcrun stapler staple "$2"
   xcrun stapler validate "$2"
 }

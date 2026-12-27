@@ -36,6 +36,8 @@ Reference: https://docs.github.com/en/actions/reference/workflows-and-actions/de
 Manual `build-packages` runs accept a `target` choice. Leave `all` for full
 cross-platform validation and for the aggregate legacy Mac metadata. Select
 one OS/architecture when iterating on its installer (for example
-`win32-x64`); the remaining jobs are not started. The manual concurrency key
+`win32-x64`); the remaining jobs are not started. Select `macos` to build and
+validate both Mac architectures and their aggregate signed legacy metadata
+without rebuilding Windows or Linux. The manual concurrency key
 includes the target and signing mode, so a targeted unsigned experiment no
 longer cancels an ongoing all-platform signed run on the same migration ref.

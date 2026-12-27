@@ -12,6 +12,7 @@ on:
         default: all
         options:
           - all
+          - macos
           - darwin-arm64
           - darwin-x64
           - win32-x64
@@ -46,10 +47,11 @@ jobs:
               "linux-arm64": "ubuntu-24.04-arm",
           }
           selected = os.environ["REQUESTED_TARGET"]
-          if selected != "all" and selected not in targets:
+          if selected not in ("all", "macos") and selected not in targets:
               raise SystemExit("Invalid native package target")
           matrix = {"include": [dict(os=runner, target=target) for target, runner in targets.items()
-                                if selected == "all" or selected == target]}
+                                if selected == "all" or selected == target
+                                or (selected == "macos" and target.startswith("darwin-"))]}
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
           PYTHON
@@ -219,7 +221,7 @@ jobs:
     # Never generate that public-channel shape from unsigned preview packages,
     # and never publish it here. The CI artifact is only a test candidate.
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && (inputs.target == 'all' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
