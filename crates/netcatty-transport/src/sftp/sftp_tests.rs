@@ -363,6 +363,32 @@ mod tests {
         assert_eq!(std::fs::read(dst).unwrap(), b"AAAA");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nonregular_source_checkpoint_rejects_before_opening_the_fifo() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("stream");
+        let dest = temp.path().join("output");
+        assert!(std::process::Command::new("mkfifo").arg(&source).status().unwrap().success());
+        let fs = Arc::new(LocalFsSession::new(None));
+        let src = source.to_str().unwrap();
+        let dst = dest.to_str().unwrap();
+        let cp = TransferCheckpoint {
+            endpoint_fingerprint: "local".into(),
+            source_path: src.into(),
+            dest_path: dst.into(),
+            offset: 0,
+            expected_size: None,
+            modified_ms: Some(fs.stat(src).await.unwrap().modified_ms),
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), transfer_file_with_progress(
+            "fifo-checkpoint".into(), TransferDirection::LocalToLocal, fs.clone(), fs,
+            src, dst, "local", Some(&cp), TransferController::new(), None,
+        )).await.expect("must not hang trying to open or hash a FIFO");
+        assert!(result.unwrap_err().to_string().contains("non-regular local source"));
+        assert!(!dest.exists());
+    }
+
     #[tokio::test]
     async fn interrupted_copy_validates_both_files_before_opening_the_destination() {
         let tmp = tempfile::tempdir().unwrap();

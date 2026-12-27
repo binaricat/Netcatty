@@ -32,7 +32,10 @@ struct LocalSourceStamp {
 
 impl LocalSourceStamp {
     async fn read(path: &Path) -> Result<Self, TransportError> {
-        let metadata = tokio::fs::metadata(path).await?;
+        Self::from_regular(tokio::fs::metadata(path).await?)
+    }
+
+    fn from_regular(metadata: std::fs::Metadata) -> Result<Self, TransportError> {
         if !metadata.is_file() {
             return Err(TransportError::Protocol("The source is no longer a file".into()));
         }
@@ -61,8 +64,20 @@ impl LocalPauseSource {
             .map_err(|error| TransportError::Io(error.to_string()))?
     }
 
-    async fn capture(path: PathBuf, checkpoint: bool, cancel: CancellationToken) -> Result<Self, TransportError> {
-        let stamp = LocalSourceStamp::read(&path).await?;
+    async fn capture(path: PathBuf, checkpoint: bool, cancel: CancellationToken) -> Result<Option<Self>, TransportError> {
+        let metadata = tokio::fs::metadata(&path).await?;
+        if !metadata.is_file() {
+            // A live FIFO or other non-seekable local stream can be paused
+            // in place, but cannot be fingerprinted or reopened at a saved
+            // checkpoint. Never read/hash it as a file or block on its writer.
+            if checkpoint {
+                return Err(TransportError::Protocol(
+                    "Cannot resume a non-regular local source from a saved checkpoint".into(),
+                ));
+            }
+            return Ok(None);
+        }
+        let stamp = LocalSourceStamp::from_regular(metadata)?;
         let fingerprint = if checkpoint {
             Some(Self::hash(path.clone(), cancel).await?)
         } else {
@@ -70,7 +85,7 @@ impl LocalPauseSource {
         };
         let source = Self { path, stamp, fingerprint };
         source.check_stamp().await?;
-        Ok(source)
+        Ok(Some(source))
     }
 
     async fn check_stamp(&self) -> Result<(), TransportError> {
@@ -394,9 +409,9 @@ pub async fn transfer_file_with_progress(
 
     let mut controller = controller;
     if !remote_source && source.local_writer().is_some() {
-        controller.pause_source = Some(Arc::new(LocalPauseSource::capture(
+        controller.pause_source = LocalPauseSource::capture(
             PathBuf::from(source_path), resume_checkpoint.is_some(), controller.cancel_token(),
-        ).await?));
+        ).await?.map(Arc::new);
     }
 
     let observed_size = total_bytes;
@@ -770,9 +785,10 @@ mod pause_source_tests {
         let source = temp.path().join("source");
         std::fs::write(&source, b"AAAABBBB").unwrap();
         let mut control = TransferController::new();
-        control.pause_source = Some(Arc::new(LocalPauseSource::capture(
+        control.pause_source = LocalPauseSource::capture(
             source.clone(), true, control.cancel_token(),
-        ).await.unwrap()));
+        ).await.unwrap().map(Arc::new);
+        assert!(control.pause_source.is_some());
         control.pause();
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
