@@ -104,12 +104,15 @@ const {
   applySshProtocolClientPreference,
   collectJmsDeepLinkUrls,
   collectSshDeepLinkQueueItems,
+  collectXshellSessionPaths,
   getSshDeepLinkRendererReadyTimeoutMs,
   redactPuttyCommandLinePasswords,
   redactSecureCrtCommandLinePasswords,
   isJmsDeepLinkUrl,
   isSshDeepLinkUrl,
   isTelnetDeepLinkUrl,
+  isXshellSessionPath,
+  parseXshellSessionFile,
   readJmsDeepLinkEnabledPreference,
   readSshDeepLinkEnabledPreference,
   shouldDeliverJmsDeepLink,
@@ -1293,6 +1296,19 @@ if (!gotLock) {
 
   app.on("open-file", (event, filePath) => {
     event.preventDefault();
+    if (isXshellSessionPath(filePath)) {
+      const parsed = parseXshellSessionFile(filePath);
+      if (parsed?.url) {
+        queueSshDeepLink(parsed.url, { viaCommandLine: true, tabName: parsed.tabName });
+        return;
+      }
+      console.warn("[Main] Xshell session file present but could not be parsed:", filePath);
+      electronModule.dialog?.showErrorBox?.(
+        "Unable to Open Xshell Session",
+        `Could not parse SSH connection details from "${path.basename(filePath)}". Only SSH .xsh files with a valid Host are supported.`,
+      );
+      return;
+    }
     queueOpenTerminalPath(filePath);
   });
 
@@ -1305,11 +1321,13 @@ if (!gotLock) {
       ? additionalData.rawLaunchArgv
       : null;
     const secondInstanceArgv = rawLaunchArgv ? [argv[0], ...rawLaunchArgv] : argv;
+    const baseDirectory = typeof workingDirectory === "string" ? workingDirectory : undefined;
     const jmsDeepLinkUrls = collectJmsDeepLinkUrls(secondInstanceArgv);
     // Scheme URLs follow the ssh:// protocol-client preference; PuTTY-style
-    // CLI args from a bastion/PAM launch always queue (viaCommandLine).
+    // CLI args and .xsh session files always queue (viaCommandLine).
     const deepLinkQueueItems = collectSshDeepLinkQueueItems(secondInstanceArgv, {
       includeSchemeUrls: sshDeepLinkEnabled,
+      baseDirectory,
     });
     redactSecureCrtCommandLinePasswords(secondInstanceArgv);
     redactPuttyCommandLinePasswords(secondInstanceArgv);
@@ -1338,8 +1356,17 @@ if (!gotLock) {
       });
       return;
     }
+    const invalidXshellPaths = collectXshellSessionPaths(secondInstanceArgv);
+    if (invalidXshellPaths.length > 0) {
+      console.warn("[Main] Xshell session file present but could not be parsed:", invalidXshellPaths);
+      electronModule.dialog?.showErrorBox?.(
+        "Unable to Open Xshell Session",
+        `Could not parse SSH connection details from "${path.basename(invalidXshellPaths[0])}". Only SSH .xsh files with a valid Host are supported.`,
+      );
+      focusMainWindow();
+      return;
+    }
     if (hasOpenTerminalLaunchArgs(secondInstanceArgv)) {
-      const baseDirectory = typeof workingDirectory === "string" ? workingDirectory : undefined;
       const openTerminalPaths = resolveOpenTerminalRequestsFromArgs(secondInstanceArgv, { baseDirectory });
       if (openTerminalPaths.length > 0) {
         queueResolvedOpenTerminalPaths(openTerminalPaths);
