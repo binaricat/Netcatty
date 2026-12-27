@@ -38,7 +38,18 @@ function findArtifact(artifactsDir, fileName) {
   return filePath;
 }
 
-function renderReleaseNix({ version, x64Hash, arm64Hash }) {
+function findArmArtifact(artifactsDir, version) {
+  const candidates = ['aarch64', 'arm64'].map(arch => ({
+    arch,
+    file: path.join(artifactsDir, `Netcatty-${version}-linux-${arch}.AppImage`),
+  })).filter(candidate => fs.existsSync(candidate.file));
+  if (candidates.length !== 1) {
+    throw new Error(`Expected exactly one ARM Linux AppImage (aarch64 or legacy arm64), found ${candidates.length}`);
+  }
+  return candidates[0];
+}
+
+function renderReleaseNix({ version, x64Hash, arm64Hash, armArch }) {
   return `{
   version = "${version}";
 
@@ -48,7 +59,7 @@ function renderReleaseNix({ version, x64Hash, arm64Hash }) {
       hash = "${x64Hash}";
     };
     aarch64-linux = {
-      appImageArch = "arm64";
+      appImageArch = "${armArch}";
       hash = "${arm64Hash}";
     };
   };
@@ -64,12 +75,13 @@ if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-.+)?$/.test(version)) 
 }
 
 const x64AppImage = findArtifact(args.artifacts, `Netcatty-${version}-linux-x86_64.AppImage`);
-const arm64AppImage = findArtifact(args.artifacts, `Netcatty-${version}-linux-arm64.AppImage`);
+const arm64AppImage = findArmArtifact(args.artifacts, version);
 
 const releaseNix = renderReleaseNix({
   version,
   x64Hash: sriSha256(x64AppImage),
-  arm64Hash: sriSha256(arm64AppImage),
+  arm64Hash: sriSha256(arm64AppImage.file),
+  armArch: arm64AppImage.arch,
 });
 
 fs.writeFileSync('nix/release.nix', releaseNix);

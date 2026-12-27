@@ -1,0 +1,76 @@
+name: nix-package
+on:
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - '.github/scripts/update-nix-release.js'
+      - '.github/scripts/test-update-nix-release.js'
+      - '.github/workflows/nix-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  nix-package:
+    name: nix-package-${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    env:
+      NIX_CONFIG: |
+        experimental-features = nix-command flakes
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+      - run: node --test .github/scripts/test-update-nix-release.js
+      - name: Install Nix and headless display tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nix-bin nix-setup-systemd xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers
+          sudo systemctl start nix-daemon.socket
+          nix --version
+      - name: Build and run the packaged program
+        run: |
+          nix build --no-write-lock-file --print-build-logs .#netcatty
+          test "$(nix eval --raw --no-write-lock-file .#netcatty.version)" = "$(nix eval --raw --file nix/release.nix version)"
+          test -x result/bin/netcatty
+          grep -E '^Exec=netcatty( |$)' result/share/applications/netcatty.desktop
+          result/bin/netcatty --check-bundled-assets
+      - name: Start installed application on an isolated display
+        run: |
+          profile="$(mktemp -d)"
+          mkdir -p "$profile/home" "$profile/config" "$profile/data" "$profile/cache" "$profile/runtime"
+          chmod 700 "$profile/runtime"
+          export NETCATTY_SMOKE_PROFILE="$profile"
+          timeout 90s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- bash -euo pipefail -c '
+            export HOME="$NETCATTY_SMOKE_PROFILE/home"
+            export XDG_CONFIG_HOME="$NETCATTY_SMOKE_PROFILE/config"
+            export XDG_DATA_HOME="$NETCATTY_SMOKE_PROFILE/data"
+            export XDG_CACHE_HOME="$NETCATTY_SMOKE_PROFILE/cache"
+            export XDG_RUNTIME_DIR="$NETCATTY_SMOKE_PROFILE/runtime"
+            result/bin/netcatty >"$NETCATTY_SMOKE_PROFILE/netcatty.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; cat \"$NETCATTY_SMOKE_PROFILE/netcatty.log\"" EXIT
+            for attempt in $(seq 1 45); do
+              kill -0 "$pid"
+              if xdotool search --onlyvisible --name Netcatty >/dev/null 2>&1; then
+                echo "Netcatty window opened"
+                exit 0
+              fi
+              sleep 1
+            done
+            echo "Netcatty window did not open" >&2
+            exit 1
+          '
