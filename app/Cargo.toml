@@ -16,6 +16,7 @@ signed-update-probe = ["ui-tests", "netcatty-domain/desktop-fixtures"]
 native-successor-lab = ["netcatty-domain/desktop-fixtures"]
 
 [dependencies]
+sysinfo = { version = "0.31.4", default-features = false, features = ["system", "disk", "network"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
 zmodem2 = "0.7.3"

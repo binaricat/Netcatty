@@ -415,6 +415,25 @@ pub(crate) async fn poll_stats_with_fetcher<F, Fut>(
     }
 }
 
+/// Run only while a local toolbar is visible. Native sampling happens
+/// off the UI thread and never writes commands to the user's terminal.
+pub(crate) async fn poll_local_stats(
+    control: tokio::sync::watch::Receiver<ServerStatsControl>,
+    ui: &async_channel::Sender<TerminalByteEvent>,
+) {
+    let timing = ServerStatsTiming { warmup: Duration::ZERO, ..Default::default() };
+    poll_stats_with_fetcher(control, ui, timing, |_, _| async {
+        match tokio::task::spawn_blocking(crate::runtime::local_stats::toolbar).await {
+            Ok(sample) => {
+                let mut stats = map_server_stats(sample);
+                stats.last_updated_ms = Some(now_millis() as u64);
+                StatsProbeOutcome::Sample(stats)
+            }
+            Err(err) => StatsProbeOutcome::TransientError(err.to_string()),
+        }
+    }).await;
+}
+
 /// Live SSH toolbar server stats poller with 2s warmup, 3-failure / 30s
 /// auto-recovery backoff, generation invalidation, and hidden-window pause + 0ms catch-up.
 pub(crate) async fn poll_toolbar_stats(

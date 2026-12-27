@@ -5,6 +5,7 @@ impl NetcattyShell {
     pub(in crate::shell) fn sync_system_session_guard(&mut self, cx: &App) {
         self.side_panel_state.system.workspace_host = None;
         self.side_panel_state.system.overview_has_session = false;
+        self.side_panel_state.system.local_session = false;
         self.side_panel_state.system.can_forward_ports = false;
         let Some(tab) = self.active_work_tab() else {
             self.side_panel_state.system.session_state = SystemSessionState::NoSession;
@@ -102,8 +103,12 @@ impl NetcattyShell {
             return;
         }
         if proto == "local" {
-            self.side_panel_state.system.session_state = SystemSessionState::Unavailable;
-            return;
+            let state = &mut self.side_panel_state.system;
+            state.local_session = true;
+            state.can_forward_ports = false;
+            state.host_device_type = None;
+            state.host_os = Some(std::env::consts::OS.into());
+            state.host_distro = None;
         }
         self.side_panel_state.system.session_state = match status {
             netcatty_terminal::SessionStatus::Connected => SystemSessionState::Connected,

@@ -290,6 +290,7 @@ pub(super) fn bar(
 pub(super) fn render(
     tokens: &NetcattyTokens,
     telemetry: Option<&telemetry::AttemptTelemetry>,
+    local: bool,
     dispatch: SidePanelDispatcher,
     messages: crate::chrome::i18n::Messages,
     window: &mut Window,
@@ -503,12 +504,14 @@ pub(super) fn render(
                         )),
                 ),
         )
-        .child(render_disk_io_summary(
-            stats.disk_read_speed,
-            stats.disk_write_speed,
-            tokens,
-            messages,
-        ))
+        .when(!local || stats.disk_read_speed.is_some() || stats.disk_write_speed.is_some(), |el| {
+            el.child(render_disk_io_summary(
+                stats.disk_read_speed,
+                stats.disk_write_speed,
+                tokens,
+                messages,
+            ))
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -517,7 +520,7 @@ pub(super) fn render(
                 .gap(px(8.))
                 .child(
                     pair()
-                        .child(info("systemManager.overview.load", load))
+                        .when(!local || !load.is_empty(), |row| row.child(info("systemManager.overview.load", load)))
                         .child(info(
                             "systemManager.overview.uptime",
                             telemetry::format_duration_compact(stats.uptime_secs, messages),
@@ -537,7 +540,7 @@ pub(super) fn render(
                             "systemManager.overview.swap",
                             memory_detail(stats.swap_used_mb, stats.swap_total_mb),
                         ))
-                        .child(info("systemManager.overview.latency", latency)),
+                        .when(!local, |row| row.child(info("systemManager.overview.latency", latency))),
                 ),
         )
         .child(render_cpu_cores_card(

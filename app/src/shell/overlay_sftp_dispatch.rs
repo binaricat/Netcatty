@@ -503,14 +503,6 @@ impl NetcattyShell {
         else {
             return;
         };
-        if self
-            .workspace_controller
-            .sessions
-            .get_session(&sess_id)
-            .is_some_and(|session| session.read(cx).protocol.eq_ignore_ascii_case("local"))
-        {
-            return;
-        }
         let Some(transport) = self.workspace_controller.sessions.get_transport(&sess_id) else {
             return;
         };
@@ -519,6 +511,13 @@ impl NetcattyShell {
         let request = uuid::Uuid::new_v4();
         self.side_panel_state.system.refresh_request = Some(request);
         sp_ctrl.register_terminal_session(transport);
+        if matches!(self.workspace_controller.sessions.session_launch_spec(&sess_id),
+            Some(crate::runtime::terminal_runtime::TerminalLaunchSpec::Local(_))) {
+            sp_ctrl.set_terminal_session_meta(&sess_id, netcatty_transport::system_manager::SessionExecMeta {
+                is_local: true,
+                ..Default::default()
+            });
+        }
         let tokio = TokioRuntime::handle(cx);
         let sid = sess_id.clone();
         let host_label = self

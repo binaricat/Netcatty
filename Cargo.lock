@@ -6274,6 +6274,7 @@ dependencies = [
  "sha2 0.10.9",
  "shell-words",
  "svgtypes",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tokio-util",

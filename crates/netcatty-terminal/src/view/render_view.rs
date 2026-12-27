@@ -211,9 +211,9 @@ impl Render for TerminalView {
         }
 
         let pane_width = f32::from(self.metrics.lock().bounds.size.width);
-        if protocol == "ssh" {
+        if matches!(protocol.as_str(), "ssh" | "local") {
             let s = self.session.read(cx);
-            let eligible = crate::engine::should_collect_terminal_server_stats(
+            let eligible = protocol == "local" || crate::engine::should_collect_terminal_server_stats(
                 s.is_network_device, s.distro.as_deref(), s.os_override.as_deref(),
             );
             let visible = eligible && window.is_visible() && status == SessionStatus::Connected

@@ -2,7 +2,7 @@ use super::*;
 
 /// Outbound write/control sink implemented by any transport adapter.
 pub trait TerminalByteSink: Send + Sync {
-    /// Only a visible SSH toolbar needs samples. None pauses without disconnecting.
+    /// Only a visible SSH or local toolbar needs samples. None pauses without disconnecting.
     fn set_server_stats_interval(&self, _seconds: Option<u32>) {}
     /// Pause SSH server stats polling while window is hidden and catch up at 0ms on visible (`10e2-098`).
     fn set_server_stats_visibility(&self, _visible: bool) {}

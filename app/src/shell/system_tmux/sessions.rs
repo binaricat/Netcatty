@@ -26,6 +26,8 @@ impl NetcattyShell {
         let Some(transport) = self.workspace_controller.sessions.get_transport(&sid) else {
             return;
         };
+        let local = matches!(self.workspace_controller.sessions.session_launch_spec(&sid),
+            Some(crate::runtime::terminal_runtime::TerminalLaunchSpec::Local(_)));
         let sp_ctrl = self.sidepanel_controller.clone();
         if let Some(ref ctrl) = sp_ctrl {
             ctrl.register_terminal_session(transport.clone());
@@ -38,6 +40,12 @@ impl NetcattyShell {
                 svc.register_session(transport.clone());
                 svc
             });
+        if local {
+            service.set_session_meta(&sid, netcatty_transport::system_manager::SessionExecMeta {
+                is_local: true,
+                ..Default::default()
+            });
+        }
         let tmux_service = sp_ctrl
             .as_ref()
             .map(|c| c.tmux_source(&sid))
@@ -110,9 +118,16 @@ impl NetcattyShell {
                 };
                 first_tick = false;
 
+                let local_overview = local && key.target == polling::SystemPollTarget::Overview;
                 if !delay.is_zero()
                     && runtime
-                        .spawn(async move { tokio::time::sleep(delay).await })
+                        .spawn(async move {
+                            if local_overview {
+                                crate::runtime::local_stats::wait_for_toolbar_or_timeout(delay).await;
+                            } else {
+                                tokio::time::sleep(delay).await;
+                            }
+                        })
                         .await
                         .is_err()
                 {
@@ -207,6 +222,28 @@ impl NetcattyShell {
                 let mut pending = false;
                 match step {
                     PollStepContext::Skip => continue,
+                    PollStepContext::Overview if local => {
+                        let result = runtime.spawn_blocking(crate::runtime::local_stats::overview).await;
+                        let _ = this.update(cx, |shell, cx| {
+                            if shell.app_locked || shell.system_attempt(cx) != Some(key.attempt)
+                                || !cx.default_global::<polling::SystemPollGlobal>().is_primary_current(gen, &key)
+                            {
+                                return;
+                            }
+                            match result {
+                                Ok(snap) => {
+                                    telemetry::apply_overview_to_panel_state(&mut shell.side_panel_state.system, &snap);
+                                    telemetry::SystemManagerTelemetryGlobal::record_overview_success(cx, key.attempt, snap);
+                                    cx.default_global::<polling::SystemPollGlobal>().record_success(key.attempt, key.target);
+                                }
+                                Err(err) => {
+                                    telemetry::SystemManagerTelemetryGlobal::record_overview_error(cx, key.attempt, err.to_string());
+                                    cx.default_global::<polling::SystemPollGlobal>().record_failure(key.attempt, key.target);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
                     PollStepContext::Overview => {
                         // Rate fields need two samples; the first poll after opening primes
                         // with an extra sample one second earlier instead of showing zeros.

@@ -47,6 +47,7 @@ pub mod cloud_connections;
 pub(crate) mod web_search;
 
 pub(crate) mod local_shell;
+pub(crate) mod local_stats;
 
 pub(crate) mod serial_device;
 pub mod crash_logs;

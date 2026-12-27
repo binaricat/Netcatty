@@ -323,8 +323,8 @@ where
                 )
                 .child(SharedString::from(format_bytes_rate(stats.net_tx_bytes_per_sec))),
         );
-        {
-            let latency = stats.latency_ms.map_or_else(|| "--ms".to_owned(), |ms| format!("{ms}ms"));
+        if let Some(ms) = stats.latency_ms {
+            let latency = format!("{ms}ms");
             net_chip = net_chip.child(
                 div()
                     .flex()
@@ -760,8 +760,8 @@ where
                         .text_color(colors.surface_fg)
                         .child(messages.text("terminal.serverStats.networkDetails")),
                 );
-            {
-                let latency = stats.latency_ms.map_or_else(|| "--ms".to_owned(), |ms| format!("{ms}ms"));
+            if let Some(ms) = stats.latency_ms {
+                let latency = format!("{ms}ms");
                 col = col.child(
                     div()
                         .flex()

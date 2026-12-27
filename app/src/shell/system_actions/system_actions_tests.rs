@@ -105,7 +105,8 @@ mod polling_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn local_system_panel_is_unavailable_without_polling() {
+    fn local_toolbar_and_system_panel_refresh_while_idle() {
+        use gpui_kit::{size, px};
         let root = tempfile::tempdir().unwrap();
         let (_app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| shell.update(cx, |s, cx| s.on_new_local_shell_action(&NewLocalShellAction, w, cx)));
@@ -115,15 +116,45 @@ mod polling_tests {
                 .and_then(|id| s.workspace_controller.sessions.get_session(&id))
                 .is_some_and(|t| t.read(cx).status == netcatty_terminal::SessionStatus::Connected)
         }));
+        ui.simulate_resize(size(px(1500.), px(920.)));
+        let (sid, terminal) = ui.read(|cx| {
+            let s = shell.read(cx);
+            let sid = s.workspace_controller.focused_session_id(&s.active_tab_id, cx).unwrap();
+            let terminal = s.workspace_controller.sessions.get_session(&sid).unwrap();
+            (sid, terminal)
+        });
+        let strip: &'static str = Box::leak(format!("terminal-server-stats-{sid}").into_boxed_str());
+        let sample = |ui: &mut VisualTestContext| ui.read(|cx| terminal.read(cx).stats.clone());
+        until(&mut ui, "local toolbar", |ui| ui.debug_bounds(strip).is_some());
+        let first = sample(&mut ui).unwrap();
+        assert!(first.mem_total_bytes > 0 && first.mem_used_bytes > 0);
+        assert!(first.disk_total_bytes > 0 && !first.cpu_per_core.is_empty());
+        assert!(!first.cpu_pending && (0.0..=100.0).contains(&first.cpu_percent));
+        assert!(first.latency_ms.is_none());
+
         ui.update(|w, cx| shell.update(cx, |s, cx| {
             s.handle_side_panel_action(SidePanelAction::OpenTool(SidePanelTool::SystemManager), w, cx);
+            s.handle_side_panel_action(SidePanelAction::SystemSelectTab(SystemManagerTab::Overview), w, cx);
         }));
-        ui.read(|cx| {
-            let system = &shell.read(cx).side_panel_state.system;
-            assert_eq!(system.session_state, SystemSessionState::Unavailable);
-            assert!(system.refresh_request.is_none());
-            assert!(cx.try_global::<SystemPollGlobal>().is_none_or(|g| g.active.is_none()));
+        until(&mut ui, "two real local overview samples", |ui| {
+            ui.debug_bounds("sp-sys-cpu-cores-card").is_some() && ui.read(|cx| {
+                let system = &shell.read(cx).side_panel_state.system;
+                assert_eq!(system.session_state, SystemSessionState::Connected);
+                assert!(system.local_session && !system.can_forward_ports);
+                cx.try_global::<SystemManagerTelemetryGlobal>()
+                    .and_then(|g| g.attempt(system.source_attempt))
+                    .is_some_and(|a| a.overview_history.len() >= 2 && a.overview.as_ref()
+                        .is_some_and(|o| o.cpu_cores == first.cpu_cores && o.mem_total_mb.unwrap_or_default() > 0.))
+            })
         });
+        until(&mut ui, "local toolbar refresh", |ui| {
+            sample(ui).is_some_and(|st| st.last_updated_ms > first.last_updated_ms)
+        });
+        let second = sample(&mut ui).unwrap();
+        let elapsed = second.last_updated_ms.unwrap() - first.last_updated_ms.unwrap();
+        eprintln!("Local terminal sample interval: {elapsed} ms");
+        assert!((3500..8000).contains(&elapsed));
+        assert!(ui.debug_bounds(strip).is_some());
     }
 
     fn until(

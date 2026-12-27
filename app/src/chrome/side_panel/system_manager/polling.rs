@@ -131,7 +131,7 @@ pub fn resolve_poll_target(
             } else {
                 !domain::is_network_device_target(hint.as_ref())
             };
-            if !allow {
+            if !state.local_session && !allow {
                 return None;
             }
             (SystemPollTarget::Overview, String::new())

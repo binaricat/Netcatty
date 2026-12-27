@@ -529,6 +529,16 @@ impl TerminalSessionManager {
 
             // Probe initial Local PTY CWD for compose bar / SFTP follow-CWD.
             if let Some(local) = local_handle {
+                let control = adapter.stats_control().subscribe();
+                let events = ui_tx.clone();
+                let stop = cancel.clone();
+                tokio_inner.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => {}
+                        _ = server_stats_poll::poll_local_stats(control, &events) => {}
+                    }
+                });
                 let ui_tx_cwd = ui_tx.clone();
                 let cb_cwd = callbacks.on_cwd_changed.clone();
                 let sid_cwd = session_id.clone();

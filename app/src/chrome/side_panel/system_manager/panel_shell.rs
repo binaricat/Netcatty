@@ -264,6 +264,7 @@ pub fn render_system_manager_panel(
                     SystemManagerTab::Overview => overview::render(
                         tokens,
                         attempt_telemetry.as_ref(),
+                        state.local_session,
                         dispatch.clone(),
                         messages,
                         window,
