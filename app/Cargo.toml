@@ -6,6 +6,9 @@ publish.workspace = true
 license.workspace = true
 description = "Netcatty native desktop application."
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [features]
 ui-tests = ["gpui-kit/test-support","netcatty-terminal/ui-tests"]
 signed-update-probe = ["ui-tests", "netcatty-domain/desktop-fixtures"]
