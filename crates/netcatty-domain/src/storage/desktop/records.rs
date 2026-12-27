@@ -1,10 +1,15 @@
 //! Bridge existing runtime secret slots to fields on the same Electron records.
 //! A host edit stages ciphertext in memory; committing the vault publishes it.
 use super::*;
+use crate::default_key_passphrases::DefaultKeyPassphraseFile;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) type Slots = BTreeMap<String, String>;
+
+const FILE_PASSPHRASES_SLOT: &str = "ssh:default-key-passphrases";
+const FILE_PASSPHRASES_STORAGE: &str = "netcatty_default_key_passphrases_v1";
+
 fn slot_name(kind: &str, id: &str) -> String {
     match kind {
         "passphrase" => format!("key:{id}:passphrase"),
@@ -42,6 +47,72 @@ impl Desktop {
         Ok(())
     }
 }
+impl Desktop {
+    // The Electron map stores individual safeStorage ciphertexts keyed by
+    // filename. The native runtime expects a protected map under one slot.
+    // Bridge the two so an SSH file's remembered passphrase survives both
+    // entering and leaving a shared desktop profile.
+    fn decode_file_passphrases(&self, raw: &str) -> Result<DefaultKeyPassphraseFile, DomainError> {
+        let encoded: BTreeMap<String, String> = serde_json::from_str(raw).map_err(|_| invalid())?;
+        let mut file = DefaultKeyPassphraseFile::default();
+        for (path, text) in encoded {
+            if path.trim().is_empty() { return Err(invalid()); }
+            file.entries.insert(path, self.fields.open(&text)?);
+        }
+        Ok(file)
+    }
+
+    fn shared_file_passphrases(&self) -> Result<Option<String>, DomainError> {
+        let _guard = self.view.lock().map_err(|_| invalid())?;
+        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
+        let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? else {
+            return Ok(legacy);
+        };
+        let mut file = self.decode_file_passphrases(&raw)?;
+        if let Some(raw) = legacy {
+            let old: DefaultKeyPassphraseFile = serde_json::from_str(&raw).map_err(|_| invalid())?;
+            let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned());
+            for (path, text) in old.entries {
+                if path.trim().is_empty() { return Err(invalid()); }
+                // Older GPUI previews stored this map in native credentials.
+                // Never silently replace a conflicting remembered password.
+                if let Some(current) = file.load(&path, home.as_deref()) {
+                    if current != text {
+                        return Err(DomainError::SecretStore(
+                            "Saved SSH file passphrases differ between desktop and native storage. Reconcile them before retrying.".into(),
+                        ));
+                    }
+                } else {
+                    file.entries.insert(path, text);
+                }
+            }
+        }
+        serde_json::to_string(&file).map(Some).map_err(|_| invalid())
+    }
+
+    fn save_shared_file_passphrases(&self, file: DefaultKeyPassphraseFile) -> Result<(), DomainError> {
+        let _guard = self.view.lock().map_err(|_| invalid())?;
+        // A corrupt/unreadable prior record is not permission to overwrite it.
+        if let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? {
+            self.decode_file_passphrases(&raw)?;
+        }
+        // Finish encrypting and validating the entire map before touching the DB.
+        let mut encoded = BTreeMap::new();
+        for (path, value) in file.entries {
+            if path.trim().is_empty() { return Err(invalid()); }
+            encoded.insert(path, self.fields.seal(&value)?);
+        }
+        let raw = serde_json::to_string(&encoded).map_err(|_| invalid())?;
+        // A missing or unreadable older native slot is never silently replaced.
+        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
+        self.db.commit(&[(FILE_PASSPHRASES_STORAGE, Some(raw))])?;
+        // Remove the legacy copy only after the compatible ciphertext is durable.
+        if legacy.is_some() {
+            self.other.delete_secret(FILE_PASSPHRASES_SLOT)?;
+        }
+        Ok(())
+    }
+}
 impl CredentialFields for Fields {
     fn protect(&self, text: &str) -> Result<String, DomainError> {
         self.seal(text)
@@ -58,6 +129,7 @@ impl SecretStore for Desktop {
         Some(&self.fields)
     }
     fn get_secret(&self, key: &str) -> Result<Option<String>, DomainError> {
+        if key == FILE_PASSPHRASES_SLOT { return self.shared_file_passphrases(); }
         if !is_slot(key) {
             return self.other.get_secret(key);
         }
@@ -65,6 +137,10 @@ impl SecretStore for Desktop {
         value.map(|s| self.fields.open(&s)).transpose()
     }
     fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> {
+        if key == FILE_PASSPHRASES_SLOT {
+            let file = serde_json::from_str(value).map_err(|_| invalid())?;
+            return self.save_shared_file_passphrases(file);
+        }
         if !is_slot(key) {
             return self.other.set_secret(key, value);
         }
@@ -72,6 +148,9 @@ impl SecretStore for Desktop {
         self.change_slot(key, Some(sealed))
     }
     fn delete_secret(&self, key: &str) -> Result<(), DomainError> {
+        if key == FILE_PASSPHRASES_SLOT {
+            return self.save_shared_file_passphrases(DefaultKeyPassphraseFile::default());
+        }
         if !is_slot(key) {
             return self.other.delete_secret(key);
         }

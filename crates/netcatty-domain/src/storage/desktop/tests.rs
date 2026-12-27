@@ -590,3 +590,80 @@ fn completion_history_import_honors_a_clear_without_entries() {
         assert!(snapshot.completion_history.is_empty());
     }
 }
+
+#[test]
+fn saved_file_passphrases_use_shared_electron_storage_and_survive_reopen() {
+    use crate::default_key_passphrases::DefaultKeyPassphraseFile;
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let path = "~/.ssh/synthetic-key";
+    let original = "fixture-only-passphrase";
+    let encoded = serde_json::to_string(&json!({(path): fields.seal(original).unwrap()})).unwrap();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &encoded)]);
+    let local = fixture.0.join("native");
+    let open = || Desktop::open(fixture.0.clone(), &local,
+        Arc::new(CountStore(AtomicUsize::new(0))),
+        Arc::new(MemorySecretStore::default())).unwrap().unwrap();
+    let data = open();
+    let raw = data.get_secret(SLOT).unwrap().expect("Electron's saved file passphrase");
+    let mut map: DefaultKeyPassphraseFile = serde_json::from_str(&raw).unwrap();
+    assert_eq!(map.entries.get(path).map(String::as_str), Some(original));
+    map.entries.insert(path.into(), "fixture-rotated-passphrase".into());
+    data.set_secret(SLOT, &serde_json::to_string(&map).unwrap()).unwrap();
+    let raw = data.db.read(KEY).unwrap().unwrap();
+    assert!(!raw.contains("fixture-rotated-passphrase"));
+    let disk: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(fields.open(disk[path].as_str().unwrap()).unwrap(), "fixture-rotated-passphrase");
+    drop(data);
+    let data = open();
+    let map: DefaultKeyPassphraseFile = serde_json::from_str(&data.get_secret(SLOT).unwrap().unwrap()).unwrap();
+    assert_eq!(map.entries.get(path).map(String::as_str), Some("fixture-rotated-passphrase"));
+    data.delete_secret(SLOT).unwrap();
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some("{}"));
+    let raw = data.get_secret(SLOT).unwrap().unwrap();
+    assert!(serde_json::from_str::<DefaultKeyPassphraseFile>(&raw).unwrap().entries.is_empty());
+}
+
+#[test]
+fn saved_file_passphrases_preserve_prior_native_entries_and_refuse_conflicts() {
+    use crate::default_key_passphrases::DefaultKeyPassphraseFile;
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let encoded = json!({"/fixtures/a": fields.seal("fixture-a").unwrap()}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &encoded)]);
+    let legacy = Arc::new(MemorySecretStore::default());
+    let raw = json!({"entries":{"/fixtures/b":"fixture-b"}}).to_string();
+    legacy.set_secret(SLOT, &raw).unwrap();
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), legacy.clone()).unwrap().unwrap();
+    let combined = data.get_secret(SLOT).unwrap().unwrap();
+    let map: DefaultKeyPassphraseFile = serde_json::from_str(&combined).unwrap();
+    assert_eq!(map.entries.len(), 2);
+    // Read-through must not modify either original.
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(encoded.as_str()));
+    assert_eq!(legacy.get_secret(SLOT).unwrap().as_deref(), Some(raw.as_str()));
+    legacy.set_secret(SLOT, &json!({"entries":{"/fixtures/a":"fixture-conflict"}}).to_string()).unwrap();
+    assert!(data.get_secret(SLOT).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(encoded.as_str()));
+    legacy.set_secret(SLOT, &raw).unwrap();
+    data.set_secret(SLOT, &combined).unwrap();
+    assert!(legacy.get_secret(SLOT).unwrap().is_none());
+    let disk: Value = serde_json::from_str(&data.db.read(KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(fields.open(disk["/fixtures/a"].as_str().unwrap()).unwrap(), "fixture-a");
+    assert_eq!(fields.open(disk["/fixtures/b"].as_str().unwrap()).unwrap(), "fixture-b");
+}
+
+#[test]
+fn saved_file_passphrase_read_errors_do_not_erase_ciphertext() {
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let raw = json!({"/fixtures/key":"enc:v1:broken"}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &raw)]);
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), Arc::new(MemorySecretStore::default())).unwrap().unwrap();
+    assert!(data.get_secret(SLOT).is_err());
+    assert!(data.set_secret(SLOT, &json!({"entries":{"/fixtures/key":"fixture-new"}}).to_string()).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(raw.as_str()));
+}
