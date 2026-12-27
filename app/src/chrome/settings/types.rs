@@ -491,6 +491,7 @@ pub struct SettingsState {
     pub update_status: Option<String>,
     pub update_download: netcatty_domain::release_check::UpdateDownload,
     pub update_asset: Option<netcatty_domain::release_check::UpdateAsset>,
+    pub(crate) update_manual_install: Option<crate::runtime::app_update::ManualInstallCandidate>,
     pub update_package: Option<std::path::PathBuf>,
 
     // Plugins (hydrated from real `LiveSidePanelController::list_plugins()`)

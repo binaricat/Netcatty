@@ -7,6 +7,8 @@ use std::path::Path;
 
 mod handoff;
 pub(crate) use handoff::*;
+mod install_form;
+pub(crate) use install_form::*;
 #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
 pub(crate) mod native_lab;
 

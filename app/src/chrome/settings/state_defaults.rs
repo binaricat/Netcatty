@@ -10,6 +10,7 @@ impl Default for SettingsState {
             update_status: None,
             update_download: netcatty_domain::release_check::UpdateDownload::default(),
             update_asset: None,
+            update_manual_install: None,
             update_package: None,
 
             plugins_view: PluginsSubView::Landing,

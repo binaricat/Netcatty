@@ -17,6 +17,18 @@ pub(crate) fn installer(asset: &UpdateAsset) -> Option<Prepare> {
     INSTALLER.get().copied()
 }
 
+/// A v2 download is always a manual reveal, even for a portable ZIP.
+/// Never route it through the macOS installer or a test registration.
+pub(crate) fn installer_for(
+    asset: &UpdateAsset,
+    manual: Option<&ManualInstallCandidate>,
+) -> Option<Prepare> {
+    if manual.is_some() {
+        return None;
+    }
+    installer(asset)
+}
+
 pub(crate) async fn announcement(body: &str, current: &str) -> Option<ReleaseInfo> {
     let release = release_check::parse_github_release(body).ok()?;
     Some(authenticate(&release, current).await.unwrap_or(release))
@@ -38,7 +50,16 @@ async fn authenticate(release: &ReleaseInfo, current: &str) -> Option<ReleaseInf
     if crate::upgrade_startup::probe::signed::enabled() {
         return crate::upgrade_startup::probe::signed::authenticate(release, current).await;
     }
-    let url = release_check::manifest_url(release, current)?;
+    let detected = detected_install_form();
+    let v2 = matches!(std::env::consts::OS, "windows" | "linux");
+    let url = if v2 {
+        detected?;
+        release_check::manifest_v2_url(release, current)?
+    } else if std::env::consts::OS == "macos" {
+        release_check::manifest_url(release, current)?
+    } else {
+        return None;
+    };
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(15))
@@ -53,7 +74,20 @@ async fn authenticate(release: &ReleaseInfo, current: &str) -> Option<ReleaseInf
         .ok()?;
     let bytes = read(&client, &url, 65536).await?;
     let sig = read(&client, &format!("{url}.sig"), 64).await?;
-    release_check::verify_manifest(release, current, &bytes, &sig)
+    if v2 {
+        // A changed/missing detector result invalidates the check rather than
+        // authorizing an alternative package family.
+        if detected_install_form() != detected {
+            return None;
+        }
+        let verified = release_check::verify_manifest_v2(release, current, &bytes, &sig)?;
+        release_check::select_update_asset_for_install(
+            &verified, std::env::consts::OS, std::env::consts::ARCH, detected?,
+        )?;
+        Some(verified)
+    } else {
+        release_check::verify_manifest(release, current, &bytes, &sig)
+    }
 }
 
 pub(crate) async fn read(client: &reqwest::Client, url: &str, limit: usize) -> Option<Vec<u8>> {

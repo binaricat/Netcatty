@@ -144,6 +144,18 @@ pub mod fixture {
         verify(release, current, bytes, sig, public)
     }
 
+    /// App unit tests exercise the v2 offer with an ephemeral fixture key.
+    /// The ordinary native verifier still has no key override.
+    pub fn verify_v2_with_fixture_key(
+        release: &ReleaseInfo,
+        current: &str,
+        bytes: &[u8],
+        sig: &[u8],
+        public: &[u8; 32],
+    ) -> Option<ReleaseInfo> {
+        v2::verify_v2(release, current, bytes, sig, public)
+    }
+
     /// A fresh in-memory fixture key; the private half is never returned.
     pub fn ephemeral_fixture_signature(bytes: &[u8]) -> ([u8; 32], Vec<u8>) {
         let pair = Ed25519KeyPair::generate().unwrap();

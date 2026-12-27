@@ -198,7 +198,7 @@ pub(super) fn render_software_update_section(
         .state
         .update_asset
         .as_ref()
-        .and_then(crate::runtime::app_update::installer)
+        .and_then(|asset| crate::runtime::app_update::installer_for(asset, view.state.update_manual_install.as_ref()))
         .is_some();
     #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
     let probe_active = crate::upgrade_startup::probe::active();

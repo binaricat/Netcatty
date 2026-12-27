@@ -750,6 +750,9 @@ impl SettingsWindowView {
             0
         };
         cx.notify();
+        // Bind completion to the original update offer, not a later UI state.
+        let expected_update = (!install_when_done && self.state.update_manual_install.is_some())
+            .then(|| (self.state.update_asset.clone(), self.state.update_manual_install.clone()));
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let progress_worker = progress.clone();
         let dest_worker = dest.clone();
@@ -818,6 +821,17 @@ impl SettingsWindowView {
                     view.state.github_install_accepted = false;
                     view.install_plugin_from_path(dest, cx);
                 } else {
+                    if let Some((asset, manual)) = expected_update.as_ref() {
+                        if view.state.update_asset.as_ref() != asset.as_ref()
+                            || &view.state.update_manual_install != manual
+                            || !view.state.update_asset.as_ref().is_some_and(|asset| {
+                                crate::runtime::app_update::selection_current(asset, view.state.update_manual_install.as_ref())
+                            })
+                        {
+                            view.invalidate_update_selection(cx);
+                            return;
+                        }
+                    }
                     view.state.update_download.downloaded();
                     view.state.update_package = Some(dest.clone());
                     view.state.update_status = Some(crate::chrome::i18n::Messages::current(cx)

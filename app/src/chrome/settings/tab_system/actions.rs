@@ -71,6 +71,7 @@ impl SettingsWindowView {
         self.state.update_download = Default::default();
         self.state.update_status = None;
         self.state.update_asset = None;
+        self.state.update_manual_install = None;
         self.state.update_package = None;
         cx.notify();
         let current = env!("CARGO_PKG_VERSION");
@@ -146,6 +147,7 @@ impl SettingsWindowView {
         let messages = crate::chrome::i18n::Messages::current(cx);
         self.state.update_download = Default::default();
         self.state.update_asset = None;
+        self.state.update_manual_install = None;
         cx.notify();
         self.state.update_package = None;
         let Some(release) = release else {
@@ -184,13 +186,22 @@ impl SettingsWindowView {
             }));
             return;
         }
-        self.state.update_asset = release_check::select_update_asset(
-            &release,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-        );
-        self.state.update_download.auto_download =
-            self.state.auto_update_enabled && self.state.update_asset.is_some();
+        self.state.update_manual_install =
+            crate::runtime::app_update::select_manual_install(&release);
+        self.state.update_asset = if let Some(manual) = &self.state.update_manual_install {
+            Some(manual.asset().clone())
+        } else {
+            release_check::select_update_asset(
+                &release,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        };
+        // V2 is a verified manual-download/reveal route only. Preserve
+        // the existing automatic-download preference for macOS v1.
+        self.state.update_download.auto_download = self.state.auto_update_enabled
+            && self.state.update_asset.is_some()
+            && self.state.update_manual_install.is_none();
         self.state.update_status =
             Some(messages.text("settings.update.available").replace("{version}", &release.version));
         self.state
@@ -353,6 +364,10 @@ impl SettingsWindowView {
             return;
         }
         if let Some(asset) = self.state.update_asset.clone() {
+            if !crate::runtime::app_update::selection_current(&asset, self.state.update_manual_install.as_ref()) {
+                self.invalidate_update_selection(cx);
+                return;
+            }
             let update = &mut self.state.update_download;
             update.error = None;
             update.phase = UpdatePhase::Downloading;
@@ -381,9 +396,14 @@ impl SettingsWindowView {
             self.fail_handoff(cx);
             return;
         };
+        let manual = self.state.update_manual_install.clone();
+        if !app_update::selection_current(&asset, manual.as_ref()) {
+            self.invalidate_update_selection(cx);
+            return;
+        }
         let version = self.state.update_download.version.clone();
         let handle = window.window_handle();
-        let prepare = app_update::installer(&asset);
+        let prepare = app_update::installer_for(&asset, manual.as_ref());
         let answer = if prepare.is_some() {
             if !self.update_exit_ready(handle, cx) { return; }
             let Some(version) = version.as_deref() else { self.fail_handoff(cx); return; };
@@ -400,6 +420,7 @@ impl SettingsWindowView {
                 view.state.update_download.phase == UpdatePhase::Ready
                     && view.state.update_package.as_ref() == Some(&path)
                     && view.state.update_asset.as_ref() == Some(&asset)
+                    && view.state.update_manual_install == manual
                     && view.state.update_download.version == version
             };
             if let Some(answer) = answer {
@@ -424,6 +445,10 @@ impl SettingsWindowView {
                 view.state.update_download.installing = false;
                 cx.notify();
                 if !current(view) { return; }
+                if !app_update::selection_current(&asset, manual.as_ref()) {
+                    view.invalidate_update_selection(cx);
+                    return;
+                }
                 match verified {
                     Ok(Some(authorize)) => view.authorize_update(handle, authorize, cx),
                     Ok(None) if !view.warn_unsaved_update(cx) => {
@@ -473,6 +498,12 @@ impl SettingsWindowView {
             return true;
         }
         false
+    }
+
+    pub(in crate::chrome::settings) fn invalidate_update_selection(&mut self, cx: &mut Context<Self>) {
+        self.state.update_asset = None;
+        self.state.update_manual_install = None;
+        self.fail_handoff(cx);
     }
 
     fn fail_handoff(&mut self, cx: &mut Context<Self>) {

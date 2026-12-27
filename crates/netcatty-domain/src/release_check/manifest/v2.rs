@@ -88,7 +88,7 @@ pub fn verify_manifest_v2(
     verify_v2(release, current, bytes, sig, RELEASE_KEY?)
 }
 
-fn verify_v2(
+pub(super) fn verify_v2(
     release: &ReleaseInfo,
     current: &str,
     bytes: &[u8],

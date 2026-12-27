@@ -99,5 +99,12 @@ mode additionally requires an explicitly approved public key and detached
 signature. An application adapter must first prove the installed form and
 architecture independently, then call `select_update_asset_for_install`.
 Unknown, ambiguous, portable-as-installed, cross-installer and cross-package
-manager fallback routes must remain disabled. Until this is implemented,
-Windows/Linux remain announcement-only; production release key remains absent.
+manager fallback routes must remain disabled. The shared Settings route
+supports verified manual download and reveal only: it rechecks the exact
+platform proof before download, after completion and again before revealing
+the digest-verified package. It never launches a v2 installer or quits the
+application. The Windows and Linux detector hooks in
+`app/src/runtime/app_update/install_form/` currently return no proof.
+Until a detector is implemented and independently validated, Windows/Linux
+remain announcement-only; the production release key also remains absent.
+The macOS v1 installer and private laboratory route are unchanged.
