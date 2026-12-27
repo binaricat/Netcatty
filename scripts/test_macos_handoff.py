@@ -1,6 +1,7 @@
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -24,6 +25,13 @@ class HandoffTests(unittest.TestCase):
             (framework / 'Resources').symlink_to('Versions/Current/Resources')
             with self.assertRaisesRegex(ValueError, 'launch marker'):
                 check(app, ['arm64'])
+            helper.write_bytes(b'___launch___')
+            with self.assertRaisesRegex(ValueError, 'launch marker'):
+                check(app, ['arm64'], native=True)
+            helper.write_bytes(b'Cannot establish the overwritten version after replacement.')
+            with patch('subprocess.run') as run:
+                check(app, ['arm64'], native=True)
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['lipo', 'codesign'])
 
 
 if __name__ == '__main__':

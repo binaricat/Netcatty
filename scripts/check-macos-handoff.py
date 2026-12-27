@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 
-def check_shipit(app, arch):
+def check_shipit(app, arch, *, native=False):
     framework = app / 'Contents/Frameworks/Squirrel.framework'
     helper = framework / 'Versions/A/Resources/ShipIt'
     if not helper.is_file() or not os.access(helper, os.X_OK):
@@ -16,7 +16,12 @@ def check_shipit(app, arch):
             (framework / 'Resources/ShipIt').resolve() != helper.resolve() or
             (framework / 'Versions/Current/Resources/ShipIt').resolve() != helper.resolve()):
         raise ValueError('ShipIt aliases do not resolve inside the bundle')
-    if b'___launch___' not in helper.read_bytes():
+    # In optimized Rust the short argument comparison may be split between
+    # instructions. Identify the native refusal path by its full diagnostic.
+    # The packaging job also invokes the signed helper in an isolated HOME.
+    marker = (b'Cannot establish the overwritten version after replacement.'
+              if native else b'___launch___')
+    if marker not in helper.read_bytes():
         raise ValueError('missing ShipIt launch marker')
     subprocess.run(['lipo', helper, '-verify_arch', *sorted(arch)], check=True)
     subprocess.run(['codesign', '--verify', '--strict', '-R=anchor apple generic and '
@@ -35,7 +40,7 @@ def inspect(app, requirement):
         raise ValueError('expected stable version')
     binary = app / 'Contents/MacOS' / info['CFBundleExecutable']
     arch = subprocess.check_output(['lipo', '-archs', binary], text=True).split()
-    check_shipit(app, arch)
+    check_shipit(app, arch, native=info['CFBundleExecutable'] == 'netcatty-gpui')
     return tuple(map(int, version.split('.'))), set(arch)
 
 
