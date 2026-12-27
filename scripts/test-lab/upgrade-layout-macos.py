@@ -119,8 +119,8 @@ if __name__ == '__main__':
     if sys.platform != 'darwin' or not __debug__:
         sys.exit('Requires macOS and Python assertions')
     references(Path(sys.argv[1]))
-    result = subprocess.run(['cargo', 'test', '--offline', '--locked', '-j1', '-p', 'netcatty-gpui',
-                             '--example', 'macos_recovery', '--no-run', '--message-format=json-render-diagnostics'],
+    result = subprocess.run(['cargo', 'test', '--offline', '--locked', '-j1', '-p', 'netcatty-macos-recovery',
+                             '--bin', 'macos_recovery', '--no-run', '--message-format=json-render-diagnostics'],
                             check=True, stdout=subprocess.PIPE)
     runner, = [Path(row['executable']) for row in map(json.loads, result.stdout.splitlines())
                if row.get('executable') and row['target']['name'] == 'macos_recovery']

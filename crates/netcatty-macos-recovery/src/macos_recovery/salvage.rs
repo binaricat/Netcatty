@@ -200,5 +200,5 @@ pub(super) fn run(base: &Path, list: bool, args: Vec<std::ffi::OsString>) -> io:
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "profile-roundtrip"))]
 mod cold_read;

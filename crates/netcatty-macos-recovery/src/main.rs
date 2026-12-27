@@ -1,10 +1,10 @@
 //! Build separately and sign as the successor's ShipIt launch entry point.
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
-#[path = "../src/upgrade_macos.rs"]
+#[path = "../../../app/src/upgrade_macos.rs"]
 mod upgrade_macos;
 #[cfg(all(test, target_os = "macos"))]
-#[path = "../src/upgrade_startup.rs"]
+#[path = "../../../app/src/upgrade_startup.rs"]
 mod upgrade_startup;
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(not(netcatty_recovery_minimal))]
 #[path = "roundtrip.rs"]
 mod roundtrip;
 

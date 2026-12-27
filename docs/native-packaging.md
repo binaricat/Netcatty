@@ -49,13 +49,15 @@ cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
 node scripts/prepare-roaming-clients.cjs
 python3 scripts/prepare-recording-tools.py --resources resources
 # macOS
-cargo +1.100.1 build --locked --release -p netcatty-gpui --example macos_recovery
+cargo +1.100.1 build --locked --release -p netcatty-macos-recovery --bin macos_recovery
 python3 scripts/stage-native-app.py --output stage/Netcatty.app
 # Windows or Linux
 python3 scripts/stage-native-app.py --output stage/Netcatty
 ```
 
 Choose the staging command for your OS. Use a clean output directory. Staging executes the embedded asset check and validates the media tools. CI uses release optimization with LTO disabled and 16 codegen units to reduce memory pressure. See the workflow for final packaging commands.
+
+The independent recovery binary does not compile GPUI or its dev dependencies. The signed recovery CI still runs the same recovery test filters against the signed bundle, using `cargo test --locked --release -p netcatty-macos-recovery --bin macos_recovery`. For the additional ignored Electron profile roundtrip and recovered-profile cold-read cases, build the helper and run `cargo test --locked -p netcatty-macos-recovery --bin macos_recovery --features profile-roundtrip -- --ignored mac_content_roundtrip cold_read --test-threads=1` with the documented disposable Electron fixture (`NETCATTY_TEST_ELECTRON`); set `NETCATTY_RECOVERY_CLI` if using a nondefault target directory. These fixture-only dependencies are not part of the shipped recovery binary.
 
 ## macOS upgrade exercise
 

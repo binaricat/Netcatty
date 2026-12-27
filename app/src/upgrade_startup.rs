@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
+#[cfg(not(test))]
+#[cfg(all(target_os = "macos", feature = "ui-tests"))]
 pub(crate) mod probe;
 
 static PENDING: AtomicBool = AtomicBool::new(false);

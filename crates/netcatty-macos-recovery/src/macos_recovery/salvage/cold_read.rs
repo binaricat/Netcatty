@@ -23,7 +23,7 @@ fn worker(dir: &Path, mode: &str) {
 }
 
 #[test]
-#[ignore = "build the recovery example first and set NETCATTY_TEST_ELECTRON"]
+#[ignore = "build the recovery binary first and set NETCATTY_TEST_ELECTRON"]
 fn exported_profile_cold_read() {
     check_export("rollback");
 }
@@ -44,7 +44,7 @@ fn check_export(scenario: &str) {
     let cli = std::env::var_os("NETCATTY_RECOVERY_CLI")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/examples/macos_recovery")
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/macos_recovery")
         })
         .canonicalize()
         .unwrap();
@@ -54,13 +54,12 @@ fn check_export(scenario: &str) {
     let root = base.join("netcatty");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+    let script = home.path().join("roundtrip.cjs");
+    upgrade_macos::write_roundtrip_script(&script).unwrap();
     let electron = |root: &Path, mode: &str| {
         success(
             Command::new(std::env::var_os("NETCATTY_TEST_ELECTRON").unwrap())
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/src/upgrade_macos/roundtrip.cjs"
-                ))
+                .arg(&script)
                 .arg(root)
                 .arg(mode)
                 .env("HOME", home.path())
