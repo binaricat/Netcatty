@@ -123,8 +123,15 @@ impl ToolOutputTurn {
         (&self.chat, self.limit)
     }
 
+    #[cfg(test)]
     pub(in crate::ai) fn fit_large_user_input(&self, text: &str) -> String {
         self.store.fit_large_user_input_for_model(&self.chat, text)
+    }
+
+    pub(in crate::ai) fn fit_large_user_input_for_budget(
+        &self, text: &str, fits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.store.fit_large_user_input_for_budget(&self.chat, text, fits)
     }
 
     pub(crate) fn pending_ids(&self, chat: &str) -> Vec<String> {
