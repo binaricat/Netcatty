@@ -16,7 +16,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 media = runpy.run_path(str(SCRIPTS / 'preflight-macos-upgrade.py'))
 check = runpy.run_path(str(SCRIPTS / 'check-macos-handoff.py'))['check_shipit']
 FRAMEWORK = Path('Contents/Frameworks/Squirrel.framework')
-MAIN = Path('Contents/MacOS/netcatty-gpui')
+MAIN = Path('Contents/MacOS/Netcatty')
 HELPER = Path(media['HELPER'])
 CURRENT = FRAMEWORK / 'Versions/Current'
 RESOURCES = FRAMEWORK / 'Resources'
@@ -85,7 +85,7 @@ def run(root, runner, app_binary, helper):
         (app / dest).chmod(0o755)
     info = app / 'Contents/Info.plist'
     info.write_bytes(plistlib.dumps(dict(CFBundleName='Netcatty', CFBundleIdentifier='com.netcatty.app',
-                                         CFBundleExecutable=MAIN.name, CFBundlePackageType='APPL',
+                                         CFBundleExecutable=MAIN.name, CFBundlePackageType='APPL', NetcattyNativeRuntime='gpui',
                                          CFBundleShortVersionString='2.0.0', CFBundleVersion='2')))
     info.chmod(0o644)
     archive = root / 'update.zip'

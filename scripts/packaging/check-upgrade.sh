@@ -15,12 +15,38 @@ ditto -xk dist/Netcatty-*.zip "$root/new"
 export NETCATTY_OLD_FIXTURE="$root/old/Netcatty.app"
 export NETCATTY_SIGNED_FIXTURE="$root/new/Netcatty.app"
 python3 scripts/check-macos-handoff.py "$NETCATTY_OLD_FIXTURE" "$NETCATTY_SIGNED_FIXTURE"
-"$NETCATTY_SIGNED_FIXTURE/Contents/MacOS/netcatty-gpui" --check-bundled-assets
+"$NETCATTY_SIGNED_FIXTURE/Contents/MacOS/Netcatty" --check-bundled-assets
 helper="$NETCATTY_SIGNED_FIXTURE/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
 # The rescue baseline travels inside the signed GPUI bundle, exactly matching
 # the verified official arch-specific Electron ZIP. Never use network at first run.
 cmp "$root/reference.zip" "$NETCATTY_SIGNED_FIXTURE/Contents/Resources/rollback.zip"
 export NETCATTY_LEGACY_ROLLBACK_ZIP="$root/reference.zip"
+# Exercise the real old signed Squirrel path with useUpdateBundleName=true,
+# exactly as LaunchServices does for a default-named Electron installation.
+# Do NOT launch either application or create a production GUI update job.
+rename_test="$root/shipit-name-regression"
+mkdir -p "$rename_test/installed" "$rename_test/update"
+ditto "$NETCATTY_OLD_FIXTURE" "$rename_test/installed/Netcatty.app"
+ditto "$NETCATTY_SIGNED_FIXTURE" "$rename_test/update/Netcatty.app"
+python3 - "$rename_test" <<'PYTEST'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]).resolve()
+(root / "state.json").write_text(json.dumps(dict(
+    targetBundleURL=(root / "installed/Netcatty.app").as_uri(),
+    updateBundleURL=(root / "update/Netcatty.app").as_uri(),
+    bundleIdentifier="com.netcatty.app", launchAfterInstallation=False,
+    useUpdateBundleName=True)))
+PYTEST
+old_shipit="$rename_test/installed/Netcatty.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
+"$old_shipit" "com.netcatty.qa.bundle-name.$(uuidgen)" "$rename_test/state.json"
+installed="$rename_test/installed/Netcatty.app"
+test -d "$installed" && test ! -e "$rename_test/installed/netcatty-gpui.app"
+[[ $(plutil -extract CFBundleExecutable raw -o - "$installed/Contents/Info.plist") == Netcatty ]]
+[[ $(plutil -extract NetcattyNativeRuntime raw -o - "$installed/Contents/Info.plist") == gpui ]]
+[[ $(plutil -extract CFBundleShortVersionString raw -o - "$installed/Contents/Info.plist") == $(plutil -extract CFBundleShortVersionString raw -o - "$NETCATTY_SIGNED_FIXTURE/Contents/Info.plist") ]]
+test -x "$installed/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
+python3 scripts/check-macos-handoff.py "$NETCATTY_OLD_FIXTURE" "$installed"
+echo "Official ShipIt preserved default Netcatty.app and original launch entry"
 # Run the helper independently. Inside Netcatty.app it would correctly
 # detect an active ShipIt process and refuse to exchange the bundles.
 export NC_EXTERNAL_HELPER="$root/standalone-recovery"

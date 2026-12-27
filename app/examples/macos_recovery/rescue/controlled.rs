@@ -32,7 +32,9 @@ fn check_pair(base: &Path, app: &Path, next: &Path) -> io::Result<()> {
 
 // Detect writers that do not participate in LevelDB locking, including files
 // added or removed while the other profile was being copied. Never reopen LOCK.
-pub(in crate::macos_recovery) fn generation(base: &Path) -> io::Result<Vec<(std::path::PathBuf, u64, u64, i64, i64)>> {
+pub(in crate::macos_recovery) fn generation(
+    base: &Path,
+) -> io::Result<Vec<(std::path::PathBuf, u64, u64, i64, i64)>> {
     let mut pending = Vec::new();
     for name in ["netcatty", "netcatty-gpui"] {
         let root = base.join(name);
@@ -226,6 +228,11 @@ pub(in crate::macos_recovery) fn run(
     require_idle(&base, app)?;
     check_pair(&base, app, input)?;
     if install::field(app, "CFBundleExecutable")? != "Netcatty"
+        || install::field(app, "NetcattyNativeRuntime").is_ok()
+        || !app
+            .join("Contents/Resources/app.asar")
+            .symlink_metadata()?
+            .is_file()
         || !install::matching_executable(&app.join("Contents/MacOS/Netcatty"))?
     {
         return Err(Error::other(

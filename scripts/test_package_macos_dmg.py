@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import plistlib
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,9 +17,10 @@ class PackageTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.app = self.root / 'Netcatty Preview.app'
-        self.binary = self.app / 'Contents/MacOS/netcatty-gpui'
+        self.binary = self.app / 'Contents/MacOS/Netcatty'
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(b'original')
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Netcatty', NetcattyNativeRuntime='gpui')))
         self.output = self.root / 'Netcatty Preview.dmg'
 
     def test_failed_verification_does_not_publish(self):
@@ -34,6 +36,20 @@ class PackageTests(unittest.TestCase):
             dmg.package(self.app, self.output)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.binary.read_bytes(), b'original')
+
+    def test_old_same_name_and_electron_payload_are_not_native_package(self):
+        info = self.app / 'Contents/Info.plist'
+        info.write_bytes(plistlib.dumps(dict(CFBundleExecutable='Netcatty')))
+        with patch.object(subprocess, 'run') as run, self.assertRaises(ValueError):
+            dmg.package(self.app, self.output)
+        run.assert_not_called()
+        info.write_bytes(plistlib.dumps(dict(CFBundleExecutable='Netcatty', NetcattyNativeRuntime='gpui')))
+        asar = self.app / 'Contents/Resources/app.asar'
+        asar.parent.mkdir(parents=True)
+        asar.write_bytes(b'legacy')
+        with patch.object(subprocess, 'run') as run, self.assertRaises(ValueError):
+            dmg.package(self.app, self.output)
+        run.assert_not_called()
 
     def test_existing_image_is_untouched(self):
         self.output.write_bytes(b'existing')

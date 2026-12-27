@@ -52,7 +52,9 @@ int main(int argc, char **argv) {
         if (argc != 3) return 1;
         target = atoi(argv[1]);
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:target];
-        if (![app.executableURL.lastPathComponent isEqualToString:@"netcatty-gpui"]) return 4;
+        if (![app.executableURL.lastPathComponent isEqualToString:@"netcatty-gpui"] &&
+            !([app.executableURL.lastPathComponent isEqualToString:@"Netcatty"] &&
+              [[[NSBundle bundleWithURL:app.bundleURL] objectForInfoDictionaryKey:@"NetcattyNativeRuntime"] isEqualToString:@"gpui"])) return 4;
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0));
         for (NSDictionary *w in windows) {
             if ([w[@"kCGWindowOwnerPID"] intValue] != target || [w[@"kCGWindowLayer"] intValue]) continue;

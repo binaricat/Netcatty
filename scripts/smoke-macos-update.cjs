@@ -14,7 +14,7 @@ const path = require('node:path')
 const sha512 = bytes => createHash('sha512').update(bytes).digest('base64')
 const digest = file => sha512(fs.readFileSync(file))
 const filename = 'Netcatty-2.0.0-mac-' + process.arch + '.zip'
-const executable = 'Contents/MacOS/netcatty-gpui'
+const executable = 'Contents/MacOS/Netcatty'
 
 function stage(root, binary, version) {
   const bundle = path.join(root, 'Netcatty.app')
@@ -26,7 +26,8 @@ function stage(root, binary, version) {
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${version}</string>
-    <key>CFBundleExecutable</key><string>netcatty-gpui</string>
+    <key>CFBundleExecutable</key><string>Netcatty</string>
+    <key>NetcattyNativeRuntime</key><string>gpui</string>
   </dict></plist>`)
   return bundle
 }

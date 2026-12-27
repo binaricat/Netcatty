@@ -126,6 +126,11 @@ fn verify_baseline(app: &Path) -> io::Result<()> {
     if install::field(app, "CFBundleShortVersionString")? != BASELINE
         || install::field(app, "CFBundleExecutable")? != "Netcatty"
         || install::field(app, "CFBundleName")? != "Netcatty"
+        || install::field(app, "NetcattyNativeRuntime").is_ok()
+        || !app
+            .join("Contents/Resources/app.asar")
+            .symlink_metadata()?
+            .is_file()
         || !install::matching_executable(&app.join("Contents/MacOS/Netcatty"))?
     {
         return Err(Error::other("Wrong signed Electron compatibility baseline"));

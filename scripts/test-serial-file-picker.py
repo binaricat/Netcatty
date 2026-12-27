@@ -31,7 +31,7 @@ def main():
         subprocess.run([sys.executable, ROOT / "scripts/stage-native-app.py",
                         "--binary", binary, "--output", bundle], check=True)
         env = dict(os.environ, NETCATTY_UI_TEST_PROFILE=str(profile), NETCATTY_UI_TEST_SERIAL_PICKER="1")
-        child = subprocess.Popen([bundle / "Contents/MacOS/netcatty-gpui"], cwd=work, env=env)
+        child = subprocess.Popen([bundle / "Contents/MacOS/Netcatty"], cwd=work, env=env)
         try:
             subprocess.run([driver, str(child.pid), folder.name], check=True, timeout=45)
             receipt = profile / "serial-picker-receipt"

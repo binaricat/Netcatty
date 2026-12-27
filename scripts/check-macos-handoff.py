@@ -28,7 +28,23 @@ def check_shipit(app, arch, *, native=False):
                     'certificate leaf[subject.OU] = H7WS5L2ML4', helper], check=True)
 
 
-def inspect(app, requirement):
+def is_native(app, info):
+    # Squirrel.Mac compares CFBundleExecutable with the default installed
+    # basename, even when the ZIP's top-level directory is Netcatty.app.
+    if info.get('CFBundleExecutable') != 'Netcatty':
+        raise ValueError('Squirrel-compatible executable must be Netcatty')
+    legacy = [app / 'Contents/Resources/app.asar', app / 'Contents/Resources/app.asar.unpacked',
+              app / 'Contents/Frameworks/Electron Framework.framework']
+    if info.get('NetcattyNativeRuntime') == 'gpui':
+        if any(path.exists() or path.is_symlink() for path in legacy):
+            raise ValueError('native bundle contains Electron runtime')
+        return True
+    if 'NetcattyNativeRuntime' in info or not legacy[0].is_file() or legacy[0].is_symlink():
+        raise ValueError('missing or invalid native runtime identity')
+    return False
+
+
+def inspect(app, requirement, native=None):
     subprocess.run(['codesign', '--verify', '--deep', '--strict', '-R=' + requirement, app], check=True)
     with (app / 'Contents/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
@@ -38,9 +54,14 @@ def inspect(app, requirement):
     version = info['CFBundleShortVersionString']
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('expected stable version')
-    binary = app / 'Contents/MacOS' / info['CFBundleExecutable']
+    kind = is_native(app, info)
+    if native is not None and kind != native:
+        raise ValueError('unexpected Electron/native bundle identity')
+    binary = app / 'Contents/MacOS/Netcatty'
+    if not binary.is_file() or binary.is_symlink() or not os.access(binary, os.X_OK):
+        raise ValueError('missing canonical Netcatty executable')
     arch = subprocess.check_output(['lipo', '-archs', binary], text=True).split()
-    check_shipit(app, arch, native=info['CFBundleExecutable'] == 'netcatty-gpui')
+    check_shipit(app, arch, native=kind)
     return tuple(map(int, version.split('.'))), set(arch)
 
 
@@ -50,7 +71,7 @@ def main():
     parser.add_argument('candidate', type=Path, nargs='?')
     args = parser.parse_args()
     old, arch = inspect(args.release, 'anchor apple generic and certificate leaf[subject.OU] = H7WS5L2ML4 '
-                        'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+                        'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', False)
     if old not in ((1, 2, 3), (1, 2, 4)):
         raise ValueError('expected v1.2.3 or v1.2.4')
     result = subprocess.run(['codesign', '-d', '-r-', args.release], check=True,
@@ -59,7 +80,7 @@ def main():
                        if line.startswith('designated => '))
     print(old, sorted(arch), requirement)
     if args.candidate:
-        new, supported = inspect(args.candidate, requirement)
+        new, supported = inspect(args.candidate, requirement, True)
         if new <= old or not arch <= supported:
             raise ValueError('candidate must upgrade this version and support its architecture')
         print(new, sorted(supported))

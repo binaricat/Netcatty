@@ -108,14 +108,18 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         stage = Path(directory) / output.name
         base = stage / "Contents" / "MacOS" if MAC else stage
+        # Squirrel.Mac names a replacement from CFBundleExecutable when the
+        # installed Electron bundle has its default name. Preserve Netcatty.app
+        # and its original ShipIt path; the Cargo binary name remains unchanged.
+        staged_exe = "Netcatty" if MAC else EXE
         resources = stage / "Contents" / "Resources" if MAC else stage / "resources"
         base.mkdir(parents=True)
-        shutil.copy2(binary, base / EXE)
+        shutil.copy2(binary, base / staged_exe)
         if args.sign_local and not args.keep_symbols:
             # Only the disposable, locally re-signed copy. Leave the original
             # binary available for debugging and crash symbolication.
-            subprocess.run(["/usr/bin/strip", base / EXE], check=True)
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", base / EXE], check=True)
+            subprocess.run(["/usr/bin/strip", base / staged_exe], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", base / staged_exe], check=True)
         notice = resources / "licenses" / "JetBrainsMono" / "OFL.txt"
         notice.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / "app/assets/fonts/JetBrainsMono-OFL.txt", notice)
@@ -123,7 +127,7 @@ def main():
             parser.error("Expected the complete JetBrains Mono 2.304 OFL.txt")
         target = f"{OS}-{ARCH}"
         roaming_target = "darwin-universal" if MAC else "win32-x64" if WINDOWS else target
-        required = mac_archs(base / EXE) if MAC else set()
+        required = mac_archs(base / staged_exe) if MAC else set()
         for family, executable in (("mosh", "mosh-client"), ("et", "et")):
             src = ROOT / "resources" / family / roaming_target
             if not (src / (executable + SUFFIX)).is_file():
@@ -142,7 +146,8 @@ def main():
             shutil.copy2(ROOT / "app" / "assets" / "brand" / "Netcatty.icns", resources / "Netcatty.icns")
             package = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]
             with (stage / "Contents" / "Info.plist").open("wb") as info:
-                plistlib.dump({"CFBundleName": "Netcatty", "CFBundleExecutable": EXE,
+                plistlib.dump({"CFBundleName": "Netcatty", "CFBundleExecutable": staged_exe,
+                               "NetcattyNativeRuntime": "gpui",
                                "CFBundleIdentifier": "com.netcatty.app", "CFBundlePackageType": "APPL",
                                "CFBundleURLTypes": [
                                    {"CFBundleURLName": name, "CFBundleTypeRole": "Viewer",
@@ -157,7 +162,7 @@ def main():
                                "NSHighResolutionCapable": True}, info)
         # Guard against accidentally linking Homebrew or local build libraries.
         if MAC:
-            for program in [base / EXE, resources / "et" / roaming_target / "et",
+            for program in [base / staged_exe, resources / "et" / roaming_target / "et",
                             resources / "mosh" / roaming_target / "mosh-client",
                             *(resources / "media" / target / name for name in ("ffmpeg", "ffprobe", "ffplay"))]:
                 linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
@@ -167,7 +172,7 @@ def main():
         # Do not let build tools in PATH hide missing packaged resources.
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DYLD_", "LD_"))}
         env["PATH"] = ""
-        result = subprocess.run([str(base / EXE), "--check-bundled-assets"], cwd=directory, env=env,
+        result = subprocess.run([str(base / staged_exe), "--check-bundled-assets"], cwd=directory, env=env,
                                 timeout=45, check=True, stdout=subprocess.PIPE)
         if not re.fullmatch(rb"Verified [1-9][0-9]* embedded interface assets", result.stdout.strip()):
             parser.error("The staged executable did not confirm bundled-resource verification")

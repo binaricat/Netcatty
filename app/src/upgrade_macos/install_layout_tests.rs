@@ -31,6 +31,29 @@ fn native_executable_requires_a_real_executable_at_the_expected_path() {
     }
 }
 
+#[test]
+fn shared_executable_name_does_not_identify_electron_as_native() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Netcatty.app");
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    let plist = app.join("Contents/Info.plist");
+    let identity = |marker: &str| {
+        fs::write(&plist, format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Netcatty</string><key>CFBundleName</key><string>Netcatty</string>{marker}</dict></plist>"#)).unwrap();
+    };
+    identity("");
+    assert!(!native_identity(&app).unwrap_or(false));
+    identity("<key>NetcattyNativeRuntime</key><string>gpui</string>");
+    assert!(native_identity(&app).unwrap());
+    let asar = app.join("Contents/Resources/app.asar");
+    fs::write(&asar, b"electron").unwrap();
+    assert!(!native_identity(&app).unwrap());
+    fs::remove_file(&asar).unwrap();
+    std::os::unix::fs::symlink("missing", &asar).unwrap();
+    assert!(!native_identity(&app).unwrap());
+    // Structural marker alone cannot make an unsigned app a trusted update.
+    assert!(validate_bundle(&app).is_err());
+}
+
 fn digest(path: &Path) -> String {
     let mut hash = Sha256::new();
     io::copy(&mut File::open(path).unwrap(), &mut hash).unwrap();
@@ -88,7 +111,8 @@ fn dev_archive() {
             assert!(has_native_slice(&file));
         }
     }
-    assert_eq!(field(&app, "CFBundleExecutable").unwrap(), "netcatty-gpui");
+    assert_eq!(field(&app, "CFBundleExecutable").unwrap(), "Netcatty");
+    assert_eq!(field(&app, "NetcattyNativeRuntime").unwrap(), "gpui");
     assert_eq!(field(&app, "CFBundleShortVersionString").unwrap(), "2.0.0");
     assert_eq!(validate_bundle(&app).unwrap_err().to_string(), refusal);
     drop(stage);

@@ -2,6 +2,7 @@
 """Package an already staged macOS app, keeping its files and signature intact."""
 import argparse
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +10,15 @@ import tempfile
 
 
 def package(app: Path, output: Path):
-    if app.suffix != ".app" or not (app / "Contents/MacOS/netcatty-gpui").is_file():
+    main = app / "Contents/MacOS/Netcatty"
+    try:
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        info = {}
+    if (app.suffix != ".app" or not main.is_file() or main.is_symlink()
+            or info.get("CFBundleExecutable") != "Netcatty" or info.get("NetcattyNativeRuntime") != "gpui"
+            or any((app / name).exists() or (app / name).is_symlink() for name in
+                   ("Contents/Resources/app.asar", "Contents/Resources/app.asar.unpacked", "Contents/Frameworks/Electron Framework.framework"))):
         raise ValueError("Expected a staged Netcatty .app")
     if output.suffix != ".dmg" or output.exists() or output.is_symlink():
         raise ValueError("Choose a new .dmg output file")

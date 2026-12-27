@@ -120,7 +120,7 @@ class FontLicenseTests(unittest.TestCase):
             calls = self.stage_app('darwin', extra_args=['--sign-local'])
         target, = [call.args[0][1] for call in calls if call.args[0][0] == '/usr/bin/strip']
         self.assertNotEqual(target, self.binary)
-        self.assertEqual(target.relative_to(target.parents[3]), Path('Netcatty.app/Contents/MacOS/netcatty-gpui'))
+        self.assertEqual(target.relative_to(target.parents[3]), Path('Netcatty.app/Contents/MacOS/Netcatty'))
 
     def test_local_preview_can_keep_debug_symbols(self):
         self.source.write_bytes((stage.ROOT / notice).read_bytes())
@@ -177,7 +177,10 @@ class FontLicenseTests(unittest.TestCase):
             info = plistlib.load(stream)
         self.assertEqual(info['CFBundleIdentifier'], 'com.netcatty.app')
         self.assertEqual(info['CFBundleName'], 'Netcatty')
-        self.assertEqual(info['CFBundleExecutable'], 'netcatty-gpui')
+        self.assertEqual(info['CFBundleExecutable'], 'Netcatty')
+        self.assertEqual(info['NetcattyNativeRuntime'], 'gpui')
+        self.assertTrue((self.output / 'Contents/MacOS/Netcatty').is_file())
+        self.assertFalse((self.output / 'Contents/MacOS/netcatty-gpui').exists())
         self.assertEqual(info['CFBundleShortVersionString'], '1.0.0')
         declarations = info['CFBundleURLTypes']
         self.assertEqual([entry['CFBundleURLSchemes'] for entry in declarations],

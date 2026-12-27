@@ -31,7 +31,7 @@ def main():
         receipt = source / "drag-receipt.txt"
         receipt.write_bytes(b"Netcatty native Finder drag\n")
         env = dict(os.environ, NETCATTY_UI_TEST_PROFILE=str(profile), NETCATTY_UI_TEST_FINDER_DRAG="1")
-        application = subprocess.Popen([app / "Contents/MacOS/netcatty-gpui"], cwd=temp, env=env)
+        application = subprocess.Popen([app / "Contents/MacOS/Netcatty"], cwd=temp, env=env)
         try:
             subprocess.run([driver, str(application.pid), profile], check=True, timeout=60)
             assert receipt.read_bytes() == (destination / receipt.name).read_bytes()

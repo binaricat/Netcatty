@@ -104,7 +104,7 @@ function install(root, failAt) {
     fs.renameSync(path.join(pending, name), profile)
     interrupt('after-' + name)
   }
-  execFileSync(path.join(app, 'Contents/MacOS/netcatty-gpui'), ['--check-bundled-assets'])
+  execFileSync(path.join(app, 'Contents/MacOS/Netcatty'), ['--check-bundled-assets'])
   if (failAt === 'denied') {
     probe(root, 'denied')
     process.exit(23)

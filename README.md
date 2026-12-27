@@ -346,7 +346,7 @@ On macOS, start a new instance with `open`, or run the binary directly:
 
 ```bash
 open -n -a Netcatty --args --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
-/Applications/Netcatty.app/Contents/MacOS/netcatty-gpui --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
+/Applications/Netcatty.app/Contents/MacOS/Netcatty --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
 ```
 
 ### Scoop (Windows x64, community-maintained)

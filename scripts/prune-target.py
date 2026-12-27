@@ -7,6 +7,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -190,9 +191,15 @@ def staged_preview(path: Path) -> bool:
     # unrelated user directory with a similar name must never be removed.
     if sys.platform == "darwin":
         app = path / "Netcatty GPUI.app"
-        return list(path.iterdir()) == [app] and plain_dir(app) and (
-            app / "Contents/MacOS/netcatty-gpui"
-        ).is_file()
+        if list(path.iterdir()) != [app] or not plain_dir(app):
+            return False
+        try:
+            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return False
+        main = app / "Contents/MacOS/Netcatty"
+        return (info.get("CFBundleExecutable") == "Netcatty" and info.get("NetcattyNativeRuntime") == "gpui"
+                and main.is_file() and not main.is_symlink())
     binary = path / ("netcatty-gpui.exe" if os.name == "nt" else "netcatty-gpui")
     if binary.is_file() and plain_dir(path / "resources"):
         return {item.name for item in path.iterdir()} == {binary.name, "resources"}

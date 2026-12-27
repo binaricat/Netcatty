@@ -99,14 +99,15 @@ def unpack(path, dest):
 
 def bundle(app, version, arch, rollback=None):
     require(not app.is_symlink(), 'linked application')
-    executable = 'netcatty-gpui' if rollback else 'Netcatty'
+    executable = 'Netcatty'
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     require(info['CFBundleExecutable'] == executable, 'wrong executable')
+    require((info.get('NetcattyNativeRuntime') == 'gpui') if rollback else ('NetcattyNativeRuntime' not in info), 'wrong runtime marker')
     paths = [app / 'Contents/MacOS' / executable, app / HELPER]
     for path in paths:
         require(path.is_file() and path.resolve() == app.resolve() / path.relative_to(app)
                 and os.access(path, os.X_OK) and not path.stat().st_mode & 0o6022, 'unsafe executable')
-    actual, arches = inspect(app, TEAM)
+    actual, arches = inspect(app, TEAM, bool(rollback))
     require(actual == tuple(map(int, version.split('.'))) and arches == {arch}, 'version or architecture mismatch')
     subprocess.run(['codesign', '--verify', '--strict', '-R=' + TEAM, paths[1]], check=True)
     subprocess.run(['spctl', '--assess', '--type', 'execute', app], check=True)
@@ -178,7 +179,7 @@ def inventory(app):
 
 def select_source(catalog, source, tmp, expected_cpu=None):
     require(source is not None and source.is_dir() and not source.is_symlink(), 'missing source app')
-    actual, arches = inspect(source, TEAM)
+    actual, arches = inspect(source, TEAM, False)
     version = '.'.join(map(str, actual))
     cpu = 'arm64' if arches == {'arm64'} else 'x64' if arches == {'x86_64'} else None
     require(version in REFERENCES and cpu and expected_cpu in (None, cpu), 'unknown source or wrong CPU')

@@ -113,14 +113,14 @@ class UpgradeMedia(unittest.TestCase):
 
     def test_candidate(self):
         app = self.root / 'Netcatty.app'
-        main = app / 'Contents/MacOS/netcatty-gpui'
+        main = app / 'Contents/MacOS/Netcatty'
         helper = app / p['HELPER']
         for path in (main, helper):
             path.parent.mkdir(parents=True)
             path.write_bytes(b'___launch___')
             path.chmod(0o755)
         info = app / 'Contents/Info.plist'
-        info.write_bytes(plistlib.dumps(dict(CFBundleExecutable=main.name)))
+        info.write_bytes(plistlib.dumps(dict(CFBundleExecutable=main.name, NetcattyNativeRuntime="gpui")))
         old = self.root / 'old.zip'
         old.write_bytes(b'reference')
         backup = app / 'Contents/Resources/rollback.zip'

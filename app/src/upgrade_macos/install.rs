@@ -8,7 +8,7 @@ mod archive;
 
 pub(crate) const HELPER: &str =
     "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt";
-pub(crate) const MAIN: &str = "Contents/MacOS/netcatty-gpui";
+pub(crate) const MAIN: &str = "Contents/MacOS/Netcatty";
 pub(crate) const REQUIREMENT: &str = "-R=identifier \"com.netcatty.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = H7WS5L2ML4";
 
 pub(crate) struct Prepared {
@@ -70,7 +70,7 @@ fn has_native_slice(file: &Path) -> bool {
     let slices = unsafe { CFArray::<CFNumber>::wrap_under_create_rule(slices) };
     let cpu = match std::env::consts::ARCH {
         "aarch64" => 0x0100_000c, // CPU_TYPE_ARM64
-        "x86_64" => 0x0100_0007, // CPU_TYPE_X86_64
+        "x86_64" => 0x0100_0007,  // CPU_TYPE_X86_64
         _ => return false,
     };
     slices.iter().any(|n| n.to_i32() == Some(cpu))
@@ -91,6 +91,27 @@ pub(crate) fn matching_executable(file: &Path) -> io::Result<bool> {
             .success())
 }
 
+pub(crate) fn native_identity(bundle: &Path) -> io::Result<bool> {
+    if field(bundle, "CFBundleExecutable")? != "Netcatty"
+        || field(bundle, "CFBundleName")? != "Netcatty"
+        || field(bundle, "NetcattyNativeRuntime")? != "gpui"
+    {
+        return Ok(false);
+    }
+    for legacy in [
+        "Contents/Resources/app.asar",
+        "Contents/Resources/app.asar.unpacked",
+        "Contents/Frameworks/Electron Framework.framework",
+    ] {
+        match bundle.join(legacy).symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn validate_bundle(bundle: &Path) -> io::Result<()> {
     if bundle.canonicalize()? != bundle
         || !Command::new("/usr/bin/codesign")
@@ -98,8 +119,7 @@ pub(crate) fn validate_bundle(bundle: &Path) -> io::Result<()> {
             .arg(bundle)
             .status()?
             .success()
-        || field(bundle, "CFBundleExecutable")? != "netcatty-gpui"
-        || field(bundle, "CFBundleName")? != "Netcatty"
+        || !native_identity(bundle).unwrap_or(false)
     {
         return Err(Error::other("Expected signed Netcatty GPUI bundle"));
     }
