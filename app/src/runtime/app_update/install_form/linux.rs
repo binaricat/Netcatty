@@ -3,9 +3,15 @@
 use netcatty_domain::release_check::InstallForm;
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
+    io::{ErrorKind, Read},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const INSTALLED_EXE: &str = "/usr/lib/netcatty/netcatty";
@@ -53,24 +59,86 @@ fn present(path: &Path) -> Option<bool> {
     }
 }
 
+const QUERY_TIMEOUT: Duration = Duration::from_millis(1250);
+const QUERY_OUTPUT_LIMIT: usize = 8192;
+
+// Only our own socket readers are nonblocking. The package manager receives
+// ordinary blocking stdout/stderr descriptors and never inherits the user stdin.
 fn query(tool: &str, args: &[&str]) -> Option<String> {
     if !trusted(Path::new(tool), false) {
         return None;
     }
-    // Do not load a user's package-manager configuration, locale or PATH.
-    let output = Command::new(tool)
+    bounded_query(tool, args, QUERY_TIMEOUT)
+}
+
+fn bounded_query(tool: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let (mut stdout, stdout_writer) = UnixStream::pair().ok()?;
+    let (mut stderr, stderr_writer) = UnixStream::pair().ok()?;
+    stdout.set_nonblocking(true).ok()?;
+    stderr.set_nonblocking(true).ok()?;
+    let mut child = Command::new(tool)
         .args(args)
         .env_clear()
         .env("HOME", "/")
         .env("LC_ALL", "C")
         .env("PATH", "/usr/bin:/bin")
         .current_dir("/")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(stdout_writer)))
+        .stderr(Stdio::from(OwnedFd::from(stderr_writer)))
+        .spawn()
         .ok()?;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return None;
+    let deadline = Instant::now() + timeout;
+    let result = (|| {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let out_done = drain(&mut stdout, &mut out)?;
+            let err_done = drain(&mut stderr, &mut err)?;
+            if !err.is_empty() || out.len() + err.len() > QUERY_OUTPUT_LIMIT {
+                return None;
+            }
+            if let Some(status) = child.try_wait().ok()? {
+                if out_done && err_done {
+                    return status
+                        .success()
+                        .then(|| String::from_utf8(out).ok())
+                        .flatten();
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    // Only reap/terminate this process, never a process group or another user's
+    // package-manager process. Successful try_wait has already reaped it.
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    String::from_utf8(output.stdout).ok()
+    result
+}
+
+// Stop at the cap even if a child produces data indefinitely. A socket that
+// remains open after its writer exits is still subject to the same deadline.
+fn drain(stream: &mut UnixStream, bytes: &mut Vec<u8>) -> Option<bool> {
+    let mut buf = [0; 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => return Some(true),
+            Ok(n) => {
+                if bytes.len() + n > QUERY_OUTPUT_LIMIT {
+                    return None;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return Some(false),
+            Err(err) if err.kind() == ErrorKind::Interrupted => return Some(false),
+            Err(_) => return None,
+        }
+    }
 }
 
 fn architecture() -> Option<(&'static str, &'static str)> {
@@ -150,21 +218,34 @@ fn rpm(database: &Path, version: &str, arch: &str) -> Option<InstallForm> {
             "%{NAME}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\n",
         ],
     )?;
-    (row == format!("netcatty\t0\t{version}\t1\t{arch}\n"))
-        .then_some(InstallForm::LinuxRpm)
+    (row == format!("netcatty\t0\t{version}\t1\t{arch}\n")).then_some(InstallForm::LinuxRpm)
 }
 
 fn pacman(version: &str, arch: &str) -> Option<InstallForm> {
     let owner = query(
         "/usr/bin/pacman",
-        &["--root", "/", "--dbpath", "/var/lib/pacman", "-Qoq", INSTALLED_EXE],
+        &[
+            "--root",
+            "/",
+            "--dbpath",
+            "/var/lib/pacman",
+            "-Qoq",
+            INSTALLED_EXE,
+        ],
     )?;
     if owner != "netcatty\n" {
         return None;
     }
     let info = query(
         "/usr/bin/pacman",
-        &["--root", "/", "--dbpath", "/var/lib/pacman", "-Qi", "netcatty"],
+        &[
+            "--root",
+            "/",
+            "--dbpath",
+            "/var/lib/pacman",
+            "-Qi",
+            "netcatty",
+        ],
     )?;
     let expected = format!("{version}-1");
     let mut name = None;
@@ -206,5 +287,34 @@ fn detect_database(version: &str) -> Option<InstallForm> {
         pacman(version, rpm_arch)
     } else {
         rpm(rpms.first()?, version, rpm_arch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_query_limits_fail_closed() {
+        assert_eq!(
+            bounded_query("/usr/bin/printf", &["hello"], QUERY_TIMEOUT).as_deref(),
+            Some("hello")
+        );
+        let start = Instant::now();
+        assert_eq!(
+            bounded_query("/usr/bin/sleep", &["15"], Duration::from_millis(125)),
+            None
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(bounded_query("/usr/bin/yes", &[], QUERY_TIMEOUT), None);
+        assert_eq!(bounded_query("/usr/bin/false", &[], QUERY_TIMEOUT), None);
+        assert_eq!(
+            bounded_query(
+                "/usr/bin/ls",
+                &["/no-such-netcatty-test-file"],
+                QUERY_TIMEOUT
+            ),
+            None
+        );
     }
 }
