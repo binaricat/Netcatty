@@ -376,55 +376,6 @@ async function listBackupRecords(dirPath) {
   return records;
 }
 
-// Delete old backups, trusting the caller-provided `records` list when
-// supplied to avoid a redundant directory scan. Standard filenames can
-// also be pruned by parsed createdAt/id without reading payload blobs.
-async function pruneBackupRecords(dirPath, maxCount, records = null) {
-  const sanitizedMaxCount = sanitizeMaxCount(maxCount);
-  const sourceRecords = records ?? (await listBackupRecords(dirPath));
-  const toDelete = sourceRecords.slice(sanitizedMaxCount);
-  let deletedCount = 0;
-
-  for (const entry of toDelete) {
-    try {
-      await fs.promises.unlink(entry.filePath);
-      deletedCount += 1;
-    } catch (error) {
-      console.warn("[vaultBackupBridge] Failed to delete old backup:", entry.filePath, error);
-    }
-  }
-
-  return {
-    deletedCount,
-    keptCount: Math.min(sourceRecords.length, sanitizedMaxCount),
-    deletedPaths: toDelete.map((entry) => entry.filePath),
-  };
-}
-
-async function pruneStandardBackupFiles(dirPath, maxCount) {
-  const sanitizedMaxCount = sanitizeMaxCount(maxCount);
-  const files = sortStandardBackupFiles(await listBackupFileEntries(dirPath));
-  const toDelete = files.slice(sanitizedMaxCount);
-  let deletedCount = 0;
-  const deletedPaths = [];
-
-  for (const entry of toDelete) {
-    try {
-      await fs.promises.unlink(entry.filePath);
-      deletedCount += 1;
-      deletedPaths.push(entry.filePath);
-    } catch (error) {
-      console.warn("[vaultBackupBridge] Failed to delete old backup:", entry.filePath, error);
-    }
-  }
-
-  return {
-    deletedCount,
-    keptCount: Math.min(files.length, sanitizedMaxCount),
-    deletedPaths,
-  };
-}
-
 function createVaultBackupService({ app, safeStorage, shell }) {
   if (!app?.getPath) {
     throw new Error("Electron app is unavailable.");
@@ -542,15 +493,58 @@ function createVaultBackupService({ app, safeStorage, shell }) {
     return null;
   }
 
-  async function pruneBackups(dirPath, maxCount) {
+  async function newestPersistedCreatedAt(dirPath) {
     const files = await listBackupFileEntries(dirPath);
-    const result = allBackupFileNamesAreStandard(files)
-      ? await pruneStandardBackupFiles(dirPath, maxCount)
-      : await pruneBackupRecords(dirPath, maxCount);
-    forgetCachedFiles(result.deletedPaths || []);
+    let newest = 0;
+    for (const entry of files) {
+      if (entry.parsed?.createdAt > newest) newest = entry.parsed.createdAt;
+      const cached = summaryCache.get(entry.fileName);
+      const createdAt = Number(cached?.summary?.createdAt || 0);
+      if (createdAt > newest) newest = createdAt;
+    }
+    return newest;
+  }
+
+  async function pruneBackups(dirPath, maxCount, protectedPath = null) {
+    const sanitizedMaxCount = sanitizeMaxCount(maxCount);
+    const files = await listBackupFileEntries(dirPath);
+    pruneSummaryCache(new Set(files.map((entry) => entry.fileName)));
+    const valid = [];
+    for (const entry of files) {
+      const summary = await readBackupSummary(entry);
+      if (!summary) continue;
+      valid.push({ filePath: entry.filePath, summary });
+    }
+    valid.sort((a, b) => compareBackupOrder(
+      Number(a.summary.createdAt || 0),
+      a.summary.id,
+      Number(b.summary.createdAt || 0),
+      b.summary.id,
+    ));
+    if (protectedPath) {
+      const index = valid.findIndex((entry) => entry.filePath === protectedPath);
+      if (index > 0) {
+        const [created] = valid.splice(index, 1);
+        valid.unshift(created);
+      }
+    }
+
+    const toDelete = valid.slice(sanitizedMaxCount);
+    let deletedCount = 0;
+    const deletedPaths = [];
+    for (const entry of toDelete) {
+      try {
+        await fs.promises.unlink(entry.filePath);
+        deletedCount += 1;
+        deletedPaths.push(entry.filePath);
+      } catch (error) {
+        console.warn("[vaultBackupBridge] Failed to delete old backup:", entry.filePath, error);
+      }
+    }
+    forgetCachedFiles(deletedPaths);
     return {
-      deletedCount: result.deletedCount,
-      keptCount: result.keptCount,
+      deletedCount,
+      keptCount: Math.min(valid.length, sanitizedMaxCount),
     };
   }
 
@@ -735,6 +729,11 @@ function createVaultBackupService({ app, safeStorage, shell }) {
 
     let createdAt = Date.now();
     if (createdAt <= lastCreatedAt) createdAt = lastCreatedAt + 1;
+    // A clock rollback across process restarts resets lastCreatedAt, while
+    // existing backups keep their later timestamps. Floor against persisted
+    // backups so the new protective snapshot cannot sort as the oldest file.
+    const persistedNewest = await newestPersistedCreatedAt(dirPath);
+    if (createdAt <= persistedNewest) createdAt = persistedNewest + 1;
     lastCreatedAt = createdAt;
     const id = crypto.randomUUID();
     const preview = buildPreview(payload);
@@ -832,9 +831,8 @@ function createVaultBackupService({ app, safeStorage, shell }) {
       // Listing will refill the cache if this post-write stat fails.
     }
 
-    // Standard filenames encode createdAt + id, so retention can drop the
-    // oldest files without re-reading every payload blob.
-    await pruneBackups(dirPath, options.maxCount);
+    // Keep the snapshot we just wrote even if retention is already full.
+    await pruneBackups(dirPath, options.maxCount, filePath);
 
     return {
       created: true,

@@ -1019,11 +1019,12 @@ test("createBackup, trimBackups, readBackup, and listBackups avoid re-reading ev
     assert.equal(
       backupJsonReads(readPaths, backupDir).length,
       0,
-      "trimBackups should prune by filename order without reading payloads",
+      "trimBackups should reuse cached summaries instead of re-reading payloads",
     );
     assert.equal((await reader.listBackups()).length, 3);
 
     const afterTrim = createService(rootDir);
+    await afterTrim.listBackups();
     readPaths.length = 0;
     const next = await afterTrim.createBackup({
       payload: samplePayload({
@@ -1043,9 +1044,10 @@ test("createBackup, trimBackups, readBackup, and listBackups avoid re-reading ev
       maxCount: 3,
     });
     assert.equal(next.created, true);
-    assert.ok(
-      backupJsonReads(readPaths, backupDir).length <= 1,
-      "createBackup should inspect only the newest backup for fingerprint dedupe",
+    assert.equal(
+      backupJsonReads(readPaths, backupDir).length,
+      0,
+      "createBackup should reuse cached summaries instead of re-reading every payload",
     );
     const remaining = await afterTrim.listBackups();
     assert.equal(remaining.length, 3);
@@ -1084,6 +1086,86 @@ test("createBackup still dedupes and readBackup falls back for non-standard file
     const listed = await service.listBackups();
     assert.equal(listed.length, 1);
     assert.equal(listed[0].id, first.backup.id);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("createBackup keeps the new protective snapshot after a clock rollback", async () => {
+  const rootDir = createTempRoot();
+  const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+
+  try {
+    const firstService = createService(rootDir);
+    const first = await firstService.createBackup({
+      payload: samplePayload(),
+      reason: "before_restore",
+      maxCount: 1,
+    });
+    assert.equal(first.created, true);
+
+    const futureCreatedAt = Date.now() + 60_000;
+    const originalName = fs.readdirSync(backupDir).find((name) => name.endsWith(".json"));
+    const originalPath = path.join(backupDir, originalName);
+    const record = JSON.parse(fs.readFileSync(originalPath, "utf8"));
+    record.createdAt = futureCreatedAt;
+    const futureName = `vault-backup-${futureCreatedAt}-${record.id}.json`;
+    fs.writeFileSync(path.join(backupDir, futureName), JSON.stringify(record));
+    fs.unlinkSync(originalPath);
+
+    const restarted = createService(rootDir);
+    const next = await restarted.createBackup({
+      payload: samplePayload({
+        hosts: [{
+          id: "h-new",
+          label: "host-new",
+          hostname: "host-new",
+          username: "root",
+          port: 22,
+          os: "linux",
+          group: "",
+          tags: [],
+          protocol: "ssh",
+        }],
+      }),
+      reason: "before_restore",
+      maxCount: 1,
+    });
+    assert.equal(next.created, true);
+    const remaining = await restarted.listBackups();
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].id, next.backup.id);
+    const restored = await restarted.readBackup({ id: next.backup.id });
+    assert.equal(restored.payload.hosts[0].id, "h-new");
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("trimBackups does not let a corrupt newer file displace a valid backup", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+  const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+
+  try {
+    const valid = await service.createBackup({
+      payload: samplePayload(),
+      reason: "before_restore",
+      maxCount: 5,
+    });
+    fs.writeFileSync(
+      path.join(backupDir, `vault-backup-${Date.now() + 1}-corrupt.json`),
+      "{ this is not json",
+      { mode: 0o600 },
+    );
+
+    const trimmed = await service.trimBackups({ maxCount: 1 });
+    assert.equal(trimmed.deletedCount, 0);
+    const listed = await service.listBackups();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, valid.backup.id);
+    const restored = await service.readBackup({ id: valid.backup.id });
+    assert.equal(restored.payload.hosts[0].label, "prod");
   } finally {
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
