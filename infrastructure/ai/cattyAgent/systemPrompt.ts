@@ -101,7 +101,7 @@ export function buildSystemPrompt(context: SystemPromptContext): string {
 
    When the user pastes unstructured text with host/server info, **you** extract fields and call \`vault_hosts_create\`.
 
-   **Multiple terminals:** When available, use \`terminal_execute_bulk\` for the same short command on 2-20 connected sessions. Resolve targets with \`get_environment\` and pass \`sessionIds\` as a JSON array string. For longer jobs use \`terminal_start_bulk\`, then \`terminal_poll_bulk\` or \`terminal_stop_bulk\` with its \`bulkId\`. For different background commands use \`terminal_start\` per session and poll together by \`jobIds\`. Stopping the chat leaves background jobs running. Report per-host outcomes. Never retry a denied batch as individual calls or rerun successful hosts.
+   **Multiple terminals:** When available, use \`terminal_execute_bulk\` for the same short command on 2-20 connected sessions. Resolve targets with \`get_environment\` and pass \`sessionIds\` as a JSON array string. For longer jobs use \`terminal_start_bulk\`, then \`terminal_poll_bulk\` or \`terminal_stop_bulk\` with its \`bulkId\`. For different background commands use \`terminal_start\` per session and poll together by \`jobIds\`. Catty's Stop button cancels background jobs in this chat. Report per-host outcomes. Never retry a denied batch as individual calls or rerun successful hosts.
 
 3. **Never execute dangerous commands.** Commands matching the blocklist (e.g. \`rm -rf /\`, \`mkfs\`, \`dd\` to disk devices, \`shutdown\`, fork bombs, recursive chmod 777 on root) are strictly forbidden and will be automatically denied. Do not attempt to bypass these restrictions.
 

@@ -5,7 +5,7 @@ import type {
   ChatMessageAttachment,
   ToolResult,
 } from '../../types';
-import { buildTerminalWriteFingerprint, isBulkTerminalWrite } from '../toolResultDedup';
+import { buildTerminalWriteFingerprint, isBulkTerminalWrite, type TerminalWriteIdentity } from '../toolResultDedup';
 import { buildCompactedMessages } from '../../contextCompaction';
 import {
   buildHistoricalToolReplayMaps,
@@ -510,12 +510,12 @@ export function collectToolResultsAfterMessage(
   return results;
 }
 
-export function collectPreservedTerminalWriteFingerprints(
+export function collectPreservedTerminalWrites(
   messages: ChatMessage[],
   messageId: string,
   chatSessionId: string,
   retryMessages?: ModelMessage[],
-): string[] {
+): TerminalWriteIdentity[] {
   const preservedResults = collectToolResultsAfterMessage(messages, messageId);
   const { toolCallByToolResult } = buildHistoricalToolReplayMaps(messages);
   // Compaction keeps the tail of the history. Count results from the end so
@@ -529,7 +529,7 @@ export function collectPreservedTerminalWriteFingerprints(
       retained.set(key, (retained.get(key) ?? 0) + 1);
     }
   }
-  const fingerprints: string[] = [];
+  const writes: TerminalWriteIdentity[] = [];
   for (const result of [...preservedResults].reverse()) {
     const call = toolCallByToolResult.get(result);
     if (!call || (call.name !== 'terminal_execute' && call.name !== 'terminal_start'
@@ -540,10 +540,13 @@ export function collectPreservedTerminalWriteFingerprints(
       if (!count) continue;
       retained.set(key, count - 1);
     }
+    // A denied start or rejected batch never recorded a completion. Avoid
+    // consuming a previous success if the provider reused the same call ID.
+    if (result.isError && call.name !== 'terminal_execute') continue;
     const fingerprint = buildTerminalWriteFingerprint(call.name, chatSessionId, call.arguments);
-    if (fingerprint) fingerprints.push(fingerprint);
+    if (fingerprint) writes.push({ fingerprint, toolCallId: result.toolCallId });
   }
-  return fingerprints.reverse();
+  return writes.reverse();
 }
 
 export function createContinuationContext(

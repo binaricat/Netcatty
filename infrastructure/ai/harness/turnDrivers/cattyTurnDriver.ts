@@ -46,7 +46,7 @@ import { getNetcattyBridge, generateId, resolveUserSkillsContext } from '../../a
 import {
   buildCattySdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
-  collectPreservedTerminalWriteFingerprints,
+  collectPreservedTerminalWrites,
   createContinuationContext,
   resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
@@ -763,7 +763,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           force: true,
           compressForRequestTooLargeRetry: true,
         })).messages);
-        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWriteFingerprints(
+        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWrites(
           latestSession.messages, assistantMsgId, sessionId, retryMessages,
         ));
         await runStream(retryMessages, retryAssistantMsgId);
@@ -815,7 +815,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           throw streamErr;
         }
         const retryMessages = stripped.messages;
-        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWriteFingerprints(
+        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWrites(
           latestSession.messages, assistantMsgId, sessionId, retryMessages,
         ));
         await runStream(retryMessages, retryAssistantMsgId);

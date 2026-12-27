@@ -943,7 +943,7 @@ function createCatalogTool(
     description: spec.description,
     inputSchema,
     contextSchema: cattyToolContextSchema,
-    execute: async (args, { toolCallId: _toolCallId, abortSignal, context }) => {
+    execute: async (args, { toolCallId, abortSignal, context }) => {
       const toolContext = context as CattyToolContext;
       const deps = toolDepsFromContext(toolContext);
       const { toolOutputStore, toolResultDedup, toolOutputMaxChars, contextWindow } = toolContext;
@@ -956,10 +956,10 @@ function createCatalogTool(
         args as Record<string, unknown>,
         deps.chatSessionId,
       );
-      const keys = new Set(queueKey ? [queueKey] : []);
-      // Reserve all slots synchronously. An overlapping single call waits,
-      // while a call on an unrelated session can proceed.
       const targets = isBulkTerminalWrite(spec.toolName) ? bulkSessionIds(args.sessionIds) : undefined;
+      // Foreground batches also share the bridge's per-chat exec lock.
+      // Background starts only conflict on the terminals they actually use.
+      const keys = new Set(queueKey && !(targets && spec.capabilityId === 'terminal.startBulk') ? [queueKey] : []);
       for (const id of targets ?? []) keys.add(`${deps.chatSessionId ?? 'global'}:${id}`);
       const slots = Array.from(keys, reserveSessionSlot);
 
@@ -1049,7 +1049,7 @@ function createCatalogTool(
                   maxOutputChars: effectiveToolOutputMaxChars,
                 }),
               };
-              if (writeFingerprint) toolResultDedup?.rememberCompletedWrite(writeFingerprint, fittedFailure);
+              if (writeFingerprint) toolResultDedup?.rememberCompletedWrite(writeFingerprint, toolCallId, fittedFailure);
               return fittedFailure;
             }
             const fitted = fitTerminalExecuteResultForModel({
@@ -1061,7 +1061,7 @@ function createCatalogTool(
               toolOutputStore,
               maxOutputChars: effectiveToolOutputMaxChars,
             });
-            if (writeFingerprint) toolResultDedup?.rememberCompletedWrite(writeFingerprint, fitted);
+            if (writeFingerprint) toolResultDedup?.rememberCompletedWrite(writeFingerprint, toolCallId, fitted);
             return fitted;
           } finally {
             abortSignal?.removeEventListener('abort', cancelOnAbort);
@@ -1096,7 +1096,11 @@ function createCatalogTool(
         }
 
         const bulk = isBulkTerminalTool(spec.toolName);
-        const scope = bulk ? toolContext.getExecutorContext().sessions.map(session => session.sessionId) : undefined;
+        // Match terminal_stop: ownership remains with the originating chat
+        // even if a terminal has since left its workspace. Polls stay scoped.
+        const scope = bulk && spec.capabilityId !== 'terminal.stopBulk'
+          ? toolContext.getExecutorContext().sessions.map(session => session.sessionId)
+          : undefined;
         if (isBulkTerminalWrite(spec.toolName)) {
           if (deps.permissionMode === 'observer') return { error: 'Observer mode blocks write operations.' };
           if (targets?.some(id => !scope?.includes(id))) {
@@ -1313,7 +1317,7 @@ function createCatalogTool(
           && (bulk ? ('ok' in raw && raw.ok === true)
             : (raw as { ok?: boolean }).ok !== false && typeof (raw as { jobId?: unknown }).jobId === 'string')
         ) {
-          toolResultDedup?.rememberCompletedWrite(writeFingerprint, fittedRaw);
+          toolResultDedup?.rememberCompletedWrite(writeFingerprint, toolCallId, fittedRaw);
         }
         return fittedRaw;
         })();

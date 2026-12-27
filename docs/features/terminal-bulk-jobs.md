@@ -59,7 +59,8 @@ job start.
   If no job started, the call fails with `Error: No background job was started.`
 - Each session stays busy until its job ends (at most 1 hour), so other commands on it
   are refused meanwhile.
-- Jobs keep running when the agent run is stopped. Stop them with `terminal_stop_bulk`.
+- Catty's Stop button cancels the chat's background jobs. With external MCP,
+  explicitly call `terminal_stop_bulk` to stop jobs you no longer need.
 - There is no way to answer prompts in a running job, so use non-interactive commands
   (`-y`, `DEBIAN_FRONTEND=noninteractive`, `sudo -n`).
 
@@ -110,7 +111,8 @@ job start.
 Stops every job with the existing `terminal_stop` behavior: no approval, and it works
 in observer mode, so a runaway rollout can always be stopped. Each job reports its
 status (`stopping`, or its final status if it already ended); missing jobs are reported
-per job as `unavailable`.
+per job as `unavailable`. Catty can still stop jobs owned by this chat after a
+terminal leaves the workspace. Reading output still requires the terminal to be in scope.
 
 ## `bulkId`
 

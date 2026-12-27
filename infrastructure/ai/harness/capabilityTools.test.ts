@@ -8,7 +8,7 @@ import {
 } from './capabilityTools';
 import { ToolOutputStore } from './toolOutputStore';
 import { buildTerminalWriteFingerprint, ToolResultDedup } from './toolResultDedup';
-import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/cattyMessageBuilder';
+import { collectPreservedTerminalWrites } from './turnDrivers/cattyMessageBuilder';
 
 describe('capabilityTools session queue keys', () => {
   it('does not queue read-only harness tools behind terminal session writes', () => {
@@ -250,7 +250,7 @@ describe('capabilityTools result fitting', () => {
       },
       [], 'auto', undefined, 'chat-1', undefined, dedup,
     );
-    const execute = withCattyToolContext(tools.terminal_execute, toolsContext.terminal_execute);
+    const execute = withCattyToolContext(tools.terminal_execute, toolsContext.terminal_execute, 'call-1');
     const args = { sessionId: 'session-1', command: 'npm test' };
     await execute.execute(args);
     const retryHistory = [
@@ -269,7 +269,7 @@ describe('capabilityTools result fitting', () => {
         toolResults: [{ toolCallId: 'call-1', content: 'run 1' }],
       },
     ];
-    dedup.enableWriteReplay(collectPreservedTerminalWriteFingerprints(
+    dedup.enableWriteReplay(collectPreservedTerminalWrites(
       retryHistory,
       'assistant-progress',
       'chat-1',
@@ -303,10 +303,10 @@ describe('capabilityTools result fitting', () => {
     ];
 
     assert.deepEqual(
-      collectPreservedTerminalWriteFingerprints(retryHistory, 'assistant-a', 'chat-1'),
+      collectPreservedTerminalWrites(retryHistory, 'assistant-a', 'chat-1'),
       [
-        buildTerminalWriteFingerprint('terminal_execute', 'chat-1', commandA),
-        buildTerminalWriteFingerprint('terminal_execute', 'chat-1', commandB),
+        { fingerprint: buildTerminalWriteFingerprint('terminal_execute', 'chat-1', commandA), toolCallId: 'reused-call' },
+        { fingerprint: buildTerminalWriteFingerprint('terminal_execute', 'chat-1', commandB), toolCallId: 'reused-call' },
       ],
     );
   });

@@ -7,12 +7,22 @@ export interface ToolResultDedupEntry {
   preview: string;
 }
 
+export interface TerminalWriteIdentity {
+  fingerprint: string;
+  toolCallId: string;
+}
+
+interface CompletedWrite {
+  toolCallId: string;
+  result: unknown;
+}
+
 export class ToolResultDedup {
   private turnNumber = 0;
   private readonly cache = new Map<string, ToolResultDedupEntry>();
   private readonly consumedBudgets = new Map<string, number>();
-  private readonly completedWrites = new Map<string, unknown[]>();
-  private replayableWrites = new Map<string, unknown[]>();
+  private readonly completedWrites = new Map<string, CompletedWrite[]>();
+  private replayableWrites = new Map<string, CompletedWrite[]>();
   private readonly terminalJobSessions = new Map<string, string>();
   private writeReplayEnabled = false;
 
@@ -34,9 +44,9 @@ export class ToolResultDedup {
     this.writeReplayEnabled = false;
   }
 
-  rememberCompletedWrite(fingerprint: string, result: unknown): void {
+  rememberCompletedWrite(fingerprint: string, toolCallId: string, result: unknown): void {
     const results = this.completedWrites.get(fingerprint) ?? [];
-    results.push(result);
+    results.push({ toolCallId, result });
     this.completedWrites.set(fingerprint, results);
   }
 
@@ -48,24 +58,28 @@ export class ToolResultDedup {
     return this.terminalJobSessions.get(jobId);
   }
 
-  enableWriteReplay(preservedFingerprints: Iterable<string> = []): void {
+  enableWriteReplay(preserved: readonly TerminalWriteIdentity[] = []): void {
     this.replayableWrites = new Map(
       Array.from(this.completedWrites, ([fingerprint, results]) => [fingerprint, [...results]]),
     );
     this.writeReplayEnabled = true;
-    for (const fingerprint of preservedFingerprints) {
-      this.consumeReplay(fingerprint);
+    // The same command can have multiple completions (and distinct job IDs).
+    // Compaction preserves the newest calls, even if a provider reuses an ID.
+    for (const { fingerprint, toolCallId } of preserved) {
+      const results = this.replayableWrites.get(fingerprint);
+      if (!results) continue;
+      for (let i = results.length - 1; i >= 0; i--) {
+        if (results[i].toolCallId !== toolCallId) continue;
+        results.splice(i, 1);
+        break;
+      }
     }
   }
 
   replayCompletedWrite(fingerprint: string): unknown | undefined {
     if (!this.writeReplayEnabled) return undefined;
-    return this.consumeReplay(fingerprint);
-  }
-
-  private consumeReplay(fingerprint: string): unknown | undefined {
     const results = this.replayableWrites.get(fingerprint);
-    const result = results?.shift();
+    const result = results?.shift()?.result;
     if (results?.length === 0) this.replayableWrites.delete(fingerprint);
     return result;
   }

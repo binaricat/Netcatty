@@ -7,7 +7,7 @@ import { buildCattyToolApproval } from './cattyToolApproval';
 import { isFreshApprovalOnlyCapability, listGrantableCapabilityIds, resolveCapabilityId } from './permissionGrants';
 import { buildTerminalWriteFingerprint, ToolResultDedup } from './toolResultDedup';
 import { ToolOutputStore } from './toolOutputStore';
-import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/cattyMessageBuilder';
+import { collectPreservedTerminalWrites } from './turnDrivers/cattyMessageBuilder';
 
 const bridge = createRequire(import.meta.url)('../../../electron/bridges/mcpServerBridge.cjs');
 const sessions = ['a', 'b', 'c'].map(sessionId => ({
@@ -130,6 +130,8 @@ test('catalog to main bridge: one approval, parallel worker requests, no partial
   assert.equal((await call('terminal_poll_bulk', { bulkId: start.bulkId })).counts.unavailable, 1);
   inScope = sessions;
   assert.equal((await call('terminal_poll_bulk', { bulkId: start.bulkId })).counts.running, 2);
+  inScope = [sessions[0]];
+  bridge.updateSessionMetadata(inScope, chat);
   assert.equal((await call('terminal_stop_bulk', { bulkId: start.bulkId })).counts.stopping, 2);
   assert.equal(approvals.length, 3);
   assert.equal(sent.length, 4);
@@ -143,7 +145,7 @@ for (const name of writes) {
       aiExec,
       aiCapability: async () => ({ ok: true, counts: { completed: 1, timeout: 1 }, batch: ++calls }),
     }, { sessions }, [], 'auto', undefined, chat, undefined, dedup, { agentKind: 'global' });
-    const tool = withCattyToolContext(bundle.tools[name], bundle.toolsContext[name]);
+    const tool = withCattyToolContext(bundle.tools[name], bundle.toolsContext[name], 'c');
     await tool.execute(args);
     dedup.enableWriteReplay();
     await tool.execute({ ...args, sessionIds: '["a","c"]' });
@@ -154,8 +156,8 @@ for (const name of writes) {
       { id: 'a', timestamp: 1, role: 'assistant' as const, content: '', toolCalls: [{ id: 'c', name, arguments: args }] },
       { id: 't', timestamp: 2, role: 'tool' as const, content: '', toolResults: [{ toolCallId: 'c', content: 'result' }] },
     ];
-    assert.deepEqual(collectPreservedTerminalWriteFingerprints(history, 'a', chat, []), []);
-    dedup.enableWriteReplay(collectPreservedTerminalWriteFingerprints(history, 'a', chat, [
+    assert.deepEqual(collectPreservedTerminalWrites(history, 'a', chat, []), []);
+    dedup.enableWriteReplay(collectPreservedTerminalWrites(history, 'a', chat, [
       { role: 'tool', content: [{ type: 'tool-result', toolName: name, toolCallId: 'c', output: { type: 'text', value: 'result' } }] },
     ]));
     await tool.execute(args);
@@ -172,10 +174,60 @@ test('compaction retains only the last batch when a provider reuses a call ID', 
     { id: 't' + i, timestamp: 2 * i + 1, role: 'tool' as const, content: '',
       toolResults: [{ toolCallId: 'same-id', content: 'result' }] },
   ]);
-  assert.deepEqual(collectPreservedTerminalWriteFingerprints(messages, 'a0', chat, [
+  assert.deepEqual(collectPreservedTerminalWrites(messages, 'a0', chat, [
     { role: 'tool', content: [{ type: 'tool-result', toolName: name, toolCallId: 'same-id',
       output: { type: 'text', value: 'result' } }] },
-  ]), [buildTerminalWriteFingerprint(name, chat, last)]);
+  ]), [{ fingerprint: buildTerminalWriteFingerprint(name, chat, last), toolCallId: 'same-id' }]);
+});
+
+test('only the retained attempt is excluded when an identical batch is repeated', async () => {
+  const name = 'terminal_start_bulk';
+  const dedup = new ToolResultDedup();
+  let starts = 0;
+  const bundle = createCattyToolsFromCatalog({
+    aiExec,
+    aiCapability: async () => ({ ok: true, bulkId: 'batch-' + ++starts }),
+  }, { sessions }, [], 'auto', undefined, chat, undefined, dedup);
+  const start = (id: string) => withCattyToolContext(bundle.tools[name], bundle.toolsContext[name], id)
+    .execute(args) as Promise<{ bulkId: string }>;
+  await start('first');
+  await start('second');
+  const fingerprint = buildTerminalWriteFingerprint(name, chat, args)!;
+  dedup.enableWriteReplay([{ fingerprint, toolCallId: 'second' }]);
+  assert.equal((await start('retry')).bulkId, 'batch-1');
+  const failed = collectPreservedTerminalWrites([
+    { id: 'a', timestamp: 1, role: 'assistant', content: '', toolCalls: [{ id: 'first', name, arguments: args }] },
+    { id: 't', timestamp: 2, role: 'tool', content: '',
+      toolResults: [{ toolCallId: 'first', content: 'preflight failed', isError: true }] },
+  ], 'a', chat);
+  dedup.enableWriteReplay(failed);
+  assert.equal((await start('retry1')).bulkId, 'batch-1');
+  assert.equal((await start('retry2')).bulkId, 'batch-2');
+  assert.equal(starts, 2);
+});
+
+test('disjoint background batches can start together while overlapping batches wait', async () => {
+  const starts: string[] = [];
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const bundle = createCattyToolsFromCatalog({
+    aiExec,
+    aiCapability: async (_method, params) => {
+      starts.push(String(params.sessionIds));
+      if (params.sessionIds === args.sessionIds) await pending;
+      return { ok: true };
+    },
+  }, { sessions: [...sessions, { ...sessions[0], sessionId: 'd' }] }, [], 'auto', undefined, chat);
+  const tool = withCattyToolContext(bundle.tools.terminal_start_bulk, bundle.toolsContext.terminal_start_bulk);
+  const calls = [args.sessionIds, '["c","d"]', '["a","c"]'].map(sessionIds => tool.execute({ ...args, sessionIds }));
+  await nextTick();
+  try {
+    assert.deepEqual(starts, [args.sessionIds, '["c","d"]']);
+  } finally {
+    finish();
+    await Promise.all(calls);
+  }
+  assert.equal(starts[2], '["a","c"]');
 });
 
 test('a pending batch queues overlapping calls, lets unrelated sessions run and skips a cancelled waiter', async () => {
