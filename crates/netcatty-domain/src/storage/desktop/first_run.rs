@@ -233,7 +233,7 @@ impl FileVaultStore {
                 {
                     return Err(invalid());
                 }
-                self.publish_import(root, doc, Box::default(), None, authorization.as_ref(), standalone)?;
+                self.publish_import(root, doc, Box::default(), None, Value::Object(Default::default()), authorization.as_ref(), standalone)?;
                 return Ok(Some(DesktopImport::default()));
             }
             if let Some(snapshot) = browser::standalone(root, &self.root_dir, initial())? {
@@ -282,7 +282,7 @@ impl FileVaultStore {
         for &(key, field) in electron::COLLECTIONS {
             if matches!(
                 field,
-                "notes" | "noteGroups" | "snippets" | "snippetPackages" | "keys" | "identities"
+                "notes" | "noteGroups" | "snippets" | "snippetPackages" | "keys" | "identities" | "knownHosts"
             ) {
                 if let Some(raw) = data.db.read(key)? {
                     doc["payload"][field] = serde_json::from_str(&raw).map_err(|_| invalid())?;
@@ -291,6 +291,15 @@ impl FileVaultStore {
         }
         data.read_history(&mut doc)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
+        // Preserve the existing trust decisions on this device, but refuse
+        // malformed or ambiguous records instead of adopting invalid pins.
+        let mut known_ids = std::collections::BTreeSet::new();
+        if snapshot.payload.known_hosts.iter().any(|known| known.id.trim().is_empty()
+            || !known_ids.insert(known.id.as_str()) || known.hostname.trim().is_empty()
+            || known.port == 0 || known.key_type.trim().is_empty() || known.public_key.trim().is_empty())
+        {
+            return Err(invalid());
+        }
         let records = |key: &str| -> Result<Vec<Value>, DomainError> {
             match data.db.read(key)? {
                 None => Ok(Vec::new()),
@@ -330,7 +339,15 @@ impl FileVaultStore {
         }
         let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
         let path_secrets = data.db.read(crate::default_key_passphrases::ELECTRON_STORAGE_KEY)?;
-        self.publish_import(root, doc, envelope, path_secrets, authorization.as_ref(), authorized)?;
+        let mut ai = serde_json::Map::new();
+        for &(name, field) in electron::AI {
+            let Some(raw) = data.db.read(name)? else { continue };
+            let value = if matches!(field, "activeProviderId" | "activeModelId") {
+                Value::String(raw)
+            } else { serde_json::from_str(&raw).map_err(|_| invalid())? };
+            if !value.is_null() { ai.insert(field.into(), value); }
+        }
+        self.publish_import(root, doc, envelope, path_secrets, Value::Object(ai), authorization.as_ref(), authorized)?;
         Ok(Some(report))
     }
 
@@ -340,6 +357,7 @@ impl FileVaultStore {
         mut doc: Value,
         mut envelope: Box<SettingsDiskEnvelope>,
         path_secrets: Option<String>,
+        ai: Value,
         authorization: Option<&(&Value, crate::crypto::AppLockVerifier)>,
         authorized: impl FnOnce() -> Result<bool, DomainError>,
     ) -> Result<(), DomainError> {
@@ -352,6 +370,9 @@ impl FileVaultStore {
                 envelope.settings.extras.insert(key.into(), false.into());
             }
         }
+        // Authenticate every original provider field and protect it with the
+        // native provider key before any settings snapshot can be published.
+        credentials::reprotect_ai(root, ai, &mut envelope, self.device.as_ref())?;
         let mut settings = serde_json::to_value(envelope).map_err(|_| invalid())?;
         electron::pack_settings(&mut settings)?;
         // Finish serialization and both disk writes before publishing either

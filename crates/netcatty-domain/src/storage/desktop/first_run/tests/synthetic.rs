@@ -479,3 +479,35 @@ fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and
 
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn first_run_preserves_known_hosts_and_provider_configuration() {
+    use std::sync::Arc;
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    ensure_private_dir(&dir);
+    ensure_private_dir(&root);
+    let known = json!([{"id":"fixture-known","hostname":"fixture.invalid","port":2222,"keyType":"ssh-ed25519","publicKey":"SHA256:dGhpcy1pcy1hLWZpeHR1cmU","discoveredAt":1}]).to_string();
+    let providers = json!([{"id":"fixture-provider","name":"Fixture","baseUrl":"http://127.0.0.1:9/v1","apiKey":"","customHeaders":{"X-Fixture":""}}]).to_string();
+    install_fixture(&root, &[("netcatty_hosts_v1", "[]"), ("netcatty_known_hosts_v1", &known),
+        ("netcatty_ai_providers_v1", &providers), ("netcatty_ai_active_provider_v1", "fixture-provider"),
+        ("netcatty_ai_active_model_v1", "fixture-model")]);
+    let device = Device::new(native.clone(), Arc::new(MemorySecretStore::default()));
+    let store = FileVaultStore::with_device(native.clone(), device);
+    assert!(store.import_from(&root, VaultSnapshot::default, |_| panic!("no forwards")).unwrap().is_some());
+    let snap = store.load_snapshot().unwrap();
+    assert_eq!(snap.payload.known_hosts.len(), 1);
+    assert_eq!(snap.payload.known_hosts[0].id, "fixture-known");
+    assert_eq!(snap.payload.known_hosts[0].port, 2222);
+    let mut settings: Value = serde_json::from_slice(&fs::read(native.join(SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    electron::unpack_settings(&mut settings).unwrap();
+    assert_eq!(settings["settings"]["ai"]["providers"][0]["id"], "fixture-provider");
+    assert_eq!(settings["settings"]["ai"]["activeProviderId"], "fixture-provider");
+    assert_eq!(settings["settings"]["ai"]["activeModelId"], "fixture-model");
+    assert_eq!(settings["settings"]["ai"]["globalPermissionMode"], "confirm");
+    assert!(store.desktop_import_pending().unwrap());
+    store.confirm_desktop_import().unwrap();
+    assert!(store.import_from(&root, VaultSnapshot::default, |_| false).unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}

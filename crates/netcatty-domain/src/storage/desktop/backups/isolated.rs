@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
-mod providers;
+pub(in crate::storage::desktop) mod providers;
 
 pub(in crate::storage) struct History {
     pub(super) root: PathBuf,

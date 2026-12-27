@@ -47,7 +47,7 @@ fn visit(
     Ok(())
 }
 
-pub(super) fn reprotect(
+pub(in crate::storage::desktop) fn reprotect(
     payload: &mut SyncPayload,
     current: &SyncPayload,
     target: &dyn SecretStore,

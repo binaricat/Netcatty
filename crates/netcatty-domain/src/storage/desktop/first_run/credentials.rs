@@ -110,6 +110,33 @@ pub(super) fn open_file_passphrases(
     serde_json::to_string(&file).map(Zeroizing::new).map(Some).map_err(|_| invalid())
 }
 
+// Only provider records, their selected model and web-search config are carried.
+// External agent commands, executable definitions, and cloud sign-ins remain local.
+pub(super) fn reprotect_ai(
+    root: &Path, ai: Value, envelope: &mut SettingsDiskEnvelope, device: Option<&std::sync::Arc<Device>>,
+) -> Result<(), DomainError> {
+    if ai.as_object().is_some_and(|map| map.is_empty()) { return Ok(()); }
+    let device = device.ok_or_else(invalid)?;
+    let target = ProfileSecrets::new(device.clone(), "ai");
+    let mut payload = SyncPayload::default();
+    payload.raw_settings_json = Some(json!({"ai": ai}));
+    let mut source = None;
+    super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
+        if source.is_none() { source = Some(load(root)?); }
+        decrypt(source.as_ref().ok_or_else(invalid)?, blob).map(Zeroizing::new)
+    })?;
+    let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
+        .and_then(Value::as_object).ok_or_else(invalid)?;
+    // Keep the native security defaults and settings already seeded separately.
+    let mut local = serde_json::to_value(&envelope.settings.ai).map_err(|_| invalid())?;
+    let local = local.as_object_mut().ok_or_else(invalid)?;
+    for &(_, field) in electron::AI {
+        if let Some(value) = incoming.get(field) { local.insert(field.into(), value.clone()); }
+    }
+    envelope.settings.ai = serde_json::from_value(Value::Object(local.clone())).map_err(|_| invalid())?;
+    Ok(())
+}
+
 const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];
 const FIELDS: [&str; 6] = ["/password", "/telnetPassword", "/proxyConfig/password", "/config/password", "/privateKey", "/passphrase"];
 

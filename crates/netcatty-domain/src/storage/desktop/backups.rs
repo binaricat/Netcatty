@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 #[cfg(target_os = "macos")]
 use super::Desktop as History;
 #[cfg(any(windows, target_os = "linux"))]
-mod isolated;
+pub(super) mod isolated;
 #[cfg(any(windows, target_os = "linux"))]
 use isolated::History;
 
