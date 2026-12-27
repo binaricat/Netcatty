@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 arch=$(uname -m)
 case "$arch" in
   aarch64)
@@ -48,6 +49,10 @@ cat "$tools/runtime" "$tools/filesystem" > "$image"
 readelf -h "$image"
 chmod +x "$image"
 "$image" --appimage-extract-and-run --check-bundled-assets
+# The distribution-native entry link must be maintained by the package hooks,
+# not owned by the payload. On downgrade, older RPM versions recreate an
+# alternatives-managed link before the native payload is removed.
+rm "$app/usr/bin/netcatty"
 cat > "$tools/nfpm.yml" <<CONFIG
 name: netcatty
 arch: $goarch
@@ -59,10 +64,24 @@ license: GPL-3.0-only
 # Let the native installer resolve desktop libraries on minimal installations.
 overrides:
   deb:
+    scripts:
+      postinstall: $PWD/scripts/packaging/linux-restore-entry.sh
+      postremove: $PWD/scripts/packaging/linux-remove-entry.sh
     depends: ["libasound2t64 | libasound2", "libfontconfig1", "libxkbcommon-x11-0", "libx11-xcb1", "libx11-6", "libxi6", "libxrender1", "libxcb-randr0", "libxcb-shape0", "libxcb-xfixes0", "libwayland-client0", "libvulkan1", "libdbus-1-3", "libudev1", "xdg-utils"]
   rpm:
+    scripts:
+      postremove: $PWD/scripts/packaging/linux-remove-entry.sh
+    rpm:
+      scripts:
+        posttrans: $PWD/scripts/packaging/linux-restore-entry.sh
     depends: [alsa-lib, fontconfig, libxkbcommon-x11, libX11-xcb, libX11, libXi, libXrender, libxcb, libwayland-client, vulkan-loader, dbus-libs, systemd-libs, xdg-utils]
   archlinux:
+    scripts:
+      postinstall: $PWD/scripts/packaging/linux-restore-entry.sh
+      postremove: $PWD/scripts/packaging/linux-remove-entry.sh
+    archlinux:
+      scripts:
+        postupgrade: $PWD/scripts/packaging/linux-restore-entry.sh
     depends: [alsa-lib, fontconfig, libxkbcommon-x11, libx11, libxi, libxrender, libxcb, wayland, vulkan-icd-loader, dbus, systemd-libs, xdg-utils]
 contents:
   - src: $PWD/$app/usr
@@ -78,4 +97,4 @@ for format in deb rpm archlinux; do
   "$tools/nfpm" package --config "$tools/nfpm.yml" --packager "$format" --target "$file"
 done
 dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
-"$tools/probe/usr/bin/netcatty" --check-bundled-assets
+"$tools/probe/usr/lib/netcatty/netcatty-gpui" --check-bundled-assets
