@@ -25,6 +25,29 @@ npm ci --prefix $PSScriptRoot --ignore-scripts --no-audit --no-fund
 if ($LASTEXITCODE) { throw 'Failed to install pinned Windows installer tooling' }
 $builder = Join-Path $PSScriptRoot 'node_modules/electron-builder/cli.js'
 
+# The stock StartApp invokes StdUtils.ExecShellAsUser via a retained shortcut.
+# On current-user updates that shell handoff can hide the Electron data directory
+# from the new process even though both have the same SID/medium token. Launch
+# the exact installed executable directly only for an already unelevated
+# current-user update; never inherit administrator privileges. Leave every
+# elevated/per-machine or normal installation on the stock shell handoff.
+$commonNsis = Join-Path $PSScriptRoot 'node_modules/app-builder-lib/templates/nsis/common.nsh'
+$stockStart = '  ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$startAppArgs"'
+$directStart = @'
+  ${if} ${isUpdated}
+    ${andIf} $installMode == "CurrentUser"
+    ${andIfNot} ${UAC_IsAdmin}
+      Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" $startAppArgs'
+  ${else}
+    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$startAppArgs"
+  ${endif}
+'@
+$nsisText = [IO.File]::ReadAllText($commonNsis)
+if ([regex]::Matches($nsisText, [regex]::Escape($stockStart)).Count -ne 1) {
+    throw 'Unexpected pinned electron-builder StartApp template; review updater launch safety before packaging.'
+}
+[IO.File]::WriteAllText($commonNsis, $nsisText.Replace($stockStart, $directStart), [Text.UTF8Encoding]::new($false))
+
 # No Electron build / runtime is packaged: metadata only, with --prepackaged.
 $project = Join-Path $repo ('target/windows-upgrade-project-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $project | Out-Null
