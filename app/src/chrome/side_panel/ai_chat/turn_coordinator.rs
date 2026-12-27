@@ -13,7 +13,9 @@ use netcatty_catty_core::harness_state::{
     AGENT_TURN_BUSY,
 };
 use netcatty_domain::agent_activity::{ActivityDetail, ActivityStatus};
-use netcatty_transport::types::AiStreamChunk;
+use netcatty_transport::types::{AiStreamChunk, AiTurnRequest};
+
+use super::{AiMessageRole, LiveChatMessage};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::watch;
