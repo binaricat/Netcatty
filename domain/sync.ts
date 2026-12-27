@@ -492,9 +492,10 @@ export function retainLocalHostLastConnectedAt(
  * host list (#4976). Cloud payloads strip `managedSourceId`, and legacy cloud
  * snapshots may still carry another device's source ID, so incoming IDs are
  * discarded unless `preserveIncomingValid` is set (for same-device local
- * backups/imports). A binding is retained only if the referenced
+ * backups/imports). A local binding is retained only if the referenced
  * `ManagedSource` exists on this device, the incoming host is still an SSH
- * host, and its group still belongs to that source.
+ * host, and either its group belongs to that source or its group is unchanged
+ * from the local host (preserving bindings kept by managed-subgroup deletion).
  */
 export function retainLocalHostManagedSourceId(
   incoming: import('./models').Host[] | undefined,
@@ -507,29 +508,41 @@ export function retainLocalHostManagedSourceId(
     (localManagedSources ?? []).map((source) => [source.id, source]),
   );
   const localById = new Map(
-    (local ?? []).map((host) => [host.id, host.managedSourceId]),
+    (local ?? []).map((host) => [host.id, host]),
   );
-  const isValidBinding = (
+  const isActiveSshSource = (
     host: import('./models').Host,
     sourceId: string | undefined,
-  ): sourceId is string => {
-    if (!sourceId) return false;
-    const source = sourcesById.get(sourceId);
-    if (!source) return false;
-    if (host.protocol && host.protocol !== 'ssh') return false;
-    const group = host.group || '';
-    return group === source.groupName || group.startsWith(`${source.groupName}/`);
+  ): import('./models').ManagedSource | undefined => {
+    if (!sourceId) return undefined;
+    if (host.protocol && host.protocol !== 'ssh') return undefined;
+    return sourcesById.get(sourceId);
+  };
+  const isInSourceGroup = (
+    group: string | undefined,
+    source: import('./models').ManagedSource,
+  ): boolean => {
+    const normalized = group || '';
+    return normalized === source.groupName || normalized.startsWith(`${source.groupName}/`);
   };
 
   return incoming.map((host) => {
-    if (options?.preserveIncomingValid && isValidBinding(host, host.managedSourceId)) {
+    if (options?.preserveIncomingValid && isActiveSshSource(host, host.managedSourceId)) {
       return host;
     }
-    const localSourceId = localById.get(host.id);
-    if (isValidBinding(host, localSourceId)) {
-      return host.managedSourceId === localSourceId
+    const localHost = localById.get(host.id);
+    const localSourceId = localHost?.managedSourceId;
+    const localSource = isActiveSshSource(host, localSourceId);
+    if (
+      localSource
+      && (
+        isInSourceGroup(host.group, localSource)
+        || (host.group || '') === (localHost?.group || '')
+      )
+    ) {
+      return host.managedSourceId === localSource.id
         ? host
-        : { ...host, managedSourceId: localSourceId };
+        : { ...host, managedSourceId: localSource.id };
     }
     if (host.managedSourceId !== undefined) {
       return { ...host, managedSourceId: undefined };

@@ -396,6 +396,54 @@ test("retainLocalHostManagedSourceId preserves valid incoming bindings for local
   assert.equal(reconciled?.[1]?.managedSourceId, undefined);
 });
 
+test("retainLocalHostManagedSourceId preserves bindings kept after managed-subgroup deletion", () => {
+  const localSource = {
+    id: "managed-root",
+    type: "ssh_config" as const,
+    filePath: "/home/dev/.ssh/config",
+    groupName: "Managed",
+    lastSyncedAt: 100,
+  };
+  // buildVaultGroupDeletion() moves kept hosts to group: "" while retaining
+  // the parent managed source's managedSourceId.
+  const localSubgroupKept = {
+    id: "host-subgroup-kept",
+    label: "kept",
+    hostname: "kept.example.com",
+    username: "root",
+    group: "",
+    managedSourceId: localSource.id,
+    tags: [],
+    os: "linux" as const,
+    protocol: "ssh" as const,
+  };
+
+  // Unchanged group (e.g., remote label edit) preserves the local binding
+  const afterUnchangedGroupSync = retainLocalHostManagedSourceId(
+    [{ ...localSubgroupKept, label: "kept-edited", managedSourceId: undefined }],
+    [localSubgroupKept],
+    [localSource],
+  );
+  assert.equal(afterUnchangedGroupSync?.[0]?.managedSourceId, localSource.id);
+
+  // Moving to a different non-managed group remotely still detaches the binding
+  const afterRemoteMoveOut = retainLocalHostManagedSourceId(
+    [{ ...localSubgroupKept, group: "Production", managedSourceId: undefined }],
+    [localSubgroupKept],
+    [localSource],
+  );
+  assert.equal(afterRemoteMoveOut?.[0]?.managedSourceId, undefined);
+
+  // Local backup restore preserves the valid binding even with group: ""
+  const afterLocalRestore = retainLocalHostManagedSourceId(
+    [localSubgroupKept],
+    [],
+    [localSource],
+    { preserveIncomingValid: true },
+  );
+  assert.equal(afterLocalRestore?.[0]?.managedSourceId, localSource.id);
+});
+
 test("buildSyncPayload includes reusable proxy profiles", () => {
   const proxyProfiles = [
     {
