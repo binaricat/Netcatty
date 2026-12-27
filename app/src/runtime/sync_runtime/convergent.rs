@@ -27,7 +27,7 @@ struct Records {
     providers: BTreeMap<String, Observation>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Observation {
     payload: Value,
     state: Option<ConvergentSyncStateV2>,
@@ -90,6 +90,22 @@ impl SyncRuntime {
             .map_err(blocked)?;
         }
         Ok(records)
+    }
+
+    /// Preserve the revision/key fence even when a verified idle round does
+    /// not need to reencrypt the complete local replica.
+    fn persist_replica_if_changed(
+        &mut self,
+        records: &Records,
+        key: &DerivedMasterKey,
+        changed: bool,
+    ) -> Result<(), DomainError> {
+        if changed {
+            self.write_replica_store(records, key)
+        } else {
+            let _guard = self.state_lock()?;
+            self.validate_key(key)
+        }
     }
 
     fn write_replica_store(

@@ -548,6 +548,12 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     );
     let before_local = local_snapshot();
     let before_checkpoint = checkpoints();
+    let state_file = SyncRuntime::state_file_path(&root.path().join("b/checkpoints"));
+    let state_snapshot = || (
+        std::fs::read(&state_file).unwrap(),
+        std::fs::metadata(&state_file).unwrap().modified().unwrap(),
+    );
+    let before_state = state_snapshot();
     let local_chats = vb.cloud_payload().unwrap().ai_sessions;
     assert_eq!(local_chats.as_ref().unwrap()[0]["id"], "private-only");
     let mut edited = va.cloud_payload().unwrap();
@@ -559,7 +565,8 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     let remote = transport_to_domain_synced(&service.pull().await.unwrap().unwrap());
     let remote_doc = b.crypto.decrypt_cloud_document(&remote, pass).unwrap();
     assert_eq!(remote_doc["aiSessions"][0]["title"], "remote-only edit");
-    for _ in 0..2 {
+    let mut verified_state = None;
+    for _ in 0..3 {
         let verified = b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
         assert_eq!(verified[0].version, remote.meta.version);
         assert!(!verified[0].local_applied);
@@ -568,6 +575,15 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
         assert_eq!(vb.cloud_payload().unwrap().ai_sessions, local_chats);
         assert_eq!(checkpoints(), before_checkpoint, "idle convergence must not create a recovery checkpoint");
         assert_eq!(local_snapshot(), before_local, "idle convergence must not rewrite the local vault");
+        let current_state = state_snapshot();
+        if let Some(saved) = verified_state.as_ref() {
+            assert_eq!(&current_state, saved, "stable verified replica must not rewrite encrypted sync state");
+        } else {
+            // The first chat-only revision must still be recorded durably.
+            assert_ne!(current_state.0, before_state.0);
+            assert_eq!(b.state().local_version, remote.meta.version);
+            verified_state = Some(current_state);
+        }
     }
 
     // A genuine remote vault change still has to apply with protection.
@@ -588,6 +604,7 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     assert_eq!(vb.cloud_payload().unwrap().ai_sessions, local_chats);
     assert_eq!(checkpoints().len(), before_checkpoint.len() + 1);
     assert_ne!(local_snapshot().0, before_local.0);
+    assert_ne!(state_snapshot().0, verified_state.unwrap().0);
 
     // A local-only edit should still upload even though there is no local apply.
     // Keeping the two signals separate lets automatic sync complete rather

@@ -121,13 +121,17 @@ impl SyncRuntime {
                 return Err(blocked("Sync data changed. Review and sync again."));
             }
             if round == 0 {
+                let mut store_changed = records.replica.as_ref() != Some(&local_state);
                 records.replica = Some(local_state.clone());
                 if strategy != CloudSyncStrategy::PreferCloud
                     || !copies.iter().any(|(_, c)| c.is_some())
                 {
+                    store_changed |= records.local_snapshot.as_ref() != Some(&local);
                     records.local_snapshot = Some(local.clone());
                 }
-                self.write_replica_store(&records, key)?;
+                // Save new local mutations before touching cloud copies; a
+                // stable persisted baseline does not need to be rewritten.
+                self.persist_replica_if_changed(&records, key, store_changed)?;
             }
             let mut verified = Vec::new();
             let mut complete = true;
@@ -231,6 +235,8 @@ impl SyncRuntime {
             } else {
                 latest_local
             };
+            let mut store_changed = records.replica.as_ref() != Some(&canonical)
+                || records.local_snapshot.as_ref() != Some(&snapshot);
             records.replica = Some(canonical);
             records.local_snapshot = Some(snapshot);
             let mut result = Vec::new();
@@ -245,14 +251,15 @@ impl SyncRuntime {
                 {
                     changed.push((id.clone(), copy.version));
                 }
-                self.state.local_version = self.state.local_version.max(copy.version);
-                records.providers.insert(
-                    id.clone(),
-                    Observation {
-                        payload: strip(copy.document),
-                        state: Some(copy.state),
-                    },
-                );
+                let version = self.state.local_version.max(copy.version);
+                store_changed |= version != self.state.local_version;
+                self.state.local_version = version;
+                let observation = Observation {
+                    payload: strip(copy.document),
+                    state: Some(copy.state),
+                };
+                store_changed |= records.providers.get(&id) != Some(&observation);
+                records.providers.insert(id.clone(), observation);
                 result.push(VerifiedProvider {
                     version: copy.version,
                     resource_id: resources.remove(&id),
@@ -260,7 +267,7 @@ impl SyncRuntime {
                     id,
                 });
             }
-            self.write_replica_store(&records, key)?;
+            self.persist_replica_if_changed(&records, key, store_changed)?;
             for (id, version) in changed {
                 self.record_history(&id, SyncHistoryAction::Merge, version, None, None);
             }
