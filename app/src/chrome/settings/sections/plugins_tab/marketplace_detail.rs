@@ -445,7 +445,7 @@ pub(super) fn render_detail_view(
             )
             .child(match readme_state {
                 Some(ReadmeFetchState::Loaded(md)) if !md.trim().is_empty() => {
-                    render_readme_content(md, tokens)
+                    render_readme_content(md, tokens, entry, source_id, origin, dark)
                 }
                 Some(ReadmeFetchState::Loaded(_)) => div()
                     .text_size(px(12.0))

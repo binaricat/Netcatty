@@ -280,6 +280,7 @@ fn snapshot_pointer_and_delivery_readme_validation() {
         "catalogSha256":sha,
         "plugins": [{
             "id":entry.id,"version":entry.version,"repository":entry.repository,"commit":entry.commit,
+            "readmeImages":[{"path":format!("/assets/{sha}.webp"),"sha256":sha,"size":92122}],
             "iconLight":{"path": format!("/assets/{sha}.webp"),"sha256":sha,"size":1024},
             "iconDark":{"path":"https://example.org/icon.png","sha256":sha,"size":1024},
             "readme": { "path": format!("/assets/{sha}.md"), "sha256": sha, "size": 1024 }
@@ -288,6 +289,17 @@ fn snapshot_pointer_and_delivery_readme_validation() {
     assert!(bind_catalog_assets(&mut entries, &delivery.to_string(), "wrong").is_err());
     bind_catalog_assets(&mut entries, &delivery.to_string(), &sha).unwrap();
     assert_eq!(entries[0].delivery_readme.as_ref().unwrap().size, 1024);
+    assert_eq!(entries[0].readme_images.len(), 1);
+    let asset = delivery["plugins"][0]["readmeImages"][0].clone();
+    for invalid in [
+        serde_json::json!([asset, asset]),
+        serde_json::json!([{"path":"https://example.org/image.png","size":10,"sha256":sha}]),
+        serde_json::json!([{"path":format!("/assets/{sha}.png"),"size":262145,"sha256":sha}]),
+    ] {
+        delivery["plugins"][0]["readmeImages"] = invalid;
+        bind_catalog_assets(&mut entries, &delivery.to_string(), &sha).unwrap();
+        assert!(entries[0].readme_images.is_empty());
+    }
     assert!(entries[0].delivery_icons[0].is_some());
     assert!(entries[0].delivery_icons[1].is_none());
     delivery["plugins"][0]["iconLight"]["size"] = serde_json::json!(262145);

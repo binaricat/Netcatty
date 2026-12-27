@@ -252,9 +252,7 @@ fn render_installed_card(
                         .rounded(px(8.0))
                         .hover(|s| s.opacity(0.85))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.plugin_market.selected_installed_plugin_id =
-                                Some(open_id_icon.clone());
-                            cx.notify();
+                            open_detail(this, &open_id_icon, cx);
                         }))
                         .child(render_plugin_brand_icon(
                             Some(&plugin.icons),
@@ -279,9 +277,7 @@ fn render_installed_card(
                         .text_color(tokens.foreground)
                         .child(plugin.name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.plugin_market.selected_installed_plugin_id =
-                                Some(open_id_name.clone());
-                            cx.notify();
+                            open_detail(this, &open_id_name, cx);
                         })),
                 )
                 .child(
@@ -401,13 +397,24 @@ fn render_installed_card(
                         .text_color(tokens.foreground)
                         .child(messages.text("settings.plugins.manager.details"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.plugin_market.selected_installed_plugin_id =
-                                Some(open_id_details.clone());
-                            cx.notify();
+                            open_detail(this, &open_id_details, cx);
                         })),
                 ),
         )
         .into_any_element()
+}
+
+fn open_detail(view: &mut SettingsWindowView, id: &str, cx: &mut Context<SettingsWindowView>) {
+    view.state.plugin_market.selected_installed_plugin_id = Some(id.to_owned());
+    let selected = view.state.plugins.iter().find(|p| p.id == id).and_then(|plugin| {
+        let entry = find_catalog_entry_for_installed(view, plugin)?;
+        Some((entry.clone(), plugin.source.id.clone(), plugin.source.origin.clone()?))
+    });
+    if let Some((entry, source_id, origin)) = selected {
+        let official = source_id == netcatty_domain::plugin_market::OFFICIAL_SOURCE_ID;
+        view.fetch_readme_for_entry(entry, source_id, origin, official, false, cx);
+    }
+    cx.notify();
 }
 
 fn render_installed_detail(
@@ -632,7 +639,7 @@ fn render_installed_detail(
     // Optional README when catalog entry has cached README
     if let Some(entry) = catalog_entry {
         let src = &plugin.source;
-        let readme_key = format!("{}:{}@{}", src.id, entry.id, entry.version);
+        let readme_key = crate::chrome::settings::plugin_market_actions::readme_key(&src.id, entry);
         if let Some(ReadmeFetchState::Loaded(md)) =
             view.state.plugin_market.readme_cache.get(&readme_key)
         {
@@ -652,7 +659,7 @@ fn render_installed_detail(
                             .text_color(tokens.foreground)
                             .child("README"),
                     )
-                    .child(render_readme_content(md, tokens)),
+                    .child(render_readme_content(md, tokens, entry, &src.id, src.origin.as_deref().unwrap_or_default(), dark)),
             );
         }
     }

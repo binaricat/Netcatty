@@ -524,6 +524,33 @@ pub async fn fetch_catalog_icon(
     super::thumbnails::thumbnail_pixels(&bytes)
 }
 
+/// Load only a digest-bound image from the same delivery snapshot as the README.
+pub async fn fetch_readme_image(
+    origin: &str,
+    official: bool,
+    asset: &SnapshotResourceRef,
+) -> Option<image::RgbaImage> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if !asset.is_icon() {
+        return None;
+    }
+    let slot = SLOTS.acquire().await.ok()?;
+    let path = asset.path.clone();
+    let bytes = fetch_catalog_asset(
+        origin, official, asset, asset.size as usize, "image/png, image/webp",
+    ).await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        package::validate_static_raster(&path, &bytes, 4096).ok()?;
+        let image = image::load_from_memory(&bytes).ok()?;
+        Some(if image.width().max(image.height()) > 1024 {
+            image.thumbnail(1024, 1024).into_rgba8()
+        } else {
+            image.into_rgba8()
+        })
+    }).await.ok()?
+}
+
 /// Fetch README markdown for a catalog entry (either SHA-verified snapshot asset
 /// or pinned GitHub commit raw markdown).
 pub async fn fetch_catalog_readme(

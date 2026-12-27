@@ -72,8 +72,8 @@ struct CatalogIcon {
     fallback: AnyElement,
 }
 
-struct Preview {
-    image: Option<Arc<RenderImage>>,
+pub(super) struct Preview {
+    pub(super) image: Option<Arc<RenderImage>>,
     _load: Task<()>,
 }
 
@@ -102,7 +102,7 @@ impl RenderOnce for CatalogIcon {
     }
 }
 
-fn preview(
+pub(super) fn preview(
     key: SharedString,
     window: &mut Window,
     cx: &mut App,

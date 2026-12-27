@@ -375,6 +375,12 @@ fn validate_icon(dir: &Path, name: &str) -> Result<(), TransportError> {
 }
 
 pub(super) fn validate_icon_bytes(name: &str, bytes: &[u8]) -> Result<(), TransportError> {
+    validate_static_raster(name, bytes, 512)
+}
+
+pub(super) fn validate_static_raster(
+    name: &str, bytes: &[u8], max_edge: u32,
+) -> Result<(), TransportError> {
     use image::{
         ImageDecoder,
         codecs::{png::PngDecoder, webp::WebPDecoder},
@@ -395,7 +401,7 @@ pub(super) fn validate_icon_bytes(name: &str, bytes: &[u8]) -> Result<(), Transp
     } else {
         return Err(invalid("Expected a PNG or WebP icon"));
     };
-    if !(1..=512).contains(&dimensions.0) || !(1..=512).contains(&dimensions.1) {
+    if !(1..=max_edge).contains(&dimensions.0) || !(1..=max_edge).contains(&dimensions.1) {
         return Err(invalid("Invalid plugin icon dimensions"));
     }
     Ok(())

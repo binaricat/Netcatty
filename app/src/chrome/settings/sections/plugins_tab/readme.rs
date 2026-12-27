@@ -1,5 +1,5 @@
 //! Clean Markdown + safe-HTML README renderer matching Electron `PluginReadme.tsx`:
-//! - Strips HTML comments and inert `<picture>` / `<source>` / `<img>` / wrapper tags
+//! - Only displays images bound to this exact catalog release.
 //! - Renders HTML headings (`<h1>`..`<h6>`), `<summary>`, and `<table>` rows cleanly
 //! - Renders Markdown headings, horizontal rules, fenced code blocks, GFM tables,
 //!   blockquotes, ordered/unordered lists, and cleaned inline paragraphs
@@ -9,7 +9,10 @@ use gpui_kit::*;
 
 use crate::theme::{MONO_FONT_FAMILY, NetcattyTokens};
 
+mod pictures;
+
 enum ReadmeBlock {
+    Pictures(Vec<pictures::Picture>),
     Heading { level: u8, text: String },
     Paragraph(String),
     Quote(String),
@@ -19,8 +22,14 @@ enum ReadmeBlock {
     Table { headers: Vec<String>, rows: Vec<Vec<String>> },
 }
 
-pub(super) fn render_readme_content(markdown: &str, tokens: &NetcattyTokens) -> AnyElement {
-    let blocks = parse_readme_blocks(markdown);
+pub(super) fn render_readme_content(
+    markdown: &str, tokens: &NetcattyTokens, entry: &netcatty_domain::plugin_market::CatalogEntry,
+    source: &str, origin: &str, dark: usize,
+) -> AnyElement {
+    pictures::Article::new(markdown, entry, source, origin, dark == 1, *tokens).into_any_element()
+}
+
+fn render_blocks(blocks: Vec<ReadmeBlock>, tokens: &NetcattyTokens, images: &pictures::Images) -> AnyElement {
     if blocks.is_empty() {
         return div().into_any_element();
     }
@@ -28,6 +37,12 @@ pub(super) fn render_readme_content(markdown: &str, tokens: &NetcattyTokens) -> 
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
     for block in blocks {
         match block {
+            ReadmeBlock::Pictures(row) => {
+                root = root.child(div().w_full().flex().flex_row().gap(px(10.))
+                    .children(row.into_iter().map(|pic| {
+                        div().flex_1().min_w_0().child(pictures::element(pic, images))
+                    })));
+            }
             ReadmeBlock::Heading { level, text } => {
                 let (size, lh, pt) = match level {
                     1 => (18.0, 26.0, 6.0),
@@ -178,7 +193,7 @@ pub(super) fn render_readme_content(markdown: &str, tokens: &NetcattyTokens) -> 
     root.into_any_element()
 }
 
-fn parse_readme_blocks(markdown: &str) -> Vec<ReadmeBlock> {
+fn parse_readme_blocks(markdown: &str, dark: bool) -> Vec<ReadmeBlock> {
     let cleaned_src = strip_html_comments(markdown);
     let lines: Vec<&str> = cleaned_src.lines().collect();
     let mut blocks = Vec::new();
@@ -208,6 +223,17 @@ fn parse_readme_blocks(markdown: &str) -> Vec<ReadmeBlock> {
             continue;
         }
 
+        // Select one variant per picture, including multiline HTML.
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("<picture") && !lower.contains("</picture>") {
+            if let Some(end) = lines[i..].iter().take(32)
+                .position(|line| line.to_ascii_lowercase().contains("</picture>")) {
+                let row = pictures::extract(&lines[i..=i + end].join("\n"), dark);
+                if !row.is_empty() { blocks.push(ReadmeBlock::Pictures(row)); }
+                i += end + 1;
+                continue;
+            }
+        }
         // HTML <table> ... </table>
         if trimmed.to_ascii_lowercase().starts_with("<table") {
             let mut raw_html = String::new();
@@ -220,10 +246,17 @@ fn parse_readme_blocks(markdown: &str) -> Vec<ReadmeBlock> {
                     break;
                 }
             }
+            let row = pictures::extract(&raw_html, dark);
+            if !row.is_empty() { blocks.push(ReadmeBlock::Pictures(row)); }
             if let Some(table_block) = parse_html_table(&raw_html) {
                 blocks.push(table_block);
             }
             continue;
+        }
+
+        let row = pictures::extract(trimmed, dark);
+        if !row.is_empty() {
+            blocks.push(ReadmeBlock::Pictures(row));
         }
 
         // HTML heading <h1..6>...</h1..6>
@@ -276,13 +309,18 @@ fn parse_readme_blocks(markdown: &str) -> Vec<ReadmeBlock> {
             let headers = split_md_table_row(trimmed);
             i += 2;
             let mut rows = Vec::new();
+            let mut screenshots = Vec::new();
             while i < lines.len() {
                 let row_line = lines[i].trim();
                 if !row_line.starts_with('|') {
                     break;
                 }
                 let cells = split_md_table_row(row_line);
-                if !cells.is_empty() {
+                let pictures = pictures::extract(row_line, dark);
+                if !pictures.is_empty() && screenshots.len() < 32 {
+                    screenshots.push(ReadmeBlock::Pictures(pictures));
+                }
+                if cells.iter().any(|text| !text.is_empty()) {
                     rows.push(cells);
                 }
                 i += 1;
@@ -290,6 +328,7 @@ fn parse_readme_blocks(markdown: &str) -> Vec<ReadmeBlock> {
             if !headers.is_empty() || !rows.is_empty() {
                 blocks.push(ReadmeBlock::Table { headers, rows });
             }
+            blocks.extend(screenshots);
             continue;
         }
 
@@ -613,7 +652,7 @@ mod tests {
 ## Install
 1. Open [Netcatty](https://example.com) and run `install`.
 "#;
-        let blocks = parse_readme_blocks(sample);
+        let blocks = parse_readme_blocks(sample, false);
         assert!(blocks.iter().any(|b| matches!(b, ReadmeBlock::Heading { level: 1, text } if text == "Netcatty Database")));
         assert!(blocks.iter().any(|b| matches!(b, ReadmeBlock::Paragraph(t) if t == "Enterprise & native IDE.")));
         assert!(blocks.iter().any(|b| matches!(b, ReadmeBlock::Table { rows, .. } if rows.iter().flatten().any(|c| c.contains("PostgreSQL")))));
@@ -626,7 +665,7 @@ mod tests {
                 | ReadmeBlock::Quote(text)
                 | ReadmeBlock::ListItem { text, .. }
                 | ReadmeBlock::CodeBlock(text) => vec![text.as_str()],
-                ReadmeBlock::Divider => vec![],
+                ReadmeBlock::Pictures(_) | ReadmeBlock::Divider => vec![],
                 ReadmeBlock::Table { headers, rows } => headers
                     .iter()
                     .map(String::as_str)

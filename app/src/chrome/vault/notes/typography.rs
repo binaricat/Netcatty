@@ -5,6 +5,7 @@ use netcatty_ui::prelude::{BlockEditor, BlockEditorState, BlockKind, UiTokens};
 
 pub(super) mod badges;
 mod fences;
+mod highlight;
 mod math;
 mod tasks;
 
@@ -147,13 +148,20 @@ pub(in crate::chrome::vault) fn render_preview(
     // mounted projection, in render order, without re-parsing Markdown.
     let labels = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let rendered = labels.clone();
+    let cache = window.use_keyed_state(("note-fence-colors", state.entity_id()), cx, |_, _| {
+        std::sync::Arc::new(std::sync::Mutex::new(highlight::Cache::default()))
+    });
+    let cache = cache.read(cx).clone();
+    let dark = tokens.is_dark;
     let prior = cx.try_global::<TextViewDefaults>().cloned();
     cx.set_global(
         TextViewDefaults::new()
             .with_style(style)
             .with_code_block_highlighter(move |code| {
-                rendered.lock().unwrap().push((code.code(), code.lang()));
-                Vec::new()
+                let text = code.code();
+                let lang = code.lang();
+                rendered.lock().unwrap().push((text.clone(), lang.clone()));
+                cache.lock().unwrap().styles(&text, lang.as_deref(), dark)
             }),
     );
     let editor = RenderOnce::render(editor, window, cx).into_any_element();
@@ -199,7 +207,21 @@ mod tests {
         let mut app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
         app.update(gpui_kit::init);
         app.update(netcatty_ui::init_markdown_editor);
-        let ui = app.add_empty_window();
+        struct Preview(Entity<BlockEditorState>);
+
+        impl Render for Preview {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let family = SharedString::from("DejaVu Sans Mono");
+                render_preview(
+                    self.0.clone(), "".into(), UiTokens::dark_midnight(),
+                    16.0, 18.0, family, window, cx,
+                )
+            }
+        }
+
+        let (_, ui) = app.add_window_view(|window, cx| {
+            Preview(cx.new(|cx| BlockEditorState::new(window, cx).with_source("`body`")))
+        });
         ui.update(|window, cx| {
             let tokens = UiTokens::dark_midnight();
             let style = text_style(tokens, 18.0, 13.0, cx);
@@ -209,7 +231,6 @@ mod tests {
             );
             assert_eq!(style.code_block().text.font_size, Some(px(18.0).into()));
             assert_eq!(style.code_block().text.line_height, Some(px(26.1).into()));
-            let state = cx.new(|cx| BlockEditorState::new(window, cx).with_source("`body`"));
             cx.set_global(TextViewDefaults::new().with_inherit_text_color(true));
             let family = SharedString::from("DejaVu Sans Mono");
             let styled = code_spans(style, family.clone(), 18.0);
@@ -223,7 +244,8 @@ mod tests {
                 Some(&family)
             );
             assert_eq!(styled.code_block().text.font_family.as_ref(), Some(&family));
-            let _ = render_preview(state, "".into(), tokens, 16.0, 18.0, family, window, cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
             assert!(TextViewDefaults::global(cx).inherit_text_color());
         });
         app.quit();

@@ -193,6 +193,7 @@ pub struct CatalogEntry {
     pub manifest: Value,
     manifest_digest: String,
     pub delivery_readme: Option<SnapshotResourceRef>,
+    pub readme_images: Vec<SnapshotResourceRef>,
     pub delivery_icons: [Option<SnapshotResourceRef>; 2],
 }
 
@@ -352,6 +353,18 @@ pub fn bind_catalog_assets(
                 && is_hex_len(&r.sha256, 64)
                 && r.size <= MAX_README_BYTES as u64
         });
+        // A raw repository README must never inherit an unrelated image list.
+        entry.readme_images = item["readmeImages"]
+            .as_array()
+            .filter(|images| entry.delivery_readme.is_some() && images.len() <= 8)
+            .and_then(|images| {
+                let mut paths = BTreeSet::new();
+                images.iter().map(|asset| {
+                    let r = serde_json::from_value::<SnapshotResourceRef>(asset.clone()).ok()?;
+                    (r.is_icon() && paths.insert(r.path.clone())).then_some(r)
+                }).collect::<Option<Vec<_>>>()
+            })
+            .unwrap_or_default();
         entry.delivery_icons =
             ["iconLight", "iconDark"].map(|key| resource(key).filter(SnapshotResourceRef::is_icon));
     }
@@ -449,6 +462,7 @@ pub fn validate_catalog(body: &str, origin: &str) -> Result<Vec<CatalogEntry>, S
         };
         out.push(CatalogEntry {
             delivery_readme: None,
+            readme_images: Vec::new(),
             delivery_icons: [None, None],
             id,
             version: text("version")?,
