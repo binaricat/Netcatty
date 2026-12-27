@@ -92,9 +92,16 @@ for format in deb rpm archlinux; do
   case $format in
     deb) file="$base-$goarch.deb" ;;
     rpm) file="$base-$arch.rpm" ;;
-    archlinux) file="$base-$arch.pacman" ;;
+    archlinux)
+      # Preserve the legacy electron-builder x64 artifact identity.
+      pacarch=$arch; if [[ $arch == x86_64 ]]; then pacarch=x64; fi
+      file="$base-$pacarch.pacman" ;;
   esac
   "$tools/nfpm" package --config "$tools/nfpm.yml" --packager "$format" --target "$file"
 done
 dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
 "$tools/probe/usr/lib/netcatty/netcatty-gpui" --check-bundled-assets
+
+# Legacy Electron clients resolve these per-architecture channels. Generate
+# only after all package bytes are finalized; native signed feeds are separate.
+python3 scripts/packaging/linux-electron-feed.py --dist dist --version "$version" --arch "$arch" --epoch "${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
