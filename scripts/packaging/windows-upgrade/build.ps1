@@ -21,9 +21,38 @@ if (Test-Path -LiteralPath (Join-Path $OutputDir 'latest.yml')) { throw 'Output 
 
 # Keep the packaging tool isolated from the plugin workspaces and pin the
 # same builder used by the published Electron v1.2.4 (26.15.2).
-npm ci --prefix $PSScriptRoot --ignore-scripts --no-audit --no-fund
-if ($LASTEXITCODE) { throw 'Failed to install pinned Windows installer tooling' }
-$builder = Join-Path $PSScriptRoot 'node_modules/electron-builder/cli.js'
+# A runner can have NODE_ENV=production or npm workspace configuration. Install
+# the locked dev tooling in a standalone directory, outside the repo's workspace.
+$tempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$tooling = Join-Path $tempBase ('netcatty-windows-upgrade-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tooling | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $tooling
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package-lock.json') -Destination $tooling
+Push-Location $tooling
+try {
+    npm ci --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'Failed to install pinned Windows installer tooling' }
+} finally { Pop-Location }
+
+# Resolve the actual nested dependency tree selected by npm, rather than
+# assuming every dependency is hoisted to a specific node_modules location.
+$builder = node -p "require.resolve('electron-builder/cli.js',{paths:[process.argv[1]]})" $tooling
+if ($LASTEXITCODE -or !$builder) { throw 'Could not resolve locked electron-builder CLI' }
+$builderPackage = node -p "require.resolve('electron-builder/package.json',{paths:[process.argv[1]]})" $tooling
+if ($LASTEXITCODE -or !$builderPackage) { throw 'Could not resolve locked electron-builder metadata' }
+$libPackage = node -p "require.resolve('app-builder-lib/package.json',{paths:[process.argv[1]]})" (Split-Path $builder)
+if ($LASTEXITCODE -or !$libPackage) { throw 'Could not resolve locked app-builder-lib metadata' }
+$toolingPrefix = [IO.Path]::GetFullPath($tooling) + [IO.Path]::DirectorySeparatorChar
+foreach ($resolved in @($builder, $builderPackage, $libPackage)) {
+    if (![IO.Path]::GetFullPath($resolved).StartsWith($toolingPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Windows installer tool resolved outside its standalone lock directory'
+    }
+}
+foreach ($metadata in @($builderPackage, $libPackage)) {
+    if ((Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json).version -ne '26.15.2') {
+        throw 'Unexpected Windows installer tool version; review the lock before packaging'
+    }
+}
 
 # The stock StartApp invokes StdUtils.ExecShellAsUser via a retained shortcut.
 # On current-user updates that shell handoff can hide the Electron data directory
@@ -31,7 +60,7 @@ $builder = Join-Path $PSScriptRoot 'node_modules/electron-builder/cli.js'
 # the exact installed executable directly only for an already unelevated
 # current-user update; never inherit administrator privileges. Leave every
 # elevated/per-machine or normal installation on the stock shell handoff.
-$commonNsis = Join-Path $PSScriptRoot 'node_modules/app-builder-lib/templates/nsis/common.nsh'
+$commonNsis = Join-Path (Split-Path $libPackage) 'templates/nsis/common.nsh'
 $stockStart = '  ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$startAppArgs"'
 $directStart = @'
   ${if} ${isUpdated}
@@ -49,7 +78,7 @@ if ([regex]::Matches($nsisText, [regex]::Escape($stockStart)).Count -ne 1) {
 [IO.File]::WriteAllText($commonNsis, $nsisText.Replace($stockStart, $directStart), [Text.UTF8Encoding]::new($false))
 
 # No Electron build / runtime is packaged: metadata only, with --prepackaged.
-$project = Join-Path $repo ('target/windows-upgrade-project-' + [Guid]::NewGuid().ToString('N'))
+$project = Join-Path $tooling 'app-metadata'
 New-Item -ItemType Directory -Path $project | Out-Null
 @{
     name = 'netcatty'
