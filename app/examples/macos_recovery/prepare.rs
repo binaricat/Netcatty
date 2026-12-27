@@ -133,6 +133,25 @@ pub(super) fn snapshot(
     successor: bool,
     stage: Option<tempfile::TempDir>,
 ) -> io::Result<Vec<File>> {
+    snapshot_mode(base, app, previous, successor, false, stage)
+}
+
+pub(super) fn post_replacement_snapshot(
+    base: &Path,
+    app: &Path,
+    baseline: &Path,
+) -> io::Result<Vec<File>> {
+    snapshot_mode(base, app, baseline, true, true, None)
+}
+
+fn snapshot_mode(
+    base: &Path,
+    app: &Path,
+    previous: &Path,
+    successor: bool,
+    post_replacement: bool,
+    stage: Option<tempfile::TempDir>,
+) -> io::Result<Vec<File>> {
     let rollback = previous.parent().unwrap();
     if rollback.try_exists()? && !rollback.symlink_metadata()?.is_dir() {
         return Err(Error::other("Unsafe rollback directory"));
@@ -150,7 +169,13 @@ pub(super) fn snapshot(
     verify(previous)?;
     let draft = tempfile::tempdir_in(base)?;
     security::private(draft.path())?;
-    if successor {
+    if post_replacement {
+        upgrade_macos::handoff::record_after_replacement(draft.path(), app, previous)?;
+        use std::io::Write;
+        let mut note = File::create_new(draft.path().join("legacy-compatible-rescue"))?;
+        note.write_all(b"Original bundle was overwritten by legacy ShipIt; compatible rescue baseline: official signed Electron 1.2.4. Exact original version unknown.\n")?;
+        note.sync_all()?;
+    } else if successor {
         upgrade_macos::handoff::record(draft.path(), app, previous)?;
     }
     let prepared = draft.path().join("prepared");
@@ -166,7 +191,7 @@ pub(super) fn snapshot(
                 .create(prepared.join(name))?;
         }
     }
-    let candidate = if successor { previous } else { app };
+    let candidate = if successor && !post_replacement { previous } else { app };
     upgrade_macos::handoff::record_build(draft.path(), candidate)?;
     salvage::record(
         &prepared,

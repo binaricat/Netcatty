@@ -13,6 +13,16 @@ fn id(path: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn record(draft: &Path, app: &Path, next: &Path) -> io::Result<()> {
+    record_pair(draft, app, next, false)
+}
+
+// Legacy ShipIt has already replaced the installed bundle. The staged sibling
+// is a verified compatible rescue baseline, not evidence of the overwritten app.
+pub(crate) fn record_after_replacement(draft: &Path, app: &Path, baseline: &Path) -> io::Result<()> {
+    record_pair(draft, app, baseline, true)
+}
+
+fn record_pair(draft: &Path, app: &Path, next: &Path, swapped: bool) -> io::Result<()> {
     let stage = next.parent().unwrap();
     let name = stage
         .file_name()
@@ -25,7 +35,8 @@ pub(crate) fn record(draft: &Path, app: &Path, next: &Path) -> io::Result<()> {
         return Err(Error::other("Invalid staging sibling"));
     }
     let mut out = File::create_new(draft.join("handoff"))?;
-    writeln!(out, "{name}\n{}\n{}", id(app)?, id(next)?)?;
+    let (old, new) = if swapped { (next, app) } else { (app, next) };
+    writeln!(out, "{name}\n{}\n{}", id(old)?, id(new)?)?;
     out.sync_all()?;
     flush(stage)?;
     flush(app.parent().unwrap())

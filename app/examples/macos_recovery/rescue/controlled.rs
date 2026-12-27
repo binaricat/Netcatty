@@ -1,7 +1,7 @@
 //! Independent upgrade while the original bundle is still installed.
 use super::*;
 
-pub(super) fn source_id(app: &Path) -> io::Result<String> {
+pub(in crate::macos_recovery) fn source_id(app: &Path) -> io::Result<String> {
     let meta = app.symlink_metadata()?;
     if !meta.is_dir() {
         return Err(Error::other("Expected installed application"));
@@ -32,7 +32,7 @@ fn check_pair(base: &Path, app: &Path, next: &Path) -> io::Result<()> {
 
 // Detect writers that do not participate in LevelDB locking, including files
 // added or removed while the other profile was being copied. Never reopen LOCK.
-fn generation(base: &Path) -> io::Result<Vec<(std::path::PathBuf, u64, u64, i64, i64)>> {
+pub(in crate::macos_recovery) fn generation(base: &Path) -> io::Result<Vec<(std::path::PathBuf, u64, u64, i64, i64)>> {
     let mut pending = Vec::new();
     for name in ["netcatty", "netcatty-gpui"] {
         let root = base.join(name);

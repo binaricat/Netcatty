@@ -49,6 +49,22 @@ sign "$fw"
 sign "$app/Contents/Frameworks/libcrypto.dylib"
 sign "$app/Contents/Frameworks/libssl.dylib"
 res="$app/Contents/Resources"
+# Direct legacy Squirrel updates replace the old app before launching GPUI.
+# Only a production Developer ID package carries the exact, immutable, signed
+# official Electron 1.2.4 compatibility rescue. Never fetch at upgrade time.
+if [[ "$identity" != - ]]; then
+  arch=${TARGET_ID#darwin-}
+  case "$arch" in
+    arm64) rollback_digest=930682774eb9fd86f3d38b8023ecb490fc33b4b9fbe382fe5b8e462e353fc9a7 ;;
+    x64) rollback_digest=5f1d96c1afd0e18e59db4166e1b49f92b141444d4225bd943d3ff2867b18c0de ;;
+    *) exit 1 ;;
+  esac
+  curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$res/rollback.zip"
+  echo "$rollback_digest  $res/rollback.zip" | shasum -a 256 -c -
+  ditto -xk "$res/rollback.zip" "$work/verified-rollback"
+  python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
+  spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
+fi
 for file in "$res"/media/"$TARGET_ID"/ff{mpeg,probe,play} "$res"/et/darwin-universal/et "$res"/mosh/darwin-universal/mosh-client; do
   sign "$file"
 done

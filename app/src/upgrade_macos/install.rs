@@ -91,7 +91,7 @@ pub(crate) fn matching_executable(file: &Path) -> io::Result<bool> {
             .success())
 }
 
-fn validate_bundle(bundle: &Path) -> io::Result<()> {
+pub(crate) fn validate_bundle(bundle: &Path) -> io::Result<()> {
     if bundle.canonicalize()? != bundle
         || !Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict", REQUIREMENT])

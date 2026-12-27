@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use upgrade_macos::handoff::fingerprint;
 pub(super) mod controlled;
 
-fn require_idle(base: &Path, app: &Path) -> io::Result<()> {
+pub(super) fn require_idle(base: &Path, app: &Path) -> io::Result<()> {
     match fs::symlink_metadata(base.join(".netcatty-upgrade")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         _ => return Err(Error::other("Profile transaction exists; do not downgrade")),
@@ -17,7 +17,7 @@ fn require_idle(base: &Path, app: &Path) -> io::Result<()> {
     require_stopped(app)
 }
 
-fn require_stopped(app: &Path) -> io::Result<()> {
+pub(super) fn require_stopped(app: &Path) -> io::Result<()> {
     let output = Command::new("/bin/ps")
         .args(["-axww", "-o", "comm="])
         .output()?;

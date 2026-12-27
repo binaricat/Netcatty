@@ -9,6 +9,7 @@ mod upgrade_startup;
 
 #[cfg(target_os = "macos")]
 mod macos_recovery {
+    mod legacy;
     mod prepare;
     mod rescue;
     mod salvage;
@@ -188,9 +189,13 @@ mod macos_recovery {
             return rescue::run(action == "--protect-before-install", args.collect());
         }
         if action == "___launch___" {
-            return Err(Error::other(
-                "Cannot establish the overwritten version after replacement. Keep both profiles and use independent recovery.",
-            ));
+            return legacy::launch(args.collect());
+        }
+        if action == "--adopt-legacy" {
+            return legacy::adopt(args.collect());
+        }
+        if action == "--recover-legacy" {
+            return legacy::recover(args.collect());
         }
         if action != "--resume-upgrade" {
             return Err(Error::other("Expected ShipIt launch request"));
