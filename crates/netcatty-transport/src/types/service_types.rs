@@ -899,6 +899,8 @@ pub enum AiStreamChunk {
     },
     Usage { turn:netcatty_domain::agent_activity::AgentUsage, step_input_tokens:u64 },
     Done,
+    /// The active Catty request failed local input-budget validation; no model request was made.
+    UserInputRejected,
     /// An error reported inside an otherwise open provider stream. Later text can still arrive.
     MessageError(String),
     Error(String),
