@@ -885,11 +885,9 @@ mod tests {
         let state = root.join(".netcatty-upgrade");
         // Finder may be reopened after ShipIt replaces the app but before its
         // new helper is invoked. No intent/state grants it access to profiles.
-        assert!(
-            upgrade_macos::handoff::manual::check(&root, &app)
-                .unwrap_err()
-                .to_string()
-                .contains("No protected upgrade")
+        assert_eq!(
+            upgrade_macos::handoff::manual::check(&root, &app),
+            Err(upgrade_macos::LaunchFailure::ExistingProfiles)
         );
         assert!(!state.exists());
         assert!(!root.join(".netcatty-signed-build").exists());

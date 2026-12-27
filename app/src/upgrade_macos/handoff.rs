@@ -129,7 +129,7 @@ pub(super) fn is_native_successor(base: &Path, state: &Path, app: &Path) -> io::
     Ok(true)
 }
 
-pub(super) fn before_open(base: &Path) -> io::Result<()> {
+pub(super) fn before_open(base: &Path) -> Result<(), LaunchFailure> {
     let state = base.join(".netcatty-upgrade");
     let exe = std::env::current_exe()?.canonicalize()?;
     if !exe.ends_with(install::MAIN) && !state.join("handoff").try_exists()? {
@@ -150,7 +150,7 @@ pub(super) fn before_open(base: &Path) -> io::Result<()> {
             .arg(std::process::id().to_string())
             .spawn()?;
         Ok(())
-    })?;
+    }).map_err(|_| LaunchFailure::Update)?;
     manual::check(base, app)
 }
 

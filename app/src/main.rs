@@ -54,11 +54,33 @@ fn upgrade_failed() -> ! {
 fn upgrade_failed() -> ! { std::process::exit(1) }
 
 #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
-fn upgrade_failed() -> ! {
+fn launch_failed(reason: upgrade_macos::LaunchFailure) -> ! {
+    use upgrade_macos::LaunchFailure;
+    let message = match reason {
+        LaunchFailure::Startup =>
+            "Netcatty could not check the app or its local files. Check that you can access the app and save files in Application Support, then try again.\n\nNetcatty 无法检查应用或本地文件。请确认你能访问应用并在「应用程序支持」文件夹中保存文件，然后重试。",
+        LaunchFailure::UnverifiedBuild =>
+            "Netcatty could not verify this copy as an official release. Please use an official download. For local testing, use the development launcher.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。本地测试请通过开发启动器运行。",
+        LaunchFailure::ExistingProfiles =>
+            "Netcatty found existing data and stopped before opening it. Open the version you used previously. To upgrade, use Check for Updates in that version.\n\n检测到已有的 Netcatty 资料，本次启动已停止，未打开这些资料。请打开之前使用的版本。如需升级，请在原版本中选择「检查更新」。",
+        LaunchFailure::BuildMismatch =>
+            "Netcatty could not match this copy to the one previously verified on this Mac. Keep your data folders and open the original copy.\n\n无法确认这份 Netcatty 与本机之前验证过的版本一致。请保留资料文件夹，并打开原来的应用。",
+        LaunchFailure::Update => upgrade_failed(),
+    };
+    show_startup_error(message)
+}
+
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+fn show_startup_error(message: &str) -> ! {
     rfd::MessageDialog::new().set_title("Netcatty")
-        .set_description("Netcatty could not complete the update. Quit Netcatty and use the saved recovery launcher before retrying. If the updater was interrupted before a recovery launcher was created, or the app was manually replaced, keep both profile folders and all hidden recovery files. Obtain the exact previous signed version from an official source (Electron 1.2.4 if that was your previous version). Do not downgrade a healthy GPUI installation or delete the transaction directory.\n更新未完成，请退出 Netcatty 并使用已保存的恢复启动器后再重试。若更新在创建恢复启动器前中断，或手动覆盖了程序，请保留两个资料目录及所有隐藏恢复文件，从官方渠道获取原签名版本（若此前为 Electron 1.2.4，请获取 1.2.4）。勿降级已健康安装的 GPUI，也勿删除更新事务目录。")
+        .set_description(message)
         .set_level(rfd::MessageLevel::Error).show();
     std::process::exit(1)
+}
+
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+fn upgrade_failed() -> ! {
+    show_startup_error("Netcatty could not complete the update. Quit Netcatty and use the saved recovery launcher before retrying. If the updater was interrupted before a recovery launcher was created, or the app was manually replaced, keep both profile folders and all hidden recovery files. Obtain the exact previous signed version from an official source (Electron 1.2.4 if that was your previous version). Do not downgrade a healthy GPUI installation or delete the transaction directory.\n更新未完成，请退出 Netcatty 并使用已保存的恢复启动器后再重试。若更新在创建恢复启动器前中断，或手动覆盖了程序，请保留两个资料目录及所有隐藏恢复文件，从官方渠道获取原签名版本（若此前为 Electron 1.2.4，请获取 1.2.4）。勿降级已健康安装的 GPUI，也勿删除更新事务目录。")
 }
 
 use gpui_kit::*;
@@ -285,7 +307,14 @@ fn main() {
     #[cfg(windows)]
     let explorer = explorer::start();
     #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
-    upgrade_startup::begin_or_exit(upgrade_macos::recover_before_open, upgrade_macos::is_pending, upgrade_failed);
+    upgrade_startup::begin_or_exit(
+        || {
+            upgrade_macos::recover_before_open().unwrap_or_else(|reason| launch_failed(reason));
+            Ok(())
+        },
+        upgrade_macos::is_pending,
+        upgrade_failed,
+    );
     #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
     runtime::app_update::register_installer(|path, version, sha256| {
         let prepared = upgrade_macos::install::prepare(path, version, sha256)?;

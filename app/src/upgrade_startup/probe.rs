@@ -322,7 +322,7 @@ fn child(case: String) {
     );
     BASE.set(base.clone()).unwrap();
     super::begin_or_exit(
-        upgrade_macos::recover_before_open,
+        || upgrade_macos::recover_before_open().map_err(|reason| format!("{reason:?}")),
         upgrade_macos::is_pending,
         upgrade_failed,
     );

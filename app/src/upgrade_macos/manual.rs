@@ -39,7 +39,10 @@ fn identity(app: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn record_build(dir: &Path, app: &Path) -> io::Result<()> {
-    let value = identity(app)?;
+    write_receipt(dir, &identity(app)?)
+}
+
+fn write_receipt(dir: &Path, value: &str) -> io::Result<()> {
     let mut receipt = tempfile::NamedTempFile::new_in(dir)?;
     receipt.write_all(value.as_bytes())?;
     receipt.as_file().sync_all()?;
@@ -77,7 +80,7 @@ pub(crate) fn retain(base: &Path, app: &Path) -> io::Result<()> {
     flush(base)
 }
 
-pub(crate) fn check(base: &Path, app: &Path) -> io::Result<()> {
+pub(crate) fn check(base: &Path, app: &Path) -> Result<(), LaunchFailure> {
     check_launch(
         base,
         app,
@@ -85,28 +88,38 @@ pub(crate) fn check(base: &Path, app: &Path) -> io::Result<()> {
     )
 }
 
-pub(crate) fn check_launch(base: &Path, app: &Path, fd: Option<i32>) -> io::Result<()> {
+pub(crate) fn check_launch(base: &Path, app: &Path, fd: Option<i32>) -> Result<(), LaunchFailure> {
     let state = base.join(".netcatty-upgrade");
     if !directory(&state)? {
         if base.join(BUILD).try_exists()? {
-            return require_build(base, app);
+            return require_build(base, app).map_err(|_| LaunchFailure::BuildMismatch);
         }
         for name in PROFILES {
             if directory(&base.join(name))? {
-                return Err(Error::other(
-                    "No protected upgrade. Keep both profiles and reinstall the previous signed app",
-                ));
+                return Err(LaunchFailure::ExistingProfiles);
             }
         }
-        return record_build(base, app);
+        let value = identity(app).map_err(|_| LaunchFailure::UnverifiedBuild)?;
+        return write_receipt(base, &value).map_err(LaunchFailure::from);
     }
-    require_build(&state, app)?;
+    // A completed update leaves its receipt in the healthy generation.
+    require_build(&state, app).map_err(|_| {
+        if matches!(directory(&state.join("healthy")), Ok(true)) {
+            LaunchFailure::BuildMismatch
+        } else {
+            LaunchFailure::Update
+        }
+    })?;
+    check_update(&state, app, fd).map_err(|_| LaunchFailure::Update)
+}
+
+fn check_update(state: &Path, app: &Path, fd: Option<i32>) -> io::Result<()> {
     if directory(&state.join("healthy"))? || directory(&state.join("committing"))? {
         return Ok(());
     }
     if directory(&state.join("prepared"))? && !missing_launcher(app, fd)? {
         let old = if state.join("handoff").try_exists()? {
-            let (path, swapped) = pair(&state, app)?;
+            let (path, swapped) = pair(state, app)?;
             if !swapped {
                 return Err(Error::other("Incomplete application exchange"));
             }
@@ -130,4 +143,61 @@ pub(crate) fn check_launch(base: &Path, app: &Path, fd: Option<i32>) -> io::Resu
     Err(Error::other(
         "Unfinished upgrade: use the recovery launcher",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unverified_first_launch_never_adopts_profiles_or_records_a_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let app = base.join("Netcatty.app");
+        fs::create_dir(&app).unwrap();
+        assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::UnverifiedBuild));
+        for name in PROFILES {
+            let profile = base.join(name);
+            fs::create_dir(&profile).unwrap();
+            fs::write(profile.join("data"), b"original").unwrap();
+            assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::ExistingProfiles));
+            assert_eq!(fs::read(profile.join("data")).unwrap(), b"original");
+            fs::remove_dir_all(profile).unwrap();
+        }
+        assert!(!base.join(BUILD).exists());
+        assert!(!base.join(".netcatty-upgrade").exists());
+    }
+
+    #[test]
+    fn completed_update_and_interrupted_update_have_different_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let app = base.join("Netcatty.app");
+        fs::write(base.join(BUILD), b"previous").unwrap();
+        assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::BuildMismatch));
+        let state = base.join(".netcatty-upgrade");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join(BUILD), b"previous").unwrap();
+        for phase in ["prepared", "pending", "committing", "failed", "healthy"] {
+            fs::create_dir(state.join(phase)).unwrap();
+            let expected = if phase == "healthy" {
+                LaunchFailure::BuildMismatch
+            } else {
+                LaunchFailure::Update
+            };
+            assert_eq!(check_launch(base, &app, None), Err(expected), "{phase}");
+            fs::remove_dir(state.join(phase)).unwrap();
+        }
+        assert_eq!(fs::read(state.join(BUILD)).unwrap(), b"previous");
+        assert_eq!(fs::read(base.join(BUILD)).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn invalid_profile_path_is_a_startup_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        fs::write(base.join(PROFILES[0]), b"original").unwrap();
+        assert_eq!(check_launch(base, &base.join("Netcatty.app"), None), Err(LaunchFailure::Startup));
+        assert_eq!(fs::read(base.join(PROFILES[0])).unwrap(), b"original");
+    }
 }

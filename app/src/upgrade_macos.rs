@@ -215,13 +215,28 @@ pub(crate) fn exercise_candidate(base: &Path, healthy: bool) {
     }
 }
 
-pub(crate) fn recover_before_open() -> Result<(), String> {
-    let base = dirs::data_dir().ok_or("Application Support unavailable")?;
-    let mut active = ACTIVE.lock().map_err(|_| "Upgrade state unavailable")?;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LaunchFailure {
+    Startup,
+    UnverifiedBuild,
+    ExistingProfiles,
+    BuildMismatch,
+    Update,
+}
+
+impl From<io::Error> for LaunchFailure {
+    fn from(_: io::Error) -> Self {
+        Self::Startup
+    }
+}
+
+pub(crate) fn recover_before_open() -> Result<(), LaunchFailure> {
+    let base = dirs::data_dir().ok_or(LaunchFailure::Startup)?;
+    let mut active = ACTIVE.lock().map_err(|_| LaunchFailure::Startup)?;
     if active.is_none() {
         #[cfg(target_os = "macos")]
-        handoff::before_open(&base).map_err(|e| e.to_string())?;
-        *active = Transaction::begin(base).map_err(|e| e.to_string())?;
+        handoff::before_open(&base)?;
+        *active = Transaction::begin(base).map_err(|_| LaunchFailure::Update)?;
     }
     Ok(())
 }

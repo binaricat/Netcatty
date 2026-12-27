@@ -156,7 +156,7 @@ fn run_child(case: &str) {
     assert_eq!(dirs::data_dir().unwrap(), base);
     let state = base.join(".netcatty-upgrade");
     begin_or_exit(
-        transaction::recover_before_open,
+        || transaction::recover_before_open().map_err(|reason| format!("{reason:?}")),
         transaction::is_pending,
         || exit(21),
     );
