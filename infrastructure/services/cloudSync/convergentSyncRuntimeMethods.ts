@@ -799,7 +799,13 @@ export async function syncConvergentProvidersUnlockedImpl(
     ...(finalPluginSidecars ? { pluginSidecars: finalPluginSidecars } : {}),
   };
   const finalAiSessions = mergeRuntimeAiSessions(inputPayload, successfulRuntimes, cyclePayloadBaseByProvider, strategy);
-  if (finalAiSessions !== undefined) mergedPayload.aiSessions = finalAiSessions;
+  // Chat history stays on the encrypted cloud blob, but an opted-out device
+  // omits `aiSessions` locally. Copying remote chats onto the apply payload
+  // would make every idle remote check look like a local change, trigger a
+  // protective before_restore backup, and then skip applying those chats.
+  if (finalAiSessions !== undefined && inputPayload.aiSessions !== undefined) {
+    mergedPayload.aiSessions = finalAiSessions;
+  }
   if (blockChatShrink(finalAiSessions, runtimes)) return results;
   await Promise.all(successfulRuntimes.map(async (runtime) => {
     try {

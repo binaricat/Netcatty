@@ -35,7 +35,6 @@ import {
   hasCloudSyncEntityData,
   hasMeaningfulCloudSyncData,
   sanitizeHostsForSync,
-  sanitizePortForwardingRulesForSync,
   shouldPromptCloudVaultRecovery,
   type AiSessionSyncBaseline,
 } from '../syncPayload';
@@ -58,6 +57,7 @@ import {
   shouldRunRuntimeRemoteCheck,
 } from './autoSyncRemoteSchedule';
 import { resolveAutoSyncHashDecision } from './autoSyncHashDecision';
+import { getSyncPayloadDataHash as hashSyncPayloadData } from './autoSyncPayloadHash';
 import { getNotesSnapshot, subscribeNotes } from './notesStore';
 import { collectHostBrowserBookmarks } from '../hostBrowserBookmarks';
 
@@ -155,23 +155,8 @@ const isRestoreInProgress = (): boolean => {
 };
 
 const getSyncPayloadDataHash = (payload: SyncPayload): string => {
-  return JSON.stringify({
-    monitorPanels: payload.monitorPanels,
-    hosts: sanitizeHostsForSync(payload.hosts),
-    keys: payload.keys,
-    identities: payload.identities,
-    proxyProfiles: payload.proxyProfiles,
-    snippets: payload.snippets,
-    customGroups: payload.customGroups,
-    snippetPackages: payload.snippetPackages,
-    notes: payload.notes,
-    noteGroups: payload.noteGroups,
-    portForwardingRules: sanitizePortForwardingRulesForSync(payload.portForwardingRules),
-    browserBookmarks: payload.browserBookmarks,
-    groupConfigs: payload.groupConfigs,
-    settings: payload.settings,
-    pluginSidecars: payload.pluginSidecars,
-    aiSessions: payload.aiSessions,
+  return hashSyncPayloadData(payload, {
+    includeAiSessions: collectAiSessionsForSync() !== undefined,
   });
 };
 

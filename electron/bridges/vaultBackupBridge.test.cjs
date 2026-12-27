@@ -945,3 +945,146 @@ test("buildPreview counts AI sessions and settings alongside vault data", () => 
   assert.equal(bare.aiSessionCount, 0);
   assert.equal(bare.settingCount, 0);
 });
+
+function backupJsonReads(readPaths, backupDir) {
+  return readPaths.filter((filePath) => (
+    filePath.startsWith(backupDir)
+    && filePath.endsWith(".json")
+    && !filePath.includes(".tmp-")
+  ));
+}
+
+async function seedBackups(service, count) {
+  const created = [];
+  for (let index = 0; index < count; index += 1) {
+    const result = await service.createBackup({
+      payload: samplePayload({
+        hosts: [{
+          id: `h${index}`,
+          label: `host-${index}`,
+          hostname: `host-${index}`,
+          username: "root",
+          port: 22,
+          os: "linux",
+          group: "",
+          tags: [],
+          protocol: "ssh",
+        }],
+        syncedAt: Date.now() + index,
+      }),
+      reason: "before_restore",
+      maxCount: 20,
+    });
+    created.push(result.backup);
+  }
+  return created;
+}
+
+test("createBackup, trimBackups, readBackup, and listBackups avoid re-reading every payload", async (t) => {
+  const rootDir = createTempRoot();
+  const writer = createService(rootDir);
+  const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+
+  try {
+    const created = await seedBackups(writer, 4);
+    const reader = createService(rootDir);
+    const originalReadFile = fs.promises.readFile;
+    const readPaths = [];
+    t.mock.method(fs.promises, "readFile", async (target, ...args) => {
+      readPaths.push(String(target));
+      return originalReadFile(target, ...args);
+    });
+
+    const listed = await reader.listBackups();
+    assert.equal(listed.length, 4);
+    assert.equal(backupJsonReads(readPaths, backupDir).length, 4);
+
+    readPaths.length = 0;
+    const listedAgain = await reader.listBackups();
+    assert.deepEqual(listedAgain.map((entry) => entry.id), listed.map((entry) => entry.id));
+    assert.equal(
+      backupJsonReads(readPaths, backupDir).length,
+      0,
+      "repeated listBackups should reuse cached summaries",
+    );
+
+    readPaths.length = 0;
+    const restored = await reader.readBackup({ id: created[1].id });
+    assert.equal(restored.backup.id, created[1].id);
+    assert.equal(backupJsonReads(readPaths, backupDir).length, 1);
+
+    readPaths.length = 0;
+    const trimmed = await reader.trimBackups({ maxCount: 3 });
+    assert.equal(trimmed.deletedCount, 1);
+    assert.equal(
+      backupJsonReads(readPaths, backupDir).length,
+      0,
+      "trimBackups should prune by filename order without reading payloads",
+    );
+    assert.equal((await reader.listBackups()).length, 3);
+
+    const afterTrim = createService(rootDir);
+    readPaths.length = 0;
+    const next = await afterTrim.createBackup({
+      payload: samplePayload({
+        hosts: [{
+          id: "h-new",
+          label: "host-new",
+          hostname: "host-new",
+          username: "root",
+          port: 22,
+          os: "linux",
+          group: "",
+          tags: [],
+          protocol: "ssh",
+        }],
+      }),
+      reason: "before_restore",
+      maxCount: 3,
+    });
+    assert.equal(next.created, true);
+    assert.ok(
+      backupJsonReads(readPaths, backupDir).length <= 1,
+      "createBackup should inspect only the newest backup for fingerprint dedupe",
+    );
+    const remaining = await afterTrim.listBackups();
+    assert.equal(remaining.length, 3);
+    assert.equal(remaining[0].id, next.backup.id);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("createBackup still dedupes and readBackup falls back for non-standard filenames", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+  const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+
+  try {
+    const first = await service.createBackup({
+      payload: samplePayload(),
+      reason: "before_restore",
+    });
+    const originalName = fs.readdirSync(backupDir).find((name) => name.endsWith(".json"));
+    const originalPath = path.join(backupDir, originalName);
+    const legacyName = "vault-backup-legacy.json";
+    fs.renameSync(originalPath, path.join(backupDir, legacyName));
+
+    const duplicate = await service.createBackup({
+      payload: { ...samplePayload(), syncedAt: Date.now() + 5_000 },
+      reason: "before_restore",
+    });
+    assert.equal(duplicate.created, false);
+    assert.equal(duplicate.backup.id, first.backup.id);
+
+    const restored = await service.readBackup({ id: first.backup.id });
+    assert.equal(restored.backup.id, first.backup.id);
+    assert.equal(restored.payload.hosts[0].label, "prod");
+
+    const listed = await service.listBackups();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, first.backup.id);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});

@@ -319,6 +319,41 @@ test('chat-only convergent changes merge both transcripts, apply them, and remai
   } finally { encryption.restore(); }
 });
 
+test('opted-out local chats do not re-apply remote history on idle convergent checks', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const local = payload('base');
+    const state = createConvergentSyncStateFromPayload(local, 'seed', NOW);
+    const remoteChats = [chatSession(['remote'])];
+    const github = adapter(encryption.register(withConvergentSyncEnvelope(state, { syncedAt: NOW, aiSessions: remoteChats })));
+    const subject = manager(state, { github });
+    let applyCount = 0;
+    const applyPayload = async (_incoming: SyncPayload, commit: () => Promise<void>) => {
+      applyCount += 1;
+      await commit();
+    };
+
+    const first = await syncConvergentProvidersUnlockedImpl.call(subject, local, {
+      now: () => NOW + 10, jitter: async () => {}, applyPayload,
+    });
+    assert.equal(first.get('github')?.success, true);
+    assert.equal(applyCount, 0, 'remote chats must not look like a local vault change when AI sync is omitted');
+    assert.equal(first.get('github')?.mergedPayloadApplied, undefined);
+    assert.equal(github.uploads, 0);
+    const remoteAfterFirst = await EncryptionService.decryptPayload(github.remote!, 'pw');
+    assert.deepEqual(remoteAfterFirst.aiSessions, remoteChats);
+
+    const second = await syncConvergentProvidersUnlockedImpl.call(subject, local, {
+      now: () => NOW + 20, jitter: async () => {}, applyPayload,
+    });
+    assert.equal(second.get('github')?.success, true);
+    assert.equal(applyCount, 0);
+    assert.equal(github.uploads, 0);
+    const remoteAfterSecond = await EncryptionService.decryptPayload(github.remote!, 'pw');
+    assert.deepEqual(remoteAfterSecond.aiSessions, remoteChats);
+  } finally { encryption.restore(); }
+});
+
 test('convergent verification rejects an upload whose chat history was dropped', async () => {
   const encryption = installEncryptionDouble();
   try {

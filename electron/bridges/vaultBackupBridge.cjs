@@ -295,43 +295,90 @@ async function readBackupRecord(filePath) {
   return parsed;
 }
 
-async function listBackupRecords(dirPath) {
+function isBackupFileName(fileName) {
+  return fileName.startsWith(BACKUP_FILE_PREFIX) && fileName.endsWith(BACKUP_FILE_EXT);
+}
+
+// Standard names are `vault-backup-<createdAt>-<id>.json`. The id may itself
+// contain hyphens (UUIDs), so createdAt is the first numeric segment only.
+function parseBackupFileName(fileName) {
+  if (!isBackupFileName(fileName)) return null;
+  const body = fileName.slice(BACKUP_FILE_PREFIX.length, -BACKUP_FILE_EXT.length);
+  const separator = body.indexOf("-");
+  if (separator <= 0) return null;
+  const createdAtRaw = body.slice(0, separator);
+  if (!/^\d+$/.test(createdAtRaw)) return null;
+  const id = body.slice(separator + 1);
+  if (!id) return null;
+  const createdAt = Number(createdAtRaw);
+  if (!Number.isFinite(createdAt)) return null;
+  return { createdAt, id };
+}
+
+function compareBackupOrder(aTime, aId, bTime, bId) {
+  if (aTime !== bTime) return bTime - aTime;
+  // Stable, deterministic tiebreak when two backups share a millisecond
+  // (rapid successive creates, clock quantization). Without this the
+  // retention trimmer's "delete the oldest" pass is order-dependent and
+  // can drop a different record across list() → prune() passes.
+  return String(bId || "").localeCompare(String(aId || ""));
+}
+
+async function listBackupFileEntries(dirPath) {
   await fs.promises.mkdir(dirPath, { recursive: true, mode: 0o700 });
   const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
-  const records = [];
-
+  const files = [];
   for (const entry of entries) {
     if (!entry.isFile()) continue;
-    if (!entry.name.startsWith(BACKUP_FILE_PREFIX) || !entry.name.endsWith(BACKUP_FILE_EXT)) continue;
-    const fullPath = path.join(dirPath, entry.name);
+    if (!isBackupFileName(entry.name)) continue;
+    files.push({
+      fileName: entry.name,
+      filePath: path.join(dirPath, entry.name),
+      parsed: parseBackupFileName(entry.name),
+    });
+  }
+  return files;
+}
+
+function allBackupFileNamesAreStandard(files) {
+  return files.every((entry) => entry.parsed);
+}
+
+function sortStandardBackupFiles(files) {
+  return [...files].sort((a, b) => compareBackupOrder(
+    a.parsed.createdAt,
+    a.parsed.id,
+    b.parsed.createdAt,
+    b.parsed.id,
+  ));
+}
+
+async function listBackupRecords(dirPath) {
+  const files = await listBackupFileEntries(dirPath);
+  const records = [];
+
+  for (const entry of files) {
     try {
-      const record = await readBackupRecord(fullPath);
-      records.push({ record, filePath: fullPath });
+      const record = await readBackupRecord(entry.filePath);
+      records.push({ record, filePath: entry.filePath });
     } catch (error) {
-      console.warn("[vaultBackupBridge] Failed to parse backup:", fullPath, error);
+      console.warn("[vaultBackupBridge] Failed to parse backup:", entry.filePath, error);
     }
   }
 
-  records.sort((a, b) => {
-    const aTime = Number(a.record.createdAt || 0);
-    const bTime = Number(b.record.createdAt || 0);
-    if (aTime !== bTime) return bTime - aTime;
-    // Stable, deterministic tiebreak when two backups share a millisecond
-    // (rapid successive creates, clock quantization). Without this the
-    // retention trimmer's "delete the oldest" pass is order-dependent and
-    // can drop a different record across list() → prune() passes.
-    const aId = String(a.record.id || '');
-    const bId = String(b.record.id || '');
-    return bId.localeCompare(aId);
-  });
+  records.sort((a, b) => compareBackupOrder(
+    Number(a.record.createdAt || 0),
+    a.record.id,
+    Number(b.record.createdAt || 0),
+    b.record.id,
+  ));
 
   return records;
 }
 
 // Delete old backups, trusting the caller-provided `records` list when
-// supplied to avoid a redundant directory scan. `createBackup` has just
-// scanned + written, so it passes its freshly-enumerated records through
-// here. External callers (retention-change UI, trim IPC) rescan.
+// supplied to avoid a redundant directory scan. Standard filenames can
+// also be pruned by parsed createdAt/id without reading payload blobs.
 async function pruneBackupRecords(dirPath, maxCount, records = null) {
   const sanitizedMaxCount = sanitizeMaxCount(maxCount);
   const sourceRecords = records ?? (await listBackupRecords(dirPath));
@@ -350,6 +397,31 @@ async function pruneBackupRecords(dirPath, maxCount, records = null) {
   return {
     deletedCount,
     keptCount: Math.min(sourceRecords.length, sanitizedMaxCount),
+    deletedPaths: toDelete.map((entry) => entry.filePath),
+  };
+}
+
+async function pruneStandardBackupFiles(dirPath, maxCount) {
+  const sanitizedMaxCount = sanitizeMaxCount(maxCount);
+  const files = sortStandardBackupFiles(await listBackupFileEntries(dirPath));
+  const toDelete = files.slice(sanitizedMaxCount);
+  let deletedCount = 0;
+  const deletedPaths = [];
+
+  for (const entry of toDelete) {
+    try {
+      await fs.promises.unlink(entry.filePath);
+      deletedCount += 1;
+      deletedPaths.push(entry.filePath);
+    } catch (error) {
+      console.warn("[vaultBackupBridge] Failed to delete old backup:", entry.filePath, error);
+    }
+  }
+
+  return {
+    deletedCount,
+    keptCount: Math.min(files.length, sanitizedMaxCount),
+    deletedPaths,
   };
 }
 
@@ -359,6 +431,128 @@ function createVaultBackupService({ app, safeStorage, shell }) {
   }
 
   const getBackupDir = () => path.join(app.getPath("userData"), BACKUP_DIR_NAME);
+
+  // Per-file summary cache so listBackups can skip re-reading multi-MB
+  // payloadData blobs when the on-disk file has not changed.
+  const summaryCache = new Map();
+
+  const cacheKeyFor = (fileName, stat) => ({
+    fileName,
+    mtimeMs: Number(stat.mtimeMs),
+    size: Number(stat.size),
+  });
+
+  const readCachedSummary = (fileName, stat) => {
+    const cached = summaryCache.get(fileName);
+    if (!cached) return null;
+    if (cached.mtimeMs !== Number(stat.mtimeMs) || cached.size !== Number(stat.size)) {
+      summaryCache.delete(fileName);
+      return null;
+    }
+    return cached.summary;
+  };
+
+  const storeCachedSummary = (fileName, stat, summary) => {
+    const key = cacheKeyFor(fileName, stat);
+    summaryCache.set(fileName, { ...key, summary });
+  };
+
+  const forgetCachedFiles = (filePaths) => {
+    for (const filePath of filePaths) {
+      summaryCache.delete(path.basename(filePath));
+    }
+  };
+
+  const pruneSummaryCache = (liveFileNames) => {
+    for (const fileName of summaryCache.keys()) {
+      if (!liveFileNames.has(fileName)) summaryCache.delete(fileName);
+    }
+  };
+
+  async function readBackupSummary(entry) {
+    let stat;
+    try {
+      stat = await fs.promises.stat(entry.filePath);
+    } catch (error) {
+      console.warn("[vaultBackupBridge] Failed to stat backup:", entry.filePath, error);
+      summaryCache.delete(entry.fileName);
+      return null;
+    }
+    if (stat.size > MAX_BACKUP_FILE_BYTES) {
+      console.warn("[vaultBackupBridge] Failed to parse backup:", entry.filePath, new VaultBackupTooLargeError(stat.size));
+      summaryCache.delete(entry.fileName);
+      return null;
+    }
+    const cached = readCachedSummary(entry.fileName, stat);
+    if (cached) return cached;
+    try {
+      const record = await readBackupRecord(entry.filePath);
+      const summary = toBackupSummary(record);
+      storeCachedSummary(entry.fileName, stat, summary);
+      return summary;
+    } catch (error) {
+      console.warn("[vaultBackupBridge] Failed to parse backup:", entry.filePath, error);
+      summaryCache.delete(entry.fileName);
+      return null;
+    }
+  }
+
+  async function readLatestBackupRecord(dirPath) {
+    const files = await listBackupFileEntries(dirPath);
+    if (!allBackupFileNamesAreStandard(files)) {
+      const records = await listBackupRecords(dirPath);
+      return records[0]?.record ?? null;
+    }
+
+    for (const entry of sortStandardBackupFiles(files)) {
+      const cached = summaryCache.get(entry.fileName);
+      if (cached?.summary) {
+        try {
+          const stat = await fs.promises.stat(entry.filePath);
+          const summary = readCachedSummary(entry.fileName, stat);
+          if (summary) {
+            return {
+              id: summary.id,
+              createdAt: summary.createdAt,
+              reason: summary.reason,
+              syncDataVersion: summary.syncDataVersion,
+              sourceAppVersion: summary.sourceAppVersion,
+              targetAppVersion: summary.targetAppVersion,
+              preview: summary.preview,
+              fingerprint: summary.fingerprint,
+            };
+          }
+        } catch {
+          summaryCache.delete(entry.fileName);
+        }
+      }
+      try {
+        const record = await readBackupRecord(entry.filePath);
+        try {
+          const stat = await fs.promises.stat(entry.filePath);
+          storeCachedSummary(entry.fileName, stat, toBackupSummary(record));
+        } catch {
+          // Cache is an optimization; a missing stat still lets dedupe proceed.
+        }
+        return record;
+      } catch (error) {
+        console.warn("[vaultBackupBridge] Failed to parse backup:", entry.filePath, error);
+      }
+    }
+    return null;
+  }
+
+  async function pruneBackups(dirPath, maxCount) {
+    const files = await listBackupFileEntries(dirPath);
+    const result = allBackupFileNamesAreStandard(files)
+      ? await pruneStandardBackupFiles(dirPath, maxCount)
+      : await pruneBackupRecords(dirPath, maxCount);
+    forgetCachedFiles(result.deletedPaths || []);
+    return {
+      deletedCount: result.deletedCount,
+      keptCount: result.keptCount,
+    };
+  }
 
   // Serialize backup mutations so two concurrent calls (version-change backup
   // running at startup + an explicit protective-before-restore triggered
@@ -389,8 +583,21 @@ function createVaultBackupService({ app, safeStorage, shell }) {
     },
 
     async listBackups() {
-      const records = await listBackupRecords(getBackupDir());
-      return records.map(({ record }) => toBackupSummary(record));
+      const dirPath = getBackupDir();
+      const files = await listBackupFileEntries(dirPath);
+      pruneSummaryCache(new Set(files.map((entry) => entry.fileName)));
+      const summaries = [];
+      for (const entry of files) {
+        const summary = await readBackupSummary(entry);
+        if (summary) summaries.push(summary);
+      }
+      summaries.sort((a, b) => compareBackupOrder(
+        Number(a.createdAt || 0),
+        a.id,
+        Number(b.createdAt || 0),
+        b.id,
+      ));
+      return summaries;
     },
 
     async readBackup(options = {}) {
@@ -399,7 +606,26 @@ function createVaultBackupService({ app, safeStorage, shell }) {
         throw new Error("Missing vault backup id.");
       }
 
-      const records = await listBackupRecords(getBackupDir());
+      const dirPath = getBackupDir();
+      const files = await listBackupFileEntries(dirPath);
+      const directMatches = files.filter((entry) => entry.parsed?.id === backupId);
+      for (const entry of directMatches) {
+        let record;
+        try {
+          record = await readBackupRecord(entry.filePath);
+        } catch {
+          // A matching filename can still be unreadable; fall through to a
+          // directory scan so a renamed or legacy record remains reachable.
+          continue;
+        }
+        if (record.id !== backupId) continue;
+        return {
+          backup: toBackupSummary(record),
+          payload: await decodePayload(record, safeStorage),
+        };
+      }
+
+      const records = await listBackupRecords(dirPath);
       const match = records.find(({ record }) => record.id === backupId);
       if (!match) {
         throw new Error("Vault backup not found.");
@@ -412,7 +638,7 @@ function createVaultBackupService({ app, safeStorage, shell }) {
     },
 
     async trimBackups(options = {}) {
-      return mutate(() => pruneBackupRecords(getBackupDir(), options.maxCount));
+      return mutate(() => pruneBackups(getBackupDir(), options.maxCount));
     },
 
     async clearBackups() {
@@ -448,6 +674,7 @@ function createVaultBackupService({ app, safeStorage, shell }) {
           }
         }
         if (failedCount) throw new Error(`Could not delete ${failedCount} vault backup file(s).`);
+        summaryCache.clear();
         return { deletedCount };
       });
     },
@@ -497,9 +724,8 @@ function createVaultBackupService({ app, safeStorage, shell }) {
     }
 
     const dirPath = getBackupDir();
-    const existingRecords = await listBackupRecords(dirPath);
+    const latest = await readLatestBackupRecord(dirPath);
     const fingerprint = computePayloadFingerprint(payload);
-    const latest = existingRecords[0]?.record ?? null;
     if (latest?.fingerprint === fingerprint) {
       return {
         created: false,
@@ -599,11 +825,16 @@ function createVaultBackupService({ app, safeStorage, shell }) {
       }
     }
 
-    // Reuse the enumeration we already did for dedupe, prepending the
-    // newly-written record so pruneBackupRecords can trim without
-    // re-scanning the directory. Records are ordered newest-first.
-    const nextRecords = [{ record, filePath }, ...existingRecords];
-    await pruneBackupRecords(dirPath, options.maxCount, nextRecords);
+    try {
+      const stat = await fs.promises.stat(filePath);
+      storeCachedSummary(path.basename(filePath), stat, toBackupSummary(record));
+    } catch {
+      // Listing will refill the cache if this post-write stat fails.
+    }
+
+    // Standard filenames encode createdAt + id, so retention can drop the
+    // oldest files without re-reading every payload blob.
+    await pruneBackups(dirPath, options.maxCount);
 
     return {
       created: true,
