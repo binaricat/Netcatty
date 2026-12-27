@@ -207,6 +207,16 @@ impl<'a> Budget<'a> {
         self.finish(messages, count)
     }
 
+    fn summary_replacement(summary: &str) -> [ModelMessage; 2] {
+        let summary = redact_secrets_for_model(summary.trim(), None);
+        let prompt = format!("[Previous conversation summary]\n\n{summary}\n\n[Continue with the recent messages below.]");
+        [message("user", prompt), message("assistant", SUMMARY_ACK.into())]
+    }
+
+    pub(crate) fn summary_tokens(context: &AiContextBudget, summary: &str) -> u64 {
+        Self::message_tokens(context, &Self::summary_replacement(summary))
+    }
+
     pub fn apply_summary(&self, mut prepared: Prepared, summary: &str) -> Prepared {
         if prepared.summary_count == 0
             || summary.trim().is_empty()
@@ -214,15 +224,11 @@ impl<'a> Budget<'a> {
         {
             return prepared;
         }
-        let summary = redact_secrets_for_model(summary.trim(), None);
-        let prompt = format!("[Previous conversation summary]\n\n{summary}\n\n[Continue with the recent messages below.]");
-        prepared.messages.splice(
-            ..prepared.summary_count,
-            [
-                message("user", prompt),
-                message("assistant", SUMMARY_ACK.into()),
-            ],
-        );
+        let replacement = Self::summary_replacement(summary);
+        if self.estimate(&replacement) >= self.estimate(prepared.summary_input()) {
+            return prepared;
+        }
+        prepared.messages.splice(..prepared.summary_count, replacement);
         self.finish(prepared.messages, 0)
     }
 

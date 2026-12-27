@@ -52,9 +52,9 @@ pub(super) fn context_text(req: &crate::AiTurnRequest) -> String {
         crate::AiPermissionMode::Auto => "auto",
     };
     let mut text = format!("[Netcatty session context — preserved after compaction]\nPermission mode: {mode}");
-    if let Some(goal) = crate::AiTurnRequest::latest_user_goal(req.user_goal.as_deref().into_iter()) {
+    if let Some(goal) = req.user_goal.as_deref().filter(|s| !s.trim().is_empty()) {
         text.push_str("\nCurrent user goal: ");
-        text.push_str(&goal);
+        text.push_str(&user_goal::redacted_excerpt(goal, 1600));
     }
     text
 }

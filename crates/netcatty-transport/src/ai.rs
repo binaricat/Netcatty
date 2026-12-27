@@ -78,6 +78,7 @@ use crate::types::{
 
 mod policy_and_decoder;
 mod service_core;
+mod summary_recovery;
 mod service_turn;
 mod service_trait_and_rounds;
 mod stream_and_mcp;
@@ -97,6 +98,8 @@ pub struct CattyAiService {
     tool_executor: RwLock<Option<ToolExecutorFn>>,
     command_blocklist: RwLock<Option<Vec<String>>>,
     redact_mcp_output: bool,
+    summary_recovery: Arc<parking_lot::Mutex<summary_recovery::FailedSummaries>>,
+    summary_chat: Option<String>,
     privacy_bridge: Arc<crate::ai_model_privacy::PolicyModelPrivacyBridge>,
 }
 

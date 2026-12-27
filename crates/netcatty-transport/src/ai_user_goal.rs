@@ -46,6 +46,20 @@ fn substantive(text: &str) -> bool {
         && !trivial(text)
 }
 
+pub(super) fn redacted_excerpt(text: &str, limit: usize) -> String {
+    let safe = crate::ai::secret_redaction::redact_secrets_for_model(text, None);
+    let mut remaining = limit;
+    safe.chars()
+        .take_while(|ch| {
+            if ch.len_utf16() > remaining {
+                return false;
+            }
+            remaining -= ch.len_utf16();
+            true
+        })
+        .collect()
+}
+
 impl crate::AiTurnRequest {
     /// Pass user-authored text in chronological order, before attaching files or replacing history.
     pub fn latest_user_goal<'a>(
@@ -56,19 +70,36 @@ impl crate::AiTurnRequest {
             .map(str::trim)
             .find(|text| substantive(text))?;
         // A credential can straddle the excerpt boundary. Mask first.
-        let safe = crate::ai::secret_redaction::redact_secrets_for_model(prompt, None);
-        let mut remaining = 500usize;
-        Some(
-            safe.chars()
-                .take_while(|ch| {
-                    if ch.len_utf16() > remaining {
-                        return false;
-                    }
-                    remaining -= ch.len_utf16();
-                    true
-                })
-                .collect(),
-        )
+        Some(redacted_excerpt(prompt, 500))
+    }
+
+    /// Retain the original task plus recent substantive amendments from the
+    /// visible conversation. A short correction is not a replacement task.
+    pub fn retained_user_task<'a>(
+        prompts: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let mut prompts = prompts.map(str::trim).filter(|text| substantive(text));
+        let first = prompts.next()?;
+        let mut recent = Vec::new();
+        for prompt in prompts.rev() {
+            if prompt == first || recent.contains(&prompt) {
+                continue;
+            }
+            recent.push(prompt);
+            if recent.len() == 3 {
+                break;
+            }
+        }
+        if recent.is_empty() {
+            return Some(redacted_excerpt(first, 500));
+        }
+        let mut task = format!("Original user request: {}", redacted_excerpt(first, 360));
+        recent.reverse();
+        for prompt in recent {
+            task.push_str("\nSubsequent user request: ");
+            task.push_str(&redacted_excerpt(prompt, 360));
+        }
+        Some(task)
     }
 }
 
@@ -134,4 +165,30 @@ fn user_goal_skips_nudges_and_synthetic_context_before_masked_utf16_excerpt() {
         499
     );
     assert!(AiTurnRequest::latest_user_goal(["继续", "Please continue."].into_iter()).is_none());
+}
+
+#[test]
+fn retained_task_keeps_initial_constraints_and_latest_short_amendment() {
+    let task = crate::AiTurnRequest::retained_user_task(
+        [
+            "PROJECT-P42 target HOST-X; read only",
+            "继续",
+            "batch ID=B3",
+            "继续",
+            "batch ID=B4",
+            "继续",
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    assert!(task.contains("PROJECT-P42 target HOST-X; read only"));
+    assert!(task.contains("batch ID=B4"));
+    assert!(task.find("batch ID=B3") < task.find("batch ID=B4"));
+    assert!(!task.contains("继续"));
+    let large = "😀".repeat(800);
+    let task =
+        crate::AiTurnRequest::retained_user_task([large.as_str(), "latest amendment"].into_iter())
+            .unwrap();
+    assert!(task.ends_with("latest amendment"));
+    assert!(task.encode_utf16().count() <= 1600);
 }

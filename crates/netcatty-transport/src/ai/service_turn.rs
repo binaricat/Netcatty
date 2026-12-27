@@ -74,6 +74,8 @@ impl CattyAiService {
         let privacy_bridge = self.privacy_bridge.clone();
         let mcp_servers = if title_finish.is_some() { HashMap::new() } else { self.mcp_servers.read().clone() };
         let redact_mcp_output = self.redact_mcp_output;
+        let summary_recovery = self.summary_recovery.clone();
+        let summary_chat = self.summary_chat.clone();
 
         tokio::spawn(async move {
             // AI-04: Discover tools from enabled user-configured MCP client servers (bounded per-server timeout).
@@ -157,13 +159,22 @@ impl CattyAiService {
                 let step_result = loop {
                     let summary_override = if step == 0 && !omit_images && !pre_turn_compaction_done {
                         pre_turn_compaction_done = true;
+                        context_live::normalize_history(&mut request, outputs.as_deref());
                         if let Some(summary_input) =
                             context_live::pre_turn_summary_input(&request, outputs.as_deref())
                         {
-                            preparing = true;
-                            let _ = tx.send(AiStreamChunk::CompactionStatus(Some("ai.chat.compactingContext"))).await;
-                            run_pre_turn_compaction_summary(&client, &request, &summary_input, &cancel)
-                                .await
+                            let key = summary_chat.as_deref().map(|chat| summary_recovery::fingerprint(chat, &request, &summary_input));
+                            if key.is_some_and(|key| summary_recovery.lock().recent_failure(key)) {
+                                None
+                            } else {
+                                preparing = true;
+                                let _ = tx.send(AiStreamChunk::CompactionStatus(Some("ai.chat.compactingContext"))).await;
+                                let result = run_pre_turn_compaction_summary(&client, &request, &summary_input, &cancel).await;
+                                if result.is_none() && !cancel.is_cancelled() {
+                                    if let Some(key) = key { summary_recovery.lock().record_failure(key); }
+                                }
+                                result
+                            }
                         } else {
                             None
                         }
