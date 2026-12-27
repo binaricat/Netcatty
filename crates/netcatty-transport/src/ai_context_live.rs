@@ -267,30 +267,49 @@ pub(super) fn summary_reduces_prefix(req: &AiTurnRequest, input: &SummaryInput, 
     req.context_budget.as_ref().is_some_and(|ctx| Budget::summary_tokens(ctx, summary) < input.prefix_tokens)
 }
 
-pub(super) fn normalize_history(req: &mut AiTurnRequest, outputs: Option<&ToolOutputTurn>) {
-    if req.context_budget.is_none() { return; }
+pub(super) const INPUT_REJECTION: &str = "The input exceeds the model context window and cannot be saved in full. Your original message remains in this chat. Shorten the input, enable saved-output reads, or select a larger context window.";
+
+pub(super) fn normalize_history(req: &mut AiTurnRequest, outputs: Option<&ToolOutputTurn>) -> Result<(), TransportError> {
+    let Some(context) = req.context_budget.as_ref() else { return Ok(()); };
+    let (_, limit) = outputs.map(ToolOutputTurn::budget_scope).unwrap_or(("", 24000));
+    let names: Vec<_> = req.tools.iter().map(|t| t.name.as_str()).collect();
+    let budget = Budget::request(context, req.max_tokens,
+        req.reasoning.as_ref().map_or(0, |r| u64::from(r.reserve())),
+        req.system_prompt.as_deref().unwrap_or_default(), &names, &[], limit);
+    // A single active request must fit before other history is pruned; keep
+    // this hard input check distinct from the soft compaction trigger.
+    let input_limit = context.context_window.saturating_sub(budget.max_output.min(context.context_window / 4));
+    let fits = |text: &str| {
+        use crate::ai_context_budget::text::estimate_text;
+        budget.reserved.saturating_add(estimate_text("user", &context.provider_id))
+            .saturating_add(estimate_text(text, &context.provider_id)) <= input_limit
+    };
+    let reader = outputs.filter(|_| names.contains(&"tool_output_read"));
+    let active = req.messages.iter().rposition(|m| m.role == "user");
     let mut history = Vec::new();
-    for mut m in std::mem::take(&mut req.messages) {
-        if m.role == "tool" {
-            continue;
-        }
-        if m.role == "user" {
-            if let Some(out) = outputs {
-                m.content = out.fit_large_user_input(&m.content);
+    for (index, mut m) in std::mem::take(&mut req.messages).into_iter().enumerate() {
+        if m.role == "tool" { continue; }
+        if m.role == "user" && !fits(&m.content) {
+            match reader.and_then(|out| out.fit_large_user_input_for_budget(&m.content, &fits)) {
+                Some(text) => m.content = text,
+                None if Some(index) == active => return Err(TransportError::Protocol(INPUT_REJECTION.into())),
+                None => {
+                    // A historical paste must not poison subsequent turns or
+                    // be sent to the summarizer as oversized input. The
+                    // original remains in visible history, not a false handle.
+                    m.content = "[Earlier user input exceeds this model context and could not be saved in full. Its original text is retained in the visible chat history, not available through a saved-output handle.]".into();
+                }
             }
         }
-        for file in &mut m.files {
-            file.filename = secret_redaction::redact_secrets_for_model(&file.filename, None);
-        }
+        for file in &mut m.files { file.filename = secret_redaction::redact_secrets_for_model(&file.filename, None); }
         if !m.exchanges.is_empty() && !history::replay_exchanges(req, &m) {
             m.exchanges.clear();
-            if m.content.is_empty() && m.provider_continuation.is_none() {
-                continue;
-            }
+            if m.content.is_empty() && m.provider_continuation.is_none() { continue; }
         }
         history.push(m);
     }
     req.messages = history;
+    Ok(())
 }
 
 pub(super) fn prepare(
@@ -300,7 +319,7 @@ pub(super) fn prepare(
     outputs: Option<&ToolOutputTurn>,
     omit_images: bool,
 ) -> Result<Option<String>, TransportError> {
-    if step == 0 && !omit_images { normalize_history(req, outputs); }
+    if step == 0 && !omit_images { normalize_history(req, outputs)?; }
     prepare_with_summary(req, rounds, step, outputs, omit_images, None).map(|(notice, _)| notice)
 }
 
@@ -534,6 +553,38 @@ pub(super) fn prepare_with_summary(
 mod tests {
     use super::*;
     use crate::{AiAnthropicHistory, AiResponsesConfig};
+
+    #[test]
+    fn budgeted_large_user_input_offloads_complete_input_only_with_offered_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = crate::ai::ToolOutputProfile::for_profile(dir.path());
+        let outputs = profile.turn("chat-paste", 24000);
+        let large = format!("{}CRITICAL_READ_ONLY_CONSTRAINT{}", "猫".repeat(9000), "文".repeat(9000));
+        let mut req = history();
+        req.messages = vec![crate::AiMessage {content: large.clone(), ..req.messages[0].clone()}];
+        let mut without_reader = req.clone();
+        assert!(normalize_history(&mut without_reader, Some(&outputs)).is_err());
+        req.tools.push(crate::AiToolSpec {name: "tool_output_read".into(), description: "read".into(), parameters_schema: json!({"type":"object"}), is_write_tool: false});
+        normalize_history(&mut req, Some(&outputs)).unwrap();
+        let text = &req.messages[0].content;
+        assert!(text.len() < large.len() && text.contains("tool_output_read"));
+        let marker = "as handle \"";
+        let start = text.find(marker).unwrap() + marker.len();
+        let end = text[start..].find('"').unwrap() + start;
+        let result = outputs.prepare_read(json!({"handleId": &text[start..end], "mode":"search", "query":"CRITICAL_READ_ONLY_CONSTRAINT"}), |_| Ok(())).unwrap()();
+        assert!(result["content"].as_str().unwrap().contains("CRITICAL_READ_ONLY_CONSTRAINT"));
+        assert!(!result["sourceTruncated"].as_bool().unwrap_or(false));
+    }
+
+    #[test]
+    fn unfit_historical_large_user_input_is_explicit_and_new_request_can_continue() {
+        let mut req = history();
+        req.messages[0].content = "猫".repeat(15000);
+        let current = req.messages.last().unwrap().content.clone();
+        normalize_history(&mut req, None).unwrap();
+        assert!(req.messages[0].content.contains("retained in the visible chat history"));
+        assert_eq!(req.messages.last().unwrap().content, current);
+    }
 
     #[test]
     fn user_goal_restored_once_after_summary_even_on_image_retry() {
