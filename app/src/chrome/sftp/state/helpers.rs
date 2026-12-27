@@ -264,6 +264,7 @@ pub(crate) fn make_tab(
         keyboard_range: (0, 0),
         scroll: Default::default(),
         short_scroll: Default::default(),
+        drop_hint: Default::default(),
         tree_reveal: Default::default(),
         show_hidden,
         view_mode: SftpViewMode::List,

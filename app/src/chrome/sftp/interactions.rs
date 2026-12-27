@@ -384,6 +384,7 @@ pub(super) struct UploadMenu {
     pub target_dir: String,
     pub files_label: &'static str,
     pub folder_label: &'static str,
+    pub alternative: Option<netcatty_sftp_core::UploadDestination>,
 }
 
 /// Both native pickers are always available on a remote pane. A file row in
@@ -397,18 +398,17 @@ pub(super) fn upload_menu(
         return None;
     }
     let entry = entry.filter(|e| !e.name.is_empty() && e.name != "..");
-    let here = entry.is_some_and(SftpFileEntry::is_navigable_dir);
-    let target_dir = match entry {
-        Some(_) if tab.view_mode == super::state::SftpViewMode::Tree => {
-            if here { entry_path.to_owned() } else { parent_posix_path(entry_path) }
-        }
-        Some(folder) if here => join_posix_path(&tab.current_path, &folder.name),
-        _ => tab.current_path.clone(),
-    };
+    let current_dir = tab.toolbar_display_path();
+    let alternative = entry.and_then(|entry| {
+        let tree = tab.view_mode == super::state::SftpViewMode::Tree;
+        let entry_path = if tree { entry_path.to_owned() } else { join_posix_path(current_dir, &entry.name) };
+        netcatty_sftp_core::upload_destination(current_dir, &entry_path, entry.is_navigable_dir(), tree)
+    });
     Some(UploadMenu {
-        target_dir,
-        files_label: netcatty_sftp_core::get_sftp_upload_files_label_key(here),
-        folder_label: netcatty_sftp_core::get_sftp_upload_folder_label_key(here),
+        target_dir: current_dir.to_owned(),
+        files_label: netcatty_sftp_core::get_sftp_upload_files_label_key(alternative.is_some()),
+        folder_label: netcatty_sftp_core::get_sftp_upload_folder_label_key(alternative.is_some()),
+        alternative,
     })
 }
 
@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_menu_uses_the_clicked_row_and_its_actual_tree_parent() {
+    fn upload_menu_defaults_to_current_directory_and_names_other_targets() {
         use crate::chrome::sftp::state::{SftpViewMode, SftpWorkspaceState};
 
         let mut state = SftpWorkspaceState::seeded_for_test();
@@ -486,9 +486,10 @@ mod tests {
                 let path = format!("{root}/{name}");
                 let menu = upload_menu(tab, Some(&entry), &path).unwrap();
                 let expected = if name == ".." { "/srv" } else if here { &path } else { root };
-                assert_eq!(menu.target_dir, expected);
-                assert_eq!(menu.files_label.ends_with("Here"), here);
-                assert_eq!(menu.folder_label.ends_with("Here"), here);
+                assert_eq!(menu.target_dir, "/srv");
+                assert_eq!(menu.alternative.as_ref().map(|d| d.path.as_str()), (expected != "/srv").then_some(expected));
+                assert_eq!(menu.files_label.ends_with("CurrentDir"), expected != "/srv");
+                assert_eq!(menu.folder_label.ends_with("CurrentDir"), expected != "/srv");
             }
         }
     }

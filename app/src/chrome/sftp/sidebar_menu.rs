@@ -25,9 +25,9 @@ pub(super) fn render<V: 'static>(
     let background = entry_name.is_empty();
     let target = entry_path.clone().unwrap_or_else(|| {
         if background {
-            tab.current_path.clone()
+            tab.toolbar_display_path().to_owned()
         } else {
-            join_posix_path(&tab.current_path, entry_name)
+            join_posix_path(tab.toolbar_display_path(), entry_name)
         }
     });
     let parent = parent_posix_path(&target);
@@ -291,6 +291,12 @@ pub(super) fn render<V: 'static>(
                 target_dir: upload.target_dir,
             },
         ));
+        if let Some(target) = upload.alternative {
+            rows.push(("upload-files-target".into(), IconName::Upload, "sftp.context.uploadFilesToNamedDir",
+                SftpAction::RequestUploadFiles { side, target_dir: target.path.clone() }));
+            rows.push(("upload-folder-target".into(), IconName::Upload, "sftp.context.uploadFolderToNamedDir",
+                SftpAction::RequestUploadFolder { side, target_dir: target.path }));
+        }
     }
     if background && allow_terminal_paths {
         separators.push(rows.len());
@@ -313,6 +319,12 @@ pub(super) fn render<V: 'static>(
         let label = if key == "sftp.context.openInExternalEditor" {
             let editor = if editor_label.is_empty() { "Zed" } else { editor_label };
             messages.format(key, &[("editor", editor)])
+        } else if let (true, SftpAction::RequestUploadFiles { target_dir, .. } | SftpAction::RequestUploadFolder { target_dir, .. }) =
+            (key == "sftp.context.uploadFilesToNamedDir" || key == "sftp.context.uploadFolderToNamedDir", &action)
+        {
+            let name = netcatty_sftp_core::path::path_leaf(target_dir).unwrap_or(target_dir);
+            let name = netcatty_sftp_core::upload_target_name(name);
+            messages.format(key, &[("name", &name)])
         } else {
             messages.text(key).to_string()
         };
