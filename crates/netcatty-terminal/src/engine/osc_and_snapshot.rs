@@ -150,11 +150,11 @@ impl Dimensions for TermDimensions {
 pub struct TermEventProxy {
     pub(super) color_queries:Arc<program_colors::PendingQueries>,
     pub(super) events: Arc<Mutex<VecDeque<TerminalSideEvent>>>,
-    pub(super) dirty: Arc<AtomicBool>,
+    pub(super) dirty: Arc<frame_wake::FrameWake>,
 }
 
 impl TermEventProxy {
-    pub(super) fn new(events: Arc<Mutex<VecDeque<TerminalSideEvent>>>, dirty: Arc<AtomicBool>) -> Self {
+    pub(super) fn new(events: Arc<Mutex<VecDeque<TerminalSideEvent>>>, dirty: Arc<frame_wake::FrameWake>) -> Self {
         Self { events, dirty, color_queries:Arc::default() }
     }
 
@@ -164,7 +164,7 @@ impl TermEventProxy {
             q.pop_front();
         }
         q.push_back(ev);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 }
 
@@ -184,7 +184,7 @@ impl EventListener for TermEventProxy {
             AlacrittyEvent::Bell => self.push(TerminalSideEvent::Bell),
             AlacrittyEvent::PtyWrite(text) => self.push(TerminalSideEvent::PtyWrite(text)),
             AlacrittyEvent::Wakeup => {
-                self.dirty.store(true, Ordering::Release);
+                self.dirty.mark();
             }
             _ => {}
         }

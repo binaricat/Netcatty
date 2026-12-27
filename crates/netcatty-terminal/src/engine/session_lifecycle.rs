@@ -139,6 +139,17 @@ impl TerminalSessionEntity {
         let frame_task = Some(cx.spawn(async move |this, cx| {
             let mut pending_search = None;
             loop {
+                // Sleep indefinitely when nothing can change the frame. Producers
+                // signal the false-to-true dirty transition, including off-thread
+                // byte ingestion and terminal side events. Keep the old 16ms
+                // cadence while coalescing output, expiring a synchronized frame
+                // or waiting for a pending search refresh.
+                if !engine_tick.dirty.needs_tick(
+                    engine_tick.synchronized_output(),
+                    pending_search.is_some(),
+                ) {
+                    engine_tick.dirty.wait().await;
+                }
                 cx.background_executor().timer(Duration::from_millis(16)).await;
                 let now = cx.background_executor().now();
                 let dirty = engine_tick.take_dirty();

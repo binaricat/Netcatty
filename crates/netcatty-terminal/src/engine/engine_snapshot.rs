@@ -20,7 +20,7 @@ impl TerminalEngine {
         inner.selection_edges = None;
         inner.search_selection = false;
         if inner.term.selection.take().is_some() {
-            self.dirty.store(true, Ordering::Release);
+            self.dirty.mark();
         }
     }
 
@@ -31,7 +31,7 @@ impl TerminalEngine {
         inner.word_drag = None;
         inner.selection_edges = None;
         inner.search_selection = false;
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     /// Right edge and first visible row of the selected output, in viewport cells.
@@ -164,7 +164,7 @@ impl TerminalEngine {
             word_selection::search_anchor(&mut inner, start, end);
         }
         inner.search_selection = true;
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         if !scroll { return; }
         let cur = inner.term.grid().display_offset();
         let top = -(cur as i32);
@@ -384,7 +384,7 @@ impl TerminalEngine {
             let options = inner.emulation_options.clone();
             inner.term.set_options(options);
             self.grid_layout_revision.fetch_add(1, Ordering::Release);
-            self.dirty.store(true, Ordering::Release);
+            self.dirty.mark();
         }
     }
 

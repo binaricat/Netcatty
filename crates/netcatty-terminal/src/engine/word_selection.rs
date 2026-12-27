@@ -183,7 +183,7 @@ impl TerminalEngine {
         }
         inner.search_selection = false;
         begin(&mut inner, point, SelectionType::Semantic);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         true
     }
 }
