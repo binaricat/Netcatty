@@ -141,3 +141,78 @@ still needs approved key provisioning and actual successor testing.
 Windows/Linux cannot be marked PASS until the identity, installer and
 platform tests above are real. Keep their production selection disabled
 until then.
+
+### Private signed macOS successor lab (not a release build)
+
+The optional `native-successor-lab` feature is only for a private signed
+source artifact, never a production or public package. It must be built
+without `ui-tests` so the application's ordinary startup health gate,
+data transaction and native installer are active. Build the source at
+2.0.0 with the feature; before Developer ID signing, seal its extra
+Info.plist value `NetcattyPrivateLab=native-successor-v1`. Build the
+2.0.1 successor normally, with neither the feature nor that marker. Both
+must be signed and notarized by the existing private CI process.
+
+Use an ordinary GUI account with a disposable profile. If the dedicated
+agent account must be reused, first quit both apps, establish an
+independently verified atomic backup of all existing profile generations,
+build/transaction receipts and relevant caches, and retain those files
+outside Application Support. Only after the originals are safely isolated,
+establish synthetic profiles. Do not move or overwrite the original
+backup while the lab runs. The lab application never reads or restores
+the backup itself.
+
+The private laboratory directory is the canonical
+`$HOME/NetcattyNativeSuccessorLab`, mode 0700, owned by the ordinary
+user. It contains the signed source `Netcatty.app` and private
+`profile-backup` directory. The operator creates an isolation marker
+`$HOME/Library/Application Support/.netcatty-native-successor-lab`
+(mode 0600), whose exact contents are a newly generated 64-character
+hexadecimal token (no trailing newline). Only do this after isolation.
+
+Start the private fixture server with the actual signed 2.0.1 ZIP,
+reviewed CI SHA256, architecture and that token:
+
+```sh
+python3 scripts/test-lab/native-successor-fixture.py \
+  --candidate /private/path/Netcatty-2.0.1-mac-arm64.zip \
+  --sha256 "$REVIEWED_CI_SHA256" --cpu arm64 --version 2.0.1 \
+  --isolation-token "$LAB_TOKEN"
+```
+
+The fixture creates a random disposable Ed25519 key, signs the exact
+canonical production-shaped manifest, destroys the private key, binds
+to IPv4 loopback only, and publishes the private `config.json` in the
+laboratory directory. Confirm all paths and the independently reviewed
+artifact before launching:
+
+```sh
+"$HOME/NetcattyNativeSuccessorLab/Netcatty.app/Contents/MacOS/Netcatty" --native-successor-lab
+```
+
+The lab-only executable rejects normal profile launch without this
+explicit mode. Feature-off builds reject the mode. The lab checks the
+signed bundle marker, ordinary-user canonical home, private directories,
+isolated profile marker, exact public key format and package identity.
+The manual Settings update check uses loopback instead of contacting
+the public release feed, then validates the independent signature and
+package bytes with the same native manifest and package verification
+used by normal builds. The real Settings confirmation, restart request,
+protected macOS installer, actual signed successor, durable profile
+transaction and real startup health gate remain active. The source
+version must match its signed bundle. The candidate must not have a
+private lab marker. The only intentionally substituted steps are HTTP
+fixture transport and the independent test signing trust; GitHub CDN
+transport itself is not a lab result.
+
+Exercise bad signature, tampered package and interrupted package with
+the server's `--fault signature|package|interrupt` modes before the
+successful update (quit the source, stop the old server and remove only
+its lab `config.json` to start another fixture). Verify no installation
+or profile write is triggered by a bad artifact; check real startup
+2.0.1, health/receipt state, retained data and second launch after the
+successful update. A source restored by a failed update is still a
+private lab build and requires explicit lab mode to launch. Never
+publish a lab artifact, key or manifest to any release. At the end,
+quit all lab processes and restore the previously verified originals
+through the operator's isolation plan.

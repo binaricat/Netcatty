@@ -145,7 +145,32 @@ pub fn macos_traffic_light_position() -> Option<Point<Pixels>> {
     cfg!(target_os = "macos").then(|| point(px(12.0), px(12.0)))
 }
 
+#[cfg(all(feature = "native-successor-lab", any(feature = "ui-tests", not(target_os = "macos"))))]
+compile_error!("native-successor-lab requires macOS with the normal production startup gate");
+
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native-successor-lab")) {
+        #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+        {
+            if let Err(error) = runtime::app_update::native_lab::initialize() {
+                eprintln!("Private native successor lab refused: {error}");
+                std::process::exit(2);
+            }
+        }
+        #[cfg(not(all(target_os = "macos", feature = "native-successor-lab")))]
+        {
+            eprintln!("Private native successor lab is unavailable in this build");
+            std::process::exit(2);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+    if !runtime::app_update::native_lab::active()
+        && std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--check-bundled-assets"))
+    {
+        eprintln!("Private lab build requires explicit --native-successor-lab");
+        std::process::exit(2);
+    }
     #[cfg(any(windows, target_os = "linux"))]
     if std::env::args_os().skip(1).any(|arg| arg == "--preview-electron") {
         if std::env::args_os().len() != 2 {

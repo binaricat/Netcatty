@@ -12,6 +12,8 @@ embed-resource = "3.0.12"
 [features]
 ui-tests = ["gpui-kit/test-support","netcatty-terminal/ui-tests"]
 signed-update-probe = ["ui-tests", "netcatty-domain/desktop-fixtures"]
+# Private signed QA bundle only; does not disable the real startup/install gate.
+native-successor-lab = ["netcatty-domain/desktop-fixtures"]
 
 [dependencies]
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

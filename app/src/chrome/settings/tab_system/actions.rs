@@ -88,6 +88,10 @@ impl SettingsWindowView {
         let epoch = crate::shell::ReleaseCheckEpoch::begin(cx);
         self.state.update_download.phase = UpdatePhase::Checking;
         let job = crate::tokio_bridge::TokioRuntime::spawn(cx, async move {
+            #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+            if crate::runtime::app_update::native_lab::active() {
+                return crate::runtime::app_update::native_lab::announcement(current).await;
+            }
             #[cfg(all(test, feature = "ui-tests", target_os = "macos"))]
             if let Some(source) = fixture { return Some(source.2); }
             let response = super::super::tab_ai::http_get_with_headers(

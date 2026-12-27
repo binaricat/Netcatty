@@ -758,6 +758,12 @@ impl SettingsWindowView {
         #[cfg(all(not(test), feature = "signed-update-probe", target_os = "macos"))]
         let source = crate::upgrade_startup::probe::signed::source();
         let worker = TokioRuntime::spawn(cx, async move {
+            #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+            if !install_when_done && crate::runtime::app_update::native_lab::active() {
+                return crate::runtime::app_update::native_lab::download(
+                    url, dest_worker, size, sha256, progress_worker,
+                ).await;
+            }
             #[cfg(all(any(test, feature = "signed-update-probe"), feature = "ui-tests", target_os = "macos"))]
             if let Some(source) = source.filter(|_| !install_when_done) {
                 return source.download(url, dest_worker, size, sha256).await;

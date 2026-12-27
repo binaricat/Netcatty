@@ -19,6 +19,9 @@ impl NetcattyShell {
     }
 
     pub(crate) fn schedule_startup_update_check(&mut self, cx: &mut Context<Self>) {
+        // Private lab drives the real Settings manual check, never the public feed.
+        #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+        if crate::runtime::app_update::native_lab::active() { return; }
         let current=env!("CARGO_PKG_VERSION");
         #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
         let current = if crate::upgrade_startup::probe::event("schedule") { "1.0.0" } else { current };

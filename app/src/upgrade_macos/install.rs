@@ -133,7 +133,8 @@ pub(crate) fn validate_bundle(bundle: &Path) -> io::Result<()> {
 
 pub(crate) fn validate_candidate(app: &Path, next: &Path, expected: &str) -> io::Result<()> {
     validate_bundle(next)?;
-    if field(next, "CFBundleShortVersionString")? != expected
+    if field(next, "NetcattyPrivateLab").is_ok()
+        || field(next, "CFBundleShortVersionString")? != expected
         || version(expected)? <= version(&field(app, "CFBundleShortVersionString")?)?
         || !Command::new("/usr/sbin/spctl")
             .args(["--assess", "--type", "execute"])

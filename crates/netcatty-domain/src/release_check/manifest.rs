@@ -129,6 +129,27 @@ pub mod fixture {
     use super::*;
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
+    /// Private fixture caller supplies the explicitly approved ephemeral key.
+    /// Normal native verification still has no release key or key override.
+    pub fn verify_with_fixture_key(
+        release: &ReleaseInfo,
+        current: &str,
+        bytes: &[u8],
+        sig: &[u8],
+        public: &[u8; 32],
+    ) -> Option<ReleaseInfo> {
+        verify(release, current, bytes, sig, public)
+    }
+
+    /// A fresh in-memory fixture key; the private half is never returned.
+    pub fn ephemeral_fixture_signature(bytes: &[u8]) -> ([u8; 32], Vec<u8>) {
+        let pair = Ed25519KeyPair::generate().unwrap();
+        (
+            pair.public_key().as_ref().try_into().unwrap(),
+            pair.sign(bytes).as_ref().to_vec(),
+        )
+    }
+
     pub fn signed_manifest(
         bytes: &[u8],
     ) -> (

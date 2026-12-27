@@ -76,7 +76,7 @@ pub(super) fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         return Err(Error::other("Invalid handoff"));
     }
     let next = stage.join("Netcatty.app");
-    let base = dirs::data_dir().ok_or_else(|| Error::other("No Application Support"))?;
+    let base = legacy::installed_user_base()?;
     let lock = File::open(&next)?;
     lock.try_lock()
         .map_err(|_| Error::other("Candidate busy"))?;

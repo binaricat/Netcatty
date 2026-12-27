@@ -7,6 +7,8 @@ use std::path::Path;
 
 mod handoff;
 pub(crate) use handoff::*;
+#[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+pub(crate) mod native_lab;
 
 #[cfg(any(
     all(any(test, feature = "signed-update-probe"), feature = "ui-tests", target_os = "macos"),
