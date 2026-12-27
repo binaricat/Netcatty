@@ -22,7 +22,11 @@ fn challenge(response: &Response) -> Result<DigestClient, TransportError> {
 }
 
 fn connection_error(error: reqwest::Error) -> TransportError {
-    TransportError::Connect(error.without_url().to_string())
+    if error.is_timeout() {
+        TransportError::Timeout("WebDAV request timed out".into())
+    } else {
+        TransportError::Connect(error.without_url().to_string())
+    }
 }
 
 impl WebDavSyncProvider {

@@ -1370,6 +1370,72 @@ mod tests {
         assert_eq!(od.file_id.lock().as_deref(), Some("od-file-77"));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn webdav_timeout_never_falls_back_to_unconditional_put() {
+        // A request can time out before any response arrives, or a MOVE can
+        // have committed even if its response was lost. Neither is evidence
+        // that a fallback write is safe.
+        for stall in ["GET", "PUT", "MOVE", "VERIFY"] {
+            let operations = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let seen = operations.clone();
+            let stage = stall;
+            let base = spawn_mock_http_server(move |method, path, _, _| {
+                seen.lock().push((method.clone(), path.clone()));
+                let temp = path.ends_with(".tmp");
+                if (temp && method == stage) || (!temp && method == "GET" && stage == "VERIFY") {
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                match (method.as_str(), temp) {
+                    ("GET", true) => (404, vec![], vec![]),
+                    ("PUT", true) => (201, vec![], vec![]),
+                    ("MOVE", true) => (204, vec![], vec![]),
+                    ("GET", false) => (200, vec![], serde_json::to_vec(&sample_synced_file(6, "upload")).unwrap()),
+                    _ => (204, vec![], vec![]),
+                }
+            }).await;
+            let mut dav = WebDavSyncProvider::new(base, "vault.json".into(), None, None).unwrap();
+            // Change only the duration in this loopback fixture, not the
+            // production client's real deadline or retry behavior.
+            dav.client = Client::builder().no_proxy().timeout(Duration::from_millis(100))
+                .retry(reqwest::retry::never()).build().unwrap();
+            let file = sample_synced_file(6, "upload");
+            let error = dav.push_replacing_fallback(&file).await.unwrap_err();
+            assert!(matches!(error, TransportError::Timeout(_)), "{stall}: {error:?}");
+            // The public checked path must also fail as an uncertain write,
+            // retaining the app's durable WebDAV review reservation.
+            let dav = dav.with_replacing_fallback_when_no_etag(true);
+            let condition = WebDavCondition::no_etag_fallback(dav.file_url());
+            let error = dav.push_checked(&file, Some(&condition)).await.unwrap_err();
+            assert!(matches!(error, TransportError::Protocol(ref message) if message.contains("timed out") && message.contains("Review both copies")), "{stall}: {error:?}");
+            let ops = operations.lock();
+            assert!(!ops.iter().any(|(method, path)| method == "DELETE" || (method == "PUT" && !path.ends_with(".tmp"))), "{stall}: {ops:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn webdav_mid_body_timeout_stops_before_temp_put() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut read = Vec::new();
+            while !read.ends_with(b"\r\n\r\n") {
+                read.push(socket.read_u8().await.unwrap());
+            }
+            assert!(read.starts_with(b"GET /vault.json.tmp "));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial").await.unwrap();
+            // Deliberately keep the advertised response body incomplete.
+            assert!(tokio::time::timeout(Duration::from_millis(400), listener.accept()).await.is_err(), "timeout must not trigger another request");
+        });
+        let mut dav = WebDavSyncProvider::new(base, "vault.json".into(), None, None).unwrap();
+        dav.client = Client::builder().no_proxy().timeout(Duration::from_millis(100))
+            .retry(reqwest::retry::never()).build().unwrap();
+        let error = dav.push_replacing_fallback(&sample_synced_file(6, "upload")).await.unwrap_err();
+        assert!(matches!(error, TransportError::Timeout(_)), "{error:?}");
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn webdav_push_replacing_fallback_atomic_move_and_concurrent_growth_retry() {
         // Case A: Atomic .tmp PUT + MOVE Overwrite: T + strict verify GET (`11a2-005`).
