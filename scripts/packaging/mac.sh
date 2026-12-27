@@ -46,6 +46,8 @@ plutil -insert CFBundleExecutable -string Squirrel "$plist"
 plutil -insert CFBundleVersion -string "$version" "$plist"
 sign "$v/Resources/ShipIt"
 sign "$fw"
+sign "$app/Contents/Frameworks/libcrypto.dylib"
+sign "$app/Contents/Frameworks/libssl.dylib"
 res="$app/Contents/Resources"
 for file in "$res"/media/"$TARGET_ID"/ff{mpeg,probe,play} "$res"/et/darwin-universal/et "$res"/mosh/darwin-universal/mosh-client; do
   sign "$file"

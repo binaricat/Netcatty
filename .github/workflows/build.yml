@@ -51,6 +51,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           command -v nasm || brew install nasm
+          test -f "$(brew --prefix)/opt/openssl@3/lib/libssl.3.dylib" || brew install openssl@3
           python3 -c 'import tomllib'
       - if: runner.os == 'Windows'
         shell: pwsh

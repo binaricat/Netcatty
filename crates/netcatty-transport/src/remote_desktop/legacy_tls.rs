@@ -304,20 +304,24 @@ mod unix_impl {
 
     static OPENSSL_API: OnceLock<Result<OpenSslApi, String>> = OnceLock::new();
 
+    // macOS aborts the process if dlopen resolves the unversioned system
+    // libcrypto stub. In an app only use the signed, bundled library. Its
+    // dependent libcrypto symbols are visible through the same dlopen handle.
     #[cfg(target_os = "macos")]
-    const SSL_CANDIDATES: &[&str] = &[
-        "libssl.3.dylib",
-        "libssl.dylib",
-        "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
-        "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
-    ];
-    #[cfg(target_os = "macos")]
-    const CRYPTO_CANDIDATES: &[&str] = &[
-        "libcrypto.3.dylib",
-        "libcrypto.dylib",
-        "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
-        "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
-    ];
+    fn mac_ssl() -> Option<*mut c_void> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        if dir.ends_with("Contents/MacOS") {
+            let library = dir.parent()?.join("Frameworks/libssl.dylib");
+            return dlopen_first(&[library.to_str()?]);
+        }
+        dlopen_first(&[
+            "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
+            "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+            "/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib",
+            "/usr/local/opt/openssl@4/lib/libssl.4.dylib",
+        ])
+    }
 
     #[cfg(not(target_os = "macos"))]
     const SSL_CANDIDATES: &[&str] = &["libssl.so.3", "libssl.so.1.1", "libssl.so"];
@@ -370,10 +374,14 @@ mod unix_impl {
     pub(super) fn load_openssl() -> Result<&'static OpenSslApi, String> {
         OPENSSL_API
             .get_or_init(|| {
+                #[cfg(target_os = "macos")]
+                let (ssl, crypto) = (mac_ssl().ok_or("Missing compatible OpenSSL runtime")?, None);
+                #[cfg(not(target_os = "macos"))]
                 let ssl = dlopen_first(SSL_CANDIDATES).ok_or_else(|| {
                     "Could not dynamically load OpenSSL (libssl.so.3 / libssl.so.1.1 / libssl.so)"
                         .to_string()
                 })?;
+                #[cfg(not(target_os = "macos"))]
                 let crypto = dlopen_first(CRYPTO_CANDIDATES);
                 unsafe {
                     let peer_cert_ptr = dlsym_opt(ssl, crypto, b"SSL_get1_peer_certificate\0")

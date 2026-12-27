@@ -51,6 +51,39 @@ def match_helper_archs(source: Path, staged: Path, required: set[str]):
                         "-output", staged], check=True)
 
 
+def stage_mac_tls(stage: Path, required: set[str]):
+    # RDP's legacy compatibility path uses dlopen, so otool on the main
+    # executable alone cannot detect a missing runtime.
+    prefix = Path(subprocess.check_output(["brew", "--prefix"], text=True).strip())
+    frameworks = stage / "Contents/Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    for major in (3, 4):
+        root = prefix / "opt" / f"openssl@{major}"
+        if (root / "lib" / f"libssl.{major}.dylib").is_file():
+            break
+    else:
+        raise SystemExit("Building a macOS bundle requires Homebrew openssl@3 or openssl@4")
+    notice = stage / "Contents/Resources/licenses/OpenSSL"
+    notice.mkdir(parents=True)
+    shutil.copyfile(root / "LICENSE.txt", notice / "LICENSE.txt")
+    for name in ("libcrypto", "libssl"):
+        source = root / "lib" / f"{name}.{major}.dylib"
+        dest = frameworks / f"{name}.dylib"
+        shutil.copyfile(source, dest)
+        match_helper_archs(source, dest, required)
+        args = ["install_name_tool", "-id", f"@loader_path/{dest.name}"]
+        if name == "libssl":
+            linked = subprocess.check_output(["otool", "-L", dest], text=True)
+            crypto, = re.findall(r"(?m)^\s+(.*/libcrypto\.[34]\.dylib) \(", linked)
+            args += ["-change", crypto, "@loader_path/libcrypto.dylib"]
+        subprocess.run([*args, dest], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", dest], check=True)
+        linked = subprocess.check_output(["otool", "-L", dest], text=True)
+        for line in linked.splitlines():
+            if line.startswith("\t") and not line.strip().startswith(("@loader_path/", "/usr/lib/", "/System/Library/")):
+                raise SystemExit(f"Unexpected OpenSSL dependency: {line.strip()}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "release" / EXE)
@@ -105,6 +138,7 @@ def main():
         if WINDOWS:
             (resources / "netcatty-package").touch()
         if MAC:
+            stage_mac_tls(stage, required)
             shutil.copy2(ROOT / "app" / "assets" / "brand" / "Netcatty.icns", resources / "Netcatty.icns")
             package = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]
             with (stage / "Contents" / "Info.plist").open("wb") as info:

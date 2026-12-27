@@ -91,10 +91,25 @@ class FontLicenseTests(unittest.TestCase):
             (self.root / 'Cargo.toml').write_text('[workspace.package]\nversion="1.0.0"')
             (self.root / 'app/assets/brand').mkdir()
             (self.root / 'app/assets/brand/Netcatty.icns').touch()
+            tls = self.root / 'opt/openssl@3'
+            (tls / 'lib').mkdir(parents=True)
+            (tls / 'LICENSE.txt').write_text('OpenSSL notice')
+            for name in ['libssl', 'libcrypto']:
+                (tls / 'lib' / (name + '.3.dylib')).touch()
+
+        def tool_output(cmd, **kwargs):
+            if cmd[0] == 'brew':
+                return str(self.root)
+            if cmd[0].endswith('otool'):
+                if Path(cmd[-1]).name == 'libssl.dylib':
+                    return '\t@loader_path/libcrypto.3.dylib (compatibility version 3.0.0)'
+                return '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)'
+            return 'x86_64 arm64'
+
         with patch.multiple(stage, ROOT=self.root, MAC=mac, WINDOWS=win, OS=platform,
                             ARCH='x64', SUFFIX=suffix, EXE='netcatty-gpui' + suffix), \
                 patch.object(sys, 'argv', ['stage', '--binary', str(self.binary), '--output', str(self.output), *extra_args]), \
-                patch.object(subprocess, 'check_output', return_value='x86_64 arm64'), \
+                patch.object(subprocess, 'check_output', side_effect=tool_output), \
                 patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, result)) as run:
             stage.main()
             return run.call_args_list
@@ -142,6 +157,18 @@ class FontLicenseTests(unittest.TestCase):
         self.assertTrue((self.output / 'netcatty-gpui.exe').is_file())
         self.assertTrue((self.output / 'resources' / 'netcatty-package').is_file())
         self.assertFalse((self.output / 'data').exists())
+
+    def test_mac_stages_legacy_rdp_runtime_and_license(self):
+        self.source.write_bytes((stage.ROOT / notice).read_bytes())
+        calls = self.stage_app('darwin')
+        contents = self.output / 'Contents'
+        for name in ('libssl', 'libcrypto'):
+            self.assertTrue((contents / 'Frameworks' / (name + '.dylib')).is_file())
+        self.assertEqual((contents / 'Resources/licenses/OpenSSL/LICENSE.txt').read_text(), 'OpenSSL notice')
+        change, = [c.args[0] for c in calls if '-change' in c.args[0]]
+        self.assertEqual(change[change.index('-change') + 2], '@loader_path/libcrypto.dylib')
+        probe, = [c for c in calls if '--check-bundled-assets' in c.args[0]]
+        self.assertEqual(probe.kwargs['env']['PATH'], '')
 
     def test_mac_protocol_schemes(self):
         self.source.write_bytes((stage.ROOT / notice).read_bytes())

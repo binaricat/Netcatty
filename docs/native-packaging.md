@@ -18,7 +18,7 @@ Optional integrations that run an external agent, local Git or a custom command 
 
 ## Build inputs
 
-Use Rust 1.100.1 with the checked-in Cargo.lock, CMake, Python 3.11+, Node.js 24+, a C/C++ toolchain, make, curl, tar and pkg-config. On x86 use NASM. See [Ubuntu dependencies](../scripts/packaging/linux-deps.sh). On Windows use the MSVC toolchain for Rust and MSYS2 MinGW64 with POSIX Python for recording tools. Use NSIS for the installer. On macOS use Xcode and build the recovery executable with the same Cargo profile as the app.
+Use Rust 1.100.1 with the checked-in Cargo.lock, CMake, Python 3.11+, Node.js 24+, a C/C++ toolchain, make, curl, tar and pkg-config. On x86 use NASM. See [Ubuntu dependencies](../scripts/packaging/linux-deps.sh). On Windows use the MSVC toolchain for Rust and MSYS2 MinGW64 with POSIX Python for recording tools. Use NSIS for the installer. On macOS use Xcode and Homebrew OpenSSL 3 or 4. Staging copies the RDP compatibility libraries and license into the application and verifies loading without Homebrew in PATH. Build the recovery executable with the same Cargo profile as the app.
 
 ```sh
 export CMAKE_POLICY_VERSION_MINIMUM=3.5

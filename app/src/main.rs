@@ -225,6 +225,13 @@ fn main() {
     }
     configure_linux_allocator();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-bundled-assets")) {
+        #[cfg(target_os = "macos")]
+        if std::env::current_exe().ok().is_some_and(|path| {
+            path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+        }) && !netcatty_transport::remote_desktop::legacy_tls::is_available() {
+            eprintln!("Netcatty missing packaged RDP TLS runtime");
+            std::process::exit(1);
+        }
         match assets::check_bundled_assets() {
             Ok(count) => println!("Verified {count} embedded interface assets"),
             Err(error) => {
