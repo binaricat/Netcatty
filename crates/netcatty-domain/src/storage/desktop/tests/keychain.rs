@@ -21,7 +21,7 @@ impl Drop for Lab {
 
 impl SecretStore for Lab {
     fn get_secret(&self, name: &str) -> Result<Option<String>, DomainError> {
-        assert_eq!(name, "netcatty");
+        assert_eq!(name, "netcatty Key");
         let out = self.run(&[
             "find-generic-password",
             "-s",
@@ -56,14 +56,14 @@ fn isolated_keychain_reopen_and_missing_item() {
             .status
             .success()
     );
-    let add = || {
+    let add = |account: &str| {
         assert!(
             lab.run(&[
                 "add-generic-password",
                 "-s",
                 "netcatty Safe Storage",
                 "-a",
-                "netcatty",
+                account,
                 "-w",
                 "synthetic-only",
             ])
@@ -71,7 +71,10 @@ fn isolated_keychain_reopen_and_missing_item() {
             .success()
         );
     };
-    add();
+    // Even an otherwise valid password under the wrong account must not help.
+    add("netcatty");
+    assert!(Fields::new(lab.clone()).seal("synthetic passphrase").is_err());
+    add("netcatty Key");
     let sealed = Fields::new(lab.clone())
         .seal("synthetic passphrase")
         .unwrap();
@@ -81,13 +84,13 @@ fn isolated_keychain_reopen_and_missing_item() {
             "-s",
             "netcatty Safe Storage",
             "-a",
-            "netcatty",
+            "netcatty Key",
         ])
         .status
         .success()
     );
     assert!(Fields::new(lab.clone()).open(&sealed).is_err());
-    add();
+    add("netcatty Key");
     assert_eq!(
         Fields::new(lab.clone()).open(&sealed).unwrap(),
         "synthetic passphrase"

@@ -44,6 +44,9 @@ use fields::Fields;
 // Electron uses its lowercase package name for both the profile and Keychain.
 #[cfg(not(windows))]
 const ELECTRON_NAME: &str = "netcatty";
+// Chromium uses the package name plus " Key" as the macOS item account.
+#[cfg(target_os = "macos")]
+const ELECTRON_KEYCHAIN_ACCOUNT: &str = "netcatty Key";
 #[cfg(target_os = "macos")]
 const SESSION_RESTORE: &str = "netcatty_session_restore_v1";
 #[cfg(target_os = "macos")]
@@ -562,7 +565,7 @@ impl FileVaultStore {
         }
         let system = Arc::new(MemorySecretStore::default());
         if allowed {
-            system.set_secret(ELECTRON_NAME, "mock_password")?;
+            system.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "mock_password")?;
         }
         let data = Desktop::open(root.into(), &local, system.clone(), system.clone())?
             .ok_or_else(invalid)?;

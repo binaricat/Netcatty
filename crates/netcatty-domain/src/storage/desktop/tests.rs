@@ -6,7 +6,7 @@ mod keychain;
 struct CountStore(AtomicUsize);
 impl SecretStore for CountStore {
     fn get_secret(&self, name: &str) -> Result<Option<String>, DomainError> {
-        assert_eq!(name, "netcatty");
+        assert_eq!(name, "netcatty Key");
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(Some("synthetic-only".into()))
     }
@@ -34,6 +34,24 @@ fn one_authorization_per_profile_and_no_plaintext_fallback() {
     let missing = Fields::new(other);
     assert!(missing.open(&encoded).is_err());
     assert!(missing.seal("example").is_err());
+}
+
+#[test]
+fn electron_keychain_account_must_match_real_generic_password_item() {
+    // Real signed Electron v1.2.4 creates service "netcatty Safe Storage",
+    // account "netcatty Key". The bare package-name account is a different item.
+    let correct = Arc::new(MemorySecretStore::default());
+    correct.set_secret("netcatty Key", "synthetic-only").unwrap();
+    let sealed = Fields::new(correct.clone()).seal("fixture credential").unwrap();
+    assert_eq!(Fields::new(correct).open(&sealed).unwrap(), "fixture credential");
+
+    let wrong = Arc::new(MemorySecretStore::default());
+    for account in ["netcatty", "Netcatty Key", "Electron Key"] {
+        wrong.set_secret(account, "synthetic-only").unwrap();
+    }
+    let fields = Fields::new(wrong);
+    assert!(fields.open(&sealed).is_err());
+    assert!(fields.seal("fixture credential").is_err());
 }
 
 #[test]

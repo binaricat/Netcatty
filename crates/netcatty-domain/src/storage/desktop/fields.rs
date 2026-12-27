@@ -33,7 +33,7 @@ impl Fields {
         }
         let password = Zeroizing::new(
             self.store
-                .get_secret(ELECTRON_NAME)?
+                .get_secret(ELECTRON_KEYCHAIN_ACCOUNT)?
                 .filter(|s| !s.is_empty())
                 .ok_or_else(denied)?,
         );
