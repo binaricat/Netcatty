@@ -46,7 +46,7 @@ fn substantive(text: &str) -> bool {
         && !trivial(text)
 }
 
-pub(super) fn redacted_excerpt(text: &str, limit: usize) -> String {
+fn redacted_excerpt(text: &str, limit: usize) -> String {
     let safe = crate::ai::secret_redaction::redact_secrets_for_model(text, None);
     let mut remaining = limit;
     safe.chars()
@@ -58,6 +58,11 @@ pub(super) fn redacted_excerpt(text: &str, limit: usize) -> String {
             true
         })
         .collect()
+}
+
+pub(super) fn recovered_task_excerpt(text: &str) -> Option<String> {
+    let text = text.trim();
+    substantive(text).then(|| redacted_excerpt(text, 1600))
 }
 
 impl crate::AiTurnRequest {
@@ -82,7 +87,7 @@ impl crate::AiTurnRequest {
         let first = prompts.next()?;
         let mut recent = Vec::new();
         for prompt in prompts.rev() {
-            if prompt == first || recent.contains(&prompt) {
+            if recent.contains(&prompt) {
                 continue;
             }
             recent.push(prompt);
@@ -90,14 +95,17 @@ impl crate::AiTurnRequest {
                 break;
             }
         }
-        if recent.is_empty() {
+        if recent.is_empty() || recent.as_slice() == [first] {
             return Some(redacted_excerpt(first, 500));
         }
-        let mut task = format!("Original user request: {}", redacted_excerpt(first, 360));
+        let mut task = format!(
+            "User requests (latest supersedes earlier conflicts):\nOriginal user request: {}",
+            redacted_excerpt(first, 350)
+        );
         recent.reverse();
         for prompt in recent {
             task.push_str("\nSubsequent user request: ");
-            task.push_str(&redacted_excerpt(prompt, 360));
+            task.push_str(&redacted_excerpt(prompt, 350));
         }
         Some(task)
     }
@@ -191,4 +199,25 @@ fn retained_task_keeps_initial_constraints_and_latest_short_amendment() {
             .unwrap();
     assert!(task.ends_with("latest amendment"));
     assert!(task.encode_utf16().count() <= 1600);
+}
+
+#[test]
+fn retained_task_preserves_restoration_of_original_instruction() {
+    let task = crate::AiTurnRequest::retained_user_task(
+        ["Use batch B3", "Use batch B4", "Use batch B3", "continue"].into_iter(),
+    )
+    .unwrap();
+    assert!(
+        task.find("Original user request: Use batch B3").unwrap()
+            < task.find("Subsequent user request: Use batch B4").unwrap()
+    );
+    assert!(task.ends_with("Subsequent user request: Use batch B3"));
+    assert_eq!(
+        crate::AiTurnRequest::retained_user_task(
+            ["Use batch B3", "Use batch B3", "continue"].into_iter()
+        )
+        .as_deref(),
+        Some("Use batch B3")
+    );
+    assert!(recovered_task_excerpt("continue").is_none());
 }
