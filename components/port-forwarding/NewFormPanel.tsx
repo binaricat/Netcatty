@@ -20,6 +20,7 @@ import { PortForwardRuleFields } from './PortForwardRuleFields';
 import { getTypeLabel } from './utils';
 
 export interface NewFormPanelProps extends AsidePanelResizeProps {
+  organization?: React.ReactNode;
   draft: Partial<PortForwardingRule>;
   hosts: Host[];
   onDraftChange: (updates: Partial<PortForwardingRule>) => void;
@@ -33,6 +34,7 @@ export interface NewFormPanelProps extends AsidePanelResizeProps {
 
 export const NewFormPanel: React.FC<NewFormPanelProps> = ({
   draft,
+  organization,
   hosts,
   onDraftChange,
   onSave,
@@ -78,6 +80,7 @@ export const NewFormPanel: React.FC<NewFormPanelProps> = ({
         </div>
 
         <PortForwardRuleFields
+          organization={organization}
           diagramType={draft.type || 'local'}
           draft={draft}
           hosts={hosts}

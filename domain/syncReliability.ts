@@ -23,6 +23,7 @@ const OPTIONAL_ENTITY_KEYS = new Set<CloudSyncPayloadEntityKey>([
   'identities',
   'proxyProfiles',
   'snippetPackages',
+  'portForwardingGroups',
   'portForwardingRules',
   'browserBookmarks',
   'groupConfigs',

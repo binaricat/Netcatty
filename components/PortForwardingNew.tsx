@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
-import { usePortForwardingState } from "../application/state/usePortForwardingState";
+import { usePortForwardingState, type ForwardTerminalSettings } from "../application/state/usePortForwardingState";
 import { STORAGE_KEY_PORT_FORWARDING_PANEL_WIDTH } from "../infrastructure/config/storageKeys";
 import {
   GroupConfig,
@@ -42,14 +42,15 @@ import {
 import { Button } from "./ui/button";
 import { Dropdown, DropdownContent, DropdownTrigger } from "./ui/dropdown";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
-import { SortDropdown } from "./ui/sort-dropdown";
+import { changedForwardFields } from "../domain/portForwardingLibrary";
+import { usePortForwardingLibrary } from "../application/state/usePortForwardingLibrary";
+import { ForwardMenus, OrganizationDialog, OrganizationFields, type OrganizationAction } from "./port-forwarding/ForwardOrganization";
+import { ForwardGroupHeader, ForwardToolbar } from "./port-forwarding/ForwardSections";
 import { toast } from "./ui/toast";
 import {
   VaultHeaderSearch,
   VaultPageHeader,
-  vaultHeaderIconButtonClass,
   vaultHeaderSecondaryButtonClass,
-  vaultSectionTitleClass,
 } from "./vault/VaultPageHeader";
 import { VaultDeleteConfirmDialog } from "./vault/VaultDeleteConfirmDialog";
 import { useVaultItemReorder } from "./vault/vaultReorderDrag";
@@ -86,7 +87,7 @@ interface PortForwardingProps {
   onNewHost?: () => void;
   onSaveHost?: (host: Host) => void;
   onCreateGroup?: (groupPath: string) => void;
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: ForwardTerminalSettings;
 }
 
 const PortForwarding: React.FC<PortForwardingProps> = ({
@@ -109,21 +110,16 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     persistWidthStorageKey: STORAGE_KEY_PORT_FORWARDING_PANEL_WIDTH,
     resizeAriaLabel: t("vault.panel.resizeWidth"),
   };
+  const forwards = usePortForwardingState();
   const {
-    rules,
     selectedRuleId,
-    viewMode,
-    sortMode,
-    search,
+    viewMode: storedViewMode,
     setSelectedRuleId,
     setViewMode,
-    setSortMode,
-    setSearch,
     addRule,
     updateRule,
     deleteRule,
     duplicateRule,
-    reorderRule,
     setRuleStatus,
     startTunnel,
     stopTunnel,
@@ -131,24 +127,24 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     stopAllTunnels,
     hasRuntimeTunnel,
     hasAnyRuntimeTunnel,
-    filteredRules,
-    selectedRule: _selectedRule,
+    stopSelectedTunnels,
+    deleteRules,
     preferFormMode,
     setPreferFormMode,
-  } = usePortForwardingState();
+  } = forwards;
+  const viewMode = storedViewMode === "list" ? "list" : "grid";
+  const library = usePortForwardingLibrary(forwards, hosts);
+  const { filtered, matches, targets, selected, filters, hostById, sortMode } = library;
+  const [action, setAction] = useState<OrganizationAction | null>(null);
 
   // Track connecting/stopping states
   const [pendingOperations, setPendingOperations] = useState<Set<string>>(
     new Set(),
   );
-  const [bulkAction, setBulkAction] = useState<"start" | "stop" | null>(null);
+  const [bulkAction, setBulkAction] = useState<"start" | "stop" | "delete" | null>(null);
   const proxyProfileIdSet = useMemo(
     () => new Set(proxyProfiles.map((profile) => profile.id)),
     [proxyProfiles],
-  );
-  const hostById = useMemo(
-    () => new Map(hosts.map((host) => [host.id, host])),
-    [hosts],
   );
   const ruleListRef = useRef<HTMLDivElement | null>(null);
 
@@ -157,8 +153,8 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     viewMode,
     dragType: "rule-id",
     targetAttribute: "data-rule-id",
-    disabled: search.trim().length > 0,
-    onReorder: reorderRule,
+    disabled: filtered || sortMode !== "manual" || selected.length > 0 || !!bulkAction,
+    onReorder: library.reorderWithinSection,
   });
 
   const resolveEffectiveHost = useCallback(
@@ -256,18 +252,15 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     [bulkAction, stopTunnel, t],
   );
 
-  const startableRules = useMemo(
-    () => rules.filter((rule) => isPortForwardingRuleStartable(rule, hasRuntimeTunnel(rule.id))),
-    [hasRuntimeTunnel, rules],
-  );
-  const stoppableRules = useMemo(
-    () => rules.filter((rule) => isPortForwardingRuleStoppable(rule, hasRuntimeTunnel(rule.id))),
-    [hasRuntimeTunnel, rules],
-  );
-  const hasAnyStoppableRuntime = hasAnyRuntimeTunnel();
+  const canStart = (rule: PortForwardingRule) => isPortForwardingRuleStartable(rule, hasRuntimeTunnel(rule.id));
+  const canStop = (rule: PortForwardingRule) => isPortForwardingRuleStoppable(rule, hasRuntimeTunnel(rule.id));
+  const globalScope = !filtered && !selected.length;
+  const startTitle = t(selected.length ? "pf.manage.startSelected" : filtered ? "pf.manage.startFiltered" : "pf.action.startAll");
+  const stopTitle = t(selected.length ? "pf.manage.stopSelected" : filtered ? "pf.manage.stopFiltered" : "pf.action.stopAll");
 
-  const handleStartAll = useCallback(async () => {
-    if (bulkAction || startableRules.length === 0) return;
+  const handleStartAll = async (scope: PortForwardingRule[], title: string) => {
+    const startableRules = scope.filter(canStart);
+    if (bulkAction || !startableRules.length) return;
     setBulkAction("start");
     setPendingOperations((prev) => {
       const next = new Set(prev);
@@ -277,7 +270,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     try {
       const effectiveHosts = hosts.map((host) => resolveEffectiveHost(host));
       const result = await startAllTunnels(
-        rules,
+        scope,
         (rule) => {
           const rawHost = rule.hostId ? hostById.get(rule.hostId) : undefined;
           return rawHost ? resolveEffectiveHost(rawHost) : undefined;
@@ -292,17 +285,17 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       if (result.failed > 0 && result.started > 0) {
         toast.warning(
           t("pf.toast.startAll.partial", { started: result.started, failed: result.failed }),
-          t("pf.action.startAll"),
+          title,
         );
       } else if (result.failed > 0) {
         toast.error(
           t("pf.toast.startAll.failed", { count: result.failed }),
-          t("pf.action.startAll"),
+          title,
         );
       } else if (result.started > 0) {
         toast.success(
           t("pf.toast.startAll.success", { count: result.started }),
-          t("pf.action.startAll"),
+          title,
         );
       }
     } finally {
@@ -313,23 +306,11 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       });
       setBulkAction(null);
     }
-  }, [
-    bulkAction,
-    hostById,
-    hosts,
-    identities,
-    keys,
-    knownHosts,
-    resolveEffectiveHost,
-    rules,
-    startAllTunnels,
-    startableRules,
-    t,
-    terminalSettings,
-  ]);
+  };
 
-  const handleStopAll = useCallback(async () => {
-    if (bulkAction || (stoppableRules.length === 0 && !hasAnyRuntimeTunnel())) return;
+  const handleStopAll = async (scope: PortForwardingRule[], title: string, global = false) => {
+    const stoppableRules = scope.filter(canStop);
+    if (bulkAction || (!stoppableRules.length && !(global && hasAnyRuntimeTunnel()))) return;
     setBulkAction("stop");
     setPendingOperations((prev) => {
       const next = new Set(prev);
@@ -337,21 +318,21 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       return next;
     });
     try {
-      const result = await stopAllTunnels(rules);
+      const result = global ? await stopAllTunnels(scope) : await stopSelectedTunnels(scope);
       if (result.failed > 0 && result.stopped > 0) {
         toast.warning(
           t("pf.toast.stopAll.partial", { stopped: result.stopped, failed: result.failed }),
-          t("pf.action.stopAll"),
+          title,
         );
       } else if (result.failed > 0) {
         toast.error(
           t("pf.toast.stopAll.failed", { count: result.failed }),
-          t("pf.action.stopAll"),
+          title,
         );
       } else if (result.stopped > 0) {
         toast.success(
           t("pf.toast.stopAll.success", { count: result.stopped }),
-          t("pf.action.stopAll"),
+          title,
         );
       }
     } finally {
@@ -362,7 +343,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       });
       setBulkAction(null);
     }
-  }, [bulkAction, hasAnyRuntimeTunnel, rules, stopAllTunnels, stoppableRules, t]);
+  };
 
   // Wizard state
   const [showWizard, setShowWizard] = useState(false);
@@ -451,14 +432,14 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     if (preferFormMode) {
       // Form mode: show all-in-one form
       resetNewForm();
-      setNewFormDraft((prev) => ({ ...prev, type }));
+      setNewFormDraft((prev) => ({ ...prev, type, groupId: filters.groupId || undefined }));
       setShowNewForm(true);
       setShowWizard(false);
     } else {
       // Wizard mode
       resetWizard();
       setWizardType(type);
-      setDraftRule((prev) => ({ ...prev, type }));
+      setDraftRule((prev) => ({ ...prev, type, groupId: filters.groupId || undefined }));
       setShowWizard(true);
       setShowNewForm(false);
       setWizardStep("type");
@@ -512,6 +493,8 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
     addRule({
       label,
       type: newFormDraft.type || "local",
+      groupId: newFormDraft.groupId,
+      tags: newFormDraft.tags,
       localPort: newFormDraft.localPort!,
       bindAddress: newFormDraft.bindAddress || "127.0.0.1",
       remoteHost: newFormDraft.remoteHost,
@@ -548,6 +531,8 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
 
   // Edit existing rule - open edit panel
   const startEditRule = (rule: PortForwardingRule) => {
+    setShowNewMenu(false);
+    setSelectedRuleId(rule.id);
     setEditingRule(rule);
     setEditDraft({ ...rule });
     setShowEditPanel(true);
@@ -558,7 +543,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
   // Save edited rule
   const saveEditedRule = () => {
     if (editingRule && editDraft.id) {
-      updateRule(editDraft.id, editDraft);
+      updateRule(editDraft.id, changedForwardFields(editingRule, editDraft));
       setShowEditPanel(false);
       setEditingRule(null);
       setEditDraft({});
@@ -712,6 +697,8 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       addRule({
         label,
         type: wizardType,
+        groupId: draftRule.groupId,
+        tags: draftRule.tags,
         localPort: draftRule.localPort!,
         bindAddress: draftRule.bindAddress || "127.0.0.1",
         remoteHost: draftRule.remoteHost,
@@ -736,114 +723,89 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
   };
 
   // Render wizard panel content
-  const hasRules = filteredRules.length > 0;
+  const hasRules = matches.length > 0 || (library.showGroups && !filtered);
+  const busy = bulkAction !== null || pendingOperations.size > 0;
+  const controls = { library, busy, open: setAction };
+  const panelOpen = showEditPanel || showWizard || showNewForm || showHostSelector;
+  // The inline editor is resizable, so use the list width, not the window width.
+  const bulkButtonClass = cn(
+    vaultHeaderSecondaryButtonClass,
+    "w-7 px-0 @[480px]:w-10",
+    panelOpen ? "@[640px]:w-auto @[640px]:px-3" : "@[800px]:w-auto @[800px]:px-3",
+  );
+  const bulkLabelClass = cn(
+    "hidden max-w-28 truncate",
+    panelOpen ? "@[640px]:inline" : "@[800px]:inline",
+  );
+  const organization = (draft: Partial<PortForwardingRule>, setDraft: typeof setEditDraft) => (
+    <OrganizationFields library={library} draft={draft} onChange={patch => setDraft(prev => ({ ...prev, ...patch }))}/>
+  );
 
   return (
     <div className="flex h-full relative">
       {/* Main Content */}
-      <div
-        className={cn(
-          "flex-1 min-w-0 flex flex-col min-h-0",
-        )}
-      >
-        <VaultPageHeader className="z-20">
-          <Dropdown open={showNewMenu} onOpenChange={setShowNewMenu}>
-            <DropdownTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-              >
-                <Zap size={14} />
-                {t("pf.action.newForwarding")}
-                <ChevronDown
-                  size={14}
-                  className={cn(
-                    "transition-transform",
-                    showNewMenu ? "rotate-180" : "",
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        <VaultPageHeader
+          className="z-20"
+          dataSection="vault-forwarding-header"
+          contentClassName="flex-nowrap gap-x-1 px-2 @[480px]:gap-x-2 @[480px]:px-4 @[640px]:gap-x-3"
+        >
+          <VaultHeaderSearch
+            placeholder={t("pf.manage.search")}
+            aria-label={t("pf.manage.search")}
+            className="min-w-0 flex-1 @max-[320px]:[&>svg]:hidden"
+            inputClassName="text-ellipsis @max-[320px]:px-1"
+            value={filters.search ?? ""}
+            onChange={(e) => library.updateFilters({ ...filters, search: e.target.value })}
+          />
+
+          <div className="flex shrink-0 items-center gap-1 @[480px]:gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="secondary"
+                  className={bulkButtonClass}
+                  onClick={() => { void handleStartAll(targets, startTitle); }}
+                  disabled={busy || !targets.some(canStart)}
+                  aria-label={startTitle}
+                >
+                  {bulkAction === "start" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Play size={14} />
                   )}
-                />
-              </Button>
-            </DropdownTrigger>
-            <DropdownContent className="w-max flex flex-col" align="start" sideOffset={8}>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("local")}
-              >
-                <Globe size={16} className="text-blue-500" />
-                {getTypeMenuLabel(t, "local")}
-              </Button>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("remote")}
-              >
-                <Server size={16} className="text-orange-500" />
-                {getTypeMenuLabel(t, "remote")}
-              </Button>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("dynamic")}
-              >
-                <Shuffle size={16} className="text-purple-500" />
-                {getTypeMenuLabel(t, "dynamic")}
-              </Button>
-            </DropdownContent>
-          </Dropdown>
+                  <span className={bulkLabelClass}>{startTitle}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{startTitle}</TooltipContent>
+            </Tooltip>
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-                onClick={() => { void handleStartAll(); }}
-                disabled={bulkAction !== null || startableRules.length === 0}
-                aria-label={t("pf.action.startAll")}
-              >
-                {bulkAction === "start" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Play size={14} />
-                )}
-                {t("pf.action.startAll")}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("pf.action.startAll")}</TooltipContent>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="secondary"
+                  className={bulkButtonClass}
+                  onClick={() => { void handleStopAll(targets, stopTitle, globalScope); }}
+                  disabled={busy || (!targets.some(canStop) && !(globalScope && hasAnyRuntimeTunnel()))}
+                  aria-label={stopTitle}
+                >
+                  {bulkAction === "stop" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Square size={14} />
+                  )}
+                  <span className={bulkLabelClass}>{stopTitle}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{stopTitle}</TooltipContent>
+            </Tooltip>
+          </div>
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-                onClick={() => { void handleStopAll(); }}
-                disabled={bulkAction !== null || (stoppableRules.length === 0 && !hasAnyStoppableRuntime)}
-                aria-label={t("pf.action.stopAll")}
-              >
-                {bulkAction === "stop" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Square size={14} />
-                )}
-                {t("pf.action.stopAll")}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("pf.action.stopAll")}</TooltipContent>
-          </Tooltip>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2 min-w-0 flex-shrink">
-            <VaultHeaderSearch
-              placeholder={t("common.searchPlaceholder")}
-              className="flex-shrink w-64"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-
+          <div className="flex shrink-0 items-center @[480px]:gap-1 @max-[480px]:[&_.lucide-chevron-down]:hidden @max-[480px]:[&_.lucide-chevron-up]:hidden">
             {/* View mode toggle */}
             <Dropdown>
               <DropdownTrigger asChild>
-                <Button variant="ghost" size="icon" className={vaultHeaderIconButtonClass}>
+                <Button variant="ghost" size="icon" aria-label={t(viewMode === "grid" ? "pf.view.grid" : "pf.view.list")} className="h-10 w-7 @[480px]:w-10">
                   {viewMode === "grid" ? (
                     <LayoutGrid size={16} />
                   ) : (
@@ -852,7 +814,11 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
                   <ChevronDown size={10} className="ml-0.5" />
                 </Button>
               </DropdownTrigger>
-              <DropdownContent className="w-32" align="end">
+              <DropdownContent className="w-44" align="end">
+                <Button variant="ghost" className="h-9 w-full justify-start border-b border-border/40"
+                  onClick={() => library.setGrouped(!library.grouped)}>
+                  {t("pf.manage.grouped")}{library.grouped && <Check size={12} className="ml-auto"/>}
+                </Button>
                 <Button
                   variant={viewMode === "grid" ? "secondary" : "ghost"}
                   className="w-full justify-start gap-2 h-9"
@@ -876,18 +842,59 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
               </DropdownContent>
             </Dropdown>
 
-            {/* Sort mode toggle */}
-            <SortDropdown
-              value={sortMode}
-              onChange={(mode) => {
-                if (mode !== "group" && mode !== "ip") setSortMode(mode);
-              }}
-              modes={["manual", "az", "za", "newest", "oldest"]}
-              className={vaultHeaderIconButtonClass}
-            />
+            <ForwardMenus library={library}/>
           </div>
+
+          {!panelOpen && (
+            <Dropdown open={showNewMenu} onOpenChange={setShowNewMenu}>
+              <DropdownTrigger asChild>
+                <Button
+                  aria-label={t("pf.action.newForwarding")}
+                  title={t("pf.action.newForwarding")}
+                  className="h-10 w-7 shrink-0 gap-1 px-0 @[480px]:w-auto @[480px]:px-2 @[640px]:gap-2 @[640px]:px-3"
+                >
+                  <Zap size={14} />
+                  <span className="hidden max-w-32 truncate @[640px]:inline">{t("pf.action.newForwarding")}</span>
+                  <ChevronDown
+                    size={14}
+                    className={cn(
+                      "hidden transition-transform @[480px]:inline",
+                      showNewMenu ? "rotate-180" : "",
+                    )}
+                  />
+                </Button>
+              </DropdownTrigger>
+              <DropdownContent className="w-max flex flex-col" align="end" sideOffset={8}>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("local")}
+                >
+                  <Globe size={16} className="text-blue-500" />
+                  {getTypeMenuLabel(t, "local")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("remote")}
+                >
+                  <Server size={16} className="text-orange-500" />
+                  {getTypeMenuLabel(t, "remote")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("dynamic")}
+                >
+                  <Shuffle size={16} className="text-purple-500" />
+                  {getTypeMenuLabel(t, "dynamic")}
+                </Button>
+              </DropdownContent>
+            </Dropdown>
+          )}
         </VaultPageHeader>
 
+        <ForwardToolbar {...controls}/>
         {/* Rules List */}
         <div className="flex-1 overflow-y-auto">
           {!hasRules ? (
@@ -896,55 +903,55 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
                 <Zap size={32} className="opacity-60" />
               </div>
               <h3 className="text-lg font-semibold text-foreground mb-2">
-                {t("pf.empty.title")}
+                {t(filtered ? "pf.manage.empty" : "pf.empty.title")}
               </h3>
               <p className="text-sm text-center max-w-sm">
-                {t("pf.empty.desc")}
+                {filtered ? "" : t("pf.empty.desc")}
               </p>
             </div>
           ) : (
-            <div className="space-y-3 p-3">
-              <div className="flex items-center justify-between">
-                <h2 className={vaultSectionTitleClass}>{t("pf.title")}</h2>
-                <span className="text-xs text-muted-foreground">
-                  {t("pf.rulesCount", { count: filteredRules.length })}
-                </span>
-              </div>
-
-              <div
-                ref={ruleListRef}
-                className={cn(
-                  viewMode === "grid"
-                    ? "grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
-                    : "flex flex-col gap-2.5",
-                )}
-                onDragOverCapture={ruleReorder.handleDragOverCapture}
-                onDragOver={ruleReorder.handleDragOver}
-                onDropCapture={ruleReorder.handleDropCapture}
-                onDragEndCapture={ruleReorder.handleDragEndCapture}
-              >
-                {filteredRules.map((rule) => (
-                  <RuleCard
-                    key={rule.id}
-                    rule={rule}
-                    host={hostById.get(rule.hostId)}
-                    viewMode={viewMode}
-                    isSelected={selectedRuleId === rule.id}
-                    isPending={pendingOperations.has(rule.id)}
-                    canStop={hasRuntimeTunnel(rule.id)}
-                    reorderProps={ruleReorder.getItemReorderProps(rule.id, `rule:${rule.id}`)}
-                    onSelect={() => {
-                      setSelectedRuleId(rule.id);
-                      startEditRule(rule);
-                    }}
-                    onEdit={() => startEditRule(rule)}
-                    onDuplicate={() => duplicateRule(rule.id)}
-                    onDelete={() => handleDeleteRule(rule)}
-                    onStart={() => handleStartTunnel(rule)}
-                    onStop={() => handleStopTunnel(rule)}
-                  />
-                ))}
-              </div>
+            <div className="space-y-3 p-3" ref={ruleListRef}
+              onDragOverCapture={ruleReorder.handleDragOverCapture}
+              onDragOver={ruleReorder.handleDragOver}
+              onDropCapture={ruleReorder.handleDropCapture}
+              onDragEndCapture={ruleReorder.handleDragEndCapture}>
+              {library.sections.map(({group, rules: members}) => (
+                <section key={group?.id ?? ""} className="space-y-2">
+                  {library.showGroups && <ForwardGroupHeader {...controls} group={group} rules={members}
+                    canStart={members.some(canStart)} canStop={members.some(canStop)}
+                    start={() => void handleStartAll(members, group?.name ?? t("pf.manage.ungrouped"))}
+                    stop={() => void handleStopAll(members, group?.name ?? t("pf.manage.ungrouped"))}/>}
+                  {members.length > 0 && (!library.showGroups || !library.collapsed.has(group?.id ?? "")) && (
+                    <div className={viewMode === "grid"
+                      ? "grid gap-3 grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))]"
+                      : "flex flex-col gap-1"}>
+                      {members.map((rule) => (
+                        <RuleCard
+                          key={rule.id}
+                          rule={rule}
+                          host={hostById.get(rule.hostId)}
+                          viewMode={viewMode}
+                          checked={library.selection.has(rule.id)}
+                          onCheck={() => library.toggleSelection(rule.id)}
+                          groupName={!library.showGroups ? library.groupById.get(rule.groupId)?.name : undefined}
+                          isSelected={selectedRuleId === rule.id && showEditPanel}
+                          isPending={pendingOperations.has(rule.id)}
+                          canStop={hasRuntimeTunnel(rule.id)}
+                          reorderProps={ruleReorder.getItemReorderProps(rule.id, `rule:${rule.id}`)}
+                          onSelect={() => {
+                            if (selected.length) return library.toggleSelection(rule.id);
+                            startEditRule(rule);
+                          }}
+                          onEdit={() => startEditRule(rule)}
+                          onDuplicate={() => duplicateRule(rule.id)}
+                          onDelete={() => handleDeleteRule(rule)}
+                          onStart={() => handleStartTunnel(rule)}
+                          onStop={() => handleStopTunnel(rule)}
+                        />
+                      ))}
+                    </div>)}
+                </section>
+              ))}
             </div>
           )}
         </div>
@@ -953,7 +960,9 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       {/* Edit Panel - shown when a rule is selected */}
       {showEditPanel && editingRule && !showHostSelector && (
         <EditPanel
+          key={editingRule.id}
           rule={editingRule}
+          organization={organization(editDraft, setEditDraft)}
           draft={editDraft}
           hosts={hosts}
           onDraftChange={(updates) =>
@@ -1008,6 +1017,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
               }
               onOpenHostSelector={() => setShowHostSelector(true)}
             />
+            {isLastStep() && organization(draftRule, setDraftRule)}
           </AsidePanelContent>
           <AsidePanelFooter className="space-y-2">
             <Button
@@ -1092,6 +1102,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
       {/* New Form Panel (skip wizard mode) */}
       {showNewForm && !showHostSelector && (
         <NewFormPanel
+          organization={organization(newFormDraft, setNewFormDraft)}
           draft={newFormDraft}
           hosts={hosts}
           onDraftChange={(updates) =>
@@ -1106,6 +1117,16 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
         />
       )}
 
+      {action && <OrganizationDialog library={library} action={action} close={() => setAction(null)}
+        onDelete={async ids => {
+          setBulkAction("delete");
+          try {
+            const failed = await deleteRules(ids);
+            if (editingRule && ids.includes(editingRule.id) && !failed.includes(editingRule.id)) closeEditPanel();
+            library.setSelection(new Set(failed));
+            if (failed.length) toast.error(t("pf.manage.deleteFailed", {count: failed.length}));
+          } finally { setBulkAction(null); }
+        }}/>}
       <VaultDeleteConfirmDialog
         open={showDeleteConfirm}
         title={t("vault.deleteConfirm.title", {

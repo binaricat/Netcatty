@@ -36,6 +36,11 @@ export const STORAGE_KEY_PORT_FORWARDING = 'netcatty_port_forwarding_v1';
 /** Width (px) shared by port forwarding edit, wizard, and host picker panels. */
 export const STORAGE_KEY_PORT_FORWARDING_PANEL_WIDTH = 'netcatty_port_forwarding_panel_width_v1';
 export const STORAGE_KEY_PF_PREFER_FORM_MODE = 'netcatty_pf_prefer_form_mode_v1';
+export const STORAGE_KEY_PF_LAST_USED = 'netcatty_pf_last_used_v1';
+export const STORAGE_KEY_PF_SORT_MODE = 'netcatty_pf_sort_mode_v1';
+export const STORAGE_KEY_PF_GROUPS = 'netcatty_pf_groups_v1';
+export const STORAGE_KEY_PF_GROUPED = 'netcatty_pf_grouped_v1';
+export const STORAGE_KEY_PF_COLLAPSED = 'netcatty_pf_collapsed_v1';
 export const STORAGE_KEY_PF_VIEW_MODE = 'netcatty_pf_view_mode_v1';
 export const STORAGE_KEY_KNOWN_HOSTS = 'netcatty_known_hosts_v1';
 export const STORAGE_KEY_SHELL_HISTORY = 'netcatty_shell_history_v1';

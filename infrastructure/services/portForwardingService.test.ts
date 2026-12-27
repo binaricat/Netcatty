@@ -15,6 +15,7 @@ import {
   startAllPortForwards,
   startPortForward,
   stopAllActivePortForwards,
+  stopSelectedPortForwards,
   stopAllPortForwards,
   stopAndCleanupRule,
   stopAndCleanupRuleAndWait,
@@ -2428,6 +2429,36 @@ test("startAllPortForwards records a missing host as a failed start", async () =
   assert.notEqual(result.errors[0]?.error, "Host not found");
   assert.equal(statuses.at(-1)?.status, "error");
   assert.equal(statuses.at(-1)?.error, hostNotFoundMessage);
+});
+
+test("scoped stop cannot stop other groups, even after a partial failure", async () => {
+  const calls: string[] = [];
+  const other = rule({ id: "other-group" });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: { netcatty: {
+      startPortForward: async () => ({ success: true }),
+      onPortForwardStatus: () => () => undefined,
+      stopPortForwardByRuleId: async (id: string) => {
+        calls.push(id);
+        return id === "failed" ? { failed: 1, errors: ["busy"] } : { stopped: 1, failed: 0 };
+      },
+      stopAllPortForwards: async () => { calls.push("global"); },
+    }},
+  });
+  await startPortForward(other, host(), [], [], [], () => undefined);
+  try {
+    const result = await stopSelectedPortForwards([
+      rule({ id: "failed", status: "active" }), rule({ id: "ok", status: "connecting" }),
+      rule({ id: "idle" }),
+    ], () => undefined);
+    assert.deepEqual(calls, ["failed", "ok"]);
+    assert.equal(result.failed, 1);
+    assert.equal(result.stopped, 1);
+    assert.equal(result.errors[0].ruleId, "failed");
+    assert.ok(getActiveConnection(other.id));
+  } finally {
+    await stopAndCleanupRuleAndWait(other.id);
+  }
 });
 
 test("stopAllActivePortForwards stops running rules then calls backend stopAll", async () => {

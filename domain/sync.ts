@@ -288,6 +288,7 @@ export interface SyncPayload {
   groupConfigs?: import('./models').GroupConfig[];
 
   // Port forwarding rules
+  portForwardingGroups?: import('./models').PortForwardingGroup[];
   portForwardingRules?: import('./models').PortForwardingRule[];
 
   /**
@@ -489,6 +490,7 @@ export const SYNC_PAYLOAD_ENTITY_KEYS = [
   'snippetPackages',
   'notes',
   'noteGroups',
+  'portForwardingGroups',
   'portForwardingRules',
   'browserBookmarks',
   'knownHosts',
@@ -506,6 +508,7 @@ export const CLOUD_SYNC_PAYLOAD_ENTITY_KEYS = [
   'snippetPackages',
   'notes',
   'noteGroups',
+  'portForwardingGroups',
   'portForwardingRules',
   'browserBookmarks',
   'groupConfigs',

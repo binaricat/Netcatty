@@ -1,3 +1,4 @@
+import { readForwardGroups, writeForwardGroups } from './portForwardingGroupsStorage';
 import { readMonitorPanels, writeMonitorPanels } from './monitorPanelsStorage';
 import type { MonitorPanel } from '../../domain/monitorPanels';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -56,6 +57,7 @@ import {
   STORAGE_KEY_TERM_SETTINGS,
   STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB,
   STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
+  STORAGE_KEY_PF_LAST_USED,
 } from "../../infrastructure/config/storageKeys";
 import { localStorageAdapter, LOCAL_STORAGE_ADAPTER_CHANGED_EVENT } from "../../infrastructure/persistence/localStorageAdapter";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
@@ -143,6 +145,7 @@ import {
 import { commitVaultGroupMutationPersistence } from "./vaultGroupMutationPersistence";
 
 type ExportableVaultData = {
+  portForwardingGroups?: import('../../domain/models').PortForwardingGroup[];
   monitorPanels?: MonitorPanel[];
   hosts: Host[];
   keys: SSHKey[];
@@ -1424,6 +1427,8 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
   }, []);
 
   const clearVaultData = useCallback(() => {
+    localStorageAdapter.remove(STORAGE_KEY_PF_LAST_USED);
+    void withVaultImportLock('vault', async () => writeForwardGroups([]));
     void withVaultImportLock('vault', async () => writeMonitorPanels([]));
     updateHosts([]);
     updateKeys([]);
@@ -2367,6 +2372,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
 
   const exportData = useCallback(
     (): ExportableVaultData => ({
+      portForwardingGroups: readForwardGroups(),
       monitorPanels: readMonitorPanels(),
       hosts,
       keys,
@@ -2386,6 +2392,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
   const importData = useCallback(
     (payload: Partial<ExportableVaultData>): Promise<void> => {
       const encryptedWrites: Promise<void>[] = [];
+      if (payload.portForwardingGroups !== undefined) encryptedWrites.push(withVaultImportLock('vault', async () => writeForwardGroups(payload.portForwardingGroups)));
       if (payload.monitorPanels !== undefined) encryptedWrites.push(withVaultImportLock('vault', async () => writeMonitorPanels(payload.monitorPanels)));
       if (payload.hosts) {
         // Cloud payloads no longer carry `lastConnectedAt` (#2629), but any

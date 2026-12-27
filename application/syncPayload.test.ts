@@ -2436,3 +2436,36 @@ for (const key of [
     assert.equal(localStorage.getItem(key), "/Users/me/server-files");
   });
 }
+
+test("forward groups and tags round-trip through backup and both sync formats without view preferences", async () => {
+  const {createConvergentSyncStateFromPayload, materializeSyncPayloadFromConvergentState} =
+    await import("../domain/convergentSync/index");
+  const {mergeSyncPayloads} = await import("../domain/syncMerge");
+  const groups = [{id:"g1", name:"Empty", order:1, createdAt:1}, {id:"g2", name:"Work", order:2, createdAt:2}];
+  localStorageAdapter.write(storageKeys.STORAGE_KEY_PF_GROUPS, groups);
+  localStorageAdapter.writeString(storageKeys.STORAGE_KEY_PF_SORT_MODE, "localDesc");
+  const rules = [{
+    id:"web", label:"Web", type:"local" as const, localPort:8000, bindAddress:"127.0.0.1",
+    status:"active" as const, tags:["web"], groupId:"g2", createdAt:1, lastUsedAt:50,
+  }];
+  const payload = buildSyncPayload(vault(), rules);
+  assert.deepEqual(buildLocalVaultPayload(vault(), rules).portForwardingGroups, groups);
+  const state = createConvergentSyncStateFromPayload(payload, "device", 300);
+  const restored = materializeSyncPayloadFromConvergentState(state, {syncedAt:301});
+  assert.deepEqual(restored.portForwardingGroups, groups);
+  assert.deepEqual(restored.portForwardingRules[0].tags, ["web"]);
+  assert.equal(restored.portForwardingRules[0].groupId, "g2");
+  assert.equal(restored.portForwardingRules[0].status, "inactive");
+  assert.equal(restored.portForwardingRules[0].lastUsedAt, undefined);
+  assert.ok(!JSON.stringify(payload).includes("localDesc"));
+  const {payload: merged} = mergeSyncPayloads(null, payload, {...payload, portForwardingGroups:undefined});
+  assert.equal(merged.portForwardingGroups?.length, 2);
+  const importers = {importVaultData: () => undefined};
+  localStorageAdapter.write(storageKeys.STORAGE_KEY_PF_GROUPS, []);
+  await applySyncPayload(restored, importers);
+  assert.deepEqual(localStorageAdapter.read(storageKeys.STORAGE_KEY_PF_GROUPS), groups);
+  await applySyncPayload({...payload, portForwardingGroups:undefined}, importers);
+  assert.deepEqual(localStorageAdapter.read(storageKeys.STORAGE_KEY_PF_GROUPS), groups);
+  await applySyncPayload({...payload, portForwardingGroups:[]}, importers);
+  assert.deepEqual(localStorageAdapter.read(storageKeys.STORAGE_KEY_PF_GROUPS), []);
+});

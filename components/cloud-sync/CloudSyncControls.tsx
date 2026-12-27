@@ -610,6 +610,7 @@ const CONFLICT_ENTITY_LABEL_KEYS: Record<SyncChangeEntityKey, string> = {
     noteGroups: 'cloudSync.conflict.entity.noteGroups',
     customGroups: 'cloudSync.conflict.entity.customGroups',
     snippetPackages: 'cloudSync.conflict.entity.snippetPackages',
+    portForwardingGroups: 'sync.entityType.portForwardingGroups',
     portForwardingRules: 'cloudSync.conflict.entity.portForwardingRules',
     browserBookmarks: 'cloudSync.conflict.entity.browserBookmarks',
     groupConfigs: 'cloudSync.conflict.entity.groupConfigs',

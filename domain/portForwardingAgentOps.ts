@@ -93,6 +93,8 @@ function buildRule(
       lastUsedAt: existing?.lastUsedAt,
       createdAt: existing?.createdAt ?? newRule!.now,
       order: existing?.order,
+      ...(existing?.groupId ? { groupId: existing.groupId } : {}),
+      ...(existing?.tags ? { tags: [...existing.tags] } : {}),
     },
   };
 }
