@@ -388,6 +388,10 @@ impl SessionStateStore {
         state.user_goal = Some(truncate_chars(trimmed, 1600));
     }
 
+    pub fn clear_user_goal(&mut self, chat_session_id: &str) {
+        if let Some(state) = self.states.get_mut(chat_session_id) { state.user_goal = None; }
+    }
+
     pub fn merge_from_assistant_content(&mut self, chat_session_id: &str, content: &str) {
         if content.trim().is_empty() {
             return;
