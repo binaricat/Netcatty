@@ -1233,6 +1233,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn onedrive_redirect_requires_stable_graph_revision_and_never_uses_cdn_tag() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const META: &str = "/me/drive/special/approot:/vault%20%231.json";
+        const CONTENT: &str = "/me/drive/special/approot:/vault%20%231.json:/content";
+        for mode in [
+            "redirect", "direct_no_tag", "weak_media", "no_download_url", "raced", "replaced",
+            "weak", "missing", "expired", "rejected", "lost_revision",
+        ] {
+            let state = Arc::new(Mutex::new(Vec::new()));
+            let requests = state.clone();
+            let address = Arc::new(Mutex::new(String::new()));
+            let origin = address.clone();
+            let reads = AtomicUsize::new(0);
+            let base = spawn_mock_http_server(move |method, path, headers, _| {
+                requests.lock().push((method.clone(), path.clone(), headers.clone()));
+                let media = || serde_json::to_vec(&sample_synced_file(8, "remote")).unwrap();
+                match (method.as_str(), path.as_str()) {
+                    ("GET", CONTENT) if mode == "direct_no_tag" => (200, vec![], media()),
+                    ("GET", CONTENT) if mode == "weak_media" =>
+                        (200, vec![("ETag".into(), "W/\"weak\"".into())], media()),
+                    ("GET", CONTENT) => {
+                        let path = if mode == "no_download_url" && reads.load(Ordering::SeqCst) == 0 {
+                            "/stale-link"
+                        } else {
+                            "/blob"
+                        };
+                        (302, vec![("Location".into(), format!("{}{path}", origin.lock()))], vec![])
+                    }
+                    ("GET", META) => {
+                        let second = reads.fetch_add(1, Ordering::SeqCst) != 0;
+                        let meta = json!({
+                            "id": if second && mode == "replaced" { "new" } else { "original" },
+                            "eTag": match mode {
+                                "weak" => Some("W/\"graph\""),
+                                "missing" => None,
+                                "lost_revision" if second => None,
+                                "raced" if second => Some("\"newer\""),
+                                _ => Some("\"graph\""),
+                            },
+                            "@microsoft.graph.downloadUrl": (mode != "no_download_url")
+                                .then(|| format!("{}/blob", origin.lock())),
+                        });
+                        (200, vec![], meta.to_string().into_bytes())
+                    }
+                    ("GET", "/blob") if mode == "expired" => (404, vec![], vec![]),
+                    ("GET", "/blob") => (200, vec![("ETag".into(), "\"cdn-only\"".into())], media()),
+                    ("PUT", CONTENT) if mode == "rejected" => (412, vec![], vec![]),
+                    ("PUT", CONTENT) => (200, vec![], br#"{"id":"original"}"#.to_vec()),
+                    _ => (400, vec![], vec![]),
+                }
+            }).await;
+            *address.lock() = base.clone();
+            let provider = OneDriveSyncProvider::new("fixture".into(), Some("vault #1.json".into()))
+                .unwrap().with_graph_base(base).with_file_id(Some("stale".into()))
+                .with_not_found_retry_delays(vec![]);
+            let result = provider.pull_for_write().await;
+            if matches!(mode, "raced" | "replaced" | "expired") {
+                assert!(result.is_err(), "{mode} must not supply stale content or imply deletion");
+            } else {
+                let (file, condition) = result.unwrap();
+                assert_eq!(file.unwrap().payload, "remote");
+                let next = sample_synced_file(9, "local");
+                let push = provider.push_checked(&next, condition.as_ref()).await;
+                match mode {
+                    "weak" | "missing" | "lost_revision" => assert!(matches!(push, Err(TransportError::Unsupported(_)))),
+                    "rejected" => assert!(matches!(push, Err(TransportError::CloudConflict(412)))),
+                    _ => assert_eq!(push.unwrap(), "original"),
+                }
+            }
+            let requests = state.lock();
+            let mut uploads = 0;
+            for (method, path, headers) in requests.iter() {
+                if path == "/blob" {
+                    assert_eq!(method, "GET");
+                    assert!(!headers.contains_key("authorization"));
+                } else {
+                    assert!(path == META || path == CONTENT);
+                    assert_eq!(headers["authorization"], "Bearer fixture");
+                }
+                if method == "PUT" {
+                    uploads += 1;
+                    assert_eq!(path, CONTENT);
+                    assert_eq!(headers["if-match"], "\"graph\"");
+                }
+            }
+            assert_eq!(uploads, usize::from(matches!(mode, "redirect" | "direct_no_tag" | "weak_media" | "no_download_url" | "rejected")));
+        }
+    }
+
+    #[tokio::test]
     async fn onedrive_retry_on_not_found_and_download_url_omits_bearer() {
         let meta_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cdn_auth_seen = std::sync::Arc::new(Mutex::new(Option::<String>::None));
