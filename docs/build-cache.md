@@ -32,3 +32,10 @@ The repository cache budget is finite; don't increase storage limits or
 introduce remote storage credentials just to keep redundant branch copies.
 
 Reference: https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
+
+Manual `build-packages` runs accept a `target` choice. Leave `all` for full
+cross-platform validation and for the aggregate legacy Mac metadata. Select
+one OS/architecture when iterating on its installer (for example
+`win32-x64`); the remaining jobs are not started. The manual concurrency key
+includes the target and signing mode, so a targeted unsigned experiment no
+longer cancels an ongoing all-platform signed run on the same migration ref.

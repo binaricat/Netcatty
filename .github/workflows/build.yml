@@ -6,6 +6,17 @@ on:
         type: boolean
         description: Sign and notarize macOS upgrade candidates on a trusted ref
         default: false
+      target:
+        type: choice
+        description: Build all packages (Release validation), or select one platform for iteration
+        default: all
+        options:
+          - all
+          - darwin-arm64
+          - darwin-x64
+          - win32-x64
+          - linux-x64
+          - linux-arm64
   push:
     branches: [main]
   pull_request:
@@ -13,22 +24,43 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.event_name }}-${{ github.ref }}
+  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}', inputs.sign_mac, inputs.target || 'all') || '' }}
   cancel-in-progress: true
 jobs:
+  select-targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - id: targets
+        env:
+          REQUESTED_TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          targets = {
+              "darwin-arm64": "macos-15",
+              "darwin-x64": "macos-15-intel",
+              "win32-x64": "windows-latest",
+              "linux-x64": "ubuntu-24.04",
+              "linux-arm64": "ubuntu-24.04-arm",
+          }
+          selected = os.environ["REQUESTED_TARGET"]
+          if selected != "all" and selected not in targets:
+              raise SystemExit("Invalid native package target")
+          matrix = {"include": [dict(os=runner, target=target) for target, runner in targets.items()
+                                if selected == "all" or selected == target]}
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
+          PYTHON
   build:
+    needs: select-targets
     name: package-${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, target: darwin-arm64}
-          - {os: macos-15-intel, target: darwin-x64}
-          - {os: windows-latest, target: win32-x64}
-          - {os: ubuntu-24.04, target: linux-x64}
-          - {os: ubuntu-24.04-arm, target: linux-arm64}
+      matrix: ${{ fromJSON(needs.select-targets.outputs.matrix) }}
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -187,7 +219,7 @@ jobs:
     # Never generate that public-channel shape from unsigned preview packages,
     # and never publish it here. The CI artifact is only a test candidate.
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && (inputs.target == 'all' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
