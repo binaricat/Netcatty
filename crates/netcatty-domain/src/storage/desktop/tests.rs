@@ -1,0 +1,755 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod keychain;
+
+struct CountStore(AtomicUsize);
+impl SecretStore for CountStore {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, DomainError> {
+        assert_eq!(name, "netcatty Key");
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Some("synthetic-only".into()))
+    }
+    fn set_secret(&self, _: &str, _: &str) -> Result<(), DomainError> {
+        panic!("must not replace the original key")
+    }
+    fn delete_secret(&self, _: &str) -> Result<(), DomainError> {
+        panic!("must not delete the original key")
+    }
+}
+
+#[test]
+fn one_authorization_per_profile_and_no_plaintext_fallback() {
+    let store = Arc::new(CountStore(AtomicUsize::new(0)));
+    let fields = Fields::new(store.clone());
+    let encoded = fields.seal("测试 secret").unwrap();
+    for _ in 0..100 {
+        assert_eq!(fields.open(&encoded).unwrap(), "测试 secret");
+    }
+    assert_eq!(store.0.load(Ordering::SeqCst), 1);
+    assert!(fields.open("enc:v1:broken").is_err());
+    assert!(fields.open("enc:v2:unknown").is_err());
+    let other = Arc::new(MemorySecretStore::default());
+    other.set_secret("Netcatty", "synthetic-only").unwrap();
+    let missing = Fields::new(other);
+    assert!(missing.open(&encoded).is_err());
+    assert!(missing.seal("example").is_err());
+}
+
+#[test]
+fn electron_keychain_account_must_match_real_generic_password_item() {
+    // Real signed Electron v1.2.4 creates service "netcatty Safe Storage",
+    // account "netcatty Key". The bare package-name account is a different item.
+    let correct = Arc::new(MemorySecretStore::default());
+    correct.set_secret("netcatty Key", "synthetic-only").unwrap();
+    let sealed = Fields::new(correct.clone()).seal("fixture credential").unwrap();
+    assert_eq!(Fields::new(correct).open(&sealed).unwrap(), "fixture credential");
+
+    let wrong = Arc::new(MemorySecretStore::default());
+    for account in ["netcatty", "Netcatty Key", "Electron Key"] {
+        wrong.set_secret(account, "synthetic-only").unwrap();
+    }
+    let fields = Fields::new(wrong);
+    assert!(fields.open(&sealed).is_err());
+    assert!(fields.seal("fixture credential").is_err());
+}
+
+#[test]
+fn preserves_unknown_fields_and_absence_of_defaults() {
+    let raw =
+        json!([{"id":"h","label":"before","hostname":"example.invalid","extra":{"nested":12}}]);
+    let model: SyncPayload = serde_json::from_value(json!({"hosts":raw})).unwrap();
+    let mut output = serde_json::to_value(model).unwrap()["hosts"].clone();
+    output[0]["label"] = "after".into();
+    records::preserve(&raw, "hosts", &mut output).unwrap();
+    let mut expected = raw;
+    expected[0]["label"] = "after".into();
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn interrupted_apply_blocks_attachment_until_electron_clears_it() {
+    let raw = r#"{"startedAt":123,"protectiveBackupId":"备份"}"#;
+    let f = Fixture::new(&[(APPLY_IN_PROGRESS, raw), ("netcatty_notes_v1", "[]")]);
+    let local = f.0.join("native");
+    let memory = Arc::new(CountStore(AtomicUsize::new(0)));
+    assert!(matches!(
+        Desktop::open(f.0.clone(), &local, memory.clone(), memory.clone()),
+        Err(DomainError::InterruptedVaultApply)
+    ));
+    assert_eq!(memory.0.load(Ordering::SeqCst), 0);
+    assert!(!local.exists());
+    let db = Db::open(&f.0).unwrap();
+    assert_eq!(db.read(APPLY_IN_PROGRESS).unwrap().as_deref(), Some(raw));
+    db.commit(&[(APPLY_IN_PROGRESS, None)]).unwrap();
+    drop(db);
+    assert!(f.store().load_snapshot().unwrap().payload.notes.is_empty());
+}
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(values: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("netcatty-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let fixture = Self(root);
+        db::install_fixture(&fixture.0, values);
+        fixture
+    }
+    fn store(&self) -> FileVaultStore {
+        let root_dir = self.0.join("native");
+        let memory = Arc::new(MemorySecretStore::default());
+        let desktop = Desktop::open(self.0.clone(), &root_dir, memory.clone(), memory)
+            .unwrap()
+            .unwrap();
+        FileVaultStore {
+            desktop: Some(desktop),
+            root_dir,
+            device: None,
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn upgrade_checks_deferred_credentials_and_broken_history_before_commit() {
+    let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
+    let store = f.store();
+    let data = store.desktop.as_ref().unwrap();
+    data.validate_upgrade().unwrap();
+    data.slots.lock().unwrap().insert("host:password:h".into(), "enc:v1:broken".into());
+    assert!(data.validate_upgrade().is_err());
+    data.slots.lock().unwrap().clear();
+    data.view.lock().unwrap()["ai"] = json!({"providers":[{"id":"p","apiKey":"enc:v1:broken"}]});
+    assert!(data.validate_upgrade().is_err());
+    data.view.lock().unwrap()["ai"] = json!({});
+    data.validate_upgrade().unwrap();
+    fs::create_dir_all(f.0.join("IndexedDB/app_netcatty_0.indexeddb.leveldb")).unwrap();
+    assert!(data.validate_upgrade().is_err());
+    assert!(!store.vault_file_path().exists());
+}
+
+#[test]
+fn incomplete_desktop_never_falls_back_to_an_empty_vault() {
+    let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
+    let local = f.0.join("native");
+    assert!(db::installed(&f.0, &local).unwrap());
+    fs::remove_file(f.0.join("Local Storage/leveldb/CURRENT")).unwrap();
+    assert!(db::installed(&f.0, &local).is_err());
+    let missing = f.0.join("missing");
+    assert!(!db::installed(&missing, &local).unwrap());
+    fs::create_dir(&local).unwrap();
+    for name in ["desktop-state.pending", "desktop-state.json"] {
+        let path = local.join(name);
+        fs::write(&path, b"preserve").unwrap();
+        assert!(db::installed(&missing, &local).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"preserve");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn desktop_session_invalid_or_empty_snapshot_alone_does_not_select_a_vault() {
+    for raw in ["1", "{", r#"{"version":1,"activeTabId":"vault","tabOrder":[],"sessions":[],"workspaces":[]}"#] {
+        let f = Fixture::new(&[(SESSION_RESTORE, raw)]);
+        let memory = Arc::new(MemorySecretStore::default());
+        assert!(Desktop::open(f.0.clone(), &f.0.join("native"), memory.clone(), memory)
+            .unwrap().is_none());
+    }
+}
+
+#[test]
+fn resolves_notes_only_and_explicitly_empty_profiles() {
+    let f = Fixture::new(&[(
+        "netcatty_notes_v1",
+        r#"[{"id":"n","title":"test","content":"猫","createdAt":1,"updatedAt":2}]"#,
+    )]);
+    assert_eq!(
+        f.store().load_snapshot().unwrap().payload.notes[0].content,
+        "猫"
+    );
+    let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
+    assert!(f.store().load_snapshot().unwrap().payload.hosts.is_empty());
+}
+
+#[test]
+fn panels_reorder_keeps_opaque_fields_and_rejects_conflicts() {
+    let key = "netcatty_monitor_panels_v1";
+    let f = Fixture::new(&[(key, r#"[{"id":"a","unrecognized":[1,2]},{"id":"b"}]"#)]);
+    {
+        let store = f.store();
+        let mut data = store.load_snapshot().unwrap();
+        data.payload.monitor_panels.as_mut().unwrap().reverse();
+        store.save_snapshot(&data).unwrap();
+    }
+    let expected = json!([{"id":"b"},{"id":"a","unrecognized":[1,2]}]);
+    let read = || {
+        serde_json::from_str::<Value>(&Db::open(&f.0).unwrap().read(key).unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(read(), expected);
+    let mut native = VaultSnapshot::default();
+    native.payload.monitor_panels = Some(vec![json!({"id":"local"})]);
+    fs::write(
+        f.0.join("native/desktop-state.json"),
+        serde_json::to_vec(&native).unwrap(),
+    )
+    .unwrap();
+    assert!(f.store().load_snapshot().is_err());
+    assert_eq!(read(), expected);
+    assert_eq!(
+        fs::read(f.0.join("native/desktop-state.json")).unwrap(),
+        serde_json::to_vec(&native).unwrap()
+    );
+}
+
+#[test]
+fn seed_history_and_preferences_without_rewriting_or_reimporting_cleared_history() {
+    let history = r#"[{"id":"cmd","hostId":"h","hostLabel":"host","command":"ls","sessionId":"s","timestamp":1},{}]"#;
+    let f = Fixture::new(&[
+        ("netcatty_shell_history_v1", history),
+        (
+            "netcatty_connection_logs_v1",
+            r#"[{"id":"log","hostId":"h","hostLabel":"host","hostname":"example.invalid","username":"test","protocol":"ssh","startTime":1,"localUsername":"user","localHostname":"local","saved":true}]"#,
+        ),
+        (
+            "netcatty_connection_log_terminal_data_v1",
+            r#"{"log":"output"}"#,
+        ),
+        ("netcatty_ui_language_v1", "zh-TW"),
+        ("netcatty_color_v1", r#"{"color":"120 80% 40%","version":17}"#),
+        ("netcatty_theme_v1", "dark"),
+        ("netcatty_term_font_size_v1", "21|1|example"),
+    ]);
+    {
+        let store = f.store();
+        let db = &store.desktop.as_ref().unwrap().db;
+        let mut settings = crate::models::AppSettings::default();
+        preferences::seed(db, &mut settings).unwrap();
+        assert_eq!(settings.theme, "dark");
+        assert_eq!(settings.ui_language, "zh-TW");
+        assert_eq!(
+            serde_json::from_str::<Value>(settings.custom_accent.as_deref().unwrap()).unwrap(),
+            json!({"color":"120 80% 40%","version":17})
+        );
+        assert_eq!(settings.terminal_font_size, 21.);
+        let mut data = store.load_snapshot().unwrap();
+        assert_eq!(data.shell_history.len(), 1);
+        assert_eq!(data.shell_history[0].command, "ls");
+        assert!(data.connection_logs[0].saved);
+        assert_eq!(
+            data.connection_logs[0].terminal_data.as_deref(),
+            Some("output")
+        );
+        data.shell_history.clear();
+        data.connection_logs.clear();
+        store.save_snapshot(&data).unwrap();
+        assert_eq!(
+            db.read("netcatty_shell_history_v1").unwrap().as_deref(),
+            Some(history)
+        );
+    }
+    let data = f.store().load_snapshot().unwrap();
+    assert!(data.connection_logs.is_empty() && data.shell_history.is_empty());
+}
+
+#[test]
+fn seed_history_keeps_valid_recordings_and_falls_back_to_legacy_ids() {
+    let mut row = json!({
+        "id":"desktop", "hostId":"h", "hostLabel":"host", "hostname":"example.invalid",
+        "username":"test", "protocol":"rdp", "startTime":1, "localUsername":"user",
+        "localHostname":"local", "saved":true, "recordingId":"legacy",
+        "recordings":[null, {"id":2}, {"id":""}, {
+            "id":"clip", "startedAt":1, "endedAt":10, "durationMs":9, "bytes":512,
+            "mimeType":"video/webm", "hasAudio":false
+        }, {"id":"clip"}]
+    });
+    let mut rows = vec![row.clone()];
+    let mut partial = row.clone();
+    partial["id"] = json!("partial");
+    partial["recordingId"] = json!(42);
+    partial["recordings"] = json!([{"id":"available","bytes":32,"width":-1,"hasAudio":"bad"}]);
+    rows.push(partial);
+    row["id"] = json!("fallback");
+    row["recordings"] = json!([null, {}, {"id":false}]);
+    rows.push(row.clone());
+    row["id"] = json!("non-array");
+    row["recordings"] = json!("broken");
+    rows.push(row);
+    rows.push(json!({}));
+    let raw = serde_json::to_string(&rows).unwrap();
+    let fixture = Fixture::new(&[("netcatty_connection_logs_v1", &raw)]);
+    let store = fixture.store();
+    let data = store.load_snapshot().unwrap();
+    assert_eq!(data.connection_logs.len(), 4);
+    for log in &data.connection_logs {
+        let clips = crate::session_log::recording_clips(log);
+        assert_eq!(clips.len(), 1);
+        if log.id == "desktop" {
+            assert_eq!(clips[0].id, "clip");
+            assert_eq!(clips[0].bytes, 512);
+        } else if log.id == "partial" {
+            assert_eq!(clips[0].id, "available");
+            assert_eq!(clips[0].bytes, 32);
+            assert_eq!(clips[0].width, None);
+            assert!(!clips[0].has_audio);
+        } else {
+            assert_eq!(clips[0].id, "legacy");
+        }
+    }
+    let db = &store.desktop.as_ref().unwrap().db;
+    assert_eq!(db.read("netcatty_connection_logs_v1").unwrap(), Some(raw));
+}
+
+#[cfg(feature = "desktop-fixtures")]
+#[test]
+fn desktop_sftp_transfer_journal_is_read_from_the_active_fixture_only() {
+    let raw = r#"{"version":1,"tasks":[{"id":"sample"}]}"#;
+    let fixture = Fixture::new(&[
+        ("netcatty_hosts_v1", "[]"),
+        ("netcatty_sftp_transfer_center_v1", raw),
+    ]);
+    fs::write(fixture.0.join("fixture-only"), b"Netcatty").unwrap();
+    let root = fixture.0.join("native");
+    let _store = FileVaultStore::desktop_fixture(&fixture.0, root.clone(), true).unwrap();
+    assert_eq!(
+        FileVaultStore::desktop_sftp_transfer_center(&root).unwrap().as_deref(),
+        Some(raw)
+    );
+    assert!(FileVaultStore::desktop_sftp_transfer_center(&root.join("other")).unwrap().is_none());
+}
+
+#[test]
+fn managed_ssh_sources_and_host_links_round_trip_in_same_desktop_batch() {
+    let key = "netcatty_managed_sources_v1";
+    let source = json!([{"id":"selected","type":"ssh_config","filePath":"/synthetic/config",
+        "groupName":"Team/Ops","lastSyncedAt":123,"lastFileHash":"opaque","future":[4]}]);
+    let fixture = Fixture::new(&[
+        (key, &source.to_string()),
+        ("netcatty_hosts_v1", r#"[{"id":"a","label":"alpha","hostname":"alpha.invalid","group":"Team/Ops","managedSourceId":"selected"}]"#),
+    ]);
+    {
+        let store = fixture.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.payload.extras["managedSources"],source);
+        snapshot.payload.extras.get_mut("managedSources").unwrap()[0]["groupName"] = "Work/Ops".into();
+        snapshot.payload.hosts[0].group = Some("Work/Ops".into());
+        store.save_snapshot(&snapshot).unwrap();
+    }
+    let read = |name| {
+        serde_json::from_str::<Value>(&Db::open(&fixture.0).unwrap().read(name).unwrap().unwrap()).unwrap()
+    };
+    let mut expected = source;
+    expected[0]["groupName"] = "Work/Ops".into();
+    assert_eq!(read(key),expected);
+    assert_eq!(read("netcatty_hosts_v1")[0]["group"],"Work/Ops");
+    {
+        let store = fixture.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        snapshot.payload.extras.insert("managedSources".into(),json!([]));
+        snapshot.payload.hosts[0].managed_source_id = None;
+        store.save_snapshot(&snapshot).unwrap();
+    }
+    assert_eq!(read(key),json!([]));
+    assert!(read("netcatty_hosts_v1")[0].get("managedSourceId").is_none());
+}
+
+#[test]
+fn missing_desktop_managed_ssh_key_never_publishes_stale_sidecar_paths() {
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
+    let store = fixture.store();
+    let mut sidecar = VaultSnapshot::default();
+    sidecar.payload.extras.insert("managedSources".into(),json!([{"id":"other","filePath":"/never/open"}]));
+    fs::write(fixture.0.join("native/desktop-state.json"),serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    let snapshot = store.load_snapshot().unwrap();
+    assert_eq!(snapshot.payload.extras["managedSources"],json!([]));
+    store.save_snapshot(&snapshot).unwrap();
+    drop(store);
+    assert!(Db::open(&fixture.0).unwrap().read("netcatty_managed_sources_v1").unwrap().is_none());
+}
+
+#[test]
+fn preference_only_profile_seeds_without_attaching_or_keeping_a_database_lock() {
+    let fixture = Fixture::new(&[
+        ("netcatty_theme_v1", "dark"),
+        ("netcatty_ui_language_v1", "ar"),
+        ("netcatty_term_font_size_v1", "19|3|window"),
+        ("unrelated", "opaque"),
+        (RETENTION, "101"),
+        (crate::side_panel::SIDE_PANEL_POSITION_KEY, "top"),
+        (crate::side_panel::preset::PRESET_KEY, "{broken"),
+    ]);
+    let local = fixture.0.join("native");
+    let seed = PreferenceSeed::new();
+    let memory = Arc::new(MemorySecretStore::default());
+    let open = |slot: &PreferenceSeed| {
+        Desktop::open_with_seed(
+            fixture.0.clone(), &local, memory.clone(), memory.clone(), slot, || panic!("preferences only"),
+        ).unwrap()
+    };
+    assert!(open(&seed).is_none());
+    let (profile, initial) = seed.get().unwrap();
+    assert_eq!(profile, &local);
+    assert_eq!(initial.local_ui[RETENTION], 100);
+    assert!(!initial.local_ui.contains_key(crate::side_panel::SIDE_PANEL_POSITION_KEY));
+    assert!(!initial.local_ui.contains_key(crate::side_panel::preset::PRESET_KEY));
+    assert_eq!(initial.settings.theme, "dark");
+    assert_eq!(initial.settings.ui_language, "ar");
+    assert_eq!(initial.settings.terminal_font_size, 19.);
+    assert!(!local.exists());
+    {
+        let db = Db::open(&fixture.0).unwrap();
+        assert_eq!(db.read("unrelated").unwrap().as_deref(), Some("opaque"));
+        assert!(db.read("netcatty_hosts_v1").unwrap().is_none());
+    }
+    fs::create_dir_all(local.join(BACKUPS_DIR_NAME)).unwrap();
+    let existing = PreferenceSeed::new();
+    assert!(open(&existing).is_none());
+    assert!(!existing.get().unwrap().1.local_ui.contains_key(RETENTION));
+    let path = local.join(SETTINGS_FILE_NAME);
+    fs::write(&path, "existing").unwrap();
+    let occupied = PreferenceSeed::new();
+    assert!(open(&occupied).is_none());
+    assert!(occupied.get().is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "existing");
+}
+
+#[test]
+fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encodings() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
+    let dir = f.0.join("vault-backups");
+    fs::create_dir(&dir).unwrap();
+    let counter = Arc::new(CountStore(AtomicUsize::new(0)));
+    let local = f.0.join("native");
+    let desktop = Desktop::open(f.0.clone(), &local, counter.clone(), counter.clone()).unwrap();
+    let store = FileVaultStore { desktop, root_dir: local, device: None };
+    let data = store.desktop.as_ref().unwrap();
+    let raw = json!({"hosts":[{"id":"h","hostname":"example.invalid","label":"backup"}]}).to_string();
+    let secret = Fields::new(Arc::new(CountStore(AtomicUsize::new(0)))).seal(&raw).unwrap();
+    for (id, encoding, value) in [
+        ("a", "plain-json-v1", raw.as_str()),
+        ("b", "safeStorage-v1", &secret[7..]),
+        ("c", "future", raw.as_str()),
+    ] {
+        let path = dir.join(format!("vault-backup-{id}.json"));
+        fs::write(path, json!({"id":id, "createdAt":42, "reason":"before_restore",
+            "payloadEncoding":encoding,"payloadData":value,"preview":{"hostCount":3},
+            "sourceAppVersion":"bad/version"}).to_string()).unwrap();
+    }
+    symlink(dir.join("vault-backup-a.json"), dir.join("vault-backup-link.json")).unwrap();
+    let list = store.backup_history().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].label, "b");
+    assert_eq!(list[0].host_count, 3);
+    assert!(list[0].versions.source_app_version.is_none());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+    for item in list {
+        assert_eq!(data.read_payload(&item.path, Some(item.file_digest), &SyncPayload::default()).unwrap().hosts.len(), 1);
+    }
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert!(data.read_payload(&dir.join("vault-backup-link.json"), None, &SyncPayload::default()).is_err());
+    assert!(data.read_payload(&dir.join("vault-backup-c.json"), None, &SyncPayload::default()).is_err());
+    fs::rename(&dir, f.0.join("outside")).unwrap();
+    symlink(f.0.join("outside"), &dir).unwrap();
+    assert!(store.backup_history().unwrap().is_empty());
+    assert!(data.read_payload(&dir.join("vault-backup-a.json"), None, &SyncPayload::default()).is_err());
+}
+
+#[test]
+fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arrays() {
+    let fixture = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"h","label":"shared","hostname":"example.invalid","lastConnectedAt":83,"password":"original"}]"#),
+        ("netcatty_known_hosts_v1", r#"[{"id":"trust","hostname":"host.invalid","port":2222,"keyType":"ssh-ed25519","publicKey":"fixture","discoveredAt":20}]"#),
+        ("netcatty_port_forwarding_v1", r#"[{"id":"forward","label":"test","type":"local","localPort":7000,"bindAddress":"127.0.0.1","createdAt":1}]"#),
+    ]);
+    let local = fixture.0.join("native");
+    let keychain = Arc::new(CountStore(AtomicUsize::new(0)));
+    let desktop = Desktop::open(fixture.0.clone(), &local, keychain.clone(), keychain).unwrap();
+    let store = FileVaultStore { desktop, root_dir: local, device: None };
+    let dir = fixture.0.join("vault-backups");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("vault-backup-test.json");
+    let key = generate_backup_key();
+    let restore = |payload: Value| {
+        fs::write(&path, json!({"id":"test","createdAt":1,"reason":"before_restore",
+            "payloadEncoding":"plain-json-v1","payloadData":payload.to_string()}).to_string()).unwrap();
+        store.restore_with_backup(&path, &key, 4, BackupVersions::default(), |_,_| Ok(())).unwrap()
+    };
+    store.edit_snapshot(|doc| {
+        doc.completion_history_cleared = true;
+        doc.completion_seeded_hosts.push("local".into());
+        doc.payload.ai_sessions = Some(vec![json!({"id":"preserved"})]);
+        Ok(())
+    }).unwrap();
+    let kept = restore(json!({"settings":{"terminalFontSize":22}}));
+    assert_eq!(kept.payload.known_hosts.len(), 1);
+    assert_eq!(kept.payload.port_forwarding_rules.len(), 1);
+    assert_eq!(kept.payload.ai_sessions.unwrap().len(), 1);
+    assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("original"));
+    let cleared = restore(json!({"hosts":[{"id":"h","label":"restored","hostname":"example.invalid"}],
+        "knownHosts":[],"portForwardingRules":[],"aiSessions":[]}));
+    assert_eq!(cleared.payload.hosts[0].last_connected_at, Some(83));
+    let saved = store.load_snapshot().unwrap();
+    assert!(saved.payload.known_hosts.is_empty());
+    assert!(saved.payload.port_forwarding_rules.is_empty());
+    assert!(saved.payload.ai_sessions.unwrap().is_empty());
+    assert!(saved.completion_history_cleared);
+    assert_eq!(saved.completion_seeded_hosts, ["local"]);
+    assert!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().is_none());
+}
+
+#[test]
+fn browser_bookmark_seed_keeps_site_art_out_of_sync_and_honors_later_deletion() {
+    let mut f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
+    f.0 = f.0.canonicalize().unwrap(); // The protected reader disallows symlinks, including macOS /var.
+    let bookmarks = f.0.join("host-browser-bookmarks.json");
+    let records = json!([
+        {"id":"one","scope":"host","hostId":"a","title":"😀".repeat(75),"url":"https://site.test","color":"bad","icon":"北🌲京尾","iconMode":"custom","createdAt":9,"order":7},
+        {"id":"two","scope":"all-hosts","hostId":"a","url":"https://site.test:8443","siteIconGlyph":"not synced"},
+        {"id":"three","scope":"all-hosts","url":"https://u:p@site.test"},
+        {"id":"one","scope":"all-hosts","url":"https://duplicate.test"}
+    ]).to_string();
+    fs::write(&bookmarks, &records).unwrap();
+    let store = f.store();
+    let mut snapshot = store.load_snapshot().unwrap();
+    let items = snapshot.payload.browser_bookmarks.as_mut().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].title.encode_utf16().count(), 120);
+    assert_eq!(items[0].icon, "北🌲京");
+    assert_eq!(items[0].color, "#247969");
+    assert_eq!((items[0].order, items[0].created_at), (7, 9));
+    assert!(items[1].host_id.is_none());
+    assert!(!serde_json::to_string(items).unwrap().contains("siteIcon"));
+    items.clear();
+    store.save_snapshot(&snapshot).unwrap();
+    drop(store);
+    assert!(f.store().load_snapshot().unwrap().payload.browser_bookmarks.unwrap().is_empty());
+    assert_eq!(fs::read_to_string(bookmarks).unwrap(), records);
+}
+
+#[test]
+fn standalone_browser_bookmarks_only_seed_a_fresh_unlocked_profile() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let fixture = Fixture(dir);
+    let source = fixture.0.join("source");
+    let local = fixture.0.join("local");
+    fs::create_dir(&source).unwrap();
+    let bookmarks = source.join("host-browser-bookmarks.json");
+    let original = r#"[{"id":"one","scope":"all-hosts","url":"https://docs.test/"}]"#;
+    fs::write(&bookmarks, original).unwrap();
+    fs::write(source.join("host-browser-site-icons.json"),r##"[{"hostId":"h","origin":"https://docs.test","glyph":"文","color":"#123456"}]"##).unwrap();
+    browser::remember_source(&source, &local);
+    let lock = source.join("app-lock-settings.json");
+    fs::write(&lock,r#"{"enabled":true}"#).unwrap();
+    assert!(browser::standalone(&source, &local, VaultSnapshot::default()).unwrap().is_none());
+    fs::remove_file(lock).unwrap();
+    let store = FileVaultStore::with_dir(local.clone());
+    let mut initial = VaultSnapshot::default();
+    initial.payload.snippets = serde_json::from_value(json!([{"id":"1","label":"Sample","command":"fixture","tags":[]}])).unwrap();
+    let seeded = store.initialize_if_absent(initial.clone()).unwrap();
+    assert_eq!(seeded.payload.snippets.len(), initial.payload.snippets.len());
+    assert_eq!(seeded.payload.browser_bookmarks.unwrap()[0].id,"one");
+    assert_eq!(FileVaultStore::browser_site_icons(&local,"h")["https://docs.test"].glyph, "文");
+    assert!(!source.join("Local Storage").exists());
+    assert_eq!(fs::read_to_string(&bookmarks).unwrap(), original);
+    store.edit_snapshot(|s| { s.payload.browser_bookmarks = Some(vec![]);Ok(()) }).unwrap();
+    assert!(store.initialize_if_absent(initial.clone()).unwrap().payload.browser_bookmarks.unwrap().is_empty());
+    assert!(browser::standalone(&source, &local, initial).unwrap().is_none());
+}
+
+#[test]
+fn completion_history_import_is_local_and_clearing_survives_reopen() {
+    let raw = json!({"version":1,"entries":[
+        {"command":"echo completed","hostId":"local-terminal","os":"macos","frequency":9,"createdAt":4,"lastUsedAt":7},
+        {"command":"echo completed","hostId":"router","os":"linux","frequency":2,"createdAt":2,"lastUsedAt":5},
+        {"command":"ignored","hostId":"router","os":"linux","frequency":0,"createdAt":2,"lastUsedAt":5},
+        {"command":"incomplete"}
+    ]}).to_string();
+    let f = Fixture::new(&[
+        ("netcatty:commandHistory", &raw),
+        ("netcatty:localHistSeeded:local-terminal", "true"),
+    ]);
+    {
+        let store = f.store();
+        let mut data = store.load_snapshot().unwrap();
+        assert_eq!(data.completion_history.len(), 2);
+        assert_eq!(data.completion_history[0].host_id, "local-shell");
+        assert_eq!(data.completion_history[0].frequency, 9);
+        assert_eq!(data.completion_history[0].last_used_at, 7);
+        assert_eq!(data.completion_history[1].host_id, "router");
+        assert_eq!(data.completion_seeded_hosts, ["local-shell"]);
+        assert!(!data.completion_history_cleared);
+        assert!(data.shell_history.is_empty());
+        assert!(!serde_json::to_string(&data.payload).unwrap().contains("echo completed"));
+        data.completion_history.clear();
+        data.completion_history_cleared = true;
+        store.save_snapshot(&data).unwrap();
+    }
+    let store = f.store();
+    let data = store.load_snapshot().unwrap();
+    assert!(data.completion_history_cleared && data.completion_history.is_empty());
+    assert_eq!(store.desktop.as_ref().unwrap().db.read("netcatty:commandHistory").unwrap(), Some(raw));
+}
+
+#[test]
+fn completion_history_import_honors_a_clear_without_entries() {
+    for raw in [None, Some("{"), Some(r#"{"version":1,"entries":[]}"#)] {
+        let mut rows = vec![("netcatty:commandHistoryCleared", "true")];
+        if let Some(raw) = raw {
+            rows.push(("netcatty:commandHistory", raw));
+        }
+        let f = Fixture::new(&rows);
+        let snapshot = f.store().load_snapshot().unwrap();
+        assert!(snapshot.completion_history_cleared);
+        assert!(snapshot.completion_history.is_empty());
+    }
+}
+
+#[test]
+fn saved_file_passphrases_use_shared_electron_storage_and_survive_reopen() {
+    use crate::default_key_passphrases::DefaultKeyPassphraseFile;
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let path = "~/.ssh/synthetic-key";
+    let original = "fixture-only-passphrase";
+    let encoded = serde_json::to_string(&json!({(path): fields.seal(original).unwrap()})).unwrap();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &encoded)]);
+    let local = fixture.0.join("native");
+    let open = || Desktop::open(fixture.0.clone(), &local,
+        Arc::new(CountStore(AtomicUsize::new(0))),
+        Arc::new(MemorySecretStore::default())).unwrap().unwrap();
+    let data = open();
+    let raw = data.get_secret(SLOT).unwrap().expect("Electron's saved file passphrase");
+    let mut map: DefaultKeyPassphraseFile = serde_json::from_str(&raw).unwrap();
+    assert_eq!(map.entries.get(path).map(String::as_str), Some(original));
+    map.entries.insert(path.into(), "fixture-rotated-passphrase".into());
+    data.set_secret(SLOT, &serde_json::to_string(&map).unwrap()).unwrap();
+    let raw = data.db.read(KEY).unwrap().unwrap();
+    assert!(!raw.contains("fixture-rotated-passphrase"));
+    let disk: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(fields.open(disk[path].as_str().unwrap()).unwrap(), "fixture-rotated-passphrase");
+    drop(data);
+    let data = open();
+    let map: DefaultKeyPassphraseFile = serde_json::from_str(&data.get_secret(SLOT).unwrap().unwrap()).unwrap();
+    assert_eq!(map.entries.get(path).map(String::as_str), Some("fixture-rotated-passphrase"));
+    data.delete_secret(SLOT).unwrap();
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some("{}"));
+    let raw = data.get_secret(SLOT).unwrap().unwrap();
+    assert!(serde_json::from_str::<DefaultKeyPassphraseFile>(&raw).unwrap().entries.is_empty());
+}
+
+#[test]
+fn saved_file_passphrases_preserve_prior_native_entries_and_refuse_conflicts() {
+    use crate::default_key_passphrases::DefaultKeyPassphraseFile;
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let encoded = json!({"/fixtures/a": fields.seal("fixture-a").unwrap()}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &encoded)]);
+    let legacy = Arc::new(MemorySecretStore::default());
+    let raw = json!({"entries":{"/fixtures/b":"fixture-b"}}).to_string();
+    legacy.set_secret(SLOT, &raw).unwrap();
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), legacy.clone()).unwrap().unwrap();
+    let combined = data.get_secret(SLOT).unwrap().unwrap();
+    let map: DefaultKeyPassphraseFile = serde_json::from_str(&combined).unwrap();
+    assert_eq!(map.entries.len(), 2);
+    // Read-through must not modify either original.
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(encoded.as_str()));
+    assert_eq!(legacy.get_secret(SLOT).unwrap().as_deref(), Some(raw.as_str()));
+    legacy.set_secret(SLOT, &json!({"entries":{"/fixtures/a":"fixture-conflict"}}).to_string()).unwrap();
+    assert!(data.get_secret(SLOT).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(encoded.as_str()));
+    legacy.set_secret(SLOT, &raw).unwrap();
+    data.set_secret(SLOT, &combined).unwrap();
+    assert!(legacy.get_secret(SLOT).unwrap().is_none());
+    let disk: Value = serde_json::from_str(&data.db.read(KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(fields.open(disk["/fixtures/a"].as_str().unwrap()).unwrap(), "fixture-a");
+    assert_eq!(fields.open(disk["/fixtures/b"].as_str().unwrap()).unwrap(), "fixture-b");
+}
+
+#[test]
+fn saved_file_passphrase_read_errors_do_not_erase_ciphertext() {
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    let raw = json!({"/fixtures/key":"enc:v1:broken"}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &raw)]);
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), Arc::new(MemorySecretStore::default())).unwrap().unwrap();
+    assert!(data.get_secret(SLOT).is_err());
+    assert!(data.set_secret(SLOT, &json!({"entries":{"/fixtures/key":"fixture-new"}}).to_string()).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(raw.as_str()));
+}
+
+#[test]
+fn saved_file_passphrase_legacy_delete_error_restores_electron_map() {
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    struct RetainLegacy(MemorySecretStore);
+    impl SecretStore for RetainLegacy {
+        fn get_secret(&self, key: &str) -> Result<Option<String>, DomainError> { self.0.get_secret(key) }
+        fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> { self.0.set_secret(key, value) }
+        fn delete_secret(&self, _: &str) -> Result<(), DomainError> { Err(invalid()) }
+    }
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let raw = json!({"/fixtures/a": fields.seal("fixture-a").unwrap()}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &raw)]);
+    let old = Arc::new(RetainLegacy(MemorySecretStore::default()));
+    let legacy = json!({"entries":{"/fixtures/b":"fixture-b"}}).to_string();
+    old.set_secret(SLOT, &legacy).unwrap();
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), old.clone()).unwrap().unwrap();
+    let combined = data.get_secret(SLOT).unwrap().unwrap();
+    assert!(data.set_secret(SLOT, &combined).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(raw.as_str()));
+    assert_eq!(old.get_secret(SLOT).unwrap().as_deref(), Some(legacy.as_str()));
+}
+
+#[test]
+fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
+    let root = std::env::temp_dir().join(format!("netcatty-native-health-{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let _cleanup = Fixture(root.clone());
+    let secret_store = Arc::new(MemorySecretStore::default());
+    let device = Device::new(root.clone(), secret_store.clone());
+    let store = FileVaultStore::with_device(root.clone(), device);
+    let check = |eligible, proof: Option<&Path>| ai::validate_unattached_upgrade(&store, proof, eligible);
+    // Missing original vault never becomes a successful empty default.
+    assert!(check(true, Some(&root)).is_err());
+    let snapshot: VaultSnapshot = serde_json::from_value(json!({"payload":{"hosts":[{
+        "id":"native","hostname":"native.invalid","label":"native only","username":"demo","os":"linux","tags":[],"password":"fixture-secret",
+    }]}})).unwrap();
+    store.save_snapshot(&snapshot).unwrap();
+    check(true, Some(&root)).unwrap();
+    assert!(check(false, Some(&root)).is_err()); // legacy migration still requires Desktop ACTIVE
+    assert!(check(true, None).is_err());
+    assert!(check(true, Some(&root.join("other"))).is_err());
+
+    // An attached or interrupted profile must never fall back to the native branch.
+    for marker in ["desktop-selected", "desktop-state.pending", "desktop-state.json"] {
+        fs::write(root.join(marker), b"electron\n").unwrap();
+        assert!(check(true, Some(&root)).is_err());
+        fs::remove_file(root.join(marker)).unwrap();
+    }
+    let vault = store.vault_file_path();
+    let bytes = fs::read(&vault).unwrap();
+    for corrupt in [b"corrupt".as_slice(), b"{}".as_slice()] {
+        fs::write(&vault, corrupt).unwrap();
+        assert!(check(true, Some(&root)).is_err());
+    }
+    fs::write(&vault, &bytes).unwrap();
+    let missing_key = FileVaultStore::with_device(root.clone(),
+        Device::new(root.clone(), Arc::new(MemorySecretStore::default())));
+    assert!(ai::validate_unattached_upgrade(&missing_key, Some(&root), true).is_err());
+    assert_eq!(fs::read(&vault).unwrap(), bytes);
+    let link_target = root.join("target.json");
+    fs::rename(&vault, &link_target).unwrap();
+    std::os::unix::fs::symlink(&link_target, &vault).unwrap();
+    assert!(check(true, Some(&root)).is_err());
+}

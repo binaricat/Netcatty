@@ -1,0 +1,49 @@
+--- a/src/drivers/postgresDriver.ts
++++ b/src/drivers/postgresDriver.ts
+@@ -811,16 +811,23 @@
+   }
+ 
+   async listTables(db?: string, schema = 'public'): Promise<TableSummary[]> {
+-    const res = await this.query(
+-      `SELECT c.relname,
+-              c.relkind,
+-              GREATEST(
++    // KaiwuDB and CockroachDB lack both PostgreSQL statistics functions.
++    // An unavailable estimate or size is not a measured zero.
++    const limitedStats = this.engine === 'kwdb' || this.engine === 'cockroachdb';
++    const statistics = limitedStats
++      ? `CASE WHEN c.reltuples > 0 THEN c.reltuples::bigint END AS row_est,
++              NULL::bigint AS size_bytes`
++      : `GREATEST(
+                 CASE WHEN c.reltuples > 0 THEN c.reltuples::bigint
+                      ELSE COALESCE(pg_catalog.pg_stat_get_live_tuples(c.oid), 0)
+                 END,
+                 0
+               ) AS row_est,
+-              pg_catalog.pg_total_relation_size(c.oid) AS size_bytes,
++              pg_catalog.pg_total_relation_size(c.oid) AS size_bytes`;
++    const res = await this.query(
++      `SELECT c.relname,
++              c.relkind,
++              ${statistics},
+               pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+@@ -1264,6 +1271,8 @@
+ 
+   async getTableStructure(db: string, schema: string, table: string): Promise<TableStructure> {
+     const targetSchema = schema || 'public';
++    // Neither openGauss 7 nor KWDB 3.3 exposes pg_attribute.attidentity.
++    const identity = this.engine === 'opengauss' || this.engine === 'kwdb' ? '' : "a.attidentity <> '' OR ";
+     const [relRes, colsRes, idxRes, fkRes, chkRes] = await Promise.all([
+       this.query(
+         `SELECT c.relkind,
+@@ -1282,7 +1291,7 @@
+                 pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_val,
+                 COALESCE(pk.is_pk, false) AS is_pk,
+                 pk.pk_pos,
+-                (a.attidentity <> '' OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_auto,
++                (${identity}COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_auto,
+                 pg_catalog.col_description(c.oid, a.attnum) AS comment
+          FROM pg_catalog.pg_attribute a
+          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid

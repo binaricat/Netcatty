@@ -1,0 +1,129 @@
+[package]
+name = "netcatty-gpui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Netcatty native desktop application."
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[features]
+ui-tests = ["gpui-kit/test-support","netcatty-terminal/ui-tests"]
+signed-update-probe = ["ui-tests", "netcatty-domain/desktop-fixtures"]
+# Private signed QA bundle only; does not disable the real startup/install gate.
+native-successor-lab = ["netcatty-domain/desktop-fixtures"]
+
+[dependencies]
+sysinfo = { version = "0.31.4", default-features = false, features = ["system", "disk", "network"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+zmodem2 = "0.7.3"
+zeroize.workspace = true
+sha2.workspace = true
+reqwest = { workspace = true, features = ["socks", "system-proxy"] }
+rustls-native-certs = "0.8"
+encoding_rs.workspace = true
+url.workspace = true
+open = "5"
+shell-words = "1.1"
+gethostname = "1"
+netcatty-catty-core.workspace = true
+netcatty-catty-read.workspace = true
+netcatty-domain.workspace = true
+netcatty-editor-core.workspace = true
+netcatty-notes-core.workspace = true
+netcatty-settings-core.workspace = true
+netcatty-quick-connect.workspace = true
+netcatty-rdp-core.workspace = true
+netcatty-sftp-core.workspace = true
+netcatty-sync-core.workspace = true
+netcatty-transport.workspace = true
+netcatty-terminal.workspace = true
+netcatty-ui.workspace = true
+netcatty-chat-ui.workspace = true
+netcatty-forms.workspace = true
+netcatty-upload-plan.workspace = true
+
+anyhow.workspace = true
+async-channel.workspace = true
+base64.workspace = true
+data-url = "0.3"
+markdown = "1"
+mime_guess = "2"
+bytes.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+tree-sitter = "0.26"
+tree-sitter-javascript = "0.23"
+lsp-types = "0.97.0"
+indexmap = "2.14.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+quircs = "0.10.3"
+svgtypes = "0.16.2"
+usvg = { version = "0.49", default-features = false, features = ["writer", "system-fonts", "text"] }
+resvg = { version = "0.49", default-features = false, features = ["raster-images"] }
+parking_lot.workspace = true
+rust-embed = { workspace = true, features = ["debug-embed"] }
+raw-window-handle = "0.6.2"
+regex.workspace = true
+fancy-regex = "0.20.2"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+unicode-segmentation = "1"
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+tokio.workspace = true
+tokio-util.workspace = true
+toml = "0.8.23"
+uuid.workspace = true
+
+tempfile = "3"
+zip.workspace = true
+rfd = "0.18.0"
+webp = { version = "0.3", default-features = false }
+async-trait.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+rusty-leveldb = { version = "4.0.2", default-features = false }
+netcatty-transport = { workspace = true, features = ["ollama-test", "rdp-test", "sftp-test", "sync-test"] }
+test-scheduler = { package = "gpui-pre-scheduler", version = "0.3.15", features = ["test-support"] }
+russh.workspace = true
+russh-sftp.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventTypes", "CGRemoteOperation"] }
+netcatty-domain = { workspace = true, features = ["desktop-fixtures"] }
+x11rb = "0.13.2"
+gpui-pre-apple = { version = "0.3.15", features = ["font-kit"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["UTType"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSCell", "NSMenu", "NSMenuItem", "NSEvent", "NSAccessibility", "NSApplication", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSScreen", "NSButton", "NSControl", "NSWindow", "NSView", "NSTextInputContext", "NSGraphics"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "network_monitor"] }
+ksni = "0.3.8"
+x11rb = "0.13.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows-registry = "0.6.1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }

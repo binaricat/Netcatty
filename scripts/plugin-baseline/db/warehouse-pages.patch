@@ -1,0 +1,463 @@
+diff --git a/src/ui/DatabaseWorkbench.tsx b/src/ui/DatabaseWorkbench.tsx
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -287,6 +287,7 @@
+ 
+   // Refs kept synchronously up-to-date for immediate follow-up callbacks
+   const sessionsRef = useRef(sessions);
++  const warehouseQueries = useRef(new Map<string, AbortController>());
+   sessionsRef.current = sessions;
+   const connectionsRef = useRef(connections);
+   connectionsRef.current = connections;
+@@ -2235,8 +2236,13 @@
+       }
+ 
+       updateTab<SqlQueryTabState>(tabId, { running: true, diagnostics: [], serverDiagnostics: [] });
++      const controller = ['databricks', 'snowflake'].includes(sess.connection.engine)
++        ? new AbortController() : undefined;
++      if (controller) warehouseQueries.current.set(tabId, controller);
+       try {
+-        const res = await sess.driver.query(sqlToRun, { database: tab.database, schema: tab.schema });
++        const res = await sess.driver.query(sqlToRun, {
++          database: tab.database, schema: tab.schema, ...(controller && { signal: controller.signal }),
++        });
+         const totalRows = res.results.reduce((acc, r) => acc + r.rowCount, 0);
+         const newMsgs = res.results.map((r, idx) => ({
+           time: Date.now(),
+@@ -2323,6 +2329,8 @@
+           void storage.appendHistory(entry, prev);
+           return [entry, ...prev].slice(0, 200);
+         });
++      } finally {
++        if (controller && warehouseQueries.current.get(tabId) === controller) warehouseQueries.current.delete(tabId);
+       }
+     },
+     [checkDisconnect, loadSchemaForSession, markSqliteDirty, notify, storage, t, updateTab],
+@@ -3945,6 +3953,11 @@
+                       }
+                     }}
+                     onCancel={() => {
++                      const controller = warehouseQueries.current.get(activeTab.id);
++                      if (controller) {
++                        controller.abort();
++                        return;
++                      }
+                       if (isRelationalDriver(activeSession.driver)) {
+                         void activeSession.driver.cancelQuery().catch((err) => {
+                           notify('error', err instanceof Error ? err.message : String(err));
+diff --git a/src/crc32.ts b/src/crc32.ts
+new file mode 100644
+--- /dev/null
++++ b/src/crc32.ts
+@@ -0,0 +1,19 @@
++const CRC32_TABLE = (() => {
++  const table = new Uint32Array(256);
++  for (let n = 0; n < 256; n++) {
++    let c = n;
++    for (let k = 0; k < 8; k++) {
++      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
++    }
++    table[n] = c >>> 0;
++  }
++  return table;
++})();
++
++export function crc32(bytes: Uint8Array): number {
++  let c = 0xffffffff;
++  for (let i = 0; i < bytes.length; i++) {
++    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
++  }
++  return (c ^ 0xffffffff) >>> 0;
++}
+diff --git a/src/sql/exportImport.ts b/src/sql/exportImport.ts
+--- a/src/sql/exportImport.ts
++++ b/src/sql/exportImport.ts
+@@ -1,3 +1,4 @@
++import { crc32 } from '../crc32';
+ /**
+  * Data Export & Import Engines (CSV, JSON, Markdown, SQL INSERT, XLSX).
+  * 100% pure TypeScript & browser-sandbox compatible (zero external ZIP/XLSX deps).
+@@ -323,26 +324,6 @@
+  * Pure-TS Minimal ZIP (STORE) & OOXML XLSX Export / Import
+  * ============================================================================ */
+ 
+-const CRC32_TABLE = (() => {
+-  const table = new Uint32Array(256);
+-  for (let n = 0; n < 256; n++) {
+-    let c = n;
+-    for (let k = 0; k < 8; k++) {
+-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+-    }
+-    table[n] = c >>> 0;
+-  }
+-  return table;
+-})();
+-
+-function crc32(bytes: Uint8Array): number {
+-  let c = 0xffffffff;
+-  for (let i = 0; i < bytes.length; i++) {
+-    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+-  }
+-  return (c ^ 0xffffffff) >>> 0;
+-}
+-
+ interface ZipEntryInput {
+   name: string;
+   data: Uint8Array;
+diff --git a/src/drivers/httpSqlDriver.ts b/src/drivers/httpSqlDriver.ts
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -1,3 +1,5 @@
++import { gunzipSync } from 'fflate';
++import { crc32 } from '../crc32';
+ import { connectionHost, defaultCloudHost } from '../cloudHost';
+ /**
+  * Pure-TS Browser-Sandbox HTTP/REST SQL Driver (`family: 'http_sql'`).
+@@ -538,9 +540,13 @@
+       columns?: Array<{ name: string; type_name?: string; type_text?: string }>;
+     };
+     total_row_count?: number;
++    total_chunk_count?: number;
++    truncated?: boolean;
+   };
+   result?: {
+     data_array?: unknown[][];
++    chunk_index?: number;
++    next_chunk_index?: number;
+     next_chunk_internal_link?: string;
+   };
+ }
+@@ -553,9 +559,24 @@
+   statementStatusUrl?: string;
+   resultSetMetaData?: {
+     numRows?: number;
++    partitionInfo?: Array<{ rowCount?: number }>;
+     rowType?: Array<{ name: string; type?: string; nullable?: boolean }>;
+   };
+   data?: unknown[][];
++}
++
++// The SQL API returns gzip partitions even when the HTTP transport does not decompress.
++function snowflakeBody(body: Uint8Array): Uint8Array {
++  if (body[0] !== 0x1f || body[1] !== 0x8b) return body;
++  if (body.length < 18) throw new QueryError('Invalid Snowflake gzip header');
++  const trailer = new DataView(body.buffer, body.byteOffset + body.length - 8, 8);
++  const size = trailer.getUint32(4, true);
++  if (size > 8 * 1024 * 1024) throw new QueryError('Snowflake gzip partition exceeds size limit');
++  const bytes = gunzipSync(body, { out: new Uint8Array(size + 1) });
++  if (bytes.length !== size || crc32(bytes) !== trailer.getUint32(0, true)) {
++    throw new QueryError('Invalid Snowflake gzip partition');
++  }
++  return bytes;
+ }
+ 
+ interface BigQueryQueryResponse {
+@@ -2299,8 +2320,33 @@
+     };
+   }
+ 
++  // Bind cancellation to the statement, even if the tab was stopped before POST returned.
++  private trackWarehouseStatement(url: string | undefined, signal?: AbortSignal) {
++    const { transport, endpoint } = this.requireConnected();
++    let sent: Promise<void> | undefined;
++    if (!signal) this.activeCancelUrl = url ?? null;
++    const cancel = () => {
++      if (!url) return;
++      if (!signal) return this.cancelQuery();
++      sent ??= sendHttpRequest(transport, endpoint, url, {
++        method: 'POST', timeoutMs: 5000,
++        headers: this._engine === 'databricks' ? this.buildBearerJsonHeaders() : this.buildSnowflakeHeaders(),
++      }).then(() => {}, () => {});
++      return sent;
++    };
++    signal?.addEventListener('abort', cancel);
++    return {
++      cancel,
++      release: () => {
++        signal?.removeEventListener('abort', cancel);
++        if (!signal && this.activeCancelUrl === url) this.activeCancelUrl = null;
++      },
++    };
++  }
++
+   private async executeDatabricks(sql: string, options?: QueryOptions): Promise<QueryResultSet> {
+     const { transport, config, endpoint } = this.requireConnected();
++    if (options?.signal?.aborted) throw new Error('Query cancelled');
+     const started = performance.now();
+     const cleanSql = stripTrailingSemicolon(sql);
+     const timeoutMs = options?.timeoutMs ?? config.timeoutMs ?? 30000;
+@@ -2335,17 +2381,17 @@
+     let polls = 0;
+     const maxPolls = 120;
+ 
++    const task = this.trackWarehouseStatement(
++      statementId ? `/api/2.0/sql/statements/${encodeURIComponent(statementId)}/cancel` : undefined, options?.signal,
++    );
+     try {
+-      if (statementId) {
+-        this.activeCancelUrl = `/api/2.0/sql/statements/${encodeURIComponent(statementId)}/cancel`;
+-      }
+       while (
+         statementId &&
+         (page.status?.state === 'PENDING' || page.status?.state === 'RUNNING') &&
+         polls < maxPolls
+       ) {
+         if (options?.signal?.aborted) {
+-          await this.cancelQuery();
++          await task.cancel();
+           throw new Error('Query cancelled');
+         }
+         polls++;
+@@ -2367,11 +2413,16 @@
+         }
+         page = decodeResponseJson<DatabricksStatementResponse>(pollResp);
+       }
++      if (page.status?.state === 'RUNNING' || page.status?.state === 'PENDING') {
++        await task.cancel();
++        throw new QueryError(statementId ? 'Databricks poll limit exceeded' : 'Missing Databricks statement ID');
++      }
+     } finally {
+-      this.activeCancelUrl = null;
+-    }
+-
+-    if (page.status?.state === 'FAILED' || page.status?.state === 'CANCELED') {
++      task.release();
++    }
++
++    if (!page.status) throw new QueryError('Missing Databricks status');
++    if (page.status.state !== 'SUCCEEDED') {
+       throw new QueryError(
+         page.status.error?.message || `Databricks statement ${page.status.state}`,
+         { code: page.status.error?.error_code },
+@@ -2382,11 +2433,40 @@
+       name: c.name,
+       dataType: c.type_text || c.type_name || 'STRING',
+     }));
+-    const rawData = page.result?.data_array ?? [];
++    const rows: CellValue[][] = [];
+     const maxRows = options?.maxRows;
+-    const truncated = Boolean(maxRows && rawData.length > maxRows);
+-    const sliced = maxRows ? rawData.slice(0, maxRows) : rawData;
+-    const rows = sliced.map((r) => r.map(toCellValue));
++    let truncated = Boolean(page.manifest?.truncated);
++    let chunk = page.result;
++    for (let index = 0; chunk; index++) {
++      if (options?.signal?.aborted) throw new Error('Query cancelled');
++      if (chunk.chunk_index !== undefined && chunk.chunk_index !== index) {
++        throw new QueryError('Unexpected Databricks chunk index');
++      }
++      const data = chunk.data_array ?? [];
++      const take = maxRows ? Math.min(data.length, maxRows - rows.length) : data.length;
++      for (let i = 0; i < take; i++) rows.push(data[i].map(toCellValue));
++      const link = chunk.next_chunk_internal_link;
++      const next = chunk.next_chunk_index ?? (link ? Number(/\/chunks\/(\d+)(?:\?|$)/.exec(link)?.[1]) : undefined);
++      const more = next !== undefined || index + 1 < (page.manifest?.total_chunk_count ?? 0);
++      if (take < data.length || (more && (index >= 119 || (maxRows && rows.length >= maxRows)))) {
++        truncated = true;
++        break;
++      }
++      if (!more) break;
++      if (!statementId || (next !== undefined && next !== index + 1)) {
++        throw new QueryError('Invalid Databricks chunk reference');
++      }
++      const path = `/api/2.0/sql/statements/${encodeURIComponent(statementId)}/result/chunks/${index + 1}`;
++      const response = await sendHttpRequest(transport, endpoint, path, {
++        method: 'GET', headers: this.buildBearerJsonHeaders(), timeoutMs, signal: options?.signal,
++      });
++      if (response.status !== 200) throw new QueryError(`Databricks chunk HTTP ${response.status}`);
++      chunk = decodeResponseJson<NonNullable<DatabricksStatementResponse['result']>>(response);
++      if (!Array.isArray(chunk.data_array)) throw new QueryError('Missing Databricks chunk data');
++    }
++    if (!truncated && rows.length < (page.manifest?.total_row_count ?? 0)) {
++      throw new QueryError('Incomplete Databricks result');
++    }
+ 
+     return {
+       sql,
+@@ -2402,6 +2482,7 @@
+ 
+   private async executeSnowflake(sql: string, options?: QueryOptions): Promise<QueryResultSet> {
+     const { transport, config, endpoint } = this.requireConnected();
++    if (options?.signal?.aborted) throw new Error('Query cancelled');
+     const started = performance.now();
+     const cleanSql = stripTrailingSemicolon(sql);
+     const timeoutMs = options?.timeoutMs ?? config.timeoutMs ?? 30000;
+@@ -2436,22 +2517,22 @@
+       throw new QueryError(msg);
+     }
+ 
+-    let page = decodeResponseJson<SnowflakeStatementResponse>(resp);
++    let page = decodeResponseJson<SnowflakeStatementResponse>({...resp, body: snowflakeBody(resp.body)});
++    const handle = page.statementHandle;
+     let polls = 0;
+     const maxPolls = 120;
+ 
++    const task = this.trackWarehouseStatement(
++      handle ? `/api/v2/statements/${encodeURIComponent(handle)}/cancel` : undefined, options?.signal,
++    );
+     try {
+-      if (page.statementHandle) {
+-        this.activeCancelUrl = `/api/v2/statements/${encodeURIComponent(page.statementHandle)}/cancel`;
+-      }
+-      while (resp.status === 202 && page.statementHandle && polls < maxPolls) {
++      while (resp.status === 202 && handle && polls < maxPolls) {
+         if (options?.signal?.aborted) {
+-          await this.cancelQuery();
++          await task.cancel();
+           throw new Error('Query cancelled');
+         }
+         polls++;
+-        const statusPath =
+-          page.statementStatusUrl || `/api/v2/statements/${encodeURIComponent(page.statementHandle)}`;
++        const statusPath = `/api/v2/statements/${encodeURIComponent(handle)}`;
+         resp = await sendHttpRequest(transport, endpoint, statusPath, {
+           method: 'GET',
+           headers: this.buildSnowflakeHeaders(),
+@@ -2461,10 +2542,14 @@
+         if (resp.status >= 400) {
+           throw new QueryError(decodeResponseText(resp).trim() || `Snowflake poll HTTP ${resp.status}`);
+         }
+-        page = decodeResponseJson<SnowflakeStatementResponse>(resp);
++        page = decodeResponseJson<SnowflakeStatementResponse>({...resp, body: snowflakeBody(resp.body)});
++      }
++      if (resp.status === 202) {
++        await task.cancel();
++        throw new QueryError(handle ? 'Snowflake poll limit exceeded' : 'Missing Snowflake statement handle');
+       }
+     } finally {
+-      this.activeCancelUrl = null;
++      task.release();
+     }
+ 
+     const rowTypes = page.resultSetMetaData?.rowType ?? [];
+@@ -2474,13 +2559,39 @@
+       nullable: c.nullable,
+     }));
+ 
+-    const rawData = page.data ?? [];
++    const rows: CellValue[][] = [];
+     const maxRows = options?.maxRows;
+-    const truncated = Boolean(maxRows && rawData.length > maxRows);
+-    const sliced = maxRows ? rawData.slice(0, maxRows) : rawData;
+-    const rows: CellValue[][] = sliced.map((r) =>
+-      r.map((cell, idx) => coerceSnowflakeCell(cell, rowTypes[idx]?.type)),
+-    );
++    const partitions = page.resultSetMetaData?.partitionInfo;
++    let truncated = false;
++    let data = page.data ?? [];
++    for (let index = 0; ; index++) {
++      if (options?.signal?.aborted) throw new Error('Query cancelled');
++      const count = partitions?.[index]?.rowCount;
++      if (count !== undefined && data.length !== count) throw new QueryError('Incomplete Snowflake partition');
++      const take = maxRows ? Math.min(data.length, maxRows - rows.length) : data.length;
++      for (let i = 0; i < take; i++) {
++        rows.push(data[i].map((cell, idx) => coerceSnowflakeCell(cell, rowTypes[idx]?.type)));
++      }
++      const more = index + 1 < (partitions?.length ?? 0);
++      if (take < data.length || (more && (index >= 119 || (maxRows && rows.length >= maxRows)))) {
++        truncated = true;
++        break;
++      }
++      if (!more) break;
++      const id = page.statementHandle || handle;
++      if (!id) throw new QueryError('Missing Snowflake partition handle');
++      const path = `/api/v2/statements/${encodeURIComponent(id)}?partition=${index + 1}`;
++      const next = await sendHttpRequest(transport, endpoint, path, {
++        method: 'GET', headers: this.buildSnowflakeHeaders(), timeoutMs, signal: options?.signal,
++      });
++      if (next.status !== 200) throw new QueryError(`Snowflake partition HTTP ${next.status}`);
++      const part = decodeResponseJson<SnowflakeStatementResponse>({...next, body: snowflakeBody(next.body)});
++      if (!Array.isArray(part.data)) throw new QueryError('Missing Snowflake partition data');
++      data = part.data;
++    }
++    if (!truncated && rows.length < (page.resultSetMetaData?.numRows ?? 0)) {
++      throw new QueryError('Incomplete Snowflake result');
++    }
+ 
+     return {
+       sql,
+diff --git a/tests/warehousePages.test.ts b/tests/warehousePages.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/warehousePages.test.ts
+@@ -0,0 +1,80 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { gzipSync } from 'node:zlib';
++import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
++
++const db = {statement_id:'job', status:{state:'SUCCEEDED'}, manifest:{schema:{columns:[{name:'Name'}]}}, result:{data_array:[['甲']]}};
++const sf = {statementHandle:'job', resultSetMetaData:{rowType:[{name:'Name',type:'TEXT'}]}, data:[['甲']]};
++const pending = {statement_id:'job',status:{state:'PENDING'}};
++const parts = {...sf, resultSetMetaData:{...sf.resultSetMetaData,partitionInfo:[{rowCount:1},{rowCount:1}]}};
++const chunks = {...db, result:{...db.result,next_chunk_index:1}};
++
++async function fixture(engine: 'databricks'|'snowflake', pages: unknown[], controller?: AbortController) {
++  const driver = new HttpSqlDriver(engine);
++  const urls:string[] = [];
++  let probe = true;
++  await driver.connect({ engine, host:'service.invalid', warehouseId:'wh', apiKey:'fixture' }, {
++    connect: async () => { throw new Error('unexpected stream'); },
++    httpRequest: async req => {
++      if (!probe) urls.push(new URL(req.url).pathname + new URL(req.url).search);
++      const data = probe ? (engine === 'databricks' ? db : sf) : pages.shift();
++      probe = false;
++      if (urls.length === 1 && controller) controller.abort();
++      if (!data) throw new Error('unexpected request');
++      return {status: data === 'pending' ? 202 : 200, headers:{}, body:data instanceof Uint8Array ? data :
++        new TextEncoder().encode(JSON.stringify(data === 'pending' ? {statementHandle:'job'} : data))};
++    },
++  });
++  return {urls, run: async (maxRows?:number) => (await driver.query('SELECT Name FROM Account',{maxRows, signal:controller?.signal})).results[0]};
++}
++
++test('Databricks polls and reads every chunk in order', async () => {
++  const f = await fixture('databricks',[pending,chunks,{chunk_index:1,data_array:[['乙']],next_chunk_internal_link:'/api/2.0/sql/statements/job/result/chunks/2'}, {chunk_index:2,data_array:[['丙']]}]);
++  const result = await f.run();
++  assert.deepEqual(result.rows,[['甲'],['乙'],['丙']]);
++  assert.equal(result.truncated,false);
++  assert.equal(f.urls[3],'/api/2.0/sql/statements/job/result/chunks/2');
++});
++
++test('Databricks checks server truncation and invalid chunk indices', async () => {
++  assert.equal((await (await fixture('databricks',[{...db,manifest:{...db.manifest,truncated:true}}])).run()).truncated,true);
++  await assert.rejects((await fixture('databricks',[chunks,{chunk_index:0,data_array:[]}])).run(),/chunk/);
++  await assert.rejects((await fixture('databricks',[{...db,status:{state:'CLOSED'}}])).run(),/CLOSED/);
++});
++
++test('Snowflake decodes a compressed partition after polling', async () => {
++  const f = await fixture('snowflake',['pending',parts,gzipSync(JSON.stringify({data:[['乙']]}))]);
++  const result = await f.run();
++  assert.deepEqual(result.rows,[['甲'],['乙']]);
++  assert.equal(result.truncated,false);
++  assert.equal(f.urls[2],'/api/v2/statements/job?partition=1');
++});
++
++test('Snowflake rejects damaged and oversized gzip data and missing rows', async () => {
++  for (const offset of [8,4]) {
++    const buf = gzipSync(JSON.stringify({data:[['乙']]}));
++    buf.writeUInt32LE(0xffffffff,buf.length-offset);
++    await assert.rejects((await fixture('snowflake',[parts,buf])).run(),/gzip/);
++  }
++  await assert.rejects((await fixture('snowflake',[parts,{data:[]}])).run(),/partition/);
++});
++
++for (const engine of ['databricks','snowflake'] as const) {
++  const waiting = engine === 'databricks' ? pending : 'pending';
++  test(engine+' honors row boundary before fetching the next batch',async () => {
++    const f = await fixture(engine,[engine === 'databricks' ? chunks : parts]);
++    assert.equal((await f.run(1)).truncated,true);
++    assert.equal(f.urls.length,1);
++  });
++  test(engine+' stops pending statements at poll limit',async () => {
++    const f = await fixture(engine,[...Array(121).fill(waiting),{}]);
++    await assert.rejects(f.run(),/poll limit/);
++    assert.match(f.urls.at(-1)!,/\/job\/cancel$/);
++  });
++  test(engine+' cancels once when aborted',async () => {
++    const f = await fixture(engine,[waiting,{}],new AbortController());
++    await assert.rejects(f.run(),/cancelled/);
++    assert.match(f.urls[1],/\/job\/cancel$/);
++    assert.equal(f.urls.length,2);
++  });
++}

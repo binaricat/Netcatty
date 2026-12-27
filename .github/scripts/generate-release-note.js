@@ -47,7 +47,7 @@ const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
 
 // Filename patterns based on electron-builder.config.cjs artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
 // Note: electron-builder uses different arch names for Linux packages:
-// - AppImage: x64 -> x86_64, arm64 -> arm64
+// - AppImage: x64 -> x86_64, arm64 -> aarch64
 // - deb: x64 -> amd64, arm64 -> arm64
 // - rpm: x64 -> x86_64, arm64 -> aarch64
 // - pacman: x64 -> x64, arm64 -> aarch64
@@ -62,7 +62,7 @@ const files = {
   linux: {
     appimage: {
       x64: `Netcatty-${version}-linux-x86_64.AppImage`,
-      arm64: `Netcatty-${version}-linux-arm64.AppImage`
+      arm64: `Netcatty-${version}-linux-aarch64.AppImage`
     },
     deb: {
       x64: `Netcatty-${version}-linux-amd64.deb`,
@@ -100,7 +100,7 @@ const badges = {
 };
 
 const content = `
-## Download based on your OS:
+## Downloads
 
 | OS | Download |
 | :--- | :--- |
@@ -110,7 +110,7 @@ const content = `
 
 ## Code signing policy
 
-Netcatty is applying to the SignPath Foundation open-source program. Once
+The Windows installer is unsigned. Windows may display an unknown publisher warning. Netcatty is applying to the SignPath Foundation open-source program. Once
 approved, covered Windows release artifacts will use **Free code signing provided by SignPath.io, certificate by SignPath Foundation**.
 See the
 [Code signing policy](https://github.com/${repo}/blob/${tag}/CODE_SIGNING_POLICY.md)

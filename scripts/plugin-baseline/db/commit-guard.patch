@@ -1,0 +1,386 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -367,6 +367,10 @@
+ 
+   // Helper to update a single tab
+   const updateTab = useCallback(<T extends WorkspaceTab>(tabId: string, patch: Partial<T>) => {
++    // Ignore late grid, inspector and undo events while the driver's batch is in flight.
++    const current = tabsRef.current.find(item => item.id === tabId);
++    if (current?.kind === 'table' && current.committing &&
++        !('committing' in patch) && !('loading' in patch)) return;
+     tabsRef.current = tabsRef.current.map((tab) => (tab.id === tabId ? ({ ...tab, ...patch } as WorkspaceTab) : tab));
+     setTabs((prev) => prev.map((tab) => (tab.id === tabId ? ({ ...tab, ...patch } as WorkspaceTab) : tab)));
+   }, []);
+@@ -623,19 +627,16 @@
+         whereClause?: string;
+         sort?: TableDataTabState['sort'];
+         preservePending?: boolean;
+-        committed?: TableDataTabState;
++        readback?: boolean;
+       },
+     ) => {
+       const tab = tabsRef.current.find((item): item is TableDataTabState => item.id === tabId && item.kind === 'table');
+       if (!tab) return;
++      if (tab.committing && !opts?.readback) return;
+       if (opts?.preservePending && tab.loading) return;
+-      // A manual reload can race an edit just like a timer. Only the exact
+-      // batch already applied by the driver may be cleared on readback.
++      // Manual and automatic reloads can both race staged edits.
+       const keepDraft = (current: TableDataTabState) => {
+         if (!hasPendingGridEdits(current)) return false;
+-        const saved = opts?.committed;
+-        if (saved && current.dirtyCells === saved.dirtyCells &&
+-            current.insertedRows === saved.insertedRows && current.deletedRowIndices === saved.deletedRowIndices) return false;
+         if (!opts?.preservePending) {
+           notify('warning', t('Commit or discard pending changes before reloading the table.'));
+         }
+@@ -2583,26 +2584,46 @@
+     });
+   }, []);
+ 
+-  // Commit pending edits for a table tab
++  // Buttons, shortcuts and the preview drawer share a synchronous per-tab lock.
+   const commitTableChanges = useCallback(
+-    async (tab: TableDataTabState, sess: ActiveSession) => {
+-      if (sess.connection.readOnly) {
+-        notify('warning', t('Read-only connection: write operation blocked'));
++    async (tab: TableDataTabState, sess: ActiveSession, confirmed?: NonNullable<ReturnType<typeof buildTableBatchPreview>>) => {
++      const current = tabsRef.current.find(item => item.id === tab.id);
++      if (current?.kind !== 'table' || current.committing) return;
++      const live = sessionsRef.current[tab.connectionId];
++      if (!live || live.driver !== sess.driver || current.rows !== tab.rows ||
++          current.dirtyCells !== tab.dirtyCells || current.insertedRows !== tab.insertedRows ||
++          current.deletedRowIndices !== tab.deletedRowIndices) {
++        if (confirmed) throw new Error(t('Preview is out of date. Review the current changes again.'));
+         return;
+       }
+-      const preview = buildTableBatchPreview(tab, sess);
+-      if (!preview || preview.statements.length === 0) return;
++      if (live.connection.readOnly) {
++        const message = t('Read-only connection: write operation blocked');
++        if (confirmed) throw new Error(message);
++        notify('warning', message);
++        return;
++      }
++      const preview = confirmed ?? buildTableBatchPreview(current, live);
++      if (!preview?.statements.length) return;
++      updateTab<TableDataTabState>(tab.id, { committing: true });
+       try {
+-        await (sess.driver as RelationalDriver).applyBatchMutations(preview.statements);
+-        markSqliteDirty(sess.connectionId);
++        await (live.driver as RelationalDriver).applyBatchMutations(preview.statements);
++        // The write has succeeded. Never replay it if the following SELECT fails.
++        updateTab<TableDataTabState>(tab.id, {
++          committing: true, rows: [], totalRows: 0, dirtyCells: {}, insertedRows: [],
++          deletedRowIndices: [], selectedRowIndices: [], undoStack: [], redoStack: [], dirty: false,
++        });
++        markSqliteDirty(live.connectionId);
++        await reloadTableTab(tab.id, { readback: true });
+         notify('success', `Committed ${preview.statements.length} changes`);
+-        await reloadTableTab(tab.id, { committed: tab });
+       } catch (err) {
+-        checkDisconnect(sess.connectionId, err);
++        checkDisconnect(live.connectionId, err);
++        if (confirmed) throw err;
+         notify('error', err instanceof Error ? err.message : String(err));
++      } finally {
++        updateTab<TableDataTabState>(tab.id, { committing: false });
+       }
+     },
+-    [buildTableBatchPreview, checkDisconnect, markSqliteDirty, notify, reloadTableTab, t],
++    [buildTableBatchPreview, checkDisconnect, markSqliteDirty, notify, reloadTableTab, t, updateTab],
+   );
+ 
+   // Active tab & session references
+@@ -2626,6 +2647,10 @@
+ 
+   const closeTab = useCallback((tabId: string) => {
+     const closing = tabsRef.current.find((item) => item.id === tabId);
++    if (closing?.kind === 'table' && closing.committing) {
++      notify('warning', t('Wait for the table commit to finish.'));
++      return;
++    }
+     if (closing) {
+       setRecentlyClosedTabs((prev) => [closing, ...prev.filter((t) => t.id !== closing.id)].slice(0, 12));
+     }
+@@ -2654,7 +2679,7 @@
+         setActiveConnectionId((cur) => (cur === SYNTHETIC_GRAPH_CONNECTION_ID ? null : cur));
+       }
+     }
+-  }, []);
++  }, [notify, t]);
+ 
+   const togglePinTab = useCallback((tabId: string) => {
+     setPinnedTabIds((prev) =>
+@@ -2669,7 +2694,7 @@
+ 
+   const closeOtherTabs = useCallback((keepTabId: string) => {
+     const pinSet = new Set(pinnedTabIds);
+-    const kept = tabsRef.current.filter((item) => item.id === keepTabId || pinSet.has(item.id));
++    const kept = tabsRef.current.filter((item) => item.id === keepTabId || pinSet.has(item.id) || (item.kind === 'table' && item.committing));
+     tabsRef.current = kept;
+     setTabs(kept);
+     activeTabIdRef.current = keepTabId;
+@@ -2678,7 +2703,7 @@
+ 
+   const closeAllTabs = useCallback(() => {
+     const pinSet = new Set(pinnedTabIds);
+-    const kept = tabsRef.current.filter((item) => pinSet.has(item.id));
++    const kept = tabsRef.current.filter((item) => pinSet.has(item.id) || (item.kind === 'table' && item.committing));
+     tabsRef.current = kept;
+     setTabs(kept);
+     const nextActive = kept[0]?.id ?? null;
+@@ -2693,6 +2718,7 @@
+       } else if (tab.kind === 'table') {
+         const clone: TableDataTabState = {
+           ...tab,
++          committing: false,
+           id: uid('tbl'),
+           title: `${tab.table} (2)`,
+           dirtyCells: {},
+@@ -2745,6 +2771,7 @@
+         return;
+       }
+       if (shortcut === 'mod+s') {
++        if (curTab?.kind === 'table' && curTab.committing) return;
+         if (curTab?.kind === 'table' && curSess && hasPendingGridEdits(curTab)) {
+           void commitTableChanges(curTab, curSess);
+           return;
+@@ -4174,12 +4201,7 @@
+                           sql: preview.sql || '-- No SQL statements generated',
+                           dialect: preview.dialect,
+                           confirmLabel: t('Commit'),
+-                          onConfirm: async () => {
+-                            await (activeSession.driver as RelationalDriver).applyBatchMutations(preview.statements);
+-                            markSqliteDirty(activeSession.connectionId);
+-                            notify('success', `Committed ${preview.statements.length} changes to ${activeTab.table}`);
+-                            await reloadTableTab(activeTab.id, { committed: activeTab });
+-                          },
++                          onConfirm: () => commitTableChanges(activeTab, activeSession, preview),
+                         },
+                       });
+                     }}
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -59,6 +59,8 @@
+   'Cannot read views or routines. Reload before copying or exporting the dictionary.': '无法读取视图或例程。请重新加载后再复制或导出数据字典。',
+   'This SQLite engine does not support FTS5. Reloading cannot enable it.': '当前 SQLite 引擎不支持 FTS5，重新加载也无法启用。',
+   'Unreadable tables ({count}) include {names}. Dictionary copy and export are disabled.': '有 {count} 张表无法读取（{names}），已停用数据字典的复制和导出。',
++  'Wait for the table commit to finish.': '请等待表格提交完成。',
++  'Preview is out of date. Review the current changes again.': '预览已过期，请重新核对当前更改。',
+   'Commit or discard pending changes before reloading the table.': '请先提交或放弃待处理的更改，再重新加载表格。',
+   'Data Dictionary & Model Generator': '数据字典与模型生成器',
+   'Data Dictionary': '数据字典',
+--- a/src/ui/types.ts
++++ b/src/ui/types.ts
+@@ -264,6 +264,7 @@
+ }
+ 
+ export interface TableDataTabState extends BaseTab {
++  committing?: boolean;
+   kind: 'table';
+   database: string;
+   schema: string;
+--- a/src/ui/components/TableDataTab.tsx
++++ b/src/ui/components/TableDataTab.tsx
+@@ -121,7 +121,7 @@
+   const readOnly = Boolean(session.connection.readOnly)
+     || session.connection.engine === 'victoriametrics'
+     || session.connection.engine === 'influxdb3';
+-  const isEditable = !readOnly && session.family !== 'clickhouse';
++  const isEditable = !tab.committing && !readOnly && session.family !== 'clickhouse';
+   const dialect = engineToSqlDialect(session.connection.engine);
+ 
+   const distinctValues = useMemo(() => {
+@@ -494,7 +494,7 @@
+             value={tab.whereClause}
+             onChange={(e) => onUpdateTab({ whereClause: e.currentTarget.value })}
+           />
+-          <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.loading}>
++          <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.committing || tab.loading}>
+             {t('Apply')}
+           </button>
+           {tab.appliedWhere && (
+@@ -790,7 +790,7 @@
+             className="ndb-icon-btn"
+             title={t('Refresh')}
+             aria-label={t('Refresh')}
+-            disabled={tab.loading}
++            disabled={tab.committing || tab.loading}
+             onClick={() => onReload()}
+           >
+             <Icon name={tab.loading ? 'loader' : 'refresh'} />
+@@ -968,7 +968,7 @@
+               <button
+                 type="button"
+                 className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+-                disabled={!canUndo}
++                disabled={tab.committing || !canUndo}
+                 title={`${t('Undo')} (Cmd/Ctrl+Z)`}
+                 onClick={handleUndo}
+               >
+@@ -977,21 +977,21 @@
+               <button
+                 type="button"
+                 className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+-                disabled={!canRedo}
++                disabled={tab.committing || !canRedo}
+                 title={`${t('Redo')} (Cmd/Ctrl+Shift+Z)`}
+                 onClick={handleRedo}
+               >
+                 {t('Redo')}
+               </button>
+               <span className="ndb-divider-v" />
+-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onPreviewChanges}>
++              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.committing} onClick={onPreviewChanges}>
+                 <Icon name="file-code" />
+                 {t('Preview SQL')}
+               </button>
+-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={onDiscardChanges}>
++              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" disabled={tab.committing} onClick={onDiscardChanges}>
+                 {t('Discard')}
+               </button>
+-              <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" onClick={onCommitChanges}>
++              <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={tab.committing} onClick={onCommitChanges}>
+                 <Icon name="check" />
+                 {t('Commit')}
+               </button>
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -902,3 +902,136 @@
+     await h.dispose();
+   }
+ });
++
++async function stagedCustomer(h: WorkbenchHarness) {
++  await h.clickButton('Launch Sample SQLite');
++  await openSampleTable(h, 'customers');
++  const grid = () => h.find(n => n.attributes?.['data-plugin-widget'] === 'data-grid')!;
++  const edit = (value: string) => h.fireEvent(grid(), {
++    type: 'widget', widgetEvent: 'cellEdit', detail: { rowIndex: 0, colName: 'name', value, isNull: false },
++  });
++  await edit('First edit');
++  await h.settle(() => Boolean(getPendingRegion(h)), 'staged customer');
++  return { edit, save: (shortcut = 'mod+s') => h.fireEvent(grid(), {
++    type: 'widget', widgetEvent: 'shortcut', detail: { shortcut },
++  }) };
++}
++
++test('commit guard blocks repeat saves and edits while a batch is pending', async () => {
++  const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++  const h = await mountWorkbenchHarness();
++  const apply = SqliteDriver.prototype.applyBatchMutations;
++  let release!: () => void;
++  const pending = new Promise<void>(resolve => { release = resolve; });
++  let writes = 0;
++  try {
++    const { edit, save } = await stagedCustomer(h);
++    SqliteDriver.prototype.applyBatchMutations = async function (sql) {
++      writes++;
++      await pending;
++      return apply.call(this, sql);
++    };
++    await h.clickButton('Commit', true);
++    await h.settle(() => writes === 1, 'write held');
++    await save();
++    await edit('Interleaved');
++    await save('mod+w');
++    assert.ok(h.text(h.tree).includes('Wait for the table commit to finish.'));
++    assert.equal(writes, 1);
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'First edit');
++    release();
++    await h.settle(() => !getPendingRegion(h) && h.getGridProps().rows[0]?.[1] === 'First edit', 'one saved edit');
++    await edit('Next batch');
++    await h.settle(() => h.getGridProps().dirtyCells['0:name'] === 'Next batch', 'editor unlocked');
++  } finally {
++    release();
++    SqliteDriver.prototype.applyBatchMutations = apply;
++    await h.dispose();
++  }
++});
++
++test('commit guard retains rejected writes but never resends an applied batch after failed readback', async () => {
++  const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++  const h = await mountWorkbenchHarness();
++  const apply = SqliteDriver.prototype.applyBatchMutations;
++  const browse = SqliteDriver.prototype.browseTable;
++  let writes = 0;
++  try {
++    await stagedCustomer(h);
++    SqliteDriver.prototype.applyBatchMutations = async function (sql) {
++      if (++writes === 1) throw new Error('fixture write failure');
++      return apply.call(this, sql);
++    };
++    await h.clickButton('Commit', true);
++    await h.settle(() => h.text(h.tree).includes('fixture write failure'), 'write error');
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'First edit');
++    SqliteDriver.prototype.browseTable = async function () { throw new Error('fixture read failure'); };
++    await h.clickButton('Commit', true);
++    await h.settle(() => h.text(h.tree).includes('fixture read failure'), 'readback failed');
++    assert.equal(writes, 2);
++    assert.ok(!getPendingRegion(h));
++    assert.equal(h.getGridProps().rows.length, 0);
++    SqliteDriver.prototype.browseTable = browse;
++    const refresh = h.find(n => n.element === 'button' && n.attributes?.['aria-label'] === 'Refresh' &&
++      (n.attributes?.class ?? '').includes('ndb-icon-btn'));
++    assert.ok(refresh);
++    await h.fireEvent(refresh, { type: 'click' });
++    await h.settle(() => h.getGridProps().rows[0]?.[1] === 'First edit', 'retry only the read');
++    assert.equal(writes, 2);
++  } finally {
++    SqliteDriver.prototype.applyBatchMutations = apply;
++    SqliteDriver.prototype.browseTable = browse;
++    await h.dispose();
++  }
++});
++
++test('commit guard rejects a preview if the batch changed before confirmation', async () => {
++  const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++  const h = await mountWorkbenchHarness();
++  const apply = SqliteDriver.prototype.applyBatchMutations;
++  let writes = 0;
++  try {
++    const { edit } = await stagedCustomer(h);
++    SqliteDriver.prototype.applyBatchMutations = async function (sql) {
++      writes++;
++      return apply.call(this, sql);
++    };
++    await h.clickButton('Preview SQL', true);
++    const buttons = () => h.findAll(n => n.element === 'button' && h.text(n).trim() === 'Commit');
++    await h.settle(() => buttons().length === 2, 'preview confirmation');
++    await edit('Revised');
++    await h.fireEvent(buttons()[1], { type: 'click' });
++    assert.equal(writes, 0);
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'Revised');
++    assert.ok(h.text(h.tree).includes('Preview is out of date'));
++  } finally {
++    SqliteDriver.prototype.applyBatchMutations = apply;
++    await h.dispose();
++  }
++});
++
++test('commit guard allows retry of an unchanged preview after a rejected write', async () => {
++  const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++  const h = await mountWorkbenchHarness();
++  const apply = SqliteDriver.prototype.applyBatchMutations;
++  let writes = 0;
++  try {
++    await stagedCustomer(h);
++    SqliteDriver.prototype.applyBatchMutations = async function (sql) {
++      if (++writes === 1) throw new Error('fixture preview failure');
++      return apply.call(this, sql);
++    };
++    await h.clickButton('Preview SQL', true);
++    const buttons = () => h.findAll(n => n.element === 'button' && h.text(n).trim() === 'Commit');
++    await h.settle(() => buttons().length === 2, 'preview confirmation');
++    await h.fireEvent(buttons()[1], { type: 'click' });
++    await h.settle(() => h.text(h.tree).includes('fixture preview failure'), 'preview rejected');
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'First edit');
++    await h.fireEvent(buttons()[1], { type: 'click' });
++    await h.settle(() => !getPendingRegion(h) && h.getGridProps().rows[0]?.[1] === 'First edit', 'preview saved');
++    assert.equal(writes, 2);
++  } finally {
++    SqliteDriver.prototype.applyBatchMutations = apply;
++    await h.dispose();
++  }
++});

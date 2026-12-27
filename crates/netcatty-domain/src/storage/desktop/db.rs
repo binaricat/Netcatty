@@ -1,0 +1,332 @@
+//! One exclusive Google LevelDB handle per desktop profile. Updates and the
+//! origin's byte count are synced in a single write batch.
+use super::*;
+use leveldb::{
+    batch::{Batch, Writebatch},
+    database::Database,
+    iterator::{Iterable, LevelDBIterator},
+    kv::KV,
+    options::{Options, ReadOptions, WriteOptions},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+// A missing CURRENT can mean an interrupted upgrade, not a fresh install.
+pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> {
+    let dir = root.join("Local Storage/leveldb");
+    if dir.join("CURRENT").try_exists().map_err(|_| invalid())? {
+        return Ok(true);
+    }
+    require_unattached(local)?;
+    match fs::read_dir(dir) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err(invalid());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return Err(invalid()),
+    }
+    Ok(false)
+}
+
+pub(super) fn require_unattached(local: &Path) -> Result<(), DomainError> {
+    if attached(local)? {
+        return Err(DomainError::MissingDesktopProfile);
+    }
+    Ok(())
+}
+
+pub(super) fn attached(local: &Path) -> Result<bool, DomainError> {
+    let mut found = false;
+    for name in ["desktop-state.json", "desktop-state.pending", "desktop-selected"] {
+        match fs::symlink_metadata(local.join(name)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Ok(meta) if name == "desktop-selected" => {
+                if !meta.is_file() || meta.len() != 9 || fs::read(local.join(name)).map_err(|_| invalid())? != b"electron\n" {
+                    return Err(invalid());
+                }
+                found = true;
+            }
+            Ok(meta) if meta.is_file() => found = true,
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(found)
+}
+
+struct Key(Vec<u8>);
+impl db_key::Key for Key {
+    fn from_u8(bytes: &[u8]) -> Self {
+        Self(bytes.to_vec())
+    }
+    fn as_slice<T, F: Fn(&[u8]) -> T>(&self, f: F) -> T {
+        f(&self.0)
+    }
+}
+const META: &[u8] = b"META:app://netcatty";
+const PREFIX: &[u8] = b"_app://netcatty\0";
+fn key(name: &str) -> Key {
+    Key(format!("_app://netcatty\0\x01{name}").into_bytes())
+}
+
+fn encode(text: &str) -> Vec<u8> {
+    if text.chars().all(|c| c as u32 <= 255) {
+        std::iter::once(1)
+            .chain(text.chars().map(|c| c as u8))
+            .collect()
+    } else {
+        std::iter::once(0)
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect()
+    }
+}
+fn varint(bytes: &mut &[u8]) -> Result<u64, DomainError> {
+    let mut n = 0;
+    for i in 0..10 {
+        let (&v, tail) = bytes.split_first().ok_or_else(invalid)?;
+        *bytes = tail;
+        if i == 9 && v > 1 {
+            return Err(invalid());
+        }
+        n |= ((v & 127) as u64) << (7 * i);
+        if v < 128 {
+            return Ok(n);
+        }
+    }
+    Err(invalid())
+}
+fn put(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 128 {
+        out.push((n as u8) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+// StorageAreaMetaData protobuf. Refuse unknown layouts instead of discarding fields.
+fn metadata(bytes: &[u8], delta: i64) -> Result<Vec<u8>, DomainError> {
+    let mut rest = bytes;
+    if varint(&mut rest)? != 8 {
+        return Err(invalid());
+    }
+    let _previous = varint(&mut rest)?;
+    if varint(&mut rest)? != 16 {
+        return Err(invalid());
+    }
+    let total = varint(&mut rest)?
+        .checked_add_signed(delta)
+        .ok_or_else(invalid)?;
+    if !rest.is_empty() || (delta > 0 && total > 10 * 1024 * 1024) {
+        return Err(invalid());
+    }
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid())?
+        .as_micros() as u64
+        + 11644473600000000;
+    let mut out = vec![8];
+    put(&mut out, micros);
+    out.push(16);
+    put(&mut out, total);
+    Ok(out)
+}
+// A small key can share a compressed block with tens of MB of unrelated
+// Electron data. Desktop already retains the decoded view.
+fn read_options<'a>() -> ReadOptions<'a, Key> {
+    let mut options = ReadOptions::new();
+    options.verify_checksums = true;
+    options.fill_cache = false;
+    options
+}
+
+// Reuse the current block across startup lookups, then release it before
+// showing the window. Seek only to supported keys and never copy a neighbor.
+pub(super) struct Startup<'a>(leveldb::iterator::Iterator<'a, Key>);
+impl Startup<'_> {
+    fn lookup(&self, k: Key) -> Result<bool, DomainError> {
+        self.0.seek(&k);
+        // The Rust wrapper exposes valid() but not status(). A damaged block
+        // must abort loading, never look like a missing key.
+        let mut error = std::ptr::null();
+        // SAFETY: the live iterator owns this handle, and LevelDB returns
+        // either null or an allocated error that we release exactly once.
+        unsafe {
+            leveldb_sys::leveldb_iter_get_error(self.0.raw_iterator(), &raw mut error);
+            if !error.is_null() {
+                leveldb_sys::leveldb_free(error.cast_mut().cast());
+                return Err(invalid());
+            }
+        }
+        Ok(self.0.valid() && self.0.key().0 == k.0)
+    }
+    pub(super) fn contains(&self, name: &str) -> Result<bool, DomainError> {
+        self.lookup(key(name))
+    }
+    pub(super) fn read(&self, name: &str) -> Result<Option<String>, DomainError> {
+        if self.contains(name)? {
+            decode(&self.0.value()).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+pub(super) struct Db(Database<Key>);
+impl Db {
+    pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
+        let path = root.join("Local Storage/leveldb");
+        if path.to_str().is_none() || !path.join("CURRENT").is_file() {
+            return Err(invalid());
+        }
+        let mut options = Options::new();
+        options.create_if_missing = false;
+        options.paranoid_checks = true;
+        Ok(Self(Database::open(&path, options).map_err(|_| {
+            DomainError::Storage(
+                "Close the other Netcatty window and check the original profile.".into(),
+            )
+        })?))
+    }
+    pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
+        let reader = Startup(self.0.iter(read_options()));
+        if !reader.lookup(Key(b"VERSION".to_vec()))? || reader.0.value() != b"1" {
+            return Err(invalid());
+        }
+        Ok(reader)
+    }
+    fn raw(&self, k: Key) -> Result<Option<Vec<u8>>, DomainError> {
+        self.0.get(read_options(), k).map_err(|_| invalid())
+    }
+    pub(super) fn read(&self, name: &str) -> Result<Option<String>, DomainError> {
+        self.raw(key(name))?.map(|bytes| decode(&bytes)).transpose()
+    }
+    pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
+        let mut batch = Writebatch::new();
+        let mut delta = 0i64;
+        let mut changed = false;
+        for (name, value) in updates {
+            let old = self.raw(key(name))?;
+            let Some(value) = value else {
+                if let Some(old) = old {
+                    let k = key(name);
+                    delta -= (old.len() + k.0.len() - PREFIX.len()) as i64;
+                    batch.delete(k);
+                    changed = true;
+                }
+                continue;
+            };
+            let bytes = encode(value);
+            if old.as_deref() == Some(bytes.as_slice()) {
+                continue;
+            }
+            let k = key(name);
+            delta += bytes.len() as i64 - old.as_ref().map_or(0, |s| s.len()) as i64;
+            if old.is_none() {
+                delta += (k.0.len() - PREFIX.len()) as i64
+            }
+            batch.put(k, &bytes);
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        let meta = self.raw(Key(META.to_vec()))?.ok_or_else(invalid)?;
+        batch.put(Key(META.to_vec()), &metadata(&meta, delta)?);
+        let mut options = WriteOptions::new();
+        options.sync = true;
+        self.0.write(options, &batch).map_err(|_| invalid())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn startup_skips_large_neighbors_and_rejects_corrupt_blocks() {
+        use leveldb::compaction::Compaction;
+        let root = std::env::temp_dir().canonicalize().unwrap().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("Local Storage/leveldb");
+        fs::create_dir_all(&path).unwrap();
+        let mut options = Options::new();
+        options.create_if_missing = true;
+        let db = Database::<Key>::open(&path, options).unwrap();
+        let version = Key(b"VERSION".to_vec());
+        db.put(WriteOptions::new(), &version, b"1").unwrap();
+        db.put(WriteOptions::new(), key("hosts"), &encode("猫"))
+            .unwrap();
+        db.put(WriteOptions::new(), key("netcatty_theme_v1"), &encode("dark")).unwrap();
+        db.put(WriteOptions::new(), key("unknown"), &vec![9; 1024 * 1024])
+            .unwrap();
+        db.compact(&version, &key("z"));
+        drop(db);
+
+        {
+            let (_source, rows) = super::super::indexed_db::local_storage(&root).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows.get(&key("netcatty_theme_v1").0), Some(&encode("dark")));
+        }
+        assert!(!read_options().fill_cache);
+        {
+            let db = Db::open(&root).unwrap();
+            let reader = db.startup().unwrap();
+            assert!(reader.read("missing").unwrap().is_none());
+            assert_eq!(reader.read("hosts").unwrap().as_deref(), Some("猫"));
+            assert!(reader.read("zz").unwrap().is_none());
+            assert!(reader.read("hosts").unwrap().is_some());
+        }
+
+        let table = fs::read_dir(&path)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "ldb"))
+            .unwrap();
+        let mut bytes = fs::read(&table).unwrap();
+        bytes[0] ^= 1;
+        fs::write(table, bytes).unwrap();
+        assert!(super::super::indexed_db::local_storage(&root).is_err());
+        {
+            let db = Db::open(&root).unwrap();
+            assert!(db.startup().is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn counts_latin_and_wide_text_and_rejects_unknown_metadata() {
+        for s in ["abc", "éå", "秘密 🐈"] {
+            assert_eq!(decode(&encode(s)).unwrap(), s);
+        }
+        let updated = metadata(&[8, 7, 16, 12], -4).unwrap();
+        let mut rest = updated.as_slice();
+        assert_eq!(varint(&mut rest).unwrap(), 8);
+        varint(&mut rest).unwrap();
+        assert_eq!(rest, [16, 8]);
+        assert!(metadata(&[8, 7, 16, 12, 20, 1], 0).is_err());
+        assert!(metadata(&[8, 7, 16, 12], -13).is_err());
+        assert!(metadata(&[8, 7, 16, 12], 11 * 1024 * 1024).is_err());
+    }
+}
+
+#[cfg(any(test, feature = "desktop-fixtures"))]
+pub(super) fn install_fixture(root: &Path, values: &[(&str, &str)]) {
+    let path = root.join("Local Storage/leveldb");
+    fs::create_dir_all(&path).unwrap();
+    let mut options = Options::new();
+    options.create_if_missing = true;
+    options.error_if_exists = true;
+    let db = Database::<Key>::open(&path, options).unwrap();
+    db.put(WriteOptions::new(), Key(b"VERSION".to_vec()), b"1")
+        .unwrap();
+    db.put(WriteOptions::new(), Key(META.to_vec()), &[8, 1, 16, 0])
+        .unwrap();
+    drop(db);
+    Db::open(root)
+        .unwrap()
+        .commit(
+            &values
+                .iter()
+                .map(|&(k, v)| (k, Some(v.to_owned())))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+}

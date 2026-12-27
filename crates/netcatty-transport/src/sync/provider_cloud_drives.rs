@@ -1,0 +1,649 @@
+use super::*;
+
+pub(super) fn encode_uri_component(value: &str) -> String {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            output.push(char::from(byte));
+        } else {
+            write!(output, "%{byte:02X}").expect("writing to a string");
+        }
+    }
+    output
+}
+
+fn escape_drive_query_literal(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+pub(super) async fn drive_snapshot(resp: reqwest::Response, source: &str, target: String) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
+    // A redirected download (e.g. a Graph CDN) may have an unrelated validator.
+    let direct = resp.url().as_str() == source;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok((None, direct.then_some(WebDavCondition::http(target, None))));
+    }
+    if resp.status() == StatusCode::UNAUTHORIZED {
+        return Err(TransportError::Auth(format!("Drive token expired: HTTP {}", resp.status())));
+    }
+    if resp.status() == StatusCode::FORBIDDEN {
+        return Err(TransportError::Auth(format!("Drive API access denied or not enabled: HTTP {}", resp.status())));
+    }
+    if !resp.status().is_success() {
+        return Err(TransportError::Io(format!("Drive pull failed: HTTP {}", resp.status())));
+    }
+    let tag = strong_etag(resp.headers()).filter(|_| direct);
+    let bytes = resp.bytes().await.map_err(|e| TransportError::Io(e.to_string()))?;
+    let file = serde_json::from_slice(&bytes).map_err(|e| TransportError::Protocol(e.to_string()))?;
+    Ok((Some(file), tag.map(|etag| WebDavCondition::http(target, Some((etag, bytes.len()))))))
+}
+
+pub(super) fn drive_write(request: reqwest::RequestBuilder, target: &str, condition: Option<&WebDavCondition>) -> Result<reqwest::RequestBuilder, TransportError> {
+    let condition = condition.filter(|c| c.target == target && c.gist_revision.is_none()).ok_or_else(|| TransportError::Unsupported(
+        "Drive upload stopped: no strong ETag for this backup. Review both copies.".into()))?;
+    Ok(match &condition.existing {
+        Some((tag, _)) => request.header(reqwest::header::IF_MATCH, tag),
+        None => request.header(IF_NONE_MATCH, "*"),
+    })
+}
+
+pub(super) fn check_drive_write(status: StatusCode) -> Result<(), TransportError> {
+    if matches!(status, StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT) {
+        return Err(TransportError::CloudConflict(status.as_u16()));
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(TransportError::Auth(format!("Drive token expired: HTTP {status}")));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Err(TransportError::Auth(format!("Drive API access denied or not enabled: HTTP {status}")));
+    }
+    if !status.is_success() {
+        return Err(TransportError::Io(format!("Drive push failed: HTTP {status}")));
+    }
+    Ok(())
+}
+
+pub struct GoogleDriveSyncProvider {
+    pub(super) client: Client,
+    pub(super) access_token: String,
+    pub(super) file_id: Mutex<Option<String>>,
+    pub(super) filename: String,
+    pub(super) api_base: String,
+}
+
+impl GoogleDriveSyncProvider {
+    #[cfg(feature = "sync-test")]
+    pub fn with_loopback_port(mut self, port: u16) -> Self {
+        self.api_base = format!("http://127.0.0.1:{port}");
+        self
+    }
+
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = api_base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn new(access_token: String, file_id: Option<String>, filename: Option<String>) -> Result<Self, TransportError> {
+        Ok(Self {
+            client: build_http_client()?,
+            access_token,
+            file_id: Mutex::new(file_id.filter(|s| !s.is_empty())),
+            filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
+            api_base: "https://www.googleapis.com".into(),
+        })
+    }
+
+    pub(super) fn bearer(&self) -> Result<HeaderValue, TransportError> {
+        HeaderValue::from_str(&format!("Bearer {}", self.access_token))
+            .map_err(|e| TransportError::Auth(e.to_string()))
+    }
+}
+
+#[async_trait]
+impl CloudSyncService for GoogleDriveSyncProvider {
+    fn provider(&self) -> CloudProviderKind {
+        CloudProviderKind::GoogleDrive
+    }
+
+    async fn test_connection(&self) -> Result<ProviderAccountInfo, TransportError> {
+        let resp = self
+            .client
+            .get(format!("{}/drive/v3/about?fields=user", self.api_base))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Auth(format!(
+                "Google Drive auth failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let name = body
+            .get("user")
+            .and_then(|u| u.get("emailAddress"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        Ok(ProviderAccountInfo {
+            provider: CloudProviderKind::GoogleDrive,
+            account_name: name,
+            endpoint: Some(self.api_base.clone()),
+        })
+    }
+
+    async fn pull(&self) -> Result<Option<SyncedFile>, TransportError> {
+        Ok(self.pull_for_write().await?.0)
+    }
+
+    async fn pull_for_write(&self) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
+        let existing_id = self.file_id.lock().clone();
+        let id = match existing_id {
+            Some(id) => id,
+            None => match self
+                .list()
+                .await?
+                .into_iter()
+                .find(|obj| obj.name == self.filename)
+            {
+                Some(obj) => {
+                    *self.file_id.lock() = Some(obj.id.clone());
+                    obj.id
+                }
+                None => return Ok((None, None)),
+            },
+        };
+        let encoded_id = encode_uri_component(&id);
+        let source = format!("{}/drive/v3/files/{encoded_id}?alt=media", self.api_base);
+        let resp = self
+            .client
+            .get(&source)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        drive_snapshot(
+            resp,
+            &source,
+            format!("{}/upload/drive/v3/files/{encoded_id}?uploadType=media", self.api_base),
+        )
+        .await
+    }
+
+    async fn push(&self, file: &SyncedFile) -> Result<String, TransportError> {
+        self.push_checked(file, None).await
+    }
+
+    async fn push_checked(&self, file: &SyncedFile, condition: Option<&WebDavCondition>) -> Result<String, TransportError> {
+        let body = serde_json::to_vec(file)
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let existing = self.file_id.lock().clone();
+        let resp = if let Some(ref id) = existing {
+            let encoded_id = encode_uri_component(id);
+            let target = format!("{}/upload/drive/v3/files/{encoded_id}?uploadType=media", self.api_base);
+            drive_write(self.client.patch(&target), &target, condition)?
+                .header(AUTHORIZATION, self.bearer()?)
+                .header(CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?
+        } else {
+            if condition.is_some() {
+                return Err(TransportError::Unsupported("Drive file changed. Review again.".into()));
+            }
+            let boundary = format!("netcatty_gd_{}", uuid::Uuid::new_v4().simple());
+            let meta = json!({ "name": self.filename, "parents": ["appDataFolder"] });
+            let mut multipart = Vec::new();
+            multipart.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n",
+                    meta
+                )
+                .as_bytes(),
+            );
+            multipart.extend_from_slice(&body);
+            multipart.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
+            self.client
+                .post(format!(
+                    "{}/upload/drive/v3/files?uploadType=multipart",
+                    self.api_base
+                ))
+                .header(AUTHORIZATION, self.bearer()?)
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/related; boundary={boundary}"),
+                )
+                .body(multipart)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?
+        };
+        check_drive_write(resp.status())?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let id = json
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TransportError::Protocol("missing Google Drive file id".into()))?
+            .to_string();
+        *self.file_id.lock() = Some(id.clone());
+        Ok(id)
+    }
+
+    async fn list(&self) -> Result<Vec<CloudSyncObjectInfo>, TransportError> {
+        let query = format!("name = '{}'", escape_drive_query_literal(&self.filename));
+        let mut url = url::Url::parse(&format!("{}/drive/v3/files", self.api_base))
+            .map_err(|e| TransportError::Protocol(format!("Invalid Google Drive base URL: {e}")))?;
+        url.query_pairs_mut()
+            .append_pair("spaces", "appDataFolder")
+            .append_pair("q", &query)
+            .append_pair("fields", "files(id,name,size,modifiedTime)");
+        let resp = self
+            .client
+            .get(url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "Google Drive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "Google Drive API is not enabled or access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "Google Drive list failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        Ok(body
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                Some(CloudSyncObjectInfo {
+                    id: f.get("id")?.as_str()?.to_string(),
+                    name: f.get("name")?.as_str()?.to_string(),
+                    etag: None,
+                    size: f.get("size").and_then(Value::as_str).and_then(|s| s.parse().ok()),
+                    updated_at: f
+                        .get("modifiedTime")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                })
+            })
+            .collect())
+    }
+
+    async fn delete(&self, resource_id: &str) -> Result<(), TransportError> {
+        let encoded_id = encode_uri_component(resource_id);
+        let resp = self
+            .client
+            .delete(format!("{}/drive/v3/files/{encoded_id}", self.api_base))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "Google Drive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "Google Drive API is not enabled or access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(TransportError::Io(format!(
+                "Google Drive delete failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. OneDrive Microsoft Graph Sync Provider
+// ---------------------------------------------------------------------------
+
+pub struct OneDriveSyncProvider {
+    pub(super) client: Client,
+    pub(super) access_token: String,
+    pub(super) file_id: Mutex<Option<String>>,
+    pub(super) filename: String,
+    pub(super) graph_base: String,
+    pub(super) not_found_retry_delays: Vec<Duration>,
+}
+
+impl OneDriveSyncProvider {
+    pub(super) fn content_url(&self) -> String {
+        format!("{}/me/drive/special/approot:/{}:/content", self.graph_base, s3_encode_path(&self.filename))
+    }
+
+    pub(super) fn item_metadata_url(&self) -> String {
+        if let Some(id) = self.file_id.lock().clone() {
+            format!("{}/me/drive/items/{}", self.graph_base, encode_uri_component(&id))
+        } else {
+            format!("{}/me/drive/special/approot:/{}", self.graph_base, s3_encode_path(&self.filename))
+        }
+    }
+
+    #[cfg(feature = "sync-test")]
+    pub fn with_loopback_port(mut self, port: u16) -> Self {
+        self.graph_base = format!("http://127.0.0.1:{port}/v1.0");
+        self.not_found_retry_delays = Vec::new();
+        self
+    }
+
+    pub fn with_graph_base(mut self, graph_base: impl Into<String>) -> Self {
+        self.graph_base = graph_base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn with_file_id(self, file_id: Option<String>) -> Self {
+        *self.file_id.lock() = file_id.filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn with_not_found_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.not_found_retry_delays = delays;
+        self
+    }
+
+    pub fn new(access_token: String, filename: Option<String>) -> Result<Self, TransportError> {
+        Ok(Self {
+            client: build_http_client()?,
+            access_token,
+            file_id: Mutex::new(None),
+            filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
+            graph_base: "https://graph.microsoft.com/v1.0".into(),
+            not_found_retry_delays: vec![Duration::from_millis(1500), Duration::from_millis(3000)],
+        })
+    }
+
+    pub(super) fn bearer(&self) -> Result<HeaderValue, TransportError> {
+        HeaderValue::from_str(&format!("Bearer {}", self.access_token))
+            .map_err(|e| TransportError::Auth(e.to_string()))
+    }
+
+    /// Official `onedriveAuthBridge.cjs:217-264` + `OneDriveAdapter.ts:300-322` (`retryOnNotFound`):
+    /// Fetches DriveItem metadata (with linear 404 backoff for Microsoft Graph eventual consistency),
+    /// extracts `@microsoft.graph.downloadUrl`, and downloads the encrypted vault body WITHOUT
+    /// forwarding the `Authorization: Bearer` header to the pre-authenticated download URL.
+    pub async fn download_via_metadata(&self) -> Result<Option<SyncedFile>, TransportError> {
+        let delays = self.not_found_retry_delays.clone();
+        for attempt in 0..=delays.len() {
+            let meta_url = self.item_metadata_url();
+            let resp = self
+                .client
+                .get(&meta_url)
+                .header(AUTHORIZATION, self.bearer()?)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                if let Some(delay) = delays.get(attempt) {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(*delay).await;
+                    }
+                    continue;
+                }
+                return Ok(None);
+            }
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return Err(TransportError::Auth(format!(
+                    "OneDrive token expired: HTTP {}",
+                    resp.status()
+                )));
+            }
+            if resp.status() == StatusCode::FORBIDDEN {
+                return Err(TransportError::Auth(format!(
+                    "OneDrive access denied: HTTP {}",
+                    resp.status()
+                )));
+            }
+            if !resp.status().is_success() {
+                return Err(TransportError::Io(format!(
+                    "OneDrive metadata lookup failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| TransportError::Protocol(e.to_string()))?;
+            if let Some(id) = body.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                *self.file_id.lock() = Some(id.to_string());
+            }
+            if let Some(download_url) = body
+                .get("@microsoft.graph.downloadUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                // Intentionally omit Authorization header on pre-authenticated Graph download URLs.
+                let dl_resp = self
+                    .client
+                    .get(download_url)
+                    .send()
+                    .await
+                    .map_err(|e| TransportError::Connect(e.to_string()))?;
+                if dl_resp.status() == StatusCode::NOT_FOUND {
+                    if let Some(delay) = delays.get(attempt) {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(*delay).await;
+                        }
+                        continue;
+                    }
+                    return Ok(None);
+                }
+                if !dl_resp.status().is_success() {
+                    return Err(TransportError::Io(format!(
+                        "OneDrive downloadUrl fetch failed: HTTP {}",
+                        dl_resp.status()
+                    )));
+                }
+                let bytes = dl_resp
+                    .bytes()
+                    .await
+                    .map_err(|e| TransportError::Io(e.to_string()))?;
+                let file: SyncedFile = serde_json::from_slice(&bytes)
+                    .map_err(|e| TransportError::Protocol(e.to_string()))?;
+                return Ok(Some(file));
+            }
+            if let Ok(file) = serde_json::from_value::<SyncedFile>(body) {
+                return Ok(Some(file));
+            }
+            return self.pull_for_write().await.map(|(file, _)| file);
+        }
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl CloudSyncService for OneDriveSyncProvider {
+    fn provider(&self) -> CloudProviderKind {
+        CloudProviderKind::OneDrive
+    }
+
+    async fn test_connection(&self) -> Result<ProviderAccountInfo, TransportError> {
+        let resp = self
+            .client
+            .get(format!("{}/me", self.graph_base))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Auth(format!(
+                "OneDrive auth failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let name = body
+            .get("userPrincipalName")
+            .or_else(|| body.get("displayName"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        Ok(ProviderAccountInfo {
+            provider: CloudProviderKind::OneDrive,
+            account_name: name,
+            endpoint: Some(self.graph_base.clone()),
+        })
+    }
+
+    async fn pull(&self) -> Result<Option<SyncedFile>, TransportError> {
+        self.download_via_metadata().await
+    }
+
+    async fn pull_for_write(&self) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
+        let target = self.content_url();
+        let delays = self.not_found_retry_delays.clone();
+        for attempt in 0..=delays.len() {
+            let resp = self
+                .client
+                .get(&target)
+                .header(AUTHORIZATION, self.bearer()?)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                if let Some(delay) = delays.get(attempt) {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(*delay).await;
+                    }
+                    continue;
+                }
+            }
+            return drive_snapshot(resp, &target, target.clone()).await;
+        }
+        Ok((None, Some(WebDavCondition::http(target, None))))
+    }
+
+    async fn push(&self, file: &SyncedFile) -> Result<String, TransportError> {
+        let create = WebDavCondition::http(self.content_url(), None);
+        self.push_checked(file, Some(&create)).await
+    }
+
+    async fn push_checked(&self, file: &SyncedFile, condition: Option<&WebDavCondition>) -> Result<String, TransportError> {
+        let body = serde_json::to_vec(file)
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let target = self.content_url();
+        let resp = drive_write(self.client.put(&target), &target, condition)?
+            .header(AUTHORIZATION, self.bearer()?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        check_drive_write(resp.status())?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        if let Some(id) = json.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            *self.file_id.lock() = Some(id.to_string());
+            return Ok(id.to_string());
+        }
+        Ok(self.filename.clone())
+    }
+
+    async fn list(&self) -> Result<Vec<CloudSyncObjectInfo>, TransportError> {
+        let resp = self
+            .client
+            .get(format!(
+                "{}/me/drive/special/approot/children",
+                self.graph_base
+            ))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "OneDrive list failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "OneDrive list failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        Ok(body
+            .get("value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| {
+                Some(CloudSyncObjectInfo {
+                    id: item.get("id")?.as_str()?.to_string(),
+                    name: item.get("name")?.as_str()?.to_string(),
+                    etag: item.get("eTag").and_then(Value::as_str).map(ToString::to_string),
+                    size: item.get("size").and_then(Value::as_u64),
+                    updated_at: item
+                        .get("lastModifiedDateTime")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                })
+            })
+            .collect())
+    }
+
+    async fn delete(&self, resource_id: &str) -> Result<(), TransportError> {
+        let encoded_id = encode_uri_component(resource_id);
+        let resp = self
+            .client
+            .delete(format!("{}/me/drive/items/{encoded_id}", self.graph_base))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "OneDrive delete failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(TransportError::Io(format!(
+                "OneDrive delete failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+}
+

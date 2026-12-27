@@ -1,0 +1,17 @@
+[package]
+name = "netcatty-sftp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Same ICU data and locale provider as netcatty-domain, without pulling in vault storage.
+icu_collator = "2.4"
+icu_locale_core = "2.4"
+sys-locale = "0.3.2"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+regex.workspace = true
+serde_json.workspace = true
+# Already pulled in by russh. block_api provides the Electron v2 manifest accumulator.
+sha2 = "0.11"

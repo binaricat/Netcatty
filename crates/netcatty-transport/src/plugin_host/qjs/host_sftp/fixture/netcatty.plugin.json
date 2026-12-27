@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 1,
+  "name": "host-sftp",
+  "id": "example.host-sftp",
+  "version": "1.0.0",
+  "publisher": "Example",
+  "displayName": "Host SFTP and vault annotations fixture",
+  "engines": {"api": ">=0.2.0 <0.3.0", "netcatty": ">=0.0.0"},
+  "main": {"browser": "main.js"},
+  "activationEvents": [
+    "onCommand:example.host-sftp.shortConnect",
+    "onCommand:example.host-sftp.requestConnect",
+    "onCommand:example.host-sftp.listDir",
+    "onCommand:example.host-sftp.stat",
+    "onCommand:example.host-sftp.readFile",
+    "onCommand:example.host-sftp.writeFile",
+    "onCommand:example.host-sftp.mkdir",
+    "onCommand:example.host-sftp.delete",
+    "onCommand:example.host-sftp.listGroups",
+    "onCommand:example.host-sftp.updateHostNotes",
+    "onCommand:example.host-sftp.updateHostTags",
+    "onCommand:example.host-sftp.selectHosts",
+    "onCommand:example.host-sftp.revokeHostBinding",
+    "onCommand:example.host-sftp.readCancelled",
+    "onCommand:example.host-sftp.readMidFlightCancel"
+  ],
+  "features": {"required": ["vault.host-actions", "vault.host-sftp"]},
+  "permissions": {
+    "required": [
+      "commands",
+      "storage",
+      "ui.interact",
+      "vault.metadata",
+      "vault.write",
+      "sftp.read",
+      "sftp.write"
+    ]
+  },
+  "contributes": {
+    "keybindings": [
+      {"key": "Ctrl+Shift+0", "command": "example.host-sftp.shortConnect"},
+      {"key": "Ctrl+Shift+9", "command": "example.host-sftp.requestConnect"},
+      {"key": "Ctrl+Shift+1", "command": "example.host-sftp.listGroups"},
+      {"key": "Ctrl+Shift+2", "command": "example.host-sftp.selectHosts"},
+      {"key": "Ctrl+Shift+3", "command": "example.host-sftp.updateHostNotes"},
+      {"key": "Ctrl+Shift+4", "command": "example.host-sftp.updateHostTags"},
+      {"key": "Ctrl+Shift+5", "command": "example.host-sftp.listDir"},
+      {"key": "Ctrl+Shift+6", "command": "example.host-sftp.writeFile"},
+      {"key": "Ctrl+Shift+7", "command": "example.host-sftp.readFile"},
+      {"key": "Ctrl+Shift+8", "command": "example.host-sftp.revokeHostBinding"}
+    ],
+    "commands": [
+      {"id": "example.host-sftp.shortConnect", "title": "Review selected host"},
+      {"id": "example.host-sftp.requestConnect", "title": "Review connection"},
+      {"id": "example.host-sftp.listDir", "title": "List remote directory"},
+      {"id": "example.host-sftp.stat", "title": "Stat remote path"},
+      {"id": "example.host-sftp.readFile", "title": "Read remote file"},
+      {"id": "example.host-sftp.writeFile", "title": "Write remote file"},
+      {"id": "example.host-sftp.mkdir", "title": "Create remote directory"},
+      {"id": "example.host-sftp.delete", "title": "Delete remote path"},
+      {"id": "example.host-sftp.listGroups", "title": "List vault groups"},
+      {"id": "example.host-sftp.updateHostNotes", "title": "Update host notes"},
+      {"id": "example.host-sftp.updateHostTags", "title": "Update host tags"},
+      {"id": "example.host-sftp.selectHosts", "title": "Bind a vault host"},
+      {"id": "example.host-sftp.revokeHostBinding", "title": "Revoke host binding"},
+      {"id": "example.host-sftp.readCancelled", "title": "Read with pre-cancelled token"},
+      {"id": "example.host-sftp.readMidFlightCancel", "title": "Read with mid-flight cancellation"}
+    ]
+  }
+}

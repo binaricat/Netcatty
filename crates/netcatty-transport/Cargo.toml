@@ -1,0 +1,103 @@
+[package]
+name = "netcatty-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Tokio-based SSH, SFTP, PTY, Serial, Telnet, Port Forwarding, System Manager, Remote Desktop, Cloud Sync, AI/MCP, and Plugin Host transports for Netcatty GPUI."
+
+[features]
+ollama-test = []
+sftp-test = []
+rdp-test = []
+sync-test = []
+
+[dependencies]
+aes = "0.8"
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+icu_collator = "2.4"
+icu_locale_core = "2.4"
+rquickjs = { version = "=0.15.0", features = ["loader", "array-buffer"] }
+argon2 = "0.6"
+async-channel.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+cbc = "0.1"
+chrono.workspace = true
+dirs.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hmac.workspace = true
+http-auth = { version = "0.1.10", default-features = false, features = ["digest-scheme"] }
+ironrdp-connector = { version = "0.12.0" }
+ironrdp-session = { version = "0.13.0" }
+ironrdp-pdu = { version = "0.11.0" }
+ironrdp-graphics = { version = "0.11.0" }
+ironrdp-dvc = { version = "0.10.0" }
+ironrdp-egfx = "0.5.0"
+ironrdp-displaycontrol = { version = "0.10.0" }
+ironrdp-rdpsnd = "0.11.0"
+ironrdp-cliprdr = { version = "0.9.0" }
+ironrdp-core = { version = "0.3.1" }
+ironrdp-tokio = { version = "0.12.0", features = ["reqwest"] }
+x509-cert = "0.2"
+md5 = "0.8"
+num-bigint = "0.4"
+notify.workspace = true
+parking_lot.workspace = true
+portable-pty.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+russh = { workspace = true, features = ["des", "dsa"] }
+russh-sftp = { workspace = true, features = ["raw-string"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+serialport.workspace = true
+sha2.workspace = true
+sha1 = "0.10"
+gethostname = "1"
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio-util = { workspace = true, features = ["rt"] }
+totp-rs.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+tempfile = "3"
+same-file = "1"
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "ico"] }
+resvg = { version = "0.49", default-features = false }
+jsonschema = { version = "0.64.1", default-features = false }
+netcatty-domain.workspace = true
+netcatty-rdp-core.workspace = true
+netcatty-sftp-core.workspace = true
+roxmltree = "0.21"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+node-semver = "2.2.0"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp"] }
+wait-timeout = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+ironrdp-rdpdr = "=0.9.0"
+ironrdp-svc = "0.10"
+
+[target.'cfg(unix)'.dependencies.rustix]
+version = "1"
+features = ["process","fs","termios"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

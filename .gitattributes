@@ -1,1 +1,2 @@
 *.sh text eol=lf
+crates/netcatty-domain/src/session_log/document.html text eol=lf

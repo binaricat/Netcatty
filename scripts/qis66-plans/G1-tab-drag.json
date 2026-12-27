@@ -1,0 +1,196 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "move",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G1-0-two-tabs"
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 10,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-right"
+          }
+        ]
+      },
+      {
+        "to": [
+          10,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-left"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          46
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-top"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          890
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-bottom"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-center"
+          }
+        ]
+      },
+      {
+        "to": [
+          840,
+          554
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-eq"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          20
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-1-mid-topbar"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G1-2-after-cancel"
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G1-3-drop-right-mid"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G1-4-after-drop-right"
+  }
+]

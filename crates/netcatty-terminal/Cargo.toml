@@ -1,0 +1,38 @@
+[package]
+name = "netcatty-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "alacritty_terminal + GPUI terminal view, input handler, chrome, split workspaces, and 198 official themes for Netcatty GPUI."
+
+[features]
+ui-tests = ["gpui-kit/test-support"]
+
+[dependencies]
+netcatty-ui.workspace = true
+netcatty-domain.workspace = true
+alacritty_terminal.workspace = true
+async-channel.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+gpui-kit.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+flate2.workspace = true
+base64.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "qoi"] }
+indexmap = { version = "2", features = ["serde"] }
+serde_json.workspace = true
+serde.workspace = true
+url.workspace = true
+uuid.workspace = true
+vte.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"
+cursor-icon = "1"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+core-foundation = "0.10"
+tempfile = "3"
+gpui-pre-apple = { version = "0.3.15", default-features = false, features = ["font-kit"] }

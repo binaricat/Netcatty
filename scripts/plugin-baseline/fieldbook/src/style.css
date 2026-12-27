@@ -1,0 +1,15 @@
+section { width:100%; padding:12px; }
+pre { margin:0; padding:4px; }
+textarea { resize:vertical; font-family:monospace; background:#f0f0f0; padding:4px; }
+button { height:28px; width:144px; }
+table { width:100%; }
+td, th { height:20px; text-align:center; }
+.window { overflow-y:auto; }
+.row, .space { flex-shrink:0; }
+.row { display:flex; align-items:center; }
+span { width:96px; }
+.bar { height:10px; background:#0ca586; }
+.legend { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px 12px; }
+.legend > div { height:16px; }
+.ranges { display:flex; flex-wrap:wrap; gap:6px 10px; width:170px; }
+.ranges > div { width:80px; height:16px; }

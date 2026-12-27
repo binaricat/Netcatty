@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 1,
+  "id": "com.netcatty.ridge-probe",
+  "name": "ridge-probe",
+  "displayName": "Trail profile",
+  "description": "Offline trail profile drawing fixture.",
+  "version": "0.1.0",
+  "publisher": "netcatty",
+  "license": "MIT",
+  "engines": {
+    "netcatty": ">=0.0.0",
+    "api": ">=0.1.0-internal.1 <0.2.0"
+  },
+  "features": {
+    "required": [
+      "views.vault-pages",
+      "views.host-drawn"
+    ]
+  },
+  "main": {
+    "browser": "browser.js"
+  },
+  "activationEvents": [
+    "onView:com.netcatty.ridge-probe.vault"
+  ],
+  "permissions": {
+    "required": [
+      "views"
+    ]
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "com.netcatty.ridge-probe.vault",
+        "title": "Trail profile",
+        "location": "vault-page"
+      }
+    ]
+  }
+}

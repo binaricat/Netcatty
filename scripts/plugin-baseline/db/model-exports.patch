@@ -1,0 +1,123 @@
+--- a/src/ui/components/DocsAndModelDrawer.tsx
++++ b/src/ui/components/DocsAndModelDrawer.tsx
+@@ -1,5 +1,5 @@
+ /**
+- * Data Dictionary Exporter (Markdown / HTML / DBML) & Model Code Generator (7 Languages) Drawer.
++ * Data Dictionary Exporter (Markdown / HTML / DBML) & Model Code Generator Drawer.
+  * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+  */
+ 
+@@ -127,16 +127,17 @@
+     });
+   }, [camelCaseFields, includeComments, modelFormat, selectedStruct]);
+ 
++  const modelLabel = t('Model Code ({count} formats)', { count: MODEL_CODE_FORMATS.length });
+   const activeCode = activeTab === 'dictionary' ? dictionaryOutput : generatedModel?.code ?? '';
+ 
+   const handleCopy = async () => {
+     if (loading || !activeCode) return;
+     const label = activeTab === 'dictionary' ? t('Data Dictionary') : generatedModel?.fileName;
+-    await onCopyText(activeCode, label || t('Model Code (7 Langs)'));
++    await onCopyText(activeCode, label || modelLabel);
+   };
+ 
+   const handleDownload = async () => {
+-    if (!activeCode || !onSaveExportFile) return;
++    if (loading || !activeCode || !onSaveExportFile) return;
+     if (activeTab === 'dictionary') {
+       const ext = dictFormat === 'markdown' ? 'md' : dictFormat;
+       const slug = (db || schema || 'schema').replace(/[^a-zA-Z0-9_-]+/g, '_');
+@@ -180,7 +181,7 @@
+               {t('Data Dictionary')}
+             </button>
+             <button type="button" className={activeTab === 'model' ? 'is-active' : ''} onClick={() => setActiveTab('model')}>
+-              {t('Model Code (7 Langs)')}
++              {modelLabel}
+             </button>
+           </div>
+           <div className="ndb-spacer" />
+@@ -267,7 +268,7 @@
+         </button>
+         <div className="ndb-spacer" />
+         {onSaveExportFile && (
+-          <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={!activeCode} onClick={() => void handleDownload()}>
++          <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={loading || !activeCode} onClick={() => void handleDownload()}>
+             <Icon name="book-open" />
+             {activeTab === 'dictionary'
+               ? `${t('Export')} .${dictFormat === 'markdown' ? 'md' : dictFormat}`
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -58,7 +58,7 @@
+   'Copy cancelled. No clipboard change was confirmed.': '复制已取消，未更改剪贴板。',
+   'Data Dictionary & Model Generator': '数据字典与模型生成器',
+   'Data Dictionary': '数据字典',
+-  'Model Code (7 Langs)': '模型代码（7 种语言）',
++  'Model Code ({count} formats)': '模型代码（{count} 种格式）',
+   'Export Data Dictionary': '导出数据字典',
+   'Save Model Code': '保存模型代码',
+   'Target Language': '目标语言',
+--- a/src/sql/dataDictionary.ts
++++ b/src/sql/dataDictionary.ts
+@@ -693,7 +693,13 @@
+   if (opts.includeComments && table.comment) {
+     lines.push(`    """${table.comment.trim()}"""`);
+   }
+-  for (const col of table.columns) {
++  // Dataclasses reject required parameters after a default. Preserve
++  // relative column order within each group without changing the schema.
++  const ordered = [
++    ...table.columns.filter(col => !col.nullable),
++    ...table.columns.filter(col => col.nullable),
++  ];
++  for (const col of ordered) {
+     const kind = normalizeSqlType(col.dataType);
+     let pyType = 'str';
+     if (kind === 'int' || kind === 'bigint') pyType = 'int';
+@@ -839,9 +845,10 @@
+       break;
+   }
+ 
++  const suffix = format === 'zod' ? '.zod' : format === 'python-sqlalchemy' ? '_sqlalchemy' : '';
+   return {
+     format,
+-    fileName: `${baseName}.${meta.extension}`,
++    fileName: `${baseName}${suffix}.${meta.extension}`,
+     extension: meta.extension,
+     code,
+   };
+diff --git a/tests/modelExports.test.ts b/tests/modelExports.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/modelExports.test.ts
+@@ -0,0 +1,31 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { generateModelCode, MODEL_CODE_FORMATS } from '../src/sql/dataDictionary';
++import type { TableStructure } from '../src/drivers/types';
++import { createUiTranslator } from '../src/ui/i18n';
++
++const table: TableStructure = {
++  database: 'demo', schema: 'main', table: 'customers',
++  indexes: [], foreignKeys: [], checkConstraints: [], createDdl: '',
++  columns: ['id', 'alias', 'name', 'address'].map((name, i) => ({
++    name, dataType: i ? 'text' : 'integer', nullable: i % 2 === 1,
++    defaultValue: null, isPrimaryKey: i === 0, isAutoIncrement: false,
++  })),
++};
++
++test('model formats suggest distinct filenames even on case-insensitive volumes', () => {
++  const names = MODEL_CODE_FORMATS.map(({ id, extension }) => {
++    const file = generateModelCode(table, id);
++    assert.ok(file.fileName.endsWith('.' + extension));
++    return file.fileName.toLowerCase();
++  });
++  assert.equal(new Set(names).size, names.length);
++  assert.equal(createUiTranslator('zh-CN')('Model Code ({count} formats)', { count: names.length }),
++    '模型代码（' + names.length + ' 种格式）');
++});
++
++test('dataclass required fields precede defaults without reordering source columns', () => {
++  const { code } = generateModelCode(table, 'python-dataclass');
++  assert.match(code, /id: int\n    name: str\n    alias: Optional\[str\] = None\n    address: Optional\[str\] = None/);
++  assert.deepEqual(table.columns.map(c => c.name), ['id', 'alias', 'name', 'address']);
++});

@@ -1,0 +1,182 @@
+//! Windows Explorer integration. The command line and the already-open application's
+//! inbox both use the same local-terminal launch path, including App Lock.
+mod inbox;
+mod menu;
+#[cfg(windows)]
+mod registry;
+pub(crate) mod requests;
+
+use crate::shell::NetcattyShell;
+use gpui_kit::{App, Entity, Global};
+use requests::Request;
+use std::path::PathBuf;
+
+struct Menu {
+    enabled: bool,
+    root: PathBuf,
+    exe: String,
+    registry: Box<dyn menu::Registry>,
+}
+impl Global for Menu {}
+
+pub(crate) fn enabled(cx: &App) -> Option<bool> {
+    cx.try_global::<Menu>().map(|m| m.enabled)
+}
+
+pub(crate) fn toggle(cx: &mut App) {
+    let state = cx.global_mut::<Menu>();
+    match menu::reconcile(
+        state.registry.as_mut(),
+        &state.root,
+        &state.exe,
+        Some(!state.enabled),
+    ) {
+        Ok(enabled) => state.enabled = enabled,
+        Err(error) => {
+            state.enabled = menu::current(state.registry.as_ref()).unwrap_or(state.enabled);
+            crate::chrome::overlays::toast_error(error, Some("Windows Explorer".into()));
+        }
+    }
+}
+
+fn initialize_menu(
+    mut registry: Box<dyn menu::Registry>,
+    root: PathBuf,
+    exe: String,
+    cx: &mut App,
+) {
+    let enabled = menu::reconcile(registry.as_mut(), &root, &exe, None).unwrap_or_else(|e| {
+        eprintln!("Windows Explorer: {e}");
+        menu::current(registry.as_ref()).unwrap_or(false)
+    });
+    cx.set_global(Menu {
+        enabled,
+        root,
+        exe,
+        registry,
+    });
+}
+
+pub(crate) struct Launch {
+    first: Vec<Request>,
+    inbox: Option<inbox::Inbox>,
+}
+
+#[cfg(windows)]
+pub(crate) fn start() -> Option<Launch> {
+    use std::hash::{Hash, Hasher};
+    if cfg!(test) || std::env::var_os("NETCATTY_UI_TEST_PROFILE").is_some() {
+        return None;
+    }
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|v| v.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let first = requests::parse(&args, &std::env::current_dir().unwrap_or_default());
+    let mut id = std::collections::hash_map::DefaultHasher::new();
+    netcatty_domain::profile_directory::profile_directory().hash(&mut id);
+    // Use the current user's local data, even when the profile itself lives on removable media.
+    let directory = dirs::data_local_dir()?
+        .join("netcatty-gpui")
+        .join(format!("explorer-{:016x}", id.finish()));
+    let inbox = match inbox::Inbox::start(&directory, first.clone()) {
+        Ok(None) => std::process::exit(0),
+        Ok(owner) => owner,
+        Err(error) => {
+            eprintln!("Explorer request forwarding failed: {error}");
+            None
+        }
+    };
+    Some(Launch { first, inbox })
+}
+
+impl Launch {
+    #[cfg(windows)]
+    pub(crate) fn init(&self, cx: &mut App) {
+        let Some(root) = netcatty_domain::profile_directory::profile_directory() else {
+            return;
+        };
+        let exe = std::env::var("PORTABLE_EXECUTABLE_FILE")
+            .ok()
+            .filter(|s| std::path::Path::new(s.trim()).is_absolute())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()?
+                    .into_os_string()
+                    .into_string()
+                    .ok()
+            });
+        if let Some(exe) = exe {
+            initialize_menu(
+                Box::new(registry::ExplorerRegistry),
+                root,
+                exe.trim().to_owned(),
+                cx,
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn has_startup_requests(&self) -> bool {
+        !self.first.is_empty()
+    }
+
+    pub(crate) fn listen(self, owner: &Entity<NetcattyShell>, cx: &mut App) {
+        let (tx, rx) = async_channel::bounded(32);
+        if !self.first.is_empty() {
+            let _ = tx.try_send(self.first);
+        }
+        #[cfg(windows)]
+        if let Some(inbox) = self.inbox {
+            std::thread::spawn(move || {
+                if let Err(e) = inbox.listen(|batch| tx.send_blocking(batch).is_ok()) {
+                    eprintln!("Watch Explorer requests: {e}");
+                }
+            });
+        }
+        let owner = owner.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(requests) = rx.recv().await {
+                cx.update(crate::shell::tray::show_main);
+                loop {
+                    match owner.update(cx, |shell, cx| shell.open_explorer_requests(&requests, cx))
+                    {
+                        Ok(true) => break,
+                        Err(_) => return,
+                        Ok(false) => {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(200))
+                                .await
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+pub(crate) fn test_menu(root: &std::path::Path, cx: &mut App) {
+    #[derive(Default)]
+    struct Memory(menu::Pair);
+    impl menu::Registry for Memory {
+        fn read(&self, machine: bool) -> Result<menu::Pair, String> {
+            Ok(if machine {
+                [None, None]
+            } else {
+                self.0.clone()
+            })
+        }
+        fn write_user(&mut self, _: &menu::Pair, next: &menu::Pair) -> Result<(), String> {
+            self.0 = next.clone();
+            Ok(())
+        }
+    }
+    initialize_menu(
+        Box::<Memory>::default(),
+        root.to_owned(),
+        r"C:\Fixture\Netcatty.exe".into(),
+        cx,
+    );
+}

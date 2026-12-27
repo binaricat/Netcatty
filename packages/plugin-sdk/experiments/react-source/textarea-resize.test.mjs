@@ -1,4 +1,4 @@
-import { gcTest } from './gc-test.mjs';
+import { checkReleased, gcTest } from './gc-test.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { useState } from 'react';
@@ -167,11 +167,7 @@ gcTest(import.meta.filename, 'closing a textarea mid-drag releases its change ha
     }
   }
   for (let i = 0; i < 100; ++i) drag();
-  for (let i = 0; i < 3; ++i) {
-    await new Promise((resolve) => setImmediate(resolve));
-    globalThis.gc();
-  }
-  assert.equal(refs.filter((ref) => ref.deref()).length, 0);
+  await checkReleased(refs);
 });
 
 test('resize diagnostics distinguish supported fields from other boxes and unsupported directions', () => {

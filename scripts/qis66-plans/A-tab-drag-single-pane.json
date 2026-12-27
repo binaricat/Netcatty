@@ -1,0 +1,34 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "click", "at": [287, 22], "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "shot", "name": "A0-two-tabs"},
+  {"op": "eval", "save": "A0-state", "file": "scripts/qis66-plans/state.js"},
+
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 10, "release": true, "wait": 1.5,
+   "path": [
+     {"to": [1390, 468], "mid": [{"op": "shot", "name": "A1-mid-right"}, {"op": "eval", "save": "A1-mid-right", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [10, 468], "mid": [{"op": "eval", "save": "A1-mid-left", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 46], "mid": [{"op": "eval", "save": "A1-mid-top", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 890], "mid": [{"op": "eval", "save": "A1-mid-bottom", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 468], "mid": [{"op": "shot", "name": "A1-mid-center"}, {"op": "eval", "save": "A1-mid-center", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1000, 300], "mid": [{"op": "eval", "save": "A1-mid-d1", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [900, 250], "mid": [{"op": "eval", "save": "A1-mid-d2", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [840, 554], "mid": [{"op": "eval", "save": "A1-mid-eq", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [842, 554], "mid": [{"op": "eval", "save": "A1-mid-eq-x", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [840, 556], "mid": [{"op": "eval", "save": "A1-mid-eq-y", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 50], "mid": [{"op": "eval", "save": "A1-mid-toolbar", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 20], "mid": [{"op": "shot", "name": "A1-mid-topbar"}, {"op": "eval", "save": "A1-mid-topbar", "file": "scripts/qis66-plans/state.js"}]}
+   ]},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "A2-after-cancel", "file": "scripts/qis66-plans/state.js"},
+
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 3.0,
+   "path": [{"to": [1390, 468], "mid": [{"op": "shot", "name": "A3-drop-right-mid"}]}]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "A4-after-drop-right"},
+  {"op": "eval", "save": "A4-after-drop-right", "file": "scripts/qis66-plans/state.js"}
+]

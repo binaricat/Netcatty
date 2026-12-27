@@ -1,0 +1,17 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "click", "at": [287, 22], "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "E13-0-two-tabs", "file": "scripts/qis66-plans/state.js"},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 2.0,
+   "path": [
+     {"to": [700, 300], "settle": 0.8, "mid": [{"op": "shot_root", "name": "E13-1-root-mid-a"}, {"op": "eval", "save": "E13-1-mid-a", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [900, 500], "settle": 0.8, "mid": [{"op": "shot_root", "name": "E13-2-root-mid-b"}, {"op": "eval", "save": "E13-2-mid-b", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 20], "settle": 0.5, "mid": [{"op": "shot_root", "name": "E13-3-root-topbar"}]}
+   ]},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "E13-4-after-cancel", "file": "scripts/qis66-plans/state.js"}
+]

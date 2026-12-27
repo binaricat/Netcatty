@@ -1,0 +1,386 @@
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -20,12 +20,36 @@
+ // reference and connection identity here, never the password or an SSH token.
+ function passwordScope(row: SavedConnection): string | undefined {
+   if (!row.hasPassword || row.sshTunnel?.enabled || row.hasApiKey || !row.createdAt) return;
++  return connectionScope(row);
++}
++
++function connectionScope(row: SavedConnection) {
+   return JSON.stringify([
+     row.id, row.createdAt, row.engine, row.host, row.port, row.username, row.database,
+     row.schema, row.tlsMode, row.allowSelfSigned, row.authSource, row.httpPath,
+     row.redisDb, row.protocol, row.variant, row.org, row.namespace, row.region,
+     row.accountId, row.warehouseId, row.vhost,
+   ]);
++}
++
++const TOKEN_SCOPES = 'netcatty.database.migrated-token-scopes.v1';
++function tokenScope(raw: Record<string, JsonValue>): string | undefined {
++  if (!raw.createdAt || typeof raw.createdAt !== 'number' || raw.tokenRevision) return;
++  const row = sanitizeConnection(raw);
++  if (row.sshTunnel?.enabled || !row.host || !row.engine || !row.port) return;
++  return connectionScope(row);
++}
++
++// The UI gets an action bound to this exact review, never a token.
++export class TokenConflict extends Error {
++  constructor(
++    readonly label: string,
++    readonly endpoint: string,
++    readonly keep: () => Promise<void>,
++    readonly replace: () => Promise<void>,
++  ) {
++    super('Conflicting saved API keys');
++  }
+ }
+ 
+ const HISTORY_KEY = 'netcatty.database.history.v1';
+@@ -91,21 +115,85 @@
+       setIfAbsent?(key: string, value: string): Promise<boolean>;
+     };
+     if (typeof storage.compareAndSet !== 'function' || typeof secrets?.setIfAbsent !== 'function') throw failed;
++    const batch = storage as BatchStorage;
++    const prior = batch.compareAndSetMany ? await storage.get<JsonValue>(TOKEN_SCOPES) : undefined;
++    if (prior !== undefined && (!Array.isArray(prior) || prior.some(item => typeof item !== 'string'))) throw failed;
++    const known = Array.isArray(prior) ? prior : [];
++    const scopes = new Set<string>();
+     const upgraded = [];
+     for (const { apiKey, ...row } of rows) {
+       if (typeof apiKey === 'string' && apiKey) {
+         const id = String(row.id);
+         const key = API_KEY_PREFIX + id;
++        const scope = tokenScope(row);
+         // A previous attempt may have saved the secret before the JSON write failed.
+         if (!await secrets.setIfAbsent(key, apiKey)) {
+           const saved = await this.readApiKey(sanitizeConnection({ ...row, hasApiKey: true }));
+-          if (saved !== apiKey) throw failed;
++          if (saved !== apiKey) {
++            // A downgrade can overwrite the ordinary row without updating
++            // the encrypted key. Never silently bind a key to a new route.
++            if (!scope || !batch.compareAndSetMany || !prior ||
++                known.filter(item => item === scope).length !== 1) throw failed;
++            const target = sanitizeConnection(row);
++            const decide = async (replace: boolean) => {
++              if (!batch.compareAndSetMany || !secrets.setIfAbsent || !await secrets.get(key)) throw failed;
++              const revision = replace ? crypto.randomUUID() : undefined;
++              const staged = revision && key + '.' + revision;
++              const next = rows.map(item => item.id === id
++                ? { ...row, hasApiKey: true, ...(revision ? { tokenRevision: revision } : {}) }
++                : item);
++              const metadata: Change = { key: TOKEN_SCOPES, expected: prior };
++              if (replace) metadata.value = known.filter(entry => entry !== scope);
++              if (staged && !await secrets.setIfAbsent(staged, apiKey)) throw failed;
++              const discard = async (name: string) => {
++                try { await secrets.delete(name); }
++                catch { this.context.logger?.warn('Could not remove unused connection credential'); }
++              };
++              let committed: boolean;
++              try {
++                committed = await batch.compareAndSetMany([
++                  { key: CONNECTIONS_KEY, expected: raw, value: next }, metadata,
++                ]);
++              } catch {
++                // A lost reply can follow a durable write. Never delete a key
++                // referenced by the current list, or guess after a failed read.
++                const current = await storage.get<JsonValue>(CONNECTIONS_KEY);
++                committed = revision ? Array.isArray(current) && current.some(item =>
++                  item && typeof item === 'object' && !Array.isArray(item) && item.id === id &&
++                  item.tokenRevision === revision && item.hasApiKey === true && !('apiKey' in item))
++                  : JSON.stringify(current) === JSON.stringify(next);
++                if (!committed) {
++                  if (staged && revision && Array.isArray(current) &&
++                      !JSON.stringify(current).includes(revision)) await discard(staged);
++                  throw failed;
++                }
++              }
++              if (!committed) {
++                if (staged) await discard(staged);
++                throw failed;
++              }
++              if (staged) await discard(key);
++            };
++            throw new TokenConflict(target.name, target.host + ':' + target.port,
++              () => decide(false), () => decide(true));
++          }
+         }
++        if (scope) scopes.add(scope);
+         row.hasApiKey = true;
+       }
++      if (row.hasApiKey && !apiKey) {
++        const scope = tokenScope(row);
++        if (scope && known.includes(scope)) scopes.add(scope);
++      }
+       upgraded.push(row);
+     }
+-    if (!await storage.compareAndSet(CONNECTIONS_KEY, raw, upgraded)) throw failed;
++    if (batch.compareAndSetMany && (scopes.size || prior !== undefined)) {
++      const metadata: Change = { key: TOKEN_SCOPES, value: [...scopes] };
++      if (prior !== undefined) metadata.expected = prior;
++      if (!await batch.compareAndSetMany([
++        { key: CONNECTIONS_KEY, expected: raw, value: upgraded }, metadata,
++      ])) throw failed;
++    } else if (!await storage.compareAndSet(CONNECTIONS_KEY, raw, upgraded)) throw failed;
+     const restored = await this.restorePasswordReferences(upgraded);
+     this.baseline = restored;
+     return restored.map(sanitizeConnection);
+@@ -183,8 +271,10 @@
+     const hasReferences = clean.some(row => row.hasPassword || row.passwordRevision) ||
+       (Array.isArray(expected) && expected.some(row => row && typeof row === 'object'
+         && !Array.isArray(row) && (row.hasPassword || row.passwordRevision)));
+-    if (storage.compareAndSetMany && hasReferences) {
+-      const index = await storage.get<JsonValue>(PASSWORD_INDEX);
++    const hadToken = Array.isArray(expected) && expected.some(row => row && typeof row === 'object'
++      && !Array.isArray(row) && row.hasApiKey && !row.tokenRevision);
++    if (storage.compareAndSetMany && (hasReferences || hadToken)) {
++      const index = hasReferences ? await storage.get<JsonValue>(PASSWORD_INDEX) : undefined;
+       const entries = clean.flatMap(row => {
+         const scope = passwordScope(row);
+         return scope && row.passwordRevision ? [[scope, row.passwordRevision]] : [];
+@@ -195,6 +285,14 @@
+         const update: Change = { key: PASSWORD_INDEX, value: entries };
+         if (index !== undefined) update.expected = index;
+         changes.push(update);
++      }
++      if (hadToken) {
++        const prior = await storage.get<JsonValue>(TOKEN_SCOPES);
++        if (Array.isArray(prior)) {
++          const active = new Set(clean.filter(row => row.hasApiKey && !row.tokenRevision).map(connectionScope));
++          const remaining = prior.filter(item => typeof item === 'string' && active.has(item));
++          if (remaining.length !== prior.length) changes.push({ key: TOKEN_SCOPES, expected: prior, value: remaining });
++        }
+       }
+       saved = await storage.compareAndSetMany(changes);
+     } else {
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -77,7 +77,7 @@
+   resolveLocalSqliteSource,
+   tryBindSqliteFileHandle,
+ } from './sqliteFileStore';
+-import { WorkbenchStorage } from './storage';
++import { TokenConflict, WorkbenchStorage } from './storage';
+ import {
+   SYNTHETIC_GRAPH_CONNECTION_ID,
+   SYNTHETIC_GRAPH_DEFAULT_CYPHER,
+@@ -336,6 +336,7 @@
+   );
+ 
+   const [loadAttempt, retryLoad] = useState(0);
++  const [tokenConflict, setTokenConflict] = useState<TokenConflict>();
+   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+   // Load persisted connections, history, snippets on mount
+   useEffect(() => {
+@@ -351,8 +352,10 @@
+       setHistory(hist);
+       setSnippets(snips);
+       setLoadState('ready');
+-    })().catch(() => {
+-      if (alive) setLoadState('failed');
++    })().catch((error) => {
++      if (!alive) return;
++      setTokenConflict(error instanceof TokenConflict ? error : undefined);
++      setLoadState('failed');
+     });
+     return () => {
+       alive = false;
+@@ -3026,13 +3029,38 @@
+     setDrawer({ kind: 'connection', editingId: conn.id });
+   }, []);
+ 
+-  if (loadState === 'failed' || (loadState === 'loading' && loadAttempt > 0)) {
++  if (loadState === 'failed' || (loadState === 'loading' && (loadAttempt > 0 || tokenConflict !== undefined))) {
++    const resolveToken = async (action: () => Promise<void>) => {
++      setLoadState('loading');
++      try {
++        await action();
++        setTokenConflict(undefined);
++        retryLoad(n => n + 1);
++      } catch {
++        setTokenConflict(undefined);
++        setLoadState('failed');
++      }
++    };
+     return (
+       <main className="ndb-workbench database-workbench" data-plugin-chrome="full-bleed" data-theme={resolveThemeVariant(theme)}>
+         {loadState === 'loading' ? t('Loading...') : (
+           <div>
+-            <p>{t('Cannot load saved connections. Check storage and secret access, then retry.')}</p>
++            {tokenConflict ? (
++              <div>
++                <p>{tokenConflict.label}</p>
++                <p>{tokenConflict.endpoint}</p>
++                <p>{t('An older version saved a different API key. Keeping the encrypted key permanently discards the older version’s edit.')}</p>
++                <button type="button" onClick={() => void resolveToken(tokenConflict.keep)}>
++                  {t('Keep encrypted API key')}
++                </button>
++                <p>{t('Using the key from the older version replaces the encrypted key and removes the plaintext copy.')}</p>
++                <button type="button" onClick={() => void resolveToken(tokenConflict.replace)}>
++                  {t('Use key from older version')}
++                </button>
++              </div>
++            ) : <p>{t('Cannot load saved connections. Check storage and secret access, then retry.')}</p>}
+             <button type="button" onClick={() => {
++              setTokenConflict(undefined);
+               setLoadState('loading');
+               retryLoad(n => n + 1);
+             }}>{t('Retry')}</button>
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -4,6 +4,10 @@
+  */
+ 
+ export const ZH_TRANSLATIONS: Record<string, string> = {
++  'An older version saved a different API key. Keeping the encrypted key permanently discards the older version’s edit.': '旧版保存了不同的 API 密钥。保留加密密钥将永久丢弃旧版对密钥的修改。',
++  'Using the key from the older version replaces the encrypted key and removes the plaintext copy.': '使用旧版保存的密钥将替换原加密密钥，并删除明文副本。',
++  'Use key from older version': '使用旧版保存的密钥',
++  'Keep encrypted API key': '保留加密密钥',
+   'Vendor compatibility is unverified. Test this product variant before use.': '尚未验证厂商兼容性。请先测试此产品变体再使用。',
+   'Table comments are unsupported by this driver.': '此驱动不支持表注释。',
+   'Open the Database workbench to connect. Saving is available here.': '请打开数据库工作台以连接。此处可保存连接。',
+--- a/tests/connectionCommit.test.ts
++++ b/tests/connectionCommit.test.ts
+@@ -1,7 +1,7 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+ import type { PluginContext } from '@netcatty/plugin-sdk';
+-import { WorkbenchStorage } from '../src/ui/storage';
++import { TokenConflict, WorkbenchStorage } from '../src/ui/storage';
+ import { makeDefaultConnection, openSavedConnectionSession, testSavedConnection } from '../src/ui/sessionManager';
+ import { exportConnectionsJson } from '../src/ui/connectionTransfer';
+ 
+@@ -120,16 +120,25 @@
+   const index = 'netcatty.database.password-revisions.v1';
+   const data = new Map<string, unknown>();
+   const keys = new Map<string, string>();
+-  const mode = { race: false, reads: 0 };
++  const mode = { race: false, reads: 0, quota: false, lostReply: false, keyDenied: false };
+   const context = {
+     storage: {
+       get: async (key: string) => structuredClone(data.get(key)),
+       setIfAbsent: async () => assert.fail('separate write'),
+-      compareAndSet: async () => assert.fail('separate write'),
++      compareAndSet: async (key: string, before: unknown, next: unknown) => {
++        // Clearing a versioned token no longer needs the legacy scope index.
++        assert.equal(key, list);
++        assert(Array.isArray(before) && before[0].tokenRevision);
++        if (JSON.stringify(data.get(key)) !== JSON.stringify(before)) return false;
++        data.set(key, structuredClone(next));
++        return true;
++      },
+       compareAndSetMany: async (changes: Array<{key: string; expected?: unknown; value?: unknown}>) => {
+         if (mode.race) data.set(index, []);
++        if (mode.quota) throw new Error('storage full');
+         if (changes.some(c => JSON.stringify(data.get(c.key)) !== JSON.stringify(c.expected))) return false;
+         for (const c of changes) if ('value' in c) data.set(c.key, structuredClone(c.value));
++        if (mode.lostReply) throw new Error('reply lost');
+         return true;
+       },
+     },
+@@ -137,6 +146,7 @@
+       get: async (key: string) => { mode.reads++; return keys.has(key) ? { key } : undefined; },
+       setIfAbsent: async (key: string, value: string) => {
+         if (keys.has(key)) return false;
++        if (mode.keyDenied) throw new Error('denied');
+         keys.set(key, value);
+         return true;
+       },
+@@ -207,3 +217,97 @@
+   missing.keys.clear();
+   assert.equal((await missing.open().loadConnections())[0].passwordRevision, undefined);
+ });
++
++const tokenScopes = 'netcatty.database.migrated-token-scopes.v1';
++async function downgradedToken() {
++  const fixture = rollbackFixture();
++  const { open, data, list } = fixture;
++  const conn = { ...makeDefaultConnection('influxdb3'), host: 'localhost', port: 8181 };
++  data.set(list, [{ ...conn, apiKey: 'initial-fixture' }]);
++  const [saved] = await open().loadConnections();
++  assert(saved.hasApiKey);
++  assert(!JSON.stringify([...data.values()]).includes('initial-fixture'));
++  const edited = { ...conn, name: 'Renamed', apiKey: 'legacy-edit' };
++  data.set(list, [edited]);
++  const review = async () => {
++    const result = await open().loadConnections().catch(e => e);
++    assert(result instanceof TokenConflict);
++    assert.equal(result.label, edited.name);
++    assert.equal(result.endpoint, 'localhost:8181');
++    assert(!JSON.stringify(result).includes('legacy-edit'));
++    assert.deepEqual(data.get(list), [edited]);
++    return result;
++  };
++  return { ...fixture, edited, review };
++}
++
++test('explicit review keeps the encrypted token, retains the name and retires scope on clear', async () => {
++  const { open, data, keys, review } = await downgradedToken();
++  const decision = await review();
++  await decision.keep();
++  await assert.rejects(decision.keep());
++  const writer = open();
++  const rows = await writer.loadConnections();
++  assert.equal(rows[0].name, 'Renamed');
++  assert.equal(await writer.readApiKey(rows[0]), 'initial-fixture');
++  assert(!JSON.stringify([...data.values()]).includes('legacy-edit'));
++  await writer.commitConnection(rows, { ...rows[0], apiKey: '' });
++  assert.equal(keys.size, 0);
++  assert.deepEqual(data.get(tokenScopes), []);
++});
++
++test('token review refuses stale approval, missing credentials and ambiguous routes', async () => {
++  for (const change of ['scope', 'list', 'secret']) {
++    const { data, keys, list, edited, review } = await downgradedToken();
++    const decision = await review();
++    if (change === 'scope') data.set(tokenScopes, []);
++    if (change === 'list') data.set(list, [{ ...edited, name: 'Another edit' }]);
++    if (change === 'secret') keys.clear();
++    const before = structuredClone(data);
++    await assert.rejects(decision.keep());
++    assert.deepEqual(data, before);
++  }
++  for (const patch of [{ host: 'other.invalid' }, { port: 1 }, { username: 'other' },
++    { tlsMode: 'require' }, { engine: 'mysql' }, { database: 'other' }, { createdAt: 1 },
++    { sshTunnel: { enabled: true } }]) {
++    const { open, data, list, edited } = await downgradedToken();
++    data.set(list, [{ ...edited, ...patch }]);
++    await assert.rejects(open().loadConnections(), /Could not protect/, JSON.stringify(patch));
++  }
++});
++
++
++test('choosing the legacy edit stages a versioned key and survives a lost commit reply', async () => {
++  for (const lostReply of [false, true]) {
++    const { mode, open, data, keys, review } = await downgradedToken();
++    const decision = await review();
++    mode.lostReply = lostReply;
++    await decision.replace();
++    mode.lostReply = false;
++    await assert.rejects(decision.keep());
++    const writer = open();
++    const rows = await writer.loadConnections();
++    assert(rows[0].tokenRevision);
++    assert.equal(await writer.readApiKey(rows[0]), 'legacy-edit');
++    assert.equal(keys.size, 1);
++    assert.deepEqual(data.get(tokenScopes), []);
++    assert(!JSON.stringify([...data.values()]).includes('legacy-edit'));
++    await writer.commitConnection(rows, { ...rows[0], apiKey: '' });
++    assert.equal(keys.size, 0);
++  }
++});
++
++test('failed replacement does not overwrite the old secret or erase a newer edit', async () => {
++  for (const change of ['scope', 'list', 'secret', 'quota', 'keyDenied']) {
++    const { list, data, keys, edited, mode, review } = await downgradedToken();
++    const decision = await review();
++    if (change === 'list') data.set(list, [{ ...edited, apiKey: 'newer' }]);
++    if (change === 'scope') data.set(tokenScopes, []);
++    if (change === 'secret') keys.clear();
++    mode.quota = change === 'quota';
++    mode.keyDenied = change === 'keyDenied';
++    const before = structuredClone({ data, keys });
++    await assert.rejects(decision.replace());
++    assert.deepEqual({ data, keys }, before);
++  }
++});

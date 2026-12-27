@@ -1,0 +1,258 @@
+//! Preferences only. Provider secrets use the sealed desktop view. Launch
+//! commands and network listeners are not enabled by importing chat history.
+use super::{Db, DomainError, Value};
+use crate::models::SettingsDiskEnvelope;
+
+/// Import references to known managed CLIs, never an executable path, shell
+/// arguments, environment or credentials. The native scanner must resolve
+/// the program on this device before the composer can use it.
+fn managed_agent(row: &Value) -> Option<Value> {
+    let id = row["id"].as_str()?;
+    let key = id.strip_prefix("discovered_")?;
+    if !matches!(
+        key,
+        "claude"
+            | "codex"
+            | "copilot"
+            | "agy"
+            | "cursor"
+            | "opencode"
+            | "grok"
+            | "codebuddy"
+            | "mimo"
+    ) || row["sdkBackend"] != key
+        || row["commandSource"] != "auto"
+        || row["apiKey"].as_str().is_some_and(|s| !s.is_empty())
+        || (key == "cursor" && row["cursorAuthMode"] != "cli-login")
+    {
+        return None;
+    }
+    // A custom environment can select a different endpoint or account.
+    // Only CLI path hints that the native scanner replaces may be discarded.
+    let path_hint = match key {
+        "claude" => "CLAUDE_CODE_EXECUTABLE",
+        "codebuddy" => "CODEBUDDY_CODE_PATH",
+        "opencode" => "OPENCODE_BIN",
+        "mimo" => "MIMOCODE_BIN",
+        _ => "",
+    };
+    if !row["env"].is_null() && !row["env"].as_object()?.keys().all(|k| k == path_hint) {
+        return None;
+    }
+    let mut result = serde_json::json!({
+        "id":id, "name":row["name"].as_str().unwrap_or(key),
+        "sdkBackend":key, "command":key, "commandSource":"auto",
+        "available":false, "enabled":row["enabled"].as_bool()?,
+    });
+    for (field, allowed) in [
+        ("codexRuntime", &["sdk", "app-server"][..]),
+        ("grokRuntime", &["acp", "streaming-json"][..]),
+        ("cursorAuthMode", &["cli-login"][..]),
+    ] {
+        if let Some(value) = row[field].as_str().filter(|v| allowed.contains(v)) {
+            result[field] = value.into();
+        }
+    }
+    if matches!(key, "codex" | "opencode" | "codebuddy") {
+        if let Some(allowed) = row["allowNativeUserQuestions"].as_bool() {
+            result["allowNativeUserQuestions"] = allowed.into();
+        }
+    }
+    Some(result)
+}
+
+// These paths are local input drafts only. Never insert them as executable
+// commands or supply them to discovery, even when Electron marked them enabled.
+fn manual_draft(row: &Value) -> Option<(String, Value)> {
+    if row["commandSource"] != "manual" || row["sdkBackend"] == "cursor" {
+        return None;
+    }
+    let path = row["command"].as_str().or_else(|| row["cliPath"].as_str())?;
+    if path.len() > 4096 || path.trim() != path || path.chars().any(char::is_control)
+        || !std::path::Path::new(path).is_absolute() {
+        return None;
+    }
+    let mut candidate = row.clone();
+    candidate["commandSource"] = "auto".into();
+    let validated = managed_agent(&candidate)?;
+    Some((validated["sdkBackend"].as_str()?.to_owned(), path.into()))
+}
+
+pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    let ai = &mut initial.settings.ai;
+    if let Some(rows) = db
+        .read("netcatty_ai_external_agents_v1")?
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+    {
+        let mut drafts = serde_json::Map::new();
+        for (key,path) in rows.iter().filter_map(manual_draft) {
+            drafts.entry(key).or_insert(path);
+        }
+        if !drafts.is_empty() {
+            initial.local_ui.insert("electronAgentPathDrafts".into(),Value::Object(drafts));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let agents: Vec<_> = rows
+            .iter()
+            .filter_map(managed_agent)
+            .filter(|row| seen.insert(row["id"].clone()))
+            .collect();
+        if !agents.is_empty() {
+            ai.extras
+                .insert("externalAgents".into(), Value::Array(agents));
+        }
+    }
+    if let Some(id) = db
+        .read("netcatty_ai_default_agent_v1")?
+        .filter(|id| !id.trim().is_empty())
+    {
+        ai.extras.insert("defaultAgentId".into(), id.into());
+    }
+    if let Some(mode) = db
+        .read("netcatty_ai_permission_mode_v1")?
+        .filter(|v| matches!(v.as_str(), "observer" | "confirm" | "auto"))
+    {
+        ai.global_permission_mode = mode;
+    }
+    if let Some(mode) = db
+        .read("netcatty_ai_tool_integration_mode_v1")?
+        .filter(|v| matches!(v.as_str(), "skills" | "mcp" | "disabled"))
+    {
+        ai.tool_integration_mode = mode;
+    }
+    if let Some(value) = db
+        .read("netcatty_ai_show_terminal_selection_action_v1")?
+        .and_then(|v| v.parse().ok())
+    {
+        ai.show_terminal_selection_action = value;
+    }
+    if let Some(rules) = db
+        .read("netcatty_ai_command_blocklist_v1")?
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+    {
+        ai.command_blocklist = rules;
+    }
+    let limit = |key| {
+        db.read(key).map(|raw| {
+            raw?.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.)
+                .map(|n| n.round() as u32)
+        })
+    };
+    if let Some(value) = limit("netcatty_ai_command_timeout_v1")? {
+        ai.command_timeout = value.clamp(1, 86_400);
+    }
+    if let Some(value) = limit("netcatty_ai_max_iterations_v1")? {
+        ai.max_iterations = value.clamp(1, 1000);
+    }
+    if let Some(value) = limit("netcatty_ai_tool_output_max_chars_v1")? {
+        ai.extras.insert(
+            "toolOutputMaxChars".into(),
+            value.clamp(2000, 200_000).into(),
+        );
+    }
+    // Keep the original privacy payload even on a parse failure. A corrupt
+    // policy must be reported before sending, never treated as an absent one.
+    for key in [
+        "netcatty_ai_privacy_v1",
+        "netcatty_ai_external_mcp_redaction_v1",
+    ] {
+        if let Some(raw) = db.read(key)? {
+            initial.local_ui.insert(key.into(), Value::String(raw));
+            break;
+        }
+    }
+    // Preserve device preferences without activating the service, exporting
+    // grants or authorizing a non-loopback bind on this installation.
+    for key in [
+        "netcatty_ai_external_mcp_idle_timeout_minutes_v1",
+        "netcatty_ai_session_idle_timeout_minutes_v1",
+    ] {
+        if let Some(value) = db
+            .read(key)?
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+        {
+            initial
+                .local_ui
+                .insert(key.into(), (value.round().clamp(1., 1440.) as u32).into());
+        }
+    }
+    for key in [
+        "netcatty_ai_external_mcp_silent_sessions_v1",
+        "netcatty_ai_external_mcp_focus_on_host_open_v1",
+    ] {
+        if let Some(value) = db.read(key)?.and_then(|s| s.parse::<bool>().ok()) {
+            initial.local_ui.insert(key.into(), value.into());
+        }
+    }
+    for (key, allowed) in [
+        (
+            "netcatty_ai_external_mcp_mode_v1",
+            &["temporary", "persistent"][..],
+        ),
+        (
+            "netcatty_ai_external_mcp_approval_alert_v1",
+            &["off", "always", "unfocused"][..],
+        ),
+    ] {
+        if let Some(value) = db.read(key)?.filter(|s| allowed.contains(&s.as_str())) {
+            initial.local_ui.insert(key.into(), value.into());
+        }
+    }
+    // Preserve valid address drafts but require a fresh local opt-in before
+    // listening or binding beyond loopback on the destination machine.
+    let port = db.read("netcatty_ai_external_mcp_http_port_v1")?
+        .and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p >= 1024);
+    let listen = db.read("netcatty_ai_external_mcp_http_listen_address_v1")?
+        .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::literal(s).is_some());
+    let client = db.read("netcatty_ai_external_mcp_http_client_host_v1")?
+        .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::client_literal(s).is_some());
+    if port.is_some() || listen.is_some() || client.is_some() {
+        let mut http = serde_json::json!({"enabled":false,"allowCustomBind":false});
+        if let Some(port) = port { http["port"] = port.into(); }
+        if let Some(addr) = listen { http["listenAddress"] = addr.into(); }
+        if let Some(host) = client { http["clientHost"] = host.into(); }
+        initial.local_ui.insert("netcatty_ai_external_mcp_http".into(), http);
+    }
+    // Manual title regeneration has a local-only template. Match the Electron
+    // UTF-16 bound and discard an incomplete surrogate pair at the boundary.
+    let key = "netcatty_ai_title_naming_preference_v1";
+    if let Some(raw) = db.read(key)? {
+        let mut units = 0;
+        let bounded: String = raw
+            .chars()
+            .take_while(|ch| {
+                units += ch.len_utf16();
+                units <= 480
+            })
+            .collect();
+        initial
+            .local_ui
+            .insert(key.into(), Value::String(bounded.trim().into()));
+    }
+    // The settings runtime normalizes aliases, including message length,
+    // shortcut slug deduplication and per-agent provider/model bindings.
+    for key in [
+        "netcatty_ai_session_message_cap_v1",
+        "netcatty_ai_auto_llm_title_v1",
+        "netcatty_ai_title_model_v1",
+        "netcatty_ai_quick_messages_v1",
+        "netcatty_ai_response_idle_timeout_v1",
+        "netcatty_ai_agent_provider_map_v1",
+        "netcatty_ai_agent_model_map_v1",
+        "netcatty_ai_agent_thinking_map_v1",
+        "netcatty_ai_composer_model_prefs_v1",
+        "netcatty_ai_active_session_map_v1",
+    ] {
+        if let Some(value) = db
+            .read(key)?
+            .and_then(|v| serde_json::from_str::<Value>(&v).ok())
+            .filter(|v| !v.is_string() && !v.is_null())
+        {
+            initial.local_ui.insert(key.into(), value);
+        }
+    }
+    Ok(())
+}

@@ -9,15 +9,14 @@ use with Netcatty.
 
 ## Summary
 
-Netcatty does not operate a centralized user account, advertising, analytics,
-or crash-reporting service. The Netcatty maintainers do not automatically
-receive your saved hosts, credentials, terminal contents, files, chat history,
-or diagnostic logs.
+Netcatty does not require a central user account. We count public sponsor
+directory requests by day without assigning user or device identifiers.
+The Netcatty maintainers do not automatically receive your saved hosts,
+credentials, terminal contents, files, chat history, or diagnostic logs.
 
 Netcatty stores application data on your device by default. It connects to
-external services only when required for a feature you use, including update
-checks, remote connections, cloud sync, AI providers, and user-installed or
-user-configured integrations.
+external services for update checks, sponsor directory refreshes, remote
+connections, cloud sync, AI providers, and integrations you configure.
 
 ## Data stored on your device
 
@@ -41,6 +40,15 @@ uninstalling Netcatty and removing its application-data directory. Data kept
 by a third-party service must be removed through that service.
 
 ## Network connections and third parties
+
+The app automatically fetches the public list of sponsored AI providers from
+`https://sponsors.netcatty.app/v1/providers` at startup when the cached list
+is missing or at least 24 hours old, then daily and when a scheduled listing
+starts or expires. Cloudflare
+handles normal network information such as the connecting IP address.
+The directory service stores a daily request total. The request includes
+no device ID, account, credentials, or chat data. The app uses a local copy
+when offline. Choosing a provider and configuring it are separate actions.
 
 Netcatty sends data directly to third parties in the following situations:
 

@@ -1,0 +1,17 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "shot", "name": "E9-0-solo"},
+  {"op": "eval", "save": "E9-0-solo", "file": "scripts/qis66-plans/state.js"},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 2.5,
+   "path": [
+     {"to": [1390, 468], "mid": [{"op": "shot", "name": "E9-1-mid-right"}, {"op": "eval", "save": "E9-1-mid-right", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [10, 468], "mid": [{"op": "eval", "save": "E9-2-mid-left", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 46], "mid": [{"op": "eval", "save": "E9-3-mid-top", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 890], "mid": [{"op": "eval", "save": "E9-4-mid-bottom", "file": "scripts/qis66-plans/state.js"}]}
+   ]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "E9-5-after-self-drop"},
+  {"op": "eval", "save": "E9-5-after-self-drop", "file": "scripts/qis66-plans/state.js"}
+]

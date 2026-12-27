@@ -1,0 +1,277 @@
+diff --git a/src/cloudHost.ts b/src/cloudHost.ts
+new file mode 100644
+--- /dev/null
++++ b/src/cloudHost.ts
+@@ -0,0 +1,21 @@
++export function defaultCloudHost(engine: string): string | undefined {
++  switch (engine) {
++    case 'cloudflare-d1': return 'api.cloudflare.com';
++    case 'bigquery': return 'bigquery.googleapis.com';
++    case 'snowflake':
++    case 'databricks':
++    case 'salesforce': return '';
++    default: return undefined;
++  }
++}
++
++export function connectionHost(engine: string, host: string, accountId?: string): string {
++  const fallback = defaultCloudHost(engine);
++  if (fallback === undefined) return host || '127.0.0.1';
++  if (host.trim()) return host.trim();
++  const account = accountId?.trim();
++  if (engine === 'snowflake' && account && /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i.test(account)) {
++    return account + '.snowflakecomputing.com';
++  }
++  return fallback;
++}
+diff --git a/src/drivers/httpClient.ts b/src/drivers/httpClient.ts
+--- a/src/drivers/httpClient.ts
++++ b/src/drivers/httpClient.ts
+@@ -22,6 +22,7 @@
+ const td = new TextDecoder('utf-8');
+ 
+ export interface HttpEndpointConfig {
++  noStreamFallback?: boolean;
+   host: string;
+   port: number;
+   tls: boolean;
+@@ -198,6 +199,7 @@
+     !endpoint.caPem;
+ 
+   if (canUseDirectHttp && transport.httpRequest) {
++    if (endpoint.noStreamFallback) return transport.httpRequest(req);
+     try {
+       return await transport.httpRequest(req);
+     } catch {
+diff --git a/src/drivers/httpSqlDriver.ts b/src/drivers/httpSqlDriver.ts
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -1,3 +1,4 @@
++import { connectionHost, defaultCloudHost } from '../cloudHost';
+ /**
+  * Pure-TS Browser-Sandbox HTTP/REST SQL Driver (`family: 'http_sql'`).
+  * Supports:
+@@ -697,17 +698,13 @@
+     this.config = { ...config, port };
+     this.transport = transport;
+     this._tlsActive = tls;
+-    const defaultHost =
+-      this._engine === 'cloudflare-d1'
+-        ? 'api.cloudflare.com'
+-        : this._engine === 'bigquery'
+-          ? 'bigquery.googleapis.com'
+-          : this._engine === 'snowflake' && config.accountId
+-            ? `${config.accountId}.snowflakecomputing.com`
+-            : '127.0.0.1';
+-    const rawHost = (config.host || defaultHost).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
++    const cloud = defaultCloudHost(this._engine) !== undefined;
++    const rawHost = connectionHost(this._engine, config.host || '', config.accountId)
++      .trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
++    if (cloud && !rawHost) throw new Error('Host is required.');
+     this.endpoint = {
+-      host: rawHost || defaultHost,
++      noStreamFallback: cloud,
++      host: rawHost || '127.0.0.1',
+       port,
+       tls,
+       allowSelfSigned: config.allowSelfSigned,
+diff --git a/src/ui/components/ConnectionDrawer.tsx b/src/ui/components/ConnectionDrawer.tsx
+--- a/src/ui/components/ConnectionDrawer.tsx
++++ b/src/ui/components/ConnectionDrawer.tsx
+@@ -1,3 +1,4 @@
++import { connectionHost, defaultCloudHost } from '../../cloudHost';
+ /**
+  * Sleek Database Connection Drawer (`AsidePanel` style, 420px wide) AND standalone modal support.
+  * Features:
+@@ -142,7 +143,7 @@
+   const hasApiKeyField = Boolean(profile?.fields.includes('apiKey'));
+   const hasOrgField = Boolean(profile?.fields.includes('org'));
+   const hasNamespaceField = Boolean(profile?.fields.includes('namespace'));
+-  const hasAccountIdField = Boolean(profile?.fields.includes('accountId'));
++  const hasAccountIdField = draft.engine === 'snowflake' || Boolean(profile?.fields.includes('accountId'));
+   const hasWarehouseIdField = Boolean(profile?.fields.includes('warehouseId'));
+   const hasRegionField = Boolean(profile?.fields.includes('region'));
+   const hasVhostField = Boolean(profile?.fields.includes('vhost'));
+@@ -285,6 +286,10 @@
+   };
+ 
+   const handleSubmit = async (connectNow: boolean) => {
++    if (defaultCloudHost(draft.engine) !== undefined && !connectionHost(draft.engine, draft.host, draft.accountId)) {
++      setFormError(t('Host is required.'));
++      return;
++    }
+     if (!draft.name.trim()) {
+       setFormError(t('Connection name is required.'));
+       return;
+@@ -643,7 +648,7 @@
+                   <input
+                     type="text"
+                     className="ndb-mono"
+-                    placeholder="127.0.0.1"
++                    placeholder={connectionHost(draft.engine, '', draft.accountId) || 'service-hostname'}
+                     value={draft.host}
+                     onChange={(e) => setDraft({ ...draft, host: e.currentTarget.value })}
+                   />
+@@ -673,6 +678,18 @@
+                       onChange={(e) => setDraft({ ...draft, database: e.currentTarget.value })}
+                     />
+                   </label>
++                  {['bigquery', 'snowflake', 'databricks'].includes(draft.engine) && (
++                    <label className="ndb-field">
++                      <span>{draft.engine === 'bigquery' ? t('Dataset') : t('Default schema')}</span>
++                      <input
++                        type="text"
++                        className="ndb-mono"
++                        placeholder="schema-or-dataset"
++                        value={draft.schema}
++                        onChange={(e) => setDraft({ ...draft, schema: e.currentTarget.value })}
++                      />
++                    </label>
++                  )}
+                   {isMongo && (
+                     <label className="ndb-field">
+                       <span>{t('Auth Source')}</span>
+diff --git a/src/ui/components/WelcomeView.tsx b/src/ui/components/WelcomeView.tsx
+--- a/src/ui/components/WelcomeView.tsx
++++ b/src/ui/components/WelcomeView.tsx
+@@ -1,3 +1,4 @@
++import { connectionHost } from '../../cloudHost';
+ /**
+  * Clean, generous Netcatty-native Welcome / Empty State screen when no tab is active.
+  */
+@@ -134,7 +135,7 @@
+                 const endpoint =
+                   conn.engine === 'sqlite'
+                     ? conn.sqliteFileName || (conn.sqliteMode === 'demo' ? 'Sample DB' : 'In-Memory')
+-                    : `${conn.host || '127.0.0.1'}:${conn.port}${conn.database ? ` / ${conn.database}` : ''}`;
++                    : `${connectionHost(conn.engine, conn.host, conn.accountId) || '—'}:${conn.port}${conn.database ? ` / ${conn.database}` : ''}`;
+                 return (
+                   <div key={conn.id} className={`ndb-conn-card ${isOnline ? 'is-online' : ''}`}>
+                     <button
+diff --git a/src/ui/storage.ts b/src/ui/storage.ts
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -1,3 +1,4 @@
++import { defaultCloudHost } from '../cloudHost';
+ /**
+  * Persistent storage & encrypted secret manager for the Database Workbench.
+  * Uses Netcatty's `context.storage` (JSON KV) and `context.secrets` (encrypted plugin-owned secrets).
+@@ -362,7 +363,7 @@
+     group: String(raw.group ?? ''),
+     color: (typeof raw.color === 'string' ? raw.color : 'none') as SavedConnection['color'],
+     engine: (typeof raw.engine === 'string' ? raw.engine : 'postgres') as SavedConnection['engine'],
+-    host: String(raw.host ?? '127.0.0.1'),
++    host: String(raw.host ?? defaultCloudHost(String(raw.engine)) ?? '127.0.0.1'),
+     port: typeof raw.port === 'number' ? raw.port : 5432,
+     database: String(raw.database ?? ''),
+     schema: String(raw.schema ?? ''),
+diff --git a/src/ui/i18n.ts b/src/ui/i18n.ts
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -590,6 +590,9 @@
+   'Messaging / MQ': '消息队列',
+   'Protocol Variant': '协议变体',
+   'Account / Project ID': '账号 / 项目 ID',
++  'Dataset': '数据集',
++  'Default schema': '默认模式',
++  'Host is required.': '请填写主机地址。',
+   'Warehouse ID': '数据仓库 ID',
+   'Region': '区域',
+   'Virtual Host': '虚拟主机',
+diff --git a/src/ui/sessionManager.ts b/src/ui/sessionManager.ts
+--- a/src/ui/sessionManager.ts
++++ b/src/ui/sessionManager.ts
+@@ -1,3 +1,4 @@
++import { connectionHost, defaultCloudHost } from '../cloudHost';
+ /**
+  * Driver session lifecycle, schema metadata loading, completion schema building,
+  * cell value coercion, and dialect helpers.
+@@ -77,11 +78,11 @@
+                 : '';
+   return {
+     id: `conn-${now}-${Math.random().toString(36).slice(2, 7)}`,
+-    name: isSqlite ? 'Sample SQLite' : `${profile.label} Local`,
++    name: isSqlite ? 'Sample SQLite' : defaultCloudHost(engine) !== undefined ? profile.label : `${profile.label} Local`,
+     group: '',
+     color: 'none',
+     engine,
+-    host: isSqlite ? '' : '127.0.0.1',
++    host: isSqlite ? '' : connectionHost(engine, ''),
+     port: profile.defaultPort || 0,
+     database: defaultDb,
+     schema:
+@@ -196,7 +197,7 @@
+     id: conn.id,
+     name: conn.name,
+     engine: conn.engine,
+-    host: conn.host || '127.0.0.1',
++    host: connectionHost(conn.engine, conn.host, conn.accountId),
+     port: conn.port || selectedVariant?.defaultPort || profile.defaultPort,
+     database: conn.database || undefined,
+     schema: conn.schema || undefined,
+diff --git a/tests/cloudConnections.test.ts b/tests/cloudConnections.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/cloudConnections.test.ts
+@@ -0,0 +1,61 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { buildDriverConfig, makeDefaultConnection, testSavedConnection } from '../src/ui/sessionManager';
++import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
++
++for (const [engine, target] of [
++  ['cloudflare-d1', 'api.cloudflare.com'],
++  ['bigquery', 'bigquery.googleapis.com'],
++  ['snowflake', 'demo.eu.snowflakecomputing.com'],
++  ['databricks', 'workspace.invalid'],
++  ['salesforce', 'org.invalid'],
++] as const) {
++  test(engine + ' uses a single authorized route for the connection probe', async () => {
++    const conn = makeDefaultConnection(engine);
++    if (target.endsWith('.invalid')) conn.host = target;
++    Object.assign(conn, { accountId: 'demo.eu', warehouseId: 'wh', database: 'db', schema: 'demo', apiKey: 'fixture' });
++    const requests: Array<{url: string; headers: Record<string,string>; body?: {data: string}}> = [];
++    let streams = 0;
++    const context = { network: {
++      request: async (req: typeof requests[number]) => { requests.push(req); throw new Error('denied'); },
++      connect: async () => { streams++; throw new Error('unexpected fallback'); },
++    } } as unknown as PluginContext;
++    const result = await testSavedConnection(context, conn, undefined);
++    assert.equal(result.ok, false);
++    assert.equal(streams, 0);
++    assert.equal(requests.length, 1);
++    assert.equal(new URL(requests[0].url).origin, 'https://' + target);
++    assert.equal(requests[0].headers.Authorization, 'Bearer fixture');
++    if (engine === 'snowflake' || engine === 'databricks') {
++      const body = JSON.parse(requests[0].body!.data);
++      assert.equal(body.schema, 'demo');
++      assert.equal(body.warehouse ?? body.warehouse_id, 'wh');
++    }
++    assert.equal(buildDriverConfig({ ...conn, host: '127.0.0.1' }, undefined).host, '127.0.0.1');
++  });
++}
++
++test('missing tenant or malformed account does not initiate network access', async () => {
++  for (const engine of ['snowflake', 'databricks', 'salesforce'] as const) {
++    const conn = { ...makeDefaultConnection(engine), accountId: 'bad.invalid/path' };
++    const result = await testSavedConnection({network:{}} as PluginContext, conn, undefined);
++    assert.match(result.error || '', /Host is required/);
++  }
++});
++
++test('BigQuery uses the selected dataset and location in a query', async () => {
++  const driver = new HttpSqlDriver('bigquery');
++  const config = buildDriverConfig({ ...makeDefaultConnection('bigquery'), accountId: 'demo', schema: 'sales', region: 'EU' }, undefined);
++  let body: Record<string, unknown> = {};
++  await driver.connect(config, {
++    connect: async () => { throw new Error('unexpected stream'); },
++    httpRequest: async req => {
++      if (req.body) body = JSON.parse(String(req.body));
++      return { status: 200, headers: {}, body: new TextEncoder().encode('{"jobComplete":true,"rows":[]}') };
++    },
++  });
++  await driver.query('SELECT 1');
++  assert.deepEqual(body.defaultDataset, { projectId: 'demo', datasetId: 'sales' });
++  assert.equal(body.location, 'EU');
++});

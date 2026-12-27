@@ -1,0 +1,81 @@
+//! macOS compatibility for this app's existing safeStorage.encryptString records.
+//! The OS authorizes access. Never create, replace or fall back to another app's key.
+use super::*;
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use zeroize::Zeroizing;
+
+pub(super) struct Fields {
+    key: Mutex<Option<Zeroizing<[u8; 16]>>>,
+    store: Arc<dyn SecretStore>,
+}
+fn denied() -> DomainError {
+    DomainError::SecretStore(
+        "Unable to open saved Netcatty credentials with this Mac's Keychain.".into(),
+    )
+}
+impl Fields {
+    pub(super) fn new(store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            key: Mutex::new(None),
+            store,
+        }
+    }
+    pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
+        if !refresh {
+            return self.key.try_lock().ok()?.as_ref().map(|_|true);
+        }
+        Some(Self::new(self.store.clone()).key().is_ok())
+    }
+    fn key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
+        let mut cached = self.key.lock().map_err(|_| denied())?;
+        if let Some(key) = cached.as_ref() {
+            return Ok(key.clone());
+        }
+        let password = Zeroizing::new(
+            self.store
+                .get_secret(ELECTRON_KEYCHAIN_ACCOUNT)?
+                .filter(|s| !s.is_empty())
+                .ok_or_else(denied)?,
+        );
+        let mut key = Zeroizing::new([0; 16]);
+        // Match Electron's synchronous macOS backend, only for existing desktop records.
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", 1003, &mut *key);
+        *cached = Some(key.clone());
+        Ok(key)
+    }
+    pub(super) fn open(&self, text: &str) -> Result<String, DomainError> {
+        let Some(encoded) = text.strip_prefix("enc:v1:") else {
+            if text.starts_with("enc:") {
+                return Err(denied());
+            }
+            return Ok(text.into());
+        };
+        let mut bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| denied())?);
+        if !bytes.starts_with(b"v10") || bytes.len() < 19 {
+            return Err(denied());
+        }
+        let plain =
+            cbc::Decryptor::<aes::Aes128>::new((&*self.key()?).into(), (&[b' '; 16]).into())
+                .decrypt_padded_mut::<Pkcs7>(&mut bytes[3..])
+                .map_err(|_| denied())?;
+        std::str::from_utf8(plain)
+            .map(str::to_owned)
+            .map_err(|_| denied())
+    }
+    pub(super) fn seal(&self, text: &str) -> Result<String, DomainError> {
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        if crate::credentials::is_encrypted_credential_placeholder(Some(text)) {
+            return Err(denied());
+        }
+        let mut bytes = Zeroizing::new(vec![0u8; text.len() + 19]);
+        bytes[..3].copy_from_slice(b"v10");
+        bytes[3..3 + text.len()].copy_from_slice(text.as_bytes());
+        let size = cbc::Encryptor::<aes::Aes128>::new((&*self.key()?).into(), (&[b' '; 16]).into())
+            .encrypt_padded_mut::<Pkcs7>(&mut bytes[3..], text.len())
+            .map_err(|_| denied())?
+            .len();
+        Ok(format!("enc:v1:{}", BASE64.encode(&bytes[..size + 3])))
+    }
+}

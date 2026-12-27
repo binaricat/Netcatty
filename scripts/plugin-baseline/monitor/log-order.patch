@@ -1,0 +1,44 @@
+--- a/src/ui/tabs/ServicesTab.tsx
++++ b/src/ui/tabs/ServicesTab.tsx
+@@ -1,3 +1,3 @@
+-import React, { useCallback, useEffect, useMemo, useState } from 'react';
++import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import {
+   PluginCodeEditor,
+@@ -56,4 +56,6 @@
+   const [logText, setLogText] = useState('');
+   const [logLoading, setLogLoading] = useState(false);
++  // The source, range and priority controls remain usable during a read.
++  const logRequest = useRef(0);
+ 
+   const [pendingOp, setPendingOp] = useState<PendingOp | null>(null);
+@@ -179,4 +181,5 @@
+   const fetchLogsForTarget = useCallback(
+     async (target: LogTarget, lines: 50 | 120 | 500, priority: LogPriorityFilter) => {
++      const request = ++logRequest.current;
+       setLogTarget(target);
+       setLogPriority(priority);
+@@ -190,9 +193,9 @@
+               ? await engine.fetchContainerLogs(host, target.runtime, target.id, lines)
+               : await engine.fetchSystemLogs(host, target.source, lines, priority);
+-        setLogText(out);
++        if (logRequest.current === request) setLogText(out);
+       } catch (err) {
+-        setLogText(err instanceof Error ? err.message : String(err));
++        if (logRequest.current === request) setLogText(err instanceof Error ? err.message : String(err));
+       } finally {
+-        setLogLoading(false);
++        if (logRequest.current === request) setLogLoading(false);
+       }
+     },
+@@ -625,5 +628,9 @@
+                 {t('copyLogs')}
+               </button>
+-              <button type="button" className="nm-btn nm-btn-sm" onClick={() => setLogTarget(null)}>
++              <button type="button" className="nm-btn nm-btn-sm" onClick={() => {
++                ++logRequest.current;
++                setLogLoading(false);
++                setLogTarget(null);
++              }}>
+                 {t('closeLogs')}
+               </button>

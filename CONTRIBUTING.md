@@ -1,6 +1,6 @@
 # Contributing to Netcatty
 
-Thank you for your interest in contributing to Netcatty — an AI-powered SSH client, SFTP browser, and terminal manager built with Electron, React, and xterm.js.
+Thank you for your interest in contributing to Netcatty — an AI-powered SSH client, SFTP browser, and terminal manager built with Rust and GPUI.
 
 Please read this guide before submitting issues or pull requests.
 
@@ -39,35 +39,20 @@ structure (required headings such as "Steps to reproduce" or
 
 ## Development Setup
 
-**Prerequisites:** Node.js 22+ and npm.
+Use Rust 1.100.1, CMake, Python 3.11+ and Node.js 24+. See [native packaging](docs/native-packaging.md) for platform dependencies.
 
 ```bash
-# Clone the repository
-git clone https://github.com/binaricat/Netcatty.git
-cd Netcatty
-
-# Install dependencies
+rustup toolchain install 1.100.1 --profile minimal
 npm ci
-
-# Start in development mode (Vite + Electron)
-npm run dev
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
 ```
 
-## Build & Package
+## Build and test
 
 ```bash
-npm run build          # Build for production
-npm run pack           # Package for current platform
-npm run pack:mac       # macOS (DMG + ZIP)
-npm run pack:win       # Windows (NSIS, portable, ZIP)
-npm run pack:linux     # Linux (AppImage, DEB, RPM, pacman)
-```
-
-## Linting and Tests
-
-```bash
-npm run lint           # Run ESLint
-npm test               # Run the test suite
+cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
+cargo +1.100.1 test --locked -p netcatty-sftp-core -p netcatty-upload-plan
+npm test
 ```
 
 ## Pull Request Process
@@ -84,9 +69,8 @@ npm test               # Run the test suite
    ```
 5. Push the branch and open a Pull Request against `main`. Use the checklist in
    [`.github/PULL_REQUEST_TEMPLATE.md`](https://github.com/binaricat/Netcatty/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
-6. Run `npm run lint` and `npm test` before requesting review.
-7. If you changed the capability catalog, run `npm run generate:capability-tools`
-   and commit any generated updates.
+6. Run the relevant Rust and plugin tests. Include platform coverage in the PR.
+7. Run `npm run generate:plugin-contract` after plugin contract changes.
 8. Ensure all CI checks pass before requesting review.
 
 ## Commit Message Convention

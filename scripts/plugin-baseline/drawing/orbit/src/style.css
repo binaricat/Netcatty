@@ -1,0 +1,22 @@
+section { display: flex; flex-direction: column; width: 100%; gap: 8px; }
+
+.bearings { position: relative; height: 48px; }
+.bearing {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+  padding: 2px 8px;
+  pointer-events: none;
+  background: #285685;
+  border: 1px solid #80c0ff;
+  color: #ffffff;
+  border-radius: 10px;
+}
+.nw { transform: translate(26px, 24px) translate(-50%, -50%) rotate(45deg); }
+.ne { transform: translate(76px, 24px) translate(-50%, -50%) rotate(-45deg); }

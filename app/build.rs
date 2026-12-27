@@ -1,0 +1,66 @@
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        compile_windows_version_info();
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Mach-O keeps a separate export trie even after stripping symbols.
+        // Hide Rust v0 nested and generic functions in the desktop executable.
+        // Leave named C/Objective-C entry points and debug symbols intact.
+        for pattern in ["__RNv*", "__RINv*"] {
+            println!("cargo:rustc-link-arg-bin=netcatty-gpui=-Wl,-unexported_symbol,{pattern}");
+        }
+    }
+}
+
+// Embed the public Windows executable identity before packaging or signing.
+// The internal Cargo target deliberately keeps its existing name.
+fn compile_windows_version_info() {
+    let version = env!("CARGO_PKG_VERSION");
+    let major: u16 = env!("CARGO_PKG_VERSION_MAJOR")
+        .parse()
+        .expect("PE version major");
+    let minor: u16 = env!("CARGO_PKG_VERSION_MINOR")
+        .parse()
+        .expect("PE version minor");
+    let patch: u16 = env!("CARGO_PKG_VERSION_PATCH")
+        .parse()
+        .expect("PE version patch");
+    let resource = format!(
+        r#"
+1 VERSIONINFO
+ FILEVERSION {major},{minor},{patch},0
+ PRODUCTVERSION {major},{minor},{patch},0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "binaricat\0"
+            VALUE "FileDescription", "Netcatty\0"
+            VALUE "FileVersion", "{version}\0"
+            VALUE "InternalName", "Netcatty\0"
+            VALUE "OriginalFilename", "Netcatty.exe\0"
+            VALUE "ProductName", "Netcatty\0"
+            VALUE "ProductVersion", "{version}\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+    );
+    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"))
+        .join("netcatty-version.rc");
+    std::fs::write(&path, resource).expect("write Windows version resource");
+    embed_resource::compile_for(&path, ["netcatty-gpui"], embed_resource::NONE)
+        .manifest_required()
+        .expect("embed Netcatty Windows version resource");
+}

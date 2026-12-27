@@ -1,0 +1,144 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -2722,15 +2722,22 @@
+     return buildCompletionSchemaForSession(activeSession, activeTab.database, activeTab.schema);
+   }, [activeTab, activeSession]);
+ 
++  const canCloseTabs = useCallback((targets: WorkspaceTab[]) => {
++    if (targets.some(tab => tab.kind === 'table' && tab.committing)) {
++      notify('warning', t('Wait for the table commit to finish.'));
++      return false;
++    }
++    if (targets.some(tab => tab.kind === 'table' && hasPendingGridEdits(tab))) {
++      notify('warning', t('Commit or discard pending changes before closing the table.'));
++      return false;
++    }
++    return true;
++  }, [notify, t]);
++
+   const closeTab = useCallback((tabId: string) => {
+     const closing = tabsRef.current.find((item) => item.id === tabId);
+-    if (closing?.kind === 'table' && closing.committing) {
+-      notify('warning', t('Wait for the table commit to finish.'));
+-      return;
+-    }
+-    if (closing) {
+-      setRecentlyClosedTabs((prev) => [closing, ...prev.filter((t) => t.id !== closing.id)].slice(0, 12));
+-    }
++    if (!closing || !canCloseTabs([closing])) return;
++    setRecentlyClosedTabs((prev) => [closing, ...prev.filter((t) => t.id !== closing.id)].slice(0, 12));
+     setPinnedTabIds((prev) => prev.filter((id) => id !== tabId));
+     const idx = tabsRef.current.findIndex((item) => item.id === tabId);
+     const next = tabsRef.current.filter((item) => item.id !== tabId);
+@@ -2756,7 +2763,7 @@
+         setActiveConnectionId((cur) => (cur === SYNTHETIC_GRAPH_CONNECTION_ID ? null : cur));
+       }
+     }
+-  }, [notify, t]);
++  }, [canCloseTabs]);
+ 
+   const togglePinTab = useCallback((tabId: string) => {
+     setPinnedTabIds((prev) =>
+@@ -2769,24 +2776,21 @@
+     appendTab({ ...tab, id: uid(tab.kind) } as WorkspaceTab);
+   }, [appendTab]);
+ 
+-  const closeOtherTabs = useCallback((keepTabId: string) => {
+-    const pinSet = new Set(pinnedTabIds);
+-    const kept = tabsRef.current.filter((item) => item.id === keepTabId || pinSet.has(item.id) || (item.kind === 'table' && item.committing));
++  const closeUnpinnedTabs = useCallback((keepTabId?: string) => {
++    const current = tabsRef.current;
++    if (keepTabId && !current.some(tab => tab.id === keepTabId)) return;
++    const keep = new Set(pinnedTabIds);
++    if (keepTabId) keep.add(keepTabId);
++    // Validate the entire batch before changing the active tab or dropping siblings.
++    if (!canCloseTabs(current.filter(tab => !keep.has(tab.id)))) return;
++    const kept = current.filter(tab => keep.has(tab.id));
+     tabsRef.current = kept;
+     setTabs(kept);
+-    activeTabIdRef.current = keepTabId;
+-    setActiveTabId(keepTabId);
+-  }, [pinnedTabIds]);
+-
+-  const closeAllTabs = useCallback(() => {
+-    const pinSet = new Set(pinnedTabIds);
+-    const kept = tabsRef.current.filter((item) => pinSet.has(item.id) || (item.kind === 'table' && item.committing));
+-    tabsRef.current = kept;
+-    setTabs(kept);
+-    const nextActive = kept[0]?.id ?? null;
++    const nextActive = keepTabId ?? kept[0]?.id ?? null;
+     activeTabIdRef.current = nextActive;
+     setActiveTabId(nextActive);
+-  }, [pinnedTabIds]);
++    setActiveConnectionId(kept.find(tab => tab.id === nextActive)?.connectionId ?? activeConnectionId);
++  }, [activeConnectionId, canCloseTabs, pinnedTabIds]);
+ 
+   const duplicateTab = useCallback(
+     (tab: WorkspaceTab) => {
+@@ -3964,8 +3968,8 @@
+                               onSelect: () => togglePinTab(tab.id),
+                             },
+                             { id: 'close', label: t('Close Tab'), dividerBefore: true, onSelect: () => closeTab(tab.id) },
+-                            { id: 'close-others', label: t('Close Others'), disabled: tabs.length <= 1, onSelect: () => closeOtherTabs(tab.id) },
+-                            { id: 'close-all', label: t('Close All'), onSelect: () => closeAllTabs() },
++                            { id: 'close-others', label: t('Close Others'), disabled: tabs.length <= 1, onSelect: () => closeUnpinnedTabs(tab.id) },
++                            { id: 'close-all', label: t('Close All'), onSelect: () => closeUnpinnedTabs() },
+                           ];
+                           if (tab.kind === 'sql' || tab.kind === 'table') {
+                             menuItems.push({
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -66,6 +66,7 @@
+   'Cannot read views or routines. Reload before copying or exporting the dictionary.': '无法读取视图或例程。请重新加载后再复制或导出数据字典。',
+   'This SQLite engine does not support FTS5. Reloading cannot enable it.': '当前 SQLite 引擎不支持 FTS5，重新加载也无法启用。',
+   'Unreadable tables ({count}) include {names}. Dictionary copy and export are disabled.': '有 {count} 张表无法读取（{names}），已停用数据字典的复制和导出。',
++  'Commit or discard pending changes before closing the table.': '请先提交或放弃未提交的修改，再关闭表格。',
+   'Wait for the table commit to finish.': '请等待表格提交完成。',
+   'Preview is out of date. Review the current changes again.': '预览已过期，请重新核对当前更改。',
+   'Commit or discard pending changes before reloading the table.': '请先提交或放弃待处理的更改，再重新加载表格。',
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -1134,3 +1134,43 @@
+     await h.dispose();
+   }
+ });
++
++test('Close shortcut preserves staged grid edits until discarded', async () => {
++  const h = await mountWorkbenchHarness();
++  try {
++    const { save } = await stagedCustomer(h);
++    await save('mod+w');
++    assert.ok(h.text(h.tree).includes('Commit or discard pending changes before closing the table.'));
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'First edit');
++    await h.clickButton('Discard', true);
++    await h.settle(() => !getPendingRegion(h), 'discard staged changes');
++    await save('mod+w');
++    await h.settle(() => !h.find(n => n.attributes?.['data-plugin-widget'] === 'data-grid'), 'close clean grid');
++  } finally {
++    await h.dispose();
++  }
++});
++
++test('Close All skips a pinned dirty table but closes its clean siblings', async () => {
++  const h = await mountWorkbenchHarness();
++  try {
++    await stagedCustomer(h);
++    const tab = (name: string) => h.find(n =>
++      n.element === 'button' && n.attributes?.title === 'Sample SQLite — ' + name);
++    const menu = async () => {
++      const parent = h.find(n => n.children?.some(child => child.id === tab('customers')?.id) === true);
++      assert.ok(parent);
++      await h.fireEvent(parent, { type: 'contextmenu', clientX: 50, clientY: 50 });
++    };
++    assert.ok(tab('Query 1'));
++    await menu();
++    await h.clickButton('Pin Tab');
++    await menu();
++    await h.clickButton('Close All');
++    assert.ok(!tab('Query 1'));
++    assert.ok(tab('customers'));
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'First edit');
++  } finally {
++    await h.dispose();
++  }
++});

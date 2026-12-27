@@ -952,7 +952,7 @@ test('registerHostReactView keeps host remote tree valid when keyed siblings reo
 
   const { act, useState } = await import('react');
   const { registerHostReactView } = await import('./hostReact.js');
-  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+  const { createPluginRemoteTree } = await import('../test/fixtures/pluginRemoteTree.js');
 
   const staged = createPluginRemoteTree();
   let latestTree = staged.snapshot();
@@ -1062,7 +1062,7 @@ test('hostDom reconciles physical DOM moves across parents, newly created wrappe
   }
 
   const { registerHostDomView } = await import('./hostDom.js');
-  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+  const { createPluginRemoteTree } = await import('../test/fixtures/pluginRemoteTree.js');
   const staged = createPluginRemoteTree();
   let latestTree = staged.snapshot();
   let receive: (value: JsonValue) => void = () => {};
@@ -1165,7 +1165,7 @@ test('hostDom preserves leading header and nav siblings across React Suspense la
   const React = await import('react');
   const { act } = React;
   const { registerHostReactView } = await import('./hostReact.js');
-  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+  const { createPluginRemoteTree } = await import('../test/fixtures/pluginRemoteTree.js');
   const staged = createPluginRemoteTree();
   let latestTree = staged.snapshot();
   let receive: (value: JsonValue) => void = () => {};

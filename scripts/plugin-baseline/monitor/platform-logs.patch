@@ -1,0 +1,80 @@
+--- a/src/domain/collectors.ts
++++ b/src/domain/collectors.ts
+@@ -341,7 +341,7 @@
+   const safeLines = Math.max(10, Math.min(500, Math.trunc(lines)));
+   if (source === 'windows' || osFamily === 'windows') {
+     const levelFilter = priority === 'err' ? ' -Level 1,2' : priority === 'warn' ? ' -Level 1,2,3' : '';
+-    const ps = `Get-WinEvent -FilterHashtable @{LogName='System'${levelFilter ? (priority === 'err' ? ';Level=1,2' : ';Level=1,2,3') : ''}} -MaxEvents ${safeLines} -ErrorAction SilentlyContinue | ForEach-Object { "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}: {3}" -f $_.TimeCreated,$_.LevelDisplayName,$_.ProviderName,($_.Message -replace '[\\r\\n]+',' ') }`;
++    const ps = `try { Get-WinEvent -FilterHashtable @{LogName='System'${levelFilter ? (priority === 'err' ? ';Level=1,2' : ';Level=1,2,3') : ''}} -MaxEvents ${safeLines} -ErrorAction Stop | ForEach-Object { "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}: {3}" -f $_.TimeCreated,$_.LevelDisplayName,$_.ProviderName,($_.Message -replace '[\\r\\n]+',' ') } } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }`;
+     return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+   }
+   if (source === 'dmesg') {
+--- a/src/services/monitorEngine.ts
++++ b/src/services/monitorEngine.ts
+@@ -453,8 +453,13 @@
+         linuxDiskStdout: entry.cachedLinuxDiskStdout,
+       });
+ 
+-      // Fallback to Windows OpenSSH PowerShell probe if uname failed or reported non-POSIX Windows
+-      if (!parsed.ok && !entry.useWindowsFallback && (parsed.unsupported || /not supported|Unable to parse/i.test(parsed.error))) {
++      // cmd.exe rejects the opening brace on stderr. Ordinary empty SSH
++      // responses (including disconnects) must not start a PowerShell probe.
++      const hint = monitorOsHint(entry.host.os);
++      const cmdRejectedShell = !entry.state.stats && (!hint || hint === 'windows')
++        && !primary.stdout.trim() && primary.exitCode != null && primary.exitCode !== 0
++        && /^'\{' is not recognized as an internal or external command/i.test(primary.stderr.trim());
++      if (!parsed.ok && !entry.useWindowsFallback && (cmdRejectedShell || parsed.unsupported || /not supported|Unable to parse/i.test(parsed.error))) {
+         try {
+           const winRes = await this.#execBounded(entry.host, buildWindowsStatsCommand(), 10_000, 128 * 1024, entry);
+           primaryNow = this.#now();
+--- a/tests/parsers.test.ts
++++ b/tests/parsers.test.ts
+@@ -44,6 +44,10 @@
+   for (const [priority, filter] of [['warn', ';Level=1,2,3'], ['err', ';Level=1,2'], ['all', '']] as const) {
+     const command = buildSystemLogsCommand('windows', 50, priority, 'windows');
+     assert.ok(command.includes("Get-WinEvent -FilterHashtable @{LogName='System'" + filter + '} -MaxEvents 50'));
++    assert.ok(command.includes("-ErrorAction Stop"));
++    assert.ok(command.includes("-notlike 'NoMatchingEventsFound*'"));
++    assert.ok(command.includes("[Console]::Error.WriteLine($_.Exception.Message); exit 1"));
++    assert.ok(!command.includes("SilentlyContinue"));
+   }
+ });
+ 
+--- a/tests/engine.test.ts
++++ b/tests/engine.test.ts
+@@ -512,3 +512,35 @@
+     engine.dispose();
+   }
+ });
++
++test('cmd.exe stderr selects PowerShell only on a compatible initial failure', async () => {
++  const rejected = "'{' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
++  for (const [os, stderr, exitCode, windows] of [
++    [undefined, rejected, 1, true], ['Windows Server', rejected, 1, true],
++    ['Linux', rejected, 1, false], [undefined, rejected, 0, false],
++    [undefined, 'Permission denied', 1, false], [undefined, '', 1, false],
++  ] as const) {
++    let primary = 0, probes = 0;
++    const engine = new MonitorEngine(createMockBridge((cmd) => {
++      if (cmd.includes('OSFAM:windows')) {
++        probes++;
++        return { stdout: 'OSFAM:windows|CPU:28|CORES:4|MEMINFO:8192 4096 0 0 0 0|HOST:win|OS:Windows|UPTIME:1200' };
++      }
++      if (cmd.includes('OSFAM:linux')) primary++;
++      return { stdout: '', stderr, exitCode };
++    }));
++    try {
++      engine.reconcileHosts([{ hostId: 'node', hostBindingToken: 'node', label: 'Node', hostname: 'node', os }], { running: true, interval: 60 });
++      await new Promise((resolve) => setTimeout(resolve, 20));
++      assert.equal(engine.getSnapshot().hosts.node?.status, windows ? 'live' : 'error');
++      if (windows) {
++        engine.refreshAllNow();
++        await new Promise((resolve) => setTimeout(resolve, 20));
++      }
++      assert.equal(primary, 1);
++      assert.equal(probes, windows ? 2 : 0);
++    } finally {
++      engine.dispose();
++    }
++  }
++});

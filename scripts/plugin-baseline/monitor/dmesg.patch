@@ -1,0 +1,15 @@
+--- a/src/domain/collectors.ts
++++ b/src/domain/collectors.ts
+@@ -334,5 +334,5 @@
+   }
+   if (source === 'dmesg') {
+-    return `LC_ALL=C dmesg -T 2>/dev/null | tail -n ${safeLines} || dmesg 2>/dev/null | tail -n ${safeLines}`;
++    return `(LC_ALL=C.UTF-8 dmesg -T 2>/dev/null || LC_ALL=C.UTF-8 dmesg 2>&1) | tail -n ${safeLines}`;
+   }
+   if (source === 'syslog') {
+@@ -349,4 +349,4 @@
+   }
+   const prio = priorityToJournalFlag(priority);
+-  return `if command -v journalctl >/dev/null 2>&1; then LC_ALL=C journalctl ${prio}-n ${safeLines} --no-pager --output=short-iso 2>&1; else tail -n ${safeLines} /var/log/syslog 2>/dev/null || tail -n ${safeLines} /var/log/messages 2>/dev/null || dmesg 2>/dev/null | tail -n ${safeLines}; fi`;
++  return `if command -v journalctl >/dev/null 2>&1; then LC_ALL=C journalctl ${prio}-n ${safeLines} --no-pager --output=short-iso 2>&1; else tail -n ${safeLines} /var/log/syslog 2>/dev/null || tail -n ${safeLines} /var/log/messages 2>/dev/null || LC_ALL=C.UTF-8 dmesg 2>&1 | tail -n ${safeLines}; fi`;
+ }

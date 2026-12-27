@@ -66,4 +66,3 @@ export function probe(Page, expected = 'ScrollArea', clipboard) {
     },
   };
 }
-

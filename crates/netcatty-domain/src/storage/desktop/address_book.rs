@@ -1,0 +1,277 @@
+//! Import self-contained Electron connections into a new native profile.
+//! Reject an entire dependency branch when a parent cannot be represented.
+//! Stripping just a proxy, jump host or login policy can change the destination.
+pub(super) mod forwards;
+mod routes;
+#[cfg(test)]
+mod tests;
+use super::*;
+use crate::host_tree::normalize_group_path;
+use crate::models::{GroupConfig, Host};
+use std::collections::HashSet;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DesktopImport {
+    pub imported_hosts: usize,
+    pub skipped_hosts: usize,
+    pub skipped_group_configs: usize,
+    pub skipped_proxies: usize,
+    pub skipped_forwards: usize,
+}
+
+fn desktop_options(value: &Value, rdp: bool) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.iter().all(|(name, v)| {
+            if v.is_null() {
+                return true;
+            }
+            match name.as_str() {
+                "enabled" | "defaultConnect" | "port" | "username" | "useHostCredentials"
+                | "tunnelViaHostSsh" | "tunnelTargetHost" | "clipboardSync" => true,
+                "domain"
+                | "resolutionMode"
+                | "multiMonitorMode"
+                | "width"
+                | "height"
+                | "colorDepth"
+                | "audioEnabled"
+                | "clipboardFilesEnabled" => rdp,
+                "ignoreCertErrors" | "remoteApplicationMode" => rdp && v == false,
+                "scalingMode" | "quality" | "compressionLevel" | "viewOnly" | "sharedSession"
+                | "showRemoteCursor" => !rdp,
+                _ => false,
+            }
+        })
+    })
+}
+
+// Host and GroupConfig preserve unknown fields via serde(flatten). Only
+// explicitly reviewed settings may cross this device-storage boundary.
+pub(super) fn valid_reference_path(path: &str) -> bool {
+    !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
+}
+
+fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: bool) -> bool {
+    record.as_object().is_some_and(|fields| {
+        fields.iter().all(|(name, v)| {
+            if v.is_null() {
+                return true;
+            }
+            match name.as_str() {
+                "path" => group,
+                "totp" => !group
+                    && (v["uri"] == ""
+                        || v["uri"].as_str().is_some_and(|s| s.starts_with("enc:v1:"))),
+                "proxyConfig" => routes::proxy(v),
+                "proxyProfileId" => v.as_str().is_some_and(|id| proxies.contains(id)),
+                "hostChain" => v
+                    .as_object()
+                    .is_some_and(|map| map.len() == 1 && v["hostIds"].is_array()),
+                "username" | "port" | "deviceType" | "order" | "notes" | "savePassword"
+                | "directProxy" | "charset" | "telnetEnabled" | "telnetPort" | "telnetUsername"
+                | "theme" | "themeOverride" | "fontFamily" | "fontFamilyOverride" | "fontSize"
+                | "fontSizeOverride" | "fontWeight" | "fontWeightOverride"
+                | "backspaceBehavior" | "moshEnabled" | "moshPorts" | "etEnabled" | "etPort" => {
+                    true
+                }
+                "serialConfig" => !group && record["protocol"] == "serial",
+                "protocol" if v == "serial" => !group,
+                "protocol" => matches!(
+                    v.as_str(),
+                    Some("ssh" | "telnet" | "mosh" | "et" | "rdp" | "vnc")
+                ),
+                "authMethod" => matches!(v.as_str(), Some("auto" | "password" | "key" | "certificate")),
+                "identityId" | "telnetIdentityId" | "identityFileId" => v.is_string(),
+                "identityFilePaths" => same_profile && v.as_array().is_some_and(|paths|
+                    paths.iter().all(|p| p.as_str().is_some_and(valid_reference_path))),
+                "agentForwarding" | "x11Forwarding" | "legacyAlgorithms" | "skipEcdsaHostKey" => {
+                    v == false
+                }
+                "password" | "telnetPassword" => v == "" || v.as_str().is_some_and(|s| s.starts_with("enc:v1:")),
+                "startupCommand" => v == "",
+                "rdpConfig" => desktop_options(v, true),
+                "vncConfig" => desktop_options(v, false),
+                "id"
+                | "label"
+                | "hostname"
+                | "group"
+                | "tags"
+                | "os"
+                | "osOverride"
+                | "connectProtocolBehavior"
+                | "authPolicyVersion"
+                | "requiresMfa"
+                | "useSshAgent"
+                | "identitiesOnly"
+                | "createdAt"
+                | "distro"
+                | "distroMode"
+                | "manualDistro"
+                | "iconMode"
+                | "iconId"
+                | "iconColorMode"
+                | "iconColor"
+                | "iconColorCustom"
+                | "sftpFileProtocol"
+                | "sftpEncoding"
+                | "sftpBookmarks"
+                | "sftpFollowTerminalCwd"
+                | "keepaliveInterval"
+                | "keepaliveCountMax"
+                | "keepaliveOverride"
+                | "sshTcpConnectTimeoutSeconds"
+                | "sshAuthReadyTimeoutSeconds"
+                | "sshInputCompatibility"
+                | "showLineTimestamps"
+                | "disableDynamicTabTitle"
+                | "pinned"
+                | "lastConnectedAt" => !group,
+                "sftpSudo" | "externalEditorShellIntegration" => !group && v == false,
+                _ => false,
+            }
+        })
+    })
+}
+
+fn canonical(path: &str) -> bool {
+    !path.is_empty() && !path.chars().any(char::is_control) && normalize_group_path(path) == path
+}
+
+fn under(path: &str, paths: &HashSet<String>) -> bool {
+    !paths.is_empty()
+        && (paths.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| paths.contains(&path[..i])))
+}
+
+pub(super) fn transfer(
+    payload: &mut SyncPayload,
+    hosts: Vec<Value>,
+    configs: Vec<Value>,
+    groups: Vec<String>,
+    profiles: Vec<Value>,
+    global_proxy: Option<&str>,
+) -> DesktopImport {
+    transfer_checked(payload, hosts, configs, groups, profiles, global_proxy, false)
+}
+
+// First-run migration stays on the original device/account. File references
+// are preserved as strings, never opened or executed during the import.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(super) fn transfer_same_profile(
+    payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
+    profiles: Vec<Value>, global_proxy: Option<&str>,
+) -> DesktopImport {
+    transfer_checked(payload, hosts, configs, groups, profiles, global_proxy, true)
+}
+
+fn transfer_checked(
+    payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
+    profiles: Vec<Value>, global_proxy: Option<&str>, same_profile: bool,
+) -> DesktopImport {
+    let profile_count = profiles.len();
+    payload.proxy_profiles = routes::profiles(profiles);
+    let proxies = payload
+        .proxy_profiles
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect::<HashSet<_>>();
+    let missing_global = global_proxy.is_some_and(|id| !proxies.contains(id));
+    let total = hosts.len();
+    let config_count = configs.len();
+    let mut blocked = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for item in configs {
+        let Some(path) = item["path"].as_str() else {
+            continue;
+        };
+        let key = normalize_group_path(path);
+        if !canonical(path) || !seen.insert(key.clone()) || !portable(&item, true, &proxies, same_profile) {
+            blocked.insert(key);
+            continue;
+        }
+        match serde_json::from_value::<GroupConfig>(item) {
+            Ok(mut config) => {
+                config.sanitize_for_vault();
+                candidates.push(config);
+            }
+            Err(_) => {
+                blocked.insert(key);
+            }
+        }
+    }
+    let mut overrides = HashSet::new();
+    candidates.retain(|cfg| {
+        if under(&cfg.path, &blocked) {
+            return false;
+        }
+        if cfg.direct_proxy == Some(true)
+            || cfg.proxy_config.is_some()
+            || cfg.proxy_profile_id.is_some()
+        {
+            overrides.insert(cfg.path.clone());
+        }
+        true
+    });
+    let duplicates = routes::duplicates(&hosts);
+    let mut imported = Vec::new();
+    for mut item in hosts {
+        if !portable(&item, false, &proxies, same_profile) {
+            continue;
+        }
+        let serial = item["protocol"] == "serial";
+        crate::models::normalize_serial_port(&mut item);
+        crate::models::discard_invalid_icon_values(&mut item);
+        let Ok(mut host) = serde_json::from_value::<Host>(item) else {
+            continue;
+        };
+        if serial {
+            // Electron mirrors baud in port, including rates above u16::MAX.
+            // Use the same legacy fill as the sync reader. Named pipes can contain spaces.
+            host = crate::models::sanitize_host(host);
+            if !host.serial_config.as_ref().is_some_and(|config| {
+                config.baud_rate > 0 && config.path == host.hostname && config.extras.is_empty()
+            }) {
+                continue;
+            }
+        }
+        let path = host.group.as_deref().unwrap_or_default();
+        if host.id.trim().is_empty()
+            || duplicates.contains(&host.id)
+            || host.hostname.trim().is_empty()
+            || host
+                .hostname
+                .chars()
+                .any(|c| (!serial && c.is_whitespace()) || c.is_control())
+            || (!path.is_empty() && (!canonical(path) || under(path, &blocked)))
+            || (!serial
+                && missing_global
+                && host.direct_proxy != Some(true)
+                && host.proxy_config.is_none()
+                && host.proxy_profile_id.is_none()
+                && !under(path, &overrides))
+        {
+            continue;
+        }
+        host.apply_local_host_defaults();
+        imported.push(host);
+    }
+    routes::retain_complete(&mut imported, &mut candidates, &mut blocked);
+    let report = DesktopImport {
+        skipped_forwards: 0,
+        skipped_proxies: profile_count - payload.proxy_profiles.len(),
+        imported_hosts: imported.len(),
+        skipped_hosts: total - imported.len(),
+        skipped_group_configs: config_count - candidates.len(),
+    };
+    let mut unique = HashSet::new();
+    payload.custom_groups = groups
+        .into_iter()
+        .filter(|path| canonical(path) && !under(path, &blocked) && unique.insert(path.clone()))
+        .collect();
+    payload.group_configs = candidates;
+    payload.hosts = imported;
+    report
+}

@@ -1,0 +1,313 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-0-one-tab"
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Return",
+    "wait": 5.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-1-two-tabs"
+  },
+  {
+    "op": "drag",
+    "from": [
+      182,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          188,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-2-workspace-a"
+  },
+  {
+    "op": "click",
+    "at": [
+      289,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Return",
+    "wait": 5.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-3-three-tabs"
+  },
+  {
+    "op": "click",
+    "at": [
+      430,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "shot",
+    "name": "G11-4a-switcher-for-fourth"
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Return",
+    "wait": 5.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-4-four-tabs"
+  },
+  {
+    "op": "click",
+    "at": [
+      344,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-5-third-tab-active"
+  },
+  {
+    "op": "drag",
+    "from": [
+      481,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          487,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G11-6-mid-merge-b"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-7-two-workspaces"
+  },
+  {
+    "op": "click",
+    "at": [
+      188,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G11-8-workspace-a-active"
+  },
+  {
+    "op": "drag",
+    "from": [
+      364,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          370,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G11-9-mid-right"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G11-10-mid-center"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          890
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G11-11-mid-bottom"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G11-12-after-cross-drop"
+  }
+]

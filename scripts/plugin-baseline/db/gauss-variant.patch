@@ -1,0 +1,716 @@
+--- a/src/ai/databaseAgentTools.ts
++++ b/src/ai/databaseAgentTools.ts
+@@ -622,7 +622,7 @@
+   }
+ 
+   const driver = session.driver as RelationalDriver;
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+   const database = typeof args.database === 'string' && args.database.trim() ? args.database.trim() : session.activeDatabase;
+   const schema = typeof args.schema === 'string' && args.schema.trim() ? args.schema.trim() : session.activeSchema;
+ 
+@@ -896,7 +896,7 @@
+   }
+ 
+   const dialect = isRelationalDriver(session.driver)
+-    ? engineToSqlDialect(session.connection.engine)
++    ? engineToSqlDialect(session.connection)
+     : session.family;
+   const cache = session.objectsBySchema[schemaCacheKey(session.activeDatabase, session.activeSchema)];
+   const tables = cache?.tables ?? [];
+@@ -924,7 +924,7 @@
+     parts.push(
+       buildBiSchemaContext({
+         engine: session.connection.engine,
+-        dialect: engineToSqlDialect(session.connection.engine),
++        dialect: engineToSqlDialect(session.connection),
+         database: session.activeDatabase,
+         schema: session.activeSchema,
+         tables,
+--- a/src/drivers/index.ts
++++ b/src/drivers/index.ts
+@@ -56,8 +56,8 @@
+   type SearchDriver,
+ } from './types';
+ 
+-export function createRelationalDriver(engine: DatabaseEngineId): RelationalDriver {
+-  const family = resolveEngineFamily(engine);
++export function createRelationalDriver(engine: DatabaseEngineId, variant?: string): RelationalDriver {
++  const family = resolveEngineFamily(engine, variant);
+   switch (family) {
+     case 'postgres':
+       return new PostgresDriver(engine);
+@@ -104,8 +104,8 @@
+   return new MqHttpDriver(engine === 'mq' ? 'pulsar' : engine);
+ }
+ 
+-export function createDriver(engine: DatabaseEngineId): AnyDatabaseDriver {
+-  const family = resolveEngineFamily(engine);
++export function createDriver(engine: DatabaseEngineId, variant?: string): AnyDatabaseDriver {
++  const family = resolveEngineFamily(engine, variant);
+   switch (family) {
+     case 'postgres':
+       return new PostgresDriver(engine);
+--- a/src/drivers/lazyFactory.ts
++++ b/src/drivers/lazyFactory.ts
+@@ -25,8 +25,8 @@
+   | KvDriver
+   | MqDriver;
+ 
+-export async function createDriverAsync(engine: DatabaseEngineId): Promise<AnyDatabaseDriver> {
+-  const family = resolveEngineFamily(engine);
++export async function createDriverAsync(engine: DatabaseEngineId, variant?: string): Promise<AnyDatabaseDriver> {
++  const family = resolveEngineFamily(engine, variant);
+   switch (family) {
+     case 'postgres': {
+       const { PostgresDriver } = await import('./postgresDriver');
+--- a/src/drivers/types.ts
++++ b/src/drivers/types.ts
+@@ -112,7 +112,8 @@
+ 
+ export type TlsMode = 'disable' | 'prefer' | 'require' | 'verify-full';
+ 
+-export function resolveEngineFamily(engine: string): EngineFamily {
++export function resolveEngineFamily(engine: string, variant?: string): EngineFamily {
++  if (engine === 'gaussdb' && variant === 'gaussdb-mysql') return 'mysql';
+   switch (engine) {
+     case 'postgres':
+     case 'postgresql':
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -55,6 +55,7 @@
+ import {
+   buildCompletionSchemaForSession,
+   engineToSqlDialect,
++  protocolEngine,
+   isBiSupportedDriver,
+   isGraphDriver,
+   isKvDriver,
+@@ -592,7 +593,7 @@
+         connectionId,
+         kind: 'sql',
+         title: customTitle || `Query ${existingCount + 1}`,
+-        dialect: engineToSqlDialect(sess.connection.engine),
++        dialect: engineToSqlDialect(sess.connection),
+         database: sess.activeDatabase,
+         schema: sess.activeSchema,
+         sql: initialSql,
+@@ -1046,7 +1047,7 @@
+           const { runTableXrayCards } = await import('../bi/workbenchActions');
+           const created = await runTableXrayCards({
+             driver: sess.driver as RelationalDriver,
+-            dialect: engineToSqlDialect(sess.connection.engine),
++            dialect: engineToSqlDialect(sess.connection),
+             database: db,
+             schema: sch,
+             table,
+@@ -2394,7 +2395,7 @@
+       const guard = evaluateExplainRiskGuard({
+         sql: sqlToExplain,
+         dialect: tab.dialect,
+-        engine: sess.connection.engine,
++        engine: protocolEngine(sess.connection),
+         analyze,
+         readOnly: Boolean(sess.connection.readOnly),
+         skipConfirm: opts?.skipConfirm,
+@@ -3585,7 +3586,7 @@
+                   notify('warning', t('Read-only connection: write operation blocked'));
+                   return;
+                 }
+-                const dialect = engineToSqlDialect(sess.connection.engine);
++                const dialect = engineToSqlDialect(sess.connection);
+                 const tpl = `-- Edit database name and run to create\nCREATE DATABASE ${quoteIdent('new_database', dialect)};`;
+                 openSqlTab(connId, tpl, t('Create Database'));
+               }}
+@@ -3596,7 +3597,7 @@
+                   notify('warning', t('Read-only connection: write operation blocked'));
+                   return;
+                 }
+-                const dialect = engineToSqlDialect(sess.connection.engine);
++                const dialect = engineToSqlDialect(sess.connection);
+                 const tpl = `-- Edit schema name and run to create\nCREATE SCHEMA ${quoteIdent('new_schema', dialect)};`;
+                 openSqlTab(connId, tpl, t('Create Schema'));
+               }}
+@@ -3648,7 +3649,7 @@
+                   return;
+                 }
+                 const drv = sess.driver;
+-                const dialect = engineToSqlDialect(sess.connection.engine);
++                const dialect = engineToSqlDialect(sess.connection);
+                 void import('../sql/routineSql')
+                   .then(({ buildTriggerToggleSql }) =>
+                     drv.query(
+@@ -3730,7 +3731,7 @@
+                     table,
+                     res.columns.map((c) => c.name),
+                     res.rows,
+-                    engineToSqlDialect(sess.connection.engine),
++                    engineToSqlDialect(sess.connection),
+                     'csv',
+                     schema,
+                   );
+@@ -3751,7 +3752,7 @@
+                     title: `Truncate ${table}`,
+                     subtitle: 'Confirm before removing all rows',
+                     sql: sess.family === 'sqlite' ? `DELETE FROM "${table}";` : `TRUNCATE TABLE "${schema}"."${table}";`,
+-                    dialect: engineToSqlDialect(sess.connection.engine),
++                    dialect: engineToSqlDialect(sess.connection),
+                     confirmLabel: t('Truncate Table'),
+                     danger: true,
+                     onConfirm: async () => {
+@@ -3772,12 +3773,12 @@
+                 }
+                 const dialect =
+                   (sess.driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
+-                  engineToSqlDialect(sess.connection.engine);
++                  engineToSqlDialect(sess.connection);
+                 let dropSql: string;
+                 try {
+                   dropSql = buildEngineDropObjectSql({
+                     dialect,
+-                    engine: sess.connection.engine,
++                    engine: protocolEngine(sess.connection),
+                     db: database,
+                     schema,
+                     name,
+@@ -4185,7 +4186,7 @@
+                         activeTab.table,
+                         activeTab.columns.map((c) => c.name),
+                         activeTab.rows,
+-                        engineToSqlDialect(activeSession.connection.engine),
++                        engineToSqlDialect(activeSession.connection),
+                         fmt,
+                         activeTab.schema,
+                       )
+@@ -4237,13 +4238,13 @@
+                         activeTab.table,
+                         cols,
+                         [cols.map((c) => rowObj[c] ?? null)],
+-                        engineToSqlDialect(activeSession.connection.engine),
++                        engineToSqlDialect(activeSession.connection),
+                         { schema: activeTab.schema },
+                       );
+                       void copyText(sql, 'SQL INSERT');
+                     }}
+                     onFkJump={({ table, column, schema, value }) => {
+-                      const dialect = engineToSqlDialect(activeSession.connection.engine);
++                      const dialect = engineToSqlDialect(activeSession.connection);
+                       const whereExpr = `${quoteIdent(column, dialect)} = ${quoteSqlLiteral(value as CellValue, dialect)}`;
+                       openTableDataTab(
+                         activeTab.connectionId,
+@@ -4288,7 +4289,7 @@
+                                 diff,
+                               );
+                         if (!stmts.length) throw new Error('No supported DDL changes were generated.');
+-                        const previewDialect = engineToSqlDialect(activeSession.connection.engine);
++                        const previewDialect = engineToSqlDialect(activeSession.connection);
+                         setDrawer({
+                           kind: 'sqlPreview',
+                           target: {
+@@ -4669,13 +4670,13 @@
+                         const [leftSnap, rightSnap] = await Promise.all([
+                           loadSchemaSnapshotForDiff(
+                             leftSess.driver as RelationalDriver,
+-                            engineToSqlDialect(leftSess.connection.engine),
++                            engineToSqlDialect(leftSess.connection),
+                             diffScope.leftDatabase,
+                             diffScope.leftSchema,
+                           ),
+                           loadSchemaSnapshotForDiff(
+                             rightSess.driver as RelationalDriver,
+-                            engineToSqlDialect(rightSess.connection.engine),
++                            engineToSqlDialect(rightSess.connection),
+                             diffScope.rightDatabase,
+                             diffScope.rightSchema,
+                           ),
+@@ -4726,7 +4727,7 @@
+                         notify('warning', t('Read-only connection: write operation blocked'));
+                         return;
+                       }
+-                      const targetDialect = engineToSqlDialect(targetSess.connection.engine);
++                      const targetDialect = engineToSqlDialect(targetSess.connection);
+                       setDrawer({
+                         kind: 'sqlPreview',
+                         target: {
+@@ -5003,7 +5004,7 @@
+                   activeTab?.kind === 'sql'
+                     ? activeTab.dialect
+                     : activeSession
+-                      ? engineToSqlDialect(activeSession.connection.engine)
++                      ? engineToSqlDialect(activeSession.connection)
+                       : 'postgres'
+                 }
+                 t={t}
+--- a/src/ui/components/AuxDrawers.tsx
++++ b/src/ui/components/AuxDrawers.tsx
+@@ -942,7 +942,7 @@
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+ 
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+   const targetCols = useMemo(
+     () => (target.structure?.columns ?? []).map((c) => c.name),
+     [target.structure],
+@@ -1126,7 +1126,7 @@
+   const driver = session.driver as RelationalDriver;
+   const dialect =
+     (driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
+-    engineToSqlDialect(session.connection.engine);
++    engineToSqlDialect(session.connection);
+   const supportsAutoIncrement = dialectSupportsAutoIncrement(dialect);
+   const [tableName, setTableName] = useState('new_table');
+   const [columns, setColumns] = useState<CreateColumnSpec[]>([
+@@ -1391,7 +1391,7 @@
+         <div className="ndb-create-preview">
+           <PluginCodeEditor
+             value={previewDdl}
+-            language={engineToMonacoLanguage(session.connection.engine)}
++            language={engineToMonacoLanguage(session.connection)}
+             readOnly
+             height={160}
+           />
+--- a/src/ui/components/BiAnalyticsTab.tsx
++++ b/src/ui/components/BiAnalyticsTab.tsx
+@@ -86,8 +86,8 @@
+   onShortcut,
+ }: BiAnalyticsTabProps) {
+   const isMongoSession = isMongoDriver(session.driver);
+-  const dialect = engineToSqlDialect(session.connection.engine);
+-  const monacoLanguage = isMongoSession ? 'json' : engineToMonacoLanguage(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
++  const monacoLanguage = isMongoSession ? 'json' : engineToMonacoLanguage(session.connection);
+ 
+   const [sqlInspectorCardId, setSqlInspectorCardId] = useState<string | null>(null);
+   const cardsRef = useRef(tab.cards);
+--- a/src/ui/components/ConnectionDrawer.tsx
++++ b/src/ui/components/ConnectionDrawer.tsx
+@@ -165,6 +165,7 @@
+       setDraft((prev) => ({
+         ...prev,
+         engine: parsed.engine,
++        variant: prof.variants?.[0]?.id,
+         name: prev.name || `${prof.label} (${parsed.host || parsed.database})`,
+         host: parsed.host,
+         port: parsed.port,
+@@ -501,11 +502,15 @@
+                 value={selectedVariant?.id ?? ''}
+                 onChange={(e) => {
+                   const nextId = e.currentTarget.value;
+-                  const nextVar = profile.variants?.find((v) => v.id === nextId);
++                  const old = makeDefaultConnection(draft.engine, draft.variant);
++                  const next = makeDefaultConnection(draft.engine, nextId);
+                   setDraft({
+                     ...draft,
+                     variant: nextId,
+-                    port: nextVar?.defaultPort || draft.port,
++                    port: next.port,
++                    username: draft.username === old.username ? next.username : draft.username,
++                    database: draft.database === old.database ? next.database : draft.database,
++                    schema: draft.schema === old.schema ? next.schema : draft.schema,
+                   });
+                   setTestResult(null);
+                 }}
+@@ -653,7 +658,7 @@
+                     min={1}
+                     max={65535}
+                     value={draft.port}
+-                    onChange={(e) => setDraft({ ...draft, port: Number(e.currentTarget.value) || profile?.defaultPort || 0 })}
++                    onChange={(e) => setDraft({ ...draft, port: Number(e.currentTarget.value) || selectedVariant?.defaultPort || profile?.defaultPort || 0 })}
+                   />
+                 </label>
+               </div>
+--- a/src/ui/components/DataCompareTab.tsx
++++ b/src/ui/components/DataCompareTab.tsx
+@@ -92,8 +92,8 @@
+   const srcSession = sessions[srcConnId] ?? session;
+   const tgtSession = sessions[tgtConnId] ?? session;
+   const targetReadOnly = Boolean(tgtSession.connection.readOnly);
+-  const targetDialect = engineToSqlDialect(tgtSession.connection.engine);
+-  const targetMonacoLang = engineToMonacoLanguage(tgtSession.connection.engine);
++  const targetDialect = engineToSqlDialect(tgtSession.connection);
++  const targetMonacoLang = engineToMonacoLanguage(tgtSession.connection);
+ 
+   const loadTablesFor = useCallback(
+     async (sess: ActiveSession, sch: string, setter: (names: string[]) => void) => {
+@@ -236,7 +236,7 @@
+     if (!diff || !tgtTable) return null;
+     const isReverse = direction === 'targetToSource';
+     return generateDataSyncSql({
+-      dialect: isReverse ? engineToSqlDialect(srcSession.connection.engine) : targetDialect,
++      dialect: isReverse ? engineToSqlDialect(srcSession.connection) : targetDialect,
+       tableName: isReverse ? srcTable : tgtTable,
+       schema: isReverse ? srcSchema : tgtSchema,
+       diff,
+--- a/src/ui/components/GlobalSearchDrawer.tsx
++++ b/src/ui/components/GlobalSearchDrawer.tsx
+@@ -52,7 +52,7 @@
+   onOpenSqlInQuery,
+   onClose,
+ }: GlobalSearchDrawerProps) {
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+   const db = session.activeDatabase;
+   const activeSchema = session.activeSchema || session.schemas[0]?.name || 'main';
+ 
+--- a/src/ui/components/MockDataDrawer.tsx
++++ b/src/ui/components/MockDataDrawer.tsx
+@@ -38,7 +38,7 @@
+   onNotify,
+   onClose,
+ }: MockDataDrawerProps) {
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+   const readOnly = Boolean(session.connection.readOnly);
+   const db = session.activeDatabase;
+   const schema = session.activeSchema || session.schemas[0]?.name || 'main';
+--- a/src/ui/components/ObjectDefTab.tsx
++++ b/src/ui/components/ObjectDefTab.tsx
+@@ -20,7 +20,7 @@
+   canGenerateRoutineExecutionSql,
+   parseRoutineParameters,
+ } from '../../sql/routineSql';
+-import { engineToMonacoLanguage, engineToSqlDialect } from '../sessionManager';
++import { engineToMonacoLanguage, engineToSqlDialect, protocolEngine } from '../sessionManager';
+ import type { ActiveSession, ObjectDefTabState } from '../types';
+ 
+ export interface ObjectDefTabProps {
+@@ -49,8 +49,9 @@
+   onShortcut,
+ }: ObjectDefTabProps) {
+   const readOnly = Boolean(session.connection.readOnly);
+-  const language = engineToMonacoLanguage(session.connection.engine);
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const protocol = protocolEngine(session.connection);
++  const language = engineToMonacoLanguage(session.connection);
++  const dialect = engineToSqlDialect(session.connection);
+   const kindBadge = tab.objectKind.replaceAll('_', ' ').toUpperCase();
+ 
+   const [editing, setEditing] = useState(false);
+@@ -77,13 +78,13 @@
+   const canEditSource = !readOnly && !isBodyOnlyDef;
+   const parsedParams = useMemo(
+     () => (isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined)
+-      ? parseRoutineParameters(tab.arguments, dialect, session.connection.engine)
++      ? parseRoutineParameters(tab.arguments, dialect, protocol)
+       : []),
+-    [isRoutine, session.family, session.connection.engine, tab.arguments, dialect],
++    [isRoutine, session.family, protocol, tab.arguments, dialect],
+   );
+   const canExecuteRoutine = isRoutine && canGenerateRoutineExecutionSql({
+     family: session.family,
+-    engine: session.connection.engine,
++    engine: protocol,
+     kind: routineKind,
+     argumentsText: tab.arguments,
+     returnType: tab.returnType,
+@@ -94,7 +95,7 @@
+     if (!canExecuteRoutine) return '';
+     return buildRoutineExecutionSql({
+       dialect,
+-      engine: session.connection.engine,
++      engine: protocol,
+       db: tab.database,
+       schema: tab.schema,
+       name: tab.name,
+@@ -103,7 +104,7 @@
+       params: parsedParams,
+       values: paramValues,
+     });
+-  }, [canExecuteRoutine, dialect, session.connection.engine, tab.database, tab.schema, tab.name, routineKind, tab.returnType, parsedParams, paramValues]);
++  }, [canExecuteRoutine, dialect, protocol, tab.database, tab.schema, tab.name, routineKind, tab.returnType, parsedParams, paramValues]);
+ 
+   const runActionSql = async (sql: string, label: string) => {
+     if (!onExecuteSql) {
+--- a/src/ui/components/SchemaDiffTab.tsx
++++ b/src/ui/components/SchemaDiffTab.tsx
+@@ -117,7 +117,7 @@
+     return (cache?.tables ?? []).map((tbl) => tbl.name);
+   }, [leftSession, tab.leftDatabase, tab.leftSchema]);
+ 
+-  const lang = engineToMonacoLanguage(rightSession.connection.engine);
++  const lang = engineToMonacoLanguage(rightSession.connection);
+   const targetReadOnly = Boolean(rightSession.connection.readOnly);
+   const sessionReadOnly = Boolean(session.connection.readOnly);
+   const diffPlanFresh = isSchemaDiffPlanFresh(tab, leftSession.activeDatabase, rightSession.activeDatabase);
+--- a/src/ui/components/ServerMonitorTab.tsx
++++ b/src/ui/components/ServerMonitorTab.tsx
+@@ -37,7 +37,7 @@
+   type ServerDeltaMetrics,
+   type StatusSample,
+ } from '../../sql/serverMonitor';
+-import { isRelationalDriver } from '../sessionManager';
++import { isRelationalDriver, protocolEngine } from '../sessionManager';
+ import type { ActiveSession } from '../types';
+ 
+ export interface ServerMonitorTabProps {
+@@ -63,8 +63,8 @@
+   onNotify,
+ }: ServerMonitorTabProps) {
+   const profile = useMemo(
+-    () => resolveMonitorProfile(session.connection.engine),
+-    [session.connection.engine],
++    () => resolveMonitorProfile(protocolEngine(session.connection)),
++    [session.connection.engine, session.connection.variant],
+   );
+   const readOnly = Boolean(session.connection.readOnly);
+ 
+--- a/src/ui/components/SqlQueryTab.tsx
++++ b/src/ui/components/SqlQueryTab.tsx
+@@ -195,7 +195,7 @@
+   const exportAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
+   const multiDbAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
+ 
+-  const language = engineToMonacoLanguage(session.connection.engine);
++  const language = engineToMonacoLanguage(session.connection);
+   const driver = isRelationalDriver(session.driver) ? session.driver : undefined;
+   const supportsTransactions = driver?.supportsTransactions !== false;
+   const supportsExplain = driver?.supportsExplain !== false;
+--- a/src/ui/components/StructureDesignerTab.tsx
++++ b/src/ui/components/StructureDesignerTab.tsx
+@@ -1174,7 +1174,7 @@
+           <div className="ndb-editor-host">
+             <PluginCodeEditor
+               value={structure.createDdl || '-- DDL not available'}
+-              language={engineToMonacoLanguage(session.connection.engine)}
++              language={engineToMonacoLanguage(session.connection)}
+               readOnly
+               wordWrap="on"
+               onShortcut={onShortcut}
+--- a/src/ui/components/TableDataTab.tsx
++++ b/src/ui/components/TableDataTab.tsx
+@@ -122,7 +122,7 @@
+     || session.connection.engine === 'victoriametrics'
+     || session.connection.engine === 'influxdb3';
+   const isEditable = !tab.committing && !readOnly && session.family !== 'clickhouse';
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+ 
+   const distinctValues = useMemo(() => {
+     if (!distinctOpen) return [] as Array<{ value: CellValue; label: string; count: number }>;
+--- a/src/ui/components/UserAdminTab.tsx
++++ b/src/ui/components/UserAdminTab.tsx
+@@ -24,7 +24,7 @@
+   resolveUserAdminProfile,
+   type UserPrivilegeScope,
+ } from '../../sql/userAdmin';
+-import { engineToMonacoLanguage, isRelationalDriver } from '../sessionManager';
++import { engineToMonacoLanguage, isRelationalDriver, protocolEngine } from '../sessionManager';
+ import type { ActiveSession } from '../types';
+ 
+ export interface UserAdminTabProps {
+@@ -47,10 +47,10 @@
+   onShortcut,
+ }: UserAdminTabProps) {
+   const profile = useMemo(
+-    () => resolveUserAdminProfile(session.connection.engine),
+-    [session.connection.engine],
++    () => resolveUserAdminProfile(protocolEngine(session.connection)),
++    [session.connection.engine, session.connection.variant],
+   );
+-  const monacoLang = engineToMonacoLanguage(session.connection.engine);
++  const monacoLang = engineToMonacoLanguage(session.connection);
+   const readOnly = Boolean(session.connection.readOnly);
+ 
+   const [users, setUsers] = useState<DatabaseUserSummary[]>([]);
+--- a/src/ui/connectionTransfer.ts
++++ b/src/ui/connectionTransfer.ts
+@@ -74,7 +74,7 @@
+       const engine = (typeof obj.engine === 'string' ? obj.engine : 'postgres') as DriverId;
+       const matchedProfile = driverById(engine) as ReturnType<typeof driverById> | undefined;
+       const validEngine: DriverId = matchedProfile ? matchedProfile.id : 'postgres';
+-      const base = makeDefaultConnection(validEngine);
++      const base = makeDefaultConnection(validEngine, typeof obj.variant === 'string' ? obj.variant : undefined);
+       imported.push({
+         ...base,
+         id: `conn-${now}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+--- a/src/ui/sessionManager.ts
++++ b/src/ui/sessionManager.ts
+@@ -42,14 +42,16 @@
+   type SchemaObjectsCache,
+ } from './types';
+ 
+-export function makeDefaultConnection(engine: DriverId = 'postgres'): SavedConnection {
++export function makeDefaultConnection(engine: DriverId = 'postgres', variant?: string): SavedConnection {
+   const profile = driverById(engine);
++  const selected = profile.variants?.find(v => v.id === variant) ?? profile.variants?.[0];
++  const family = selected?.wireFamily ?? profile.wireFamily;
+   const now = Date.now();
+   const isSqlite = engine === 'sqlite';
+   const defaultUser =
+-    engine === 'postgres' || profile.wireFamily === 'postgres'
++    engine === 'postgres' || family === 'postgres'
+       ? 'postgres'
+-      : engine === 'mysql' || engine === 'mariadb' || profile.wireFamily === 'mysql'
++      : engine === 'mysql' || engine === 'mariadb' || family === 'mysql'
+         ? 'root'
+         : engine === 'sqlserver'
+           ? 'sa'
+@@ -63,7 +65,7 @@
+                   ? 'default'
+                   : '';
+   const defaultDb =
+-    engine === 'postgres' || profile.wireFamily === 'postgres'
++    engine === 'postgres' || family === 'postgres'
+       ? 'postgres'
+       : engine === 'sqlserver'
+         ? 'master'
+@@ -83,10 +85,10 @@
+     color: 'none',
+     engine,
+     host: isSqlite ? '' : connectionHost(engine, ''),
+-    port: profile.defaultPort || 0,
++    port: selected?.defaultPort || profile.defaultPort || 0,
+     database: defaultDb,
+     schema:
+-      engine === 'postgres' || profile.wireFamily === 'postgres'
++      engine === 'postgres' || family === 'postgres'
+         ? 'public'
+         : engine === 'sqlserver'
+           ? 'dbo'
+@@ -103,7 +105,7 @@
+     redisDb: 0,
+     authSource: 'admin',
+     httpPath: '/',
+-    variant: profile.variants?.[0]?.id,
++    variant: selected?.id,
+     protocol: engine === 'neo4j' ? 'bolt' : undefined,
+     sqliteMode: 'demo',
+     sshTunnel: { enabled: false },
+@@ -112,7 +114,16 @@
+   };
+ }
+ 
+-export function engineToMonacoLanguage(engine: DriverId): 'pgsql' | 'mysql' | 'sql' {
++type ConnectionEngine = DriverId | Pick<SavedConnection, 'engine' | 'variant'>;
++
++export function protocolEngine(source: ConnectionEngine): DriverId {
++  if (typeof source === 'string') return source;
++  if (source.engine === 'gaussdb' && resolveEngineFamily(source.engine, source.variant) === 'mysql') return 'mysql';
++  return source.engine;
++}
++
++export function engineToMonacoLanguage(source: ConnectionEngine): 'pgsql' | 'mysql' | 'sql' {
++  const engine = protocolEngine(source);
+   if (!isLiveSupportedEngine(engine)) return 'sql';
+   const fam = resolveEngineFamily(engine);
+   if (fam === 'postgres') return 'pgsql';
+@@ -120,7 +131,8 @@
+   return 'sql';
+ }
+ 
+-export function engineToSqlDialect(engine: DriverId): SqlDialect {
++export function engineToSqlDialect(source: ConnectionEngine): SqlDialect {
++  const engine = protocolEngine(source);
+   if (!isLiveSupportedEngine(engine)) return 'postgres';
+   const fam = resolveEngineFamily(engine);
+   if (fam === 'postgres' || fam === 'mysql' || fam === 'sqlite' || fam === 'clickhouse' || fam === 'mssql' || fam === 'cql') {
+@@ -250,7 +262,7 @@
+   if (password === undefined && conn.hasPassword) password = await storage.requirePassword(conn);
+   const apiKey = await storage.readApiKey(conn);
+   const config = buildDriverConfig({ ...conn, apiKey }, password, sqliteBytes);
+-  const driver = await createDriverAsync(conn.engine);
++  const driver = await createDriverAsync(conn.engine, config.variant);
+   const transport = createWorkbenchTransport(context.network, {
+     sshTunnel: config.sshTunnel,
+     onBindingToken,
+@@ -292,7 +304,7 @@
+   if (password === undefined && conn.hasPassword) password = await storage.requirePassword(conn);
+   const apiKey = await storage.readApiKey(conn);
+   const config = buildDriverConfig({ ...conn, apiKey }, password, sqliteBytes);
+-  const driver = await createDriverAsync(conn.engine);
++  const driver = await createDriverAsync(conn.engine, config.variant);
+   const transport = createWorkbenchTransport(context.network, {
+     sshTunnel: config.sshTunnel,
+     onBindingToken,
+@@ -487,7 +499,7 @@
+   if (!session || !isRelationalDriver(session.driver)) return undefined;
+   const cache = session.objectsBySchema[schemaCacheKey(database, schema)];
+   if (!cache) return undefined;
+-  const dialect = engineToSqlDialect(session.connection.engine);
++  const dialect = engineToSqlDialect(session.connection);
+   const raw = buildMonacoCompletionSchema({
+     dialect,
+     tables: [
+--- a/src/ui/uriParser.ts
++++ b/src/ui/uriParser.ts
+@@ -5,7 +5,7 @@
+  */
+ 
+ import type { DriverId } from '../driverRegistry';
+-import type { TlsMode } from '../drivers/types';
++import { resolveEngineFamily, type TlsMode } from '../drivers/types';
+ import type { SavedConnection } from './types';
+ 
+ export interface ParsedConnectionUri {
+@@ -250,7 +250,7 @@
+   const schemeMap: Partial<Record<DriverId, string>> = {
+     postgres: 'postgres',
+     opengauss: 'postgres',
+-    gaussdb: 'postgres',
++    gaussdb: resolveEngineFamily(conn.engine, conn.variant) === 'mysql' ? 'mysql' : 'postgres',
+     kingbase: 'postgres',
+     highgo: 'postgres',
+     vastbase: 'postgres',
+diff --git a/tests/gaussVariant.test.ts b/tests/gaussVariant.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/gaussVariant.test.ts
+@@ -0,0 +1,57 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { buildDriverConfig, makeDefaultConnection, openSavedConnectionSession, testSavedConnection, engineToMonacoLanguage, engineToSqlDialect } from '../src/ui/sessionManager';
++import { exportConnectionsJson, importConnectionsJson } from '../src/ui/connectionTransfer';
++import { createDriver, createRelationalDriver } from '../src/drivers';
++import { exportConnectionUri } from '../src/ui/uriParser';
++import { quoteIdent } from '../src/drivers/sqlDialect';
++
++test('GaussDB new DWS card and imported MySQL card follow their advertised defaults', () => {
++  const dws = makeDefaultConnection('gaussdb');
++  assert.equal(dws.variant, 'gaussdb-dws');
++  assert.equal(dws.port, 8000);
++  const [mysql] = importConnectionsJson(JSON.stringify([{ engine: 'gaussdb', variant: 'gaussdb-mysql' }]));
++  assert.equal(mysql.port, 3306);
++  assert.equal(mysql.schema, '');
++  assert.equal(mysql.database, '');
++  const [saved] = importConnectionsJson(exportConnectionsJson([{ ...mysql, port: 13306 }]));
++  assert.equal(saved.variant, 'gaussdb-mysql');
++  assert.equal(saved.engine, 'gaussdb');
++  assert.equal(createDriver(saved.engine, saved.variant).family, 'mysql');
++  assert.equal(createRelationalDriver(saved.engine, saved.variant).family, 'mysql');
++  assert.match(exportConnectionUri(saved), /^mysql:/);
++  assert.match(exportConnectionUri(dws), /^postgres:/);
++  assert.equal(buildDriverConfig(saved, undefined).port, 13306);
++  assert.equal(engineToMonacoLanguage(saved), 'mysql');
++  assert.equal(quoteIdent('a', engineToSqlDialect(saved)), '`a`');
++  assert.equal(quoteIdent('a', engineToSqlDialect(dws)), '"a"');
++  assert.throws(() => buildDriverConfig({ ...dws, variant: 'unsupported' }, undefined), /not packaged/);
++});
++
++for (const variant of ['gaussdb-mysql', 'gaussdb-dws']) {
++  for (const mode of ['test', 'open']) {
++    test(`${variant} ${mode} selects the right handshake before authentication`, async () => {
++      const steps: string[] = [];
++      const context = {
++        network: { connect: async ({ endpoint }: { endpoint: string }) => {
++          steps.push(endpoint);
++          return {
++            readable: { read: async () => { steps.push('read'); throw Error('stop handshake'); } },
++            writable: { write: async () => { steps.push('write'); throw Error('stop handshake'); } },
++            close: async () => {},
++          };
++        } },
++      } as unknown as PluginContext;
++      const conn = { ...makeDefaultConnection('gaussdb'), variant, port: 0, host: 'db.invalid' };
++      if (mode === 'test') {
++        assert.equal((await testSavedConnection(context, conn, '')).ok, false);
++      } else {
++        await assert.rejects(openSavedConnectionSession(context, conn, ''));
++      }
++      const mysql = variant === 'gaussdb-mysql';
++      assert.equal(steps[0], 'tcp://db.invalid:' + (mysql ? 3306 : 8000));
++      assert.equal(steps[1], mysql ? 'read' : 'write');
++    });
++  }
++}

@@ -1,0 +1,54 @@
+{
+  "manifestVersion": 1,
+  "name": "port-forward",
+  "id": "example.port-forward",
+  "version": "1.0.0",
+  "publisher": "Example",
+  "displayName": "Port forwarding fixture",
+  "engines": {"api": ">=0.2.0 <0.3.0", "netcatty": ">=0.0.0"},
+  "main": {"browser": "main.js"},
+  "activationEvents": [
+    "onCommand:example.port-forward.list",
+    "onCommand:example.port-forward.create",
+    "onCommand:example.port-forward.start",
+    "onCommand:example.port-forward.stop",
+    "onCommand:example.port-forward.delete",
+    "onCommand:example.port-forward.selectHosts",
+    "onCommand:example.port-forward.createForBound",
+    "onCommand:example.port-forward.startLast",
+    "onCommand:example.port-forward.stopLast",
+    "onCommand:example.port-forward.deleteLast"
+  ],
+  "features": {"required": ["vault.host-actions", "vault.port-forwarding"]},
+  "permissions": {
+    "required": [
+      "commands",
+      "storage",
+      "vault.metadata",
+      "portForward.read",
+      "portForward.manage"
+    ]
+  },
+  "contributes": {
+    "keybindings": [
+      {"key": "Ctrl+Shift+A", "command": "example.port-forward.selectHosts"},
+      {"key": "Ctrl+Shift+C", "command": "example.port-forward.createForBound"},
+      {"key": "Ctrl+Shift+L", "command": "example.port-forward.list"},
+      {"key": "Ctrl+Shift+S", "command": "example.port-forward.startLast"},
+      {"key": "Ctrl+Shift+P", "command": "example.port-forward.stopLast"},
+      {"key": "Ctrl+Shift+D", "command": "example.port-forward.deleteLast"}
+    ],
+    "commands": [
+      {"id": "example.port-forward.list", "title": "List port forwarding rules"},
+      {"id": "example.port-forward.create", "title": "Create a port forwarding rule"},
+      {"id": "example.port-forward.start", "title": "Start a port forwarding rule"},
+      {"id": "example.port-forward.stop", "title": "Stop a port forwarding rule"},
+      {"id": "example.port-forward.delete", "title": "Delete a port forwarding rule"},
+      {"id": "example.port-forward.selectHosts", "title": "Bind a saved host"},
+      {"id": "example.port-forward.createForBound", "title": "Create rule on bound host"},
+      {"id": "example.port-forward.startLast", "title": "Start last created rule"},
+      {"id": "example.port-forward.stopLast", "title": "Stop last created rule"},
+      {"id": "example.port-forward.deleteLast", "title": "Delete last created rule"}
+    ]
+  }
+}

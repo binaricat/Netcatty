@@ -1,0 +1,110 @@
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -2984,21 +2984,45 @@
+       }
+       case 'influxdb': {
+         if (this.influxVersion === 2) {
+-          const org = config.org ? `?org=${encodeURIComponent(config.org)}` : '';
+-          const resp = await sendHttpRequest(transport, endpoint, `/api/v2/buckets${org}`, {
+-            method: 'GET',
+-            headers: this.buildInfluxHeaders(2),
+-            timeoutMs: config.timeoutMs ?? 15000,
+-          });
+-          if (resp.status >= 400) {
+-            throw new QueryError(
+-              decodeResponseText(resp).trim() || `InfluxDB buckets HTTP ${resp.status}`,
+-            );
++          // InfluxDB 2 filters unauthorized buckets after pagination. A
++          // short or empty page can omit links.next despite later visible rows.
++          const org = config.org ? `&org=${encodeURIComponent(config.org)}` : '';
++          const size = 100;
++          const deadline = performance.now() + (config.timeoutMs ?? 15000);
++          const page = async (offset: number, descending: boolean) => {
++            const timeoutMs = Math.ceil(deadline - performance.now());
++            if (timeoutMs < 1) throw new QueryError('InfluxDB bucket list timed out');
++            const path = `/api/v2/buckets?limit=${size}&offset=${offset}&descending=${descending}${org}`;
++            const resp = await sendHttpRequest(transport, endpoint, path, {
++              method: 'GET', headers: this.buildInfluxHeaders(2),
++              timeoutMs,
++            });
++            if (resp.status >= 400) throw new QueryError(`InfluxDB buckets HTTP ${resp.status}`);
++            const result = decodeResponseJson<{ buckets?: Array<{ name: string }>; links?: { next?: string } }>(resp);
++            if (!Array.isArray(result?.buckets) || result.buckets.some(b => !b?.name || typeof b.name !== 'string')) {
++              throw new QueryError('Invalid InfluxDB bucket list');
++            }
++            return { names: result.buckets.map(b => b.name), next: Boolean(result.links?.next) };
++          };
++          const first = await page(0, false);
++          const names = new Set(first.names);
++          // Find the last visible name using the same org and credentials.
++          // Bound requests if the catalog changes while we are reading it.
++          const maxPages = 100;
++          let last: string | undefined;
++          for (let i = 0; i < maxPages && !last; i++) {
++            const tail = await page(i * size, true);
++            last = tail.names[0];
++            if (!last && !tail.next && !names.size && !first.next && !config.database) return [];
+           }
+-          const parsed = decodeResponseJson<{
+-            buckets?: Array<{ name: string; orgID?: string; type?: string }>;
+-          }>(resp);
+-          return (parsed.buckets ?? []).map((b) => ({ name: b.name }));
++          let more = first.next;
++          for (let i = 1; i < maxPages && (more || (last && !names.has(last))); i++) {
++            const part = await page(i * size, false);
++            for (const name of part.names) names.add(name);
++            more = part.next;
++          }
++          if (!last || !names.has(last) || more) throw new QueryError('Incomplete InfluxDB bucket list');
++          return Array.from(names, name => ({ name }));
+         }
+         const res = await this.query('SHOW DATABASES');
+         return (res.results[0]?.rows ?? []).map((r) => ({ name: String(r[0]) }));
+--- a/tests/drivers/httpEnginesDriver.test.ts
++++ b/tests/drivers/httpEnginesDriver.test.ts
+@@ -1548,3 +1548,45 @@
+   assert.equal((await driver.testConnection()).ok, false);
+   await driver.close();
+ });
++
++test('InfluxDB 2 follows the visible end across empty permission-filtered pages', async () => {
++  const offsets: string[] = [];
++  const { transport } = createMockHttpTransport(req => {
++    if (req.path === '/health') return { json: { version: '2.7.11' } };
++    const url = new URL(req.path, 'http://fixture.invalid');
++    assert.equal(url.pathname, '/api/v2/buckets');
++    assert.equal(url.searchParams.get('org'), 'one & two');
++    if (url.searchParams.has('name')) return { json: { buckets: [{ name: 'first' }] } };
++    const offset = Number(url.searchParams.get('offset'));
++    const reverse = url.searchParams.get('descending') === 'true';
++    offsets.push((reverse ? '-' : '+') + offset);
++    const names = reverse ? (offset === 0 ? [] : ['last'])
++      : offset === 0 ? ['first'] : offset === 200 ? ['middle'] : offset === 300 ? ['last'] : [];
++    return { json: { buckets: names.map(name => ({ name })), links: {} } };
++  });
++  const driver = new HttpSqlDriver('influxdb');
++  await driver.connect({ engine: 'influxdb', host: 'fixture.invalid', org: 'one & two',
++    database: 'first', apiKey: 'reader' }, transport);
++  assert.deepEqual((await driver.listDatabases()).map(b => b.name), ['first', 'middle', 'last']);
++  assert.deepEqual(offsets, ['+0', '-0', '-100', '+100', '+200', '+300']);
++  await driver.close();
++});
++
++test('InfluxDB 2 keeps pagination on the configured endpoint and deduplicates overlapping rows', async () => {
++  const { transport } = createMockHttpTransport(req => {
++    if (req.path === '/health') return { json: { version: '2.7.11' } };
++    assert(req.path.startsWith('/api/v2/buckets?'));
++    if (req.path.startsWith('/api/v2/buckets?limit=1&')) return { json: { buckets: [] } };
++    const url = new URL(req.path, 'http://fixture.invalid');
++    if (url.searchParams.get('descending') === 'true') return { json: { buckets: [{ name: 'b' }] } };
++    if (url.searchParams.get('offset') === '0') {
++      return { json: { buckets: [{ name: 'a' }], links: { next: 'https://other.invalid/' } } };
++    }
++    assert.equal(url.searchParams.get('offset'), '100');
++    return { json: { buckets: [{ name: 'a' }, { name: 'b' }] } };
++  });
++  const driver = new HttpSqlDriver('influxdb');
++  await driver.connect({ engine: 'influxdb', host: 'fixture.invalid', org: 'demo', apiKey: 'reader' }, transport);
++  assert.deepEqual(await driver.listDatabases(), [{ name: 'a' }, { name: 'b' }]);
++  await driver.close();
++});

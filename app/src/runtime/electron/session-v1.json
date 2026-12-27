@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "savedAt": 123456,
+  "activeTabId": "grid",
+  "tabOrder": [
+    "grid",
+    "local",
+    "empty",
+    "desk",
+    "serial"
+  ],
+  "sessions": [
+    {
+      "id": "local",
+      "hostId": "host-local",
+      "hostLabel": "Lab local",
+      "hostname": "local.invalid",
+      "username": "user",
+      "protocol": "local",
+      "localShell": "/bin/sh",
+      "localShellArgs": [
+        "-l"
+      ],
+      "localStartDir": "/tmp",
+      "customName": "Local tab",
+      "lastCwd": "/tmp/演示",
+      "status": "disconnected",
+      "restoreState": "restored-disconnected"
+    },
+    {
+      "id": "a",
+      "hostId": "host-a",
+      "hostLabel": "Lab a",
+      "hostname": "a.invalid",
+      "username": "user",
+      "workspaceId": "grid",
+      "protocol": "ssh",
+      "port": 2222,
+      "fontSize": 19,
+      "fontSizeOverride": true,
+      "customName": "研发",
+      "requireFreshConnection": true,
+      "status": "disconnected",
+      "restoreState": "restored-disconnected"
+    },
+    {
+      "id": "b",
+      "hostId": "host-b",
+      "hostLabel": "Lab b",
+      "hostname": "b.invalid",
+      "username": "user",
+      "workspaceId": "grid",
+      "protocol": "telnet",
+      "port": 2323,
+      "status": "disconnected",
+      "restoreState": "restored-disconnected"
+    },
+    {
+      "id": "desk",
+      "hostId": "host-desk",
+      "hostLabel": "Lab desk",
+      "hostname": "desk.invalid",
+      "username": "user",
+      "protocol": "rdp",
+      "port": 3390,
+      "status": "disconnected",
+      "restoreState": "restored-disconnected"
+    },
+    {
+      "id": "serial",
+      "hostId": "host-serial",
+      "hostLabel": "Lab serial",
+      "hostname": "serial.invalid",
+      "username": "user",
+      "protocol": "serial",
+      "serialConfig": {
+        "path": "/dev/tty.fake",
+        "baudRate": 57600,
+        "backspaceBehavior": "ctrl-h"
+      },
+      "status": "disconnected",
+      "restoreState": "restored-disconnected"
+    }
+  ],
+  "workspaces": [
+    {
+      "id": "empty",
+      "title": "AI notes",
+      "root": {
+        "id": "9414d139-6aca-490f-84ef-c3cb4f326b99",
+        "type": "split",
+        "direction": "vertical",
+        "children": [],
+        "sizes": []
+      },
+      "focusSessionOrder": [],
+      "anchorChatId": "chat-empty",
+      "autoTitle": false
+    },
+    {
+      "id": "grid",
+      "title": "实验室",
+      "root": {
+        "id": "split",
+        "type": "split",
+        "direction": "horizontal",
+        "children": [
+          {
+            "id": "p-a",
+            "type": "pane",
+            "sessionId": "a"
+          },
+          {
+            "id": "p-b",
+            "type": "pane",
+            "sessionId": "b"
+          }
+        ],
+        "sizes": [
+          0.25,
+          0.75
+        ]
+      },
+      "viewMode": "focus",
+      "focusedSessionId": "b",
+      "focusSessionOrder": [
+        "b",
+        "a"
+      ],
+      "anchorChatId": "chat-grid",
+      "autoTitle": false
+    }
+  ]
+}

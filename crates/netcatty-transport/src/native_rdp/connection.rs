@@ -1,0 +1,398 @@
+use super::*;
+use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
+
+pub(super) struct Connection {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(super) drive_peer: Option<[u8;32]>,
+    cfg: RdpConfig,
+    route: DesktopRoute,
+    handover: redirection::Handover,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(super) drives: Option<Arc<Mutex<rdpdr_jail::session::Session>>>,
+}
+
+pub(super) struct Active {
+    pub session: ConnectionResult,
+    pub pending: activation::Pending,
+    pub framed: Framed,
+    pub selected: u32,
+    pub clip_rx: mpsc::UnboundedReceiver<ClipCommand>,
+}
+
+impl Connection {
+    pub(super) fn new(cfg: RdpConfig, route: DesktopRoute) -> Self {
+        Self {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            drive_peer: None,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            drives: (cfg.negotiate_drives || cfg.drive_profile.as_ref().is_some_and(|p|p.has_saved()))
+                .then(|| Arc::new(Mutex::new(rdpdr_jail::session::Session::default()))),
+            cfg,
+            route,
+            handover: Default::default(),
+        }
+    }
+
+    pub(super) fn redirect(
+        &mut self,
+        pdu: ServerRedirectionPdu,
+        selected: u32,
+    ) -> Result<(), TransportError> {
+        self.handover.follow(&mut self.cfg, &self.route, pdu, selected)?;
+        // A handover must never inherit the previous peer's directory handles.
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            self.drives = None;
+            self.drive_peer = None;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn activate(
+        &mut self,
+        events: &async_channel::Sender<RemoteDesktopEvent>,
+        handshake: &async_channel::Sender<RemoteDesktopEvent>,
+        interactive: bool,
+    ) -> Result<Active, TransportError> {
+        let mut auto_retry_krsa = false;
+        loop {
+            let cfg = &self.cfg;
+            let route = &self.route;
+            let timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
+            let (clip_tx, clip_rx) = mpsc::unbounded_channel();
+
+            let modes = rdp_security_fallback_order(cfg.security);
+            let mut last = String::new();
+            let mut negotiated = None;
+            for requested in modes {
+                let _ = handshake
+                    .try_send(RemoteDesktopEvent::Stage("Negotiating RDP security".into()));
+                let dial = std::time::Instant::now();
+                let (stream, addr) =
+                    tokio::time::timeout(timeout, route.open(&cfg.hostname, cfg.port))
+                        .await
+                        .map_err(|_| TransportError::Timeout("RDP connection".into()))??;
+                let dial_latency = dial.elapsed();
+                let mut framed = TokioFramed::new(stream);
+                let dvc = ironrdp_dvc::DrdynvcClient::new()
+                    .with_dynamic_channel(
+                        ironrdp_displaycontrol::client::DisplayControlClient::new(|_| {
+                            Ok(Vec::new())
+                        }),
+                    )
+                    .with_dynamic_channel(graphics::pipeline());
+                let mut config = settings(cfg, requested);
+                let info = cfg
+                    .load_balance_info
+                    .as_deref()
+                    .map(|s| s.trim_end_matches(['\r', '\n']))
+                    .filter(|s| !s.is_empty());
+                let token = info
+                    .and_then(|s| {
+                        s.strip_prefix("Cookie: msts=")
+                            .or_else(|| s.strip_prefix("msts="))
+                    })
+                    .filter(|s| !s.is_empty());
+                if let Some(token) = token {
+                    config.request_data = Some(ironrdp_pdu::nego::NegoRequestData::routing_token(
+                        token.into(),
+                    ));
+                }
+                let mut connector = ClientConnector::new(config, addr)
+                    .with_static_channel(dvc)
+                    .with_static_channel(CliprdrClient::new(Box::new(TextClipboard::new(
+                        clip_tx.clone(),
+                        events.clone(),
+                    ))));
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if let Some(state) = &self.drives {
+                    connector = connector.with_static_channel(rdpdr_jail::session::DriveChannel(
+                        ironrdp_rdpdr::Rdpdr::new(
+                            Box::new(rdpdr_jail::session::Backend(state.clone())),
+                            "Netcatty".into(),
+                        )
+                        .with_drives(None),
+                    ));
+                }
+                if cfg.audio_enabled {
+                    connector = connector.with_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(
+                        Box::new(audio::AudioHandler::new(events.clone())),
+                    ));
+                }
+                if let Some(info) = info.filter(|_| token.is_none()) {
+                    connector = connector.with_load_balance_info(info.to_owned());
+                }
+                connector = self.handover.configure(connector);
+                let x224 = std::time::Instant::now();
+                let begin = tokio::time::timeout(
+                    timeout,
+                    ironrdp_tokio::connect_begin(&mut framed, &mut connector),
+                )
+                .await
+                .map_err(|_| TransportError::Timeout("RDP negotiation".into()))?;
+                match begin {
+                    Ok(upgrade) => {
+                        let latency = if matches!(route, DesktopRoute::Direct) {dial_latency} else {x224.elapsed()};
+                        negotiated = Some((framed, connector, upgrade, latency));
+                        break;
+                    }
+                    Err(e) => {
+                        // An unexpected selection is not a negotiation failure. Keep the
+                        // existing fail-closed behavior even when the profile is automatic.
+                        if matches!(e.kind(), ironrdp_connector::ConnectorErrorKind::Reason(reason)
+                            if reason.starts_with("client advertised ")
+                                && reason.ends_with(", but server selected STANDARD_RDP_SECURITY"))
+                        {
+                            return Err(TransportError::Protocol(
+                                "Server selected Standard RDP instead of TLS or NLA. Connection stopped before login.".into(),
+                            ));
+                        }
+                        if !matches!(
+                            e.kind(),
+                            ironrdp_connector::ConnectorErrorKind::Negotiation(_)
+                        ) {
+                            return Err(session_error(e));
+                        }
+                        last = e.to_string();
+                    }
+                }
+            }
+            let (plain, mut connector, upgrade, latency) =
+                negotiated.ok_or_else(|| TransportError::Connect(last))?;
+            let selected = match &connector.state {
+                ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } => {
+                    selected_protocol.bits()
+                }
+                _ => return Err(session_error("Missing RDP security negotiation")),
+            };
+            let (tcp, remaining) = plain.into_inner();
+            let (io, public_key): (Box<dyn Io>, Vec<u8>) = if selected == RDP_PROTO_STANDARD {
+                (Box::new(tcp), Vec::new())
+            } else {
+                let _ = handshake.try_send(RemoteDesktopEvent::Stage("Establishing TLS".into()));
+                let prefer_krsa = cfg.prefer_rsa_key_exchange || auto_retry_krsa;
+                let (tls_io, cert_der, fingerprint_sha256): (Box<dyn Io>, Vec<u8>, String) =
+                    if cfg.allow_legacy_tls || prefer_krsa {
+                        let stream = tokio::time::timeout(
+                            timeout,
+                            legacy_tls::connect_tls(
+                                tcp,
+                                &cfg.hostname,
+                                legacy_tls::LegacyTlsOptions {
+                                    allow_legacy_tls: cfg.allow_legacy_tls,
+                                    prefer_rsa_key_exchange: prefer_krsa,
+                                },
+                            ),
+                        )
+                        .await
+                        .map_err(|_| TransportError::Timeout("RDP TLS handshake".into()))??;
+                        let cert_der = stream
+                            .peer_cert_der()
+                            .ok_or_else(|| session_error("Server supplied no RDP certificate"))?
+                            .to_vec();
+                        let fp = legacy_tls::format_sha256_fingerprint(&cert_der);
+                        (Box::new(stream), cert_der, fp)
+                    } else {
+                        let captured = Arc::new(Mutex::new(None));
+                        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+                            rustls::crypto::aws_lc_rs::default_provider(),
+                        ))
+                        .with_safe_default_protocol_versions()
+                        .map_err(session_error)?
+                        .dangerous()
+                        .with_custom_certificate_verifier(Arc::new(RdpFingerprintVerifier {
+                            captured_sha256: captured.clone(),
+                        }))
+                        .with_no_client_auth();
+                        let server_name = legacy_tls::rustls_server_name(&cfg.hostname)?;
+                        let tls_result = tokio::time::timeout(
+                            timeout,
+                            TlsConnector::from(Arc::new(tls)).connect(server_name, tcp),
+                        )
+                        .await
+                        .map_err(|_| TransportError::Timeout("RDP TLS handshake".into()))?;
+                        let stream = match tls_result {
+                            Ok(stream) => stream,
+                            Err(err) => {
+                                let msg = err.to_string();
+                                if !auto_retry_krsa
+                                    && !cfg.prefer_rsa_key_exchange
+                                    && is_rsa_key_exchange_retryable_error(&msg)
+                                    && legacy_tls::is_available()
+                                {
+                                    auto_retry_krsa = true;
+                                    let _ = handshake.try_send(RemoteDesktopEvent::Stage(
+                                        "Retrying TLS with RSA key exchange".into(),
+                                    ));
+                                    continue;
+                                }
+                                return Err(session_error(err));
+                            }
+                        };
+                        let cert_der = stream
+                            .get_ref()
+                            .1
+                            .peer_certificates()
+                            .and_then(|list| list.first())
+                            .ok_or_else(|| session_error("Server supplied no RDP certificate"))?
+                            .as_ref()
+                            .to_vec();
+                        let fp = captured
+                            .lock()
+                            .clone()
+                            .map(|(_, fp)| fp)
+                            .unwrap_or_else(|| legacy_tls::format_sha256_fingerprint(&cert_der));
+                        (Box::new(stream), cert_der, fp)
+                    };
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if self.drives.is_some() && !cfg.accept_invalid_certs {
+                    self.drive_peer = Some(Sha256::digest(&cert_der).into());
+                }
+                let approved = self.handover.trusts(&cert_der);
+                let cert = Certificate::from_der(&cert_der).map_err(session_error)?;
+                if !cfg.accept_invalid_certs && !approved {
+                    if !interactive {
+                        return Err(TransportError::HostKeyRejected(format!(
+                            "RDP certificate requires approval ({fingerprint_sha256})"
+                        )));
+                    }
+                    let (reply, answer) = async_channel::bounded(1);
+                    handshake
+                        .send(RemoteDesktopEvent::CertificatePrompt {
+                            subject: cert.tbs_certificate.subject.to_string(),
+                            fingerprint_sha256,
+                            respond: reply,
+                        })
+                        .await
+                        .map_err(|_| TransportError::Cancelled)?;
+                    if !answer.recv().await.unwrap_or(false) {
+                        return Err(TransportError::HostKeyRejected(
+                            "RDP server certificate rejected".into(),
+                        ));
+                    }
+                }
+                (
+                    tls_io,
+                    cert.tbs_certificate
+                        .subject_public_key_info
+                        .subject_public_key
+                        .raw_bytes()
+                        .to_vec(),
+                )
+            };
+            let _ = handshake.try_send(RemoteDesktopEvent::Stage(
+                "Authenticating and activating desktop".into(),
+            ));
+            let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
+            let mut framed = TokioFramed::new_with_leftover(io, remaining);
+            let (outcome, pending) = tokio::time::timeout(
+                timeout,
+                activation::finish(upgraded, connector, &mut framed, &cfg.hostname, public_key),
+            )
+            .await
+            .map_err(|_| TransportError::Timeout("RDP logon and activation".into()))??;
+
+            match outcome {
+                ConnectionOutcome::Connected(session) => {
+                    let direct = matches!(route,DesktopRoute::Direct).then(|| (cfg.hostname.clone(), cfg.port));
+                    let (io, remaining) = framed.into_inner();
+                    let security = telemetry::Security {
+                        tls: selected != RDP_PROTO_STANDARD,
+                        ssh_tunnel: matches!(route, DesktopRoute::Ssh(_)),
+                    };
+                    let measured: Box<dyn Io> = Box::new(telemetry::wrap(io, events, direct, latency, security, None));
+                    let framed = TokioFramed::new_with_leftover(measured,remaining);
+                    return Ok(Active {
+                        session,
+                        pending,
+                        framed,
+                        selected,
+                        clip_rx,
+                    })
+                }
+                ConnectionOutcome::Redirected(pdu) => {
+                    self.redirect(*pdu, selected)?;
+                    let _ = handshake.try_send(RemoteDesktopEvent::Stage(
+                        "Following RDP server redirection".into(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+// Credentials may already have been sent. Never re-enter protocol negotiation here.
+pub(super) fn activation_error(err: ironrdp_connector::ConnectorError) -> TransportError {
+    use ironrdp_connector::{sspi::credssp::NStatusCode, ConnectorErrorKind as Kind};
+
+    let rejection = match err.kind() {
+        Kind::AccessDenied => "RDP access denied",
+        Kind::Credssp(error) => match error.nstatus {
+            Some(NStatusCode::WRONG_PASSWORD) => "Incorrect RDP password",
+            Some(NStatusCode::LOGON_FAILURE) => "RDP logon failed",
+            _ => return session_error(err),
+        },
+        _ => return session_error(err),
+    };
+    TransportError::DesktopAuth(rejection.into())
+}
+
+pub(super) fn is_rsa_key_exchange_retryable_error(msg: &str) -> bool {
+    legacy_tls::is_rsa_key_exchange_retryable_error(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironrdp_connector::{
+        sspi::credssp::{NStatusCode, TsRequest},
+        ConnectorError, ConnectorErrorKind as Kind,
+    };
+
+    #[test]
+    fn rsa_key_exchange_retry_classifier_matches_expected_tls_errors() {
+        for msg in [
+            "KEY_USAGE_BIT_INCORRECT",
+            "invalid peer certificate: BadEncoding",
+            "UnsupportedSignatureAlgorithm",
+            "received fatal alert: HandshakeFailure",
+            "AlertReceived(HandshakeFailure)",
+            "error:0A000410:SSL routines::sslv3 alert handshake failure",
+        ] {
+            assert!(is_rsa_key_exchange_retryable_error(msg), "should match: {msg}");
+        }
+        for msg in [
+            "Connection refused",
+            "RDP TLS handshake timed out",
+            "SSL_REQUIRED_BY_SERVER",
+            "unexpected eof",
+        ] {
+            assert!(!is_rsa_key_exchange_retryable_error(msg), "should not match: {msg}");
+        }
+    }
+
+    #[test]
+    fn rdp_activation_prompts_only_for_explicit_credential_rejection() {
+        let classify = |kind| activation_error(ConnectorError::new("CredSSP", kind));
+        let server = |status| {
+            let mut request = TsRequest::default();
+            request.error_code = Some(status);
+            classify(Kind::Credssp(request.check_error().unwrap_err()))
+        };
+        for error in [
+            classify(Kind::AccessDenied),
+            server(NStatusCode::WRONG_PASSWORD),
+            server(NStatusCode::LOGON_FAILURE),
+        ] {
+            assert!(matches!(error, TransportError::DesktopAuth(_)));
+        }
+        for error in [
+            classify(Kind::Reason("wrong password".into())),
+            classify(Kind::General),
+            server(NStatusCode::ACCOUNT_DISABLED),
+            server(NStatusCode::IO_TIMEOUT),
+        ] {
+            assert!(matches!(error, TransportError::Protocol(_)));
+        }
+    }
+}

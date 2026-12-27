@@ -27,6 +27,31 @@ export function visibleColumns(columns, hidden) {
   return columns.map((col, index) => ({ ...col, index })).filter(col => !excluded.has(col.name));
 }
 
+// Refreshes may recreate the column definitions while retaining the same
+// records. Never recycle object IDs when that happens.
+const keyReferences = new WeakMap();
+let nextReference = 0;
+
+// Key columns are relative to the source row, including hidden fields.
+// Pending edits must not change the identity of a persisted record.
+export function rowIdentity(columns, field) {
+  const keys = field == null
+    ? columns.flatMap((col, index) => col.primaryKey ? [{ name: col.name, index }] : [])
+    : [{ name: field, index: columns.findIndex(col => col.name === field) }];
+  if (!keys.length) return null;
+  // Avoid expanding large binary keys or serializing arbitrary driver objects.
+  return row => JSON.stringify(keys.map(({ name, index }) => {
+    const value = Array.isArray(row) ? row[index] :
+      row != null && Object.hasOwn(row, name) ? row[name] : undefined;
+    if (value instanceof Uint8Array && value.length <= 1024) return [name, 'bytes', value.join(',')];
+    if (value !== null && typeof value === 'object') {
+      if (!keyReferences.has(value)) keyReferences.set(value, ++nextReference);
+      return [name, 'reference', keyReferences.get(value)];
+    }
+    return [name, typeof value, String(value)];
+  }));
+}
+
 export function cell(props, row, col) {
   const index = row - props.rows.length;
   const entry = index < 0 ? props.rows[row] : props.insertedRows?.[index];

@@ -1,0 +1,32 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "click", "at": [287, 22], "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 3.0,
+   "path": [{"to": [1390, 468]}]},
+  {"op": "park", "wait": 1.5},
+  {"op": "eval", "save": "E11-0-workspace", "file": "scripts/qis66-plans/state.js"},
+  {"op": "click", "at": {"sel": "button:has(svg.lucide-plus)", "i": 0}, "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "shot", "name": "E11-1-orphan-tab"},
+  {"op": "eval", "save": "E11-1-orphan-tab", "file": "scripts/qis66-plans/state.js"},
+  {"op": "click", "at": {"sel": "[data-tab-id]", "text": "sh/", "i": 0}, "wait": 2.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "E11-2-workspace-active", "file": "scripts/qis66-plans/state.js"},
+  {"op": "click", "at": {"sel": "button[aria-label='Focus Mode']", "i": 0}, "wait": 2.0},
+  {"op": "park", "wait": 1.0},
+  {"op": "shot", "name": "E11-3-focus-mode"},
+  {"op": "eval", "save": "E11-3-focus-mode", "file": "scripts/qis66-plans/state.js"},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "near": [420, 22], "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 2.5,
+   "path": [
+     {"to": [1390, 468], "mid": [{"op": "shot", "name": "E11-4-mid-right"}, {"op": "eval", "save": "E11-4-mid-right", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 468], "mid": [{"op": "eval", "save": "E11-5-mid-center", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [700, 20], "mid": [{"op": "eval", "save": "E11-6-mid-topbar", "file": "scripts/qis66-plans/state.js"}]}
+   ]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "E11-7-after"},
+  {"op": "eval", "save": "E11-7-after", "file": "scripts/qis66-plans/state.js"}
+]

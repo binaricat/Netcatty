@@ -1,0 +1,310 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      464
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "click",
+    "at": [
+      150,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G3-0-workspace-active"
+  },
+  {
+    "op": "drag",
+    "from": [
+      317,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          323,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          350,
+          890
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G3-1-mid-left-pane-bottom"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G3-1-after-drop"
+  },
+  {
+    "op": "drag",
+    "from": [
+      700,
+      300
+    ],
+    "steps": 10,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          706,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          800,
+          300
+        ],
+        "settle": 0.3,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G3-2-resize-mid"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G3-2-resize-done"
+  },
+  {
+    "op": "drag",
+    "from": [
+      800,
+      300
+    ],
+    "steps": 14,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          806,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          0,
+          300
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G3-3-clamp-left"
+  },
+  {
+    "op": "drag",
+    "from": [
+      120,
+      300
+    ],
+    "steps": 14,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          126,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1300,
+          300
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G3-4-clamp-right"
+  },
+  {
+    "op": "dblclick",
+    "at": [
+      1280,
+      300
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G3-5-dblclick"
+  },
+  {
+    "op": "click",
+    "at": [
+      1340,
+      450
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.5
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 0.5
+  },
+  {
+    "op": "shot",
+    "name": "G3-6-zoom"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.5
+  },
+  {
+    "op": "shot",
+    "name": "G3-7-restored"
+  }
+]
