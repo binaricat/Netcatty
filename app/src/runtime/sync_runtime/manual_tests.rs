@@ -246,6 +246,13 @@ async fn drive_download_validators_are_not_interchangeable() {
                 };
                 let reply = format!("HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 stream.write_all(reply.as_bytes()).await.unwrap();
+                if google && mode != "redirect" {
+                    let (mut metadata, _) = origin.accept().await.unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&mut metadata).read_line(&mut line).await.unwrap();
+                    assert!(line.starts_with("GET /drive/v2/files/fixture?"));
+                    metadata.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                }
                 cdn
             };
             let (cdn, snapshot) = tokio::time::timeout(std::time::Duration::from_secs(5), async {

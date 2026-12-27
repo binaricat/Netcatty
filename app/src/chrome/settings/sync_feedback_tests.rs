@@ -10,6 +10,10 @@ fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
                 "WebDAV snapshot changed (HTTP 412)",
                 "cloudSync.task.changed",
             ),
+            (
+                "Drive upload stopped: no strong ETag for this backup. Review both copies.",
+                "cloudSync.task.unverifiedDrive",
+            ),
             ("OAuth HTTP 401", "cloudSync.task.credentials"),
             ("Status code: 503", "cloudSync.task.service"),
             ("GET status 429", "cloudSync.task.rateLimit"),

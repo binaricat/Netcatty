@@ -45,6 +45,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.provider.pluginUnavailable",
         "cloudSync.provider.saveFailed",
         "cloudSync.task.changed",
+        "cloudSync.task.unverifiedDrive",
         "cloudSync.task.connectionChanged",
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",
@@ -85,6 +86,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         {
             "cloudSync.conflict.decryptFailed"
         }
+        _ if has(&["drive upload stopped: no strong etag"]) => "cloudSync.task.unverifiedDrive",
         _ if has(&[
             "review both copies",
             "snapshot changed",

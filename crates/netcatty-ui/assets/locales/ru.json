@@ -1238,6 +1238,7 @@
   "cloudSync.sync.failed": "Синхронизация не удалась",
   "cloudSync.sync.failedTitle": "Синхронизация не удалась",
   "cloudSync.sync.success": "Синхронизировано с {provider}",
+  "cloudSync.task.unverifiedDrive": "Не удалось проверить версию файла в облаке. Файл не отправлен. Сохраните локальные изменения и повторите попытку позже.",
   "cloudSync.task.changed": "Облачный снимок изменился. Сравните обе копии и повторите синхронизацию.",
   "cloudSync.task.connectionChanged": "Подключение изменилось. Повторите синхронизацию.",
   "cloudSync.task.credentials": "Проверьте учётные данные и подключитесь снова.",

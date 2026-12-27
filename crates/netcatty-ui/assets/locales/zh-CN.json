@@ -1238,6 +1238,7 @@
   "cloudSync.sync.failed": "同步失败",
   "cloudSync.sync.failedTitle": "同步失败",
   "cloudSync.sync.success": "已同步到 {provider}",
+  "cloudSync.task.unverifiedDrive": "无法核实云端文件版本，已暂停本次上传。请保留本地更改，稍后重试。",
   "cloudSync.task.changed": "云端快照已更改，请核对本地和云端副本后重新同步。",
   "cloudSync.task.connectionChanged": "连接配置已更改，请重新同步。",
   "cloudSync.task.credentials": "请检查凭据并重新连接。",
