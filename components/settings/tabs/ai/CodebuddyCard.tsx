@@ -205,7 +205,7 @@ export const CodebuddyCard: React.FC<{
         )}
       </div>
 
-      {/* Advanced SDK options (SDK 0.3.258) */}
+      {/* Advanced SDK options */}
       {onAdvancedOptionsChange && (
         <div className="border-t border-border/60 pt-3">
           <button

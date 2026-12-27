@@ -300,6 +300,7 @@ async function querySupportedModelsWithIdleSession({
   queryOptions,
   externalSignal,
   mapModels,
+  closeQuery = (query) => query.return?.(undefined),
 }) {
   const queryAbortController = new AbortController();
   const forwardAbort = () => {
@@ -336,7 +337,9 @@ async function querySupportedModelsWithIdleSession({
   } finally {
     if (externalSignal) externalSignal.removeEventListener("abort", forwardAbort);
     queryAbortController.abort();
-    try { void Promise.resolve(q?.return?.(undefined)).catch(() => {}); } catch { /* best effort */ }
+    if (q) {
+      try { void Promise.resolve(closeQuery(q)).catch(() => {}); } catch { /* best effort */ }
+    }
   }
 }
 

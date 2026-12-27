@@ -79,7 +79,7 @@ test("CodeBuddy keeps V2 for SessionOptions fields and falls back for query-only
   assert.equal(hasCodebuddyQueryOnlyOptions({ outputFormat: { type: "json_schema" } }), true);
 });
 
-test("CodeBuddy forwards the explicit bypass opt-in to V2 sessions", async () => {
+test("CodeBuddy forwards MCP isolation and the explicit bypass opt-in to V2 sessions", async () => {
   const originalRunTurn = codebuddySessionManager.runTurn;
   let capturedSessionOptions;
   codebuddySessionManager.runTurn = async ({ sessionOptions }) => {
@@ -94,7 +94,7 @@ test("CodeBuddy forwards the explicit bypass opt-in to V2 sessions", async () =>
       attachments: [],
       cwd: "/tmp",
       env: {},
-      injectedMcpServers: [],
+      injectedMcpServers: [{ name: "netcatty", command: "/app/mcp" }],
       permissionMode: "auto",
       toolIntegrationMode: "mcp",
       emitter: {},
@@ -105,6 +105,9 @@ test("CodeBuddy forwards the explicit bypass opt-in to V2 sessions", async () =>
     });
     assert.equal(capturedSessionOptions.permissionMode, "bypassPermissions");
     assert.deepEqual(capturedSessionOptions.settingSources, []);
+    assert.equal(capturedSessionOptions.strictMcpConfig, true);
+    assert.deepEqual(capturedSessionOptions.tools, []);
+    assert.equal(capturedSessionOptions.mcpServers.netcatty.defer_loading, false);
     assert.deepEqual(result, { sessionId: "v2-session", usedV2: true });
   } finally {
     codebuddySessionManager.runTurn = originalRunTurn;
