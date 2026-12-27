@@ -125,7 +125,7 @@ jobs:
           '
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/packaging/windows.ps1
+        run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate
       - name: Digest artifacts
         run: |
           cd dist
@@ -136,7 +136,16 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-${{ matrix.target }}-${{ runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
-          path: dist/
+          path: |
+            dist/
+            !dist/windows-upgrade-candidate/**
+          if-no-files-found: error
+          retention-days: 14
+      - if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: netcatty-win32-x64-direct-upgrade-unsigned-lab
+          path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
       - if: runner.os == 'macOS' && inputs.sign_mac

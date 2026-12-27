@@ -1,3 +1,5 @@
+param([switch]$DirectUpgradeCandidate)
+
 $ErrorActionPreference = 'Stop'
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([\d.]+)"').Matches[0].Groups[1].Value
 if (!$version) { throw 'Missing workspace version' }
@@ -23,3 +25,8 @@ $p = Start-Process $installer -ArgumentList "/S /D=$probe" -Wait -PassThru
 if ($p.ExitCode) { throw 'Install failed' }
 $p = Start-Process "$probe\Netcatty.exe" -ArgumentList '--check-bundled-assets' -Wait -PassThru
 if ($p.ExitCode) { throw 'Installed verification failed' }
+
+# Private CI artifact, distinct from the side-by-side preview installer.
+if ($DirectUpgradeCandidate) {
+    & "$PSScriptRoot/windows-upgrade/build.ps1" -AppDir stage/Netcatty -Version $version -OutputDir dist/windows-upgrade-candidate
+}
