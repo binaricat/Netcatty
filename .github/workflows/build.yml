@@ -18,6 +18,14 @@ on:
           - win32-x64
           - linux-x64
           - linux-arm64
+      lab_successor:
+        type: boolean
+        description: Build the immediate patch-version successor in an isolated test checkout (never publish)
+        default: false
+      native_successor_lab_source:
+        type: boolean
+        description: Build the private signed Mac source with explicit loopback-only successor test mode
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -25,7 +33,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}', inputs.sign_mac, inputs.target || 'all') || '' }}
+  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source) || '' }}
   cancel-in-progress: true
 jobs:
   select-targets:
@@ -36,6 +44,10 @@ jobs:
       - id: targets
         env:
           REQUESTED_TARGET: ${{ inputs.target || 'all' }}
+          LAB_SUCCESSOR: ${{ inputs.lab_successor || false }}
+          LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
+          SIGN_MAC: ${{ inputs.sign_mac || false }}
+          TRUSTED_LAB_REF: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && github.ref == 'refs/heads/migration/gpui-desktop' }}
         run: |
           python3 - <<'PYTHON'
           import json, os
@@ -49,6 +61,15 @@ jobs:
           selected = os.environ["REQUESTED_TARGET"]
           if selected not in ("all", "macos") and selected not in targets:
               raise SystemExit("Invalid native package target")
+          successor = os.environ["LAB_SUCCESSOR"] == "true"
+          source = os.environ["LAB_SOURCE"] == "true"
+          signed = os.environ["SIGN_MAC"] == "true"
+          if (successor or source) and os.environ["TRUSTED_LAB_REF"] != "true":
+              raise SystemExit("Lab builds require a trusted manual migration-ref run")
+          if source and (successor or selected != "darwin-arm64" or not signed):
+              raise SystemExit("Native lab source must be a signed ARM64 Mac-only source run")
+          if successor and (selected in ("all", "macos") or selected.startswith("darwin-")) and not signed:
+              raise SystemExit("Mac lab successors must be signed")
           matrix = {"include": [dict(os=runner, target=target) for target, runner in targets.items()
                                 if selected == "all" or selected == target
                                 or (selected == "macos" and target.startswith("darwin-"))]}
@@ -71,10 +92,11 @@ jobs:
       CARGO_NET_RETRY: '6'
       TARGET_ID: ${{ matrix.target }}
       RUST_TOOLCHAIN: '1.100.1'
+      NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
       # Avoid filling the repository quota with copies from throwaway refs.
       # PR merge-ref caches are fenced by GitHub; only the active GPUI
       # migration PR may write its own temporary cache before GPUI reaches main.
-      WRITE_BUILD_CACHE: ${{ github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
+      WRITE_BUILD_CACHE: ${{ !inputs.lab_successor && !inputs.native_successor_lab_source && github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
     defaults:
       run:
         shell: bash
@@ -82,6 +104,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Set isolated patch successor version
+        if: inputs.lab_successor
+        run: python3 scripts/test-lab/bump-native-successor-version.py
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
@@ -140,7 +165,9 @@ jobs:
       - name: Compile native desktop
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --bin netcatty-gpui
+          extra=()
+          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
           if [[ "$RUNNER_OS" == macOS ]]; then cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --example macos_recovery; fi
       # Save after successful compilation, before packaging or signing. Never
       # cache dist/, signed executables, certificates, or release artifacts.
@@ -159,6 +186,9 @@ jobs:
           cp target/media-tools/*/recording-tools-source.tar dist/
           if [[ "$RUNNER_OS" == macOS ]]; then
             python3 scripts/stage-native-app.py --output stage/Netcatty.app
+            if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then
+              plutil -insert NetcattyPrivateLab -string native-successor-v1 stage/Netcatty.app/Contents/Info.plist
+            fi
           else
             python3 scripts/stage-native-app.py --output stage/Netcatty
           fi
@@ -199,7 +229,7 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-${{ matrix.target }}-${{ runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
+          name: netcatty-${{ matrix.target }}-${{ inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
@@ -208,11 +238,11 @@ jobs:
       - if: runner.os == 'Windows' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-win32-x64-direct-upgrade-unsigned-lab
+          name: netcatty-win32-x64-${{ inputs.lab_successor && 'native-successor-direct-unsigned-lab' || 'direct-upgrade-unsigned-lab' }}
           path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'macOS' && inputs.sign_mac
+      - if: runner.os == 'macOS' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source
         name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
         run: bash scripts/packaging/check-upgrade.sh
 
@@ -221,7 +251,7 @@ jobs:
     # Never generate that public-channel shape from unsigned preview packages,
     # and never publish it here. The CI artifact is only a test candidate.
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1

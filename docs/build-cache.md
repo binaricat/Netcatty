@@ -41,3 +41,13 @@ validate both Mac architectures and their aggregate signed legacy metadata
 without rebuilding Windows or Linux. The manual concurrency key
 includes the target and signing mode, so a targeted unsigned experiment no
 longer cancels an ongoing all-platform signed run on the same migration ref.
+
+For the native-to-native upgrade lab, `lab_successor=true` builds the
+immediate patch successor in that isolated checkout (e.g. 2.0.1 from
+2.0.0), only on a trusted manual migration-ref run. It modifies only
+workspace versions, keeps every third-party lock entry intact, produces
+separately labeled lab artifacts, and never publishes a release or writes
+its altered compilation output to the shared cache. A lab build can restore
+same-target dependency caches. The separate `native_successor_lab_source`
+mode is reserved for the explicit signed Mac update verification fixture;
+it must be an ARM64 Mac-only trusted run and is never a production artifact.
