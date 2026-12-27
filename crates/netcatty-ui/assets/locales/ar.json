@@ -3412,6 +3412,7 @@
   "cloudSync.changeKey.updateButton": "تحديث المفتاح",
   "cloudSync.unlock.title": "أدخل المفتاح الرئيسي",
   "cloudSync.unlock.masterKey": "المفتاح الرئيسي",
+  "cloudSync.task.unverifiedDrive": "تعذّر التحقق من إصدار الملف السحابي. لم يتم رفع أي بيانات. احتفظ بالتغييرات المحلية وحاول لاحقًا.",
   "cloudSync.task.changed": "تغيّرت اللقطة السحابية. راجع النسختين وأعد المزامنة.",
   "cloudSync.task.connectionChanged": "تغيّر الاتصال. أعد المزامنة.",
   "cloudSync.task.credentials": "تحقّق من بيانات الاعتماد وأعد الاتصال.",

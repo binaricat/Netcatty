@@ -1238,6 +1238,7 @@
   "cloudSync.sync.failed": "Sync failed",
   "cloudSync.sync.failedTitle": "Sync failed",
   "cloudSync.sync.success": "Synced to {provider}",
+  "cloudSync.task.unverifiedDrive": "Could not verify the cloud file version. Nothing was uploaded. Keep your local changes and try again later.",
   "cloudSync.task.changed": "The cloud snapshot changed. Review both copies and sync again.",
   "cloudSync.task.connectionChanged": "The connection changed. Sync again.",
   "cloudSync.task.credentials": "Check your credentials and reconnect.",

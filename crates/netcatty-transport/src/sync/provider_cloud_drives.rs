@@ -17,7 +17,12 @@ fn escape_drive_query_literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
-pub(super) async fn drive_snapshot(resp: reqwest::Response, source: &str, target: String) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
+async fn drive_snapshot(
+    resp: reqwest::Response,
+    source: &str,
+    target: String,
+    google: Option<(&GoogleDriveSyncProvider, &str)>,
+) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
     // A redirected download (e.g. a Graph CDN) may have an unrelated validator.
     let direct = resp.url().as_str() == source;
     if resp.status() == StatusCode::NOT_FOUND {
@@ -35,7 +40,14 @@ pub(super) async fn drive_snapshot(resp: reqwest::Response, source: &str, target
     let tag = strong_etag(resp.headers()).filter(|_| direct);
     let bytes = resp.bytes().await.map_err(|e| TransportError::Io(e.to_string()))?;
     let file = serde_json::from_slice(&bytes).map_err(|e| TransportError::Protocol(e.to_string()))?;
-    Ok((Some(file), tag.map(|etag| WebDavCondition::http(target, Some((etag, bytes.len()))))))
+    let condition = if let Some(etag) = tag {
+        Some(WebDavCondition::http(target, Some((etag, bytes.len()))))
+    } else if let Some((provider, id)) = google.filter(|_| direct) {
+        provider.metadata_condition(id, &bytes).await
+    } else {
+        None
+    };
+    Ok((Some(file), condition))
 }
 
 pub(super) fn drive_write(request: reqwest::RequestBuilder, target: &str, condition: Option<&WebDavCondition>) -> Result<reqwest::RequestBuilder, TransportError> {
@@ -91,6 +103,36 @@ impl GoogleDriveSyncProvider {
             filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
             api_base: "https://www.googleapis.com".into(),
         })
+    }
+
+    fn metadata_upload_url(&self, id: &str) -> String {
+        format!("{}/upload/drive/v2/files/{}?uploadType=media", self.api_base, encode_uri_component(id))
+    }
+
+    // Drive media responses can omit ETag. The v2 File resource exposes
+    // both the file ETag and the checksum in one read. Only accept that
+    // validator for the exact bytes we reviewed and the matching v2 URL.
+    // Failure must leave downloads usable, but never authorize a blind PUT.
+    async fn metadata_condition(&self, id: &str, bytes: &[u8]) -> Option<WebDavCondition> {
+        let url = format!("{}/drive/v2/files/{}?fields=id,etag,sha256Checksum",
+            self.api_base, encode_uri_component(id));
+        let response = self.client.get(&url)
+            .header(AUTHORIZATION, self.bearer().ok()?)
+            .timeout(Duration::from_secs(8))
+            .send().await.ok()?;
+        if response.url().as_str() != url || response.status() != StatusCode::OK {
+            return None;
+        }
+        let meta: Value = response.json().await.ok()?;
+        if meta.get("id")?.as_str()? != id
+            || !meta.get("sha256Checksum")?.as_str()?.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes)))
+        {
+            return None;
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_str(meta.get("etag")?.as_str()?).ok()?);
+        let etag = strong_etag(&headers)?;
+        Some(WebDavCondition::http(self.metadata_upload_url(id), Some((etag, bytes.len()))))
     }
 
     pub(super) fn bearer(&self) -> Result<HeaderValue, TransportError> {
@@ -169,6 +211,7 @@ impl CloudSyncService for GoogleDriveSyncProvider {
             resp,
             &source,
             format!("{}/upload/drive/v3/files/{encoded_id}?uploadType=media", self.api_base),
+            Some((self, &id)),
         )
         .await
     }
@@ -182,9 +225,13 @@ impl CloudSyncService for GoogleDriveSyncProvider {
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
         let existing = self.file_id.lock().clone();
         let resp = if let Some(ref id) = existing {
-            let encoded_id = encode_uri_component(id);
-            let target = format!("{}/upload/drive/v3/files/{encoded_id}?uploadType=media", self.api_base);
-            drive_write(self.client.patch(&target), &target, condition)?
+            let metadata_target = self.metadata_upload_url(id);
+            let (method, target) = if condition.is_some_and(|c| c.target == metadata_target && c.existing.is_some()) {
+                (Method::PUT, metadata_target)
+            } else {
+                (Method::PATCH, format!("{}/upload/drive/v3/files/{}?uploadType=media", self.api_base, encode_uri_component(id)))
+            };
+            drive_write(self.client.request(method, &target), &target, condition)?
                 .header(AUTHORIZATION, self.bearer()?)
                 .header(CONTENT_TYPE, "application/json")
                 .body(body)
@@ -541,7 +588,7 @@ impl CloudSyncService for OneDriveSyncProvider {
                     continue;
                 }
             }
-            return drive_snapshot(resp, &target, target.clone()).await;
+            return drive_snapshot(resp, &target, target.clone(), None).await;
         }
         Ok((None, Some(WebDavCondition::http(target, None))))
     }

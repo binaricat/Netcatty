@@ -1238,6 +1238,7 @@
   "cloudSync.sync.failed": "Falló la sincronización",
   "cloudSync.sync.failedTitle": "Falló la sincronización",
   "cloudSync.sync.success": "Sincronizado con {provider}",
+  "cloudSync.task.unverifiedDrive": "No se pudo verificar la versión del archivo en la nube. No se subió nada. Conserva los cambios locales y vuelve a intentarlo más tarde.",
   "cloudSync.task.changed": "La instantánea de la nube cambió. Revisa ambas copias y sincroniza de nuevo.",
   "cloudSync.task.connectionChanged": "La conexión cambió. Vuelve a sincronizar.",
   "cloudSync.task.credentials": "Revisa tus credenciales y vuelve a conectarte.",

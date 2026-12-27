@@ -1111,6 +1111,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn google_drive_media_without_etag_needs_matching_file_metadata_before_upload() {
+        for mode in ["verified", "stale", "changed", "wrong_id", "weak", "missing", "unavailable"] {
+            let mut media = serde_json::to_vec(&sample_synced_file(2787, "cloud")).unwrap();
+            media.push(b'\n');
+            let hash = format!("{:x}", Sha256::digest(&media));
+            let writes = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let seen = writes.clone();
+            let base = spawn_mock_http_server(move |method, path, headers, _| {
+                match (method.as_str(), path.as_str()) {
+                    ("GET", "/drive/v3/files/a%2Fb?alt=media") => (200, vec![], media.clone()),
+                    ("GET", "/drive/v2/files/a%2Fb?fields=id,etag,sha256Checksum") => {
+                        if mode == "unavailable" {
+                            return (403, vec![], vec![]);
+                        }
+                        let meta = json!({
+                            "id": if mode == "wrong_id" { "different" } else { "a/b" },
+                            "etag": if mode == "weak" { "W/\"rev\"" } else { "\"rev\"" },
+                            "sha256Checksum": match mode {
+                                "missing" => None,
+                                "stale" => Some("0".repeat(64)),
+                                _ => Some(hash.clone()),
+                            },
+                        });
+                        (200, vec![], meta.to_string().into_bytes())
+                    }
+                    _ => {
+                        seen.lock().push((method, path, headers.get("if-match").cloned()));
+                        (if mode == "changed" { 412 } else { 200 }, vec![], br#"{"id":"a/b"}"#.to_vec())
+                    }
+                }
+            }).await;
+            let drive = GoogleDriveSyncProvider::new("test".into(), Some("a/b".into()), None)
+                .unwrap().with_api_base(base);
+            let (file, condition) = drive.pull_for_write().await.unwrap();
+            assert_eq!(file.unwrap().meta.version, 2787);
+            let result = drive.push_checked(&sample_synced_file(2788, "merge"), condition.as_ref()).await;
+            if matches!(mode, "verified" | "changed") {
+                if mode == "changed" {
+                    assert!(matches!(result, Err(TransportError::CloudConflict(412))));
+                } else {
+                    assert_eq!(result.unwrap(), "a/b");
+                }
+                assert_eq!(*writes.lock(), vec![("PUT".to_owned(),
+                    "/upload/drive/v2/files/a%2Fb?uploadType=media".to_owned(), Some("\"rev\"".to_owned()))]);
+            } else {
+                assert!(condition.is_none(), "{mode}");
+                assert!(matches!(result, Err(TransportError::Unsupported(_))));
+                assert!(writes.lock().is_empty(), "{mode}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn google_drive_list_query_filter_uuid_boundary_and_encoded_file_id() {
         let seen_paths = std::sync::Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let seen_boundaries = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
