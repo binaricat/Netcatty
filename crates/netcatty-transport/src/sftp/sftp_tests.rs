@@ -326,6 +326,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paused_resume_rejects_rewritten_local_source_before_appending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("input");
+        let dst = tmp.path().join("output");
+        std::fs::write(&src, b"AAAABBBB").unwrap();
+        std::fs::write(&dst, b"AAAA").unwrap();
+        let fs = Arc::new(LocalFsSession::new(None));
+        let src = src.to_str().unwrap();
+        let dst = dst.to_str().unwrap();
+        let checkpoint = TransferCheckpoint {
+            endpoint_fingerprint: "local".into(),
+            source_path: src.into(),
+            dest_path: dst.into(),
+            offset: 4,
+            expected_size: Some(8),
+            modified_ms: Some(fs.stat(src).await.unwrap().modified_ms),
+        };
+        let parent = TransferController::new();
+        let controller = parent.file_in_folder(false);
+        parent.pause();
+        let (tx, rx) = async_channel::unbounded();
+        let copy = transfer_file_with_progress(
+            "paused-rewrite".into(), TransferDirection::LocalToLocal, fs.clone(), fs,
+            src, dst, "local", Some(&checkpoint), controller, Some(tx),
+        );
+        let (result, ()) = tokio::join!(copy, async {
+            let paused = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+            assert_eq!(paused.state, TransferState::Paused);
+            assert_eq!(paused.checkpoint.unwrap().offset, 4);
+            assert_eq!(std::fs::read(dst).unwrap(), b"AAAA");
+            std::fs::write(src, b"CCCCDDDD").unwrap();
+            parent.resume();
+        });
+        assert!(result.is_err(), "rewritten source must not append stale bytes");
+        assert_eq!(std::fs::read(dst).unwrap(), b"AAAA");
+    }
+
+    #[tokio::test]
     async fn interrupted_copy_validates_both_files_before_opening_the_destination() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("source");

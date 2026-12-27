@@ -41,6 +41,7 @@ where
     let mut pos = offset;
     let mut chunk = first.unwrap_or_default();
     let mut eof = false;
+    let mut parked = false;
     loop {
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
@@ -62,6 +63,7 @@ where
             && upload.as_ref().is_some_and(|u| u.control.parent_paused.is_none());
         if paused && pending.is_empty() && !check_eof {
             let upload = upload.as_mut().unwrap();
+            parked = true;
             (upload.progress)(frontier.contiguous_checkpoint(), TransferState::Paused);
             // A rapid resume must not let the writer outrun a queued pause receipt.
             if let Some(receipt) = &upload.control.pause_receipt {
@@ -73,6 +75,12 @@ where
                 upload.control.wait_if_paused().await?;
             }
             continue;
+        }
+        if !paused && parked {
+            let control = upload.as_ref().unwrap().control;
+            control.validate_resumed_source().await?;
+            if control.is_paused() { continue; }
+            parked = false;
         }
         let dispatch = !paused && !eof && pending.len() < depth;
         if dispatch && !chunk.is_empty() {

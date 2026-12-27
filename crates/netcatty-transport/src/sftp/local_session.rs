@@ -99,18 +99,25 @@ impl LocalFsSession {
         let receipt = control.pause_receipt.as_ref().unwrap();
         let mut file: Option<tokio::fs::File> = None;
         let mut pos = offset;
+        let mut parked = false;
         loop {
             if control.cancel.is_cancelled() { return Err(TransportError::Cancelled); }
             if *local.borrow_and_update() || *parent.borrow_and_update() {
                 // Tokio may still have a blocking write in flight. Keep the same file
                 // open and acknowledge only after it has reached the local filesystem.
                 if let Some(file) = &mut file { file.flush().await?; }
+                parked = true;
                 progress(pos, TransferState::Paused);
                 tokio::select! {
                     _ = control.cancel.cancelled() => return Err(TransportError::Cancelled),
                     _ = receipt.notified() => {},
                 }
                 continue;
+            }
+            if parked {
+                control.validate_resumed_source().await?;
+                if control.is_paused() { continue; }
+                parked = false;
             }
             // Don't leave an unverifiable empty partial when paused before the first byte.
             if file.is_none() {

@@ -8,6 +8,7 @@ pub const TRANSFER_PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
 pub struct TransferController {
     pub(super) archive: bool,
     fresh_stage: bool,
+    pause_source: Option<Arc<LocalPauseSource>>,
     pub(super) prepared_download: Option<Arc<std::fs::File>>,
     pub(super) paused: watch::Sender<bool>,
     pub(super) parent_paused: Option<watch::Sender<bool>>,
@@ -15,6 +16,85 @@ pub struct TransferController {
     pub(super) pause_receipt: Option<Arc<tokio::sync::Notify>>,
     pub(super) cancel: CancellationToken,
     pub(super) transferred: Arc<AtomicU64>,
+}
+
+/// Local source identity for a parked stream. A reader may have prefetched
+/// the old bytes before pause, so checking the destination offset alone is
+/// insufficient. For checkpoint resumes, bind the entire admitted source too.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalSourceStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    unix_identity: (u64, u64, i64, i64),
+}
+
+impl LocalSourceStamp {
+    async fn read(path: &Path) -> Result<Self, TransportError> {
+        let metadata = tokio::fs::metadata(path).await?;
+        if !metadata.is_file() {
+            return Err(TransportError::Protocol("The source is no longer a file".into()));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            unix_identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
+struct LocalPauseSource {
+    path: PathBuf,
+    stamp: LocalSourceStamp,
+    fingerprint: Option<String>,
+}
+
+impl LocalPauseSource {
+    async fn hash(path: PathBuf, cancel: CancellationToken) -> Result<String, TransportError> {
+        tokio::task::spawn_blocking(move || compute_local_source_fingerprint(&path, None, &cancel))
+            .await
+            .map_err(|error| TransportError::Io(error.to_string()))?
+    }
+
+    async fn capture(path: PathBuf, checkpoint: bool, cancel: CancellationToken) -> Result<Self, TransportError> {
+        let stamp = LocalSourceStamp::read(&path).await?;
+        let fingerprint = if checkpoint {
+            Some(Self::hash(path.clone(), cancel).await?)
+        } else {
+            None
+        };
+        let source = Self { path, stamp, fingerprint };
+        source.check_stamp().await?;
+        Ok(source)
+    }
+
+    async fn check_stamp(&self) -> Result<(), TransportError> {
+        if LocalSourceStamp::read(&self.path).await.ok().as_ref() != Some(&self.stamp) {
+            return Err(Self::changed());
+        }
+        Ok(())
+    }
+
+    fn changed() -> TransportError {
+        TransportError::Protocol("The source file has changed since the transfer was paused".into())
+    }
+
+    async fn revalidate(&self, cancel: CancellationToken) -> Result<(), TransportError> {
+        self.check_stamp().await?;
+        if let Some(expected) = &self.fingerprint {
+            let actual = Self::hash(self.path.clone(), cancel).await?;
+            if &actual != expected {
+                return Err(Self::changed());
+            }
+            self.check_stamp().await?;
+        }
+        Ok(())
+    }
 }
 
 impl TransferController {
@@ -26,6 +106,7 @@ impl TransferController {
         Self {
             archive: false,
             fresh_stage: false,
+            pause_source: None,
             prepared_download: None,
             paused: watch::channel(false).0,
             parent_paused: None,
@@ -60,6 +141,7 @@ impl TransferController {
         Self {
             archive: false,
             fresh_stage: false,
+            pause_source: None,
             prepared_download: None,
             paused: watch::channel(false).0,
             parent_paused: Some(self.paused.clone()),
@@ -103,6 +185,19 @@ impl TransferController {
 
     pub fn bytes_transferred(&self) -> u64 {
         self.transferred.load(Ordering::Relaxed)
+    }
+
+    pub(super) async fn validate_resumed_source(&self) -> Result<(), TransportError> {
+        if self.cancel.is_cancelled() {
+            return Err(TransportError::Cancelled);
+        }
+        if let Some(source) = &self.pause_source {
+            source.revalidate(self.cancel.child_token()).await?;
+        }
+        if self.cancel.is_cancelled() {
+            return Err(TransportError::Cancelled);
+        }
+        Ok(())
     }
 
     pub async fn wait_if_paused(&self) -> Result<(), TransportError> {
@@ -297,6 +392,13 @@ pub async fn transfer_file_with_progress(
         0
     };
 
+    let mut controller = controller;
+    if !remote_source && source.local_writer().is_some() {
+        controller.pause_source = Some(Arc::new(LocalPauseSource::capture(
+            PathBuf::from(source_path), resume_checkpoint.is_some(), controller.cancel_token(),
+        ).await?));
+    }
+
     let observed_size = total_bytes;
     let total_bytes = snapshot.or(total_bytes);
     let (raw_tx, raw_rx) = async_channel::bounded::<Bytes>(PIPELINE_DEPTH * 2);
@@ -307,7 +409,8 @@ pub async fn transfer_file_with_progress(
     let src_clone = Arc::clone(&source);
     let src_path = source_path.to_string();
     let verify = target_modified.is_some()
-        && (controller.prepared_download.is_some() || remote_source || direction == TransferDirection::Upload);
+        && (controller.prepared_download.is_some() || remote_source || direction == TransferDirection::Upload
+            || (direction == TransferDirection::LocalToLocal && start_offset > 0));
     let read_offset = if verify { 0 } else { start_offset };
     let mut reader_task = Some(tokio::spawn(async move {
         let read = if let Some(end) = snapshot {
@@ -369,13 +472,20 @@ pub async fn transfer_file_with_progress(
         // No destination is open yet. A stalled first READ can park at zero.
         let mut local = controller.pause_changes();
         let mut parent = controller.parent_paused.as_ref().unwrap_or(&controller.paused).subscribe();
+        let mut parked = false;
         loop {
             if *local.borrow_and_update() || *parent.borrow_and_update() {
+                parked = true;
                 report(0, TransferState::Paused, 0);
                 tokio::select! {
                     _ = controller.cancel.cancelled() => return Err(TransportError::Cancelled),
                     _ = controller.pause_receipt.as_ref().unwrap().notified() => continue,
                 }
+            }
+            if parked {
+                controller.validate_resumed_source().await?;
+                if controller.is_paused() { continue; }
+                parked = false;
             }
             tokio::select! {
                 _ = controller.cancel.cancelled() => return Err(TransportError::Cancelled),
@@ -485,7 +595,7 @@ pub async fn transfer_file_with_progress(
         let gate_res: Result<(), TransportError> = async {
             let mut frontier = ConcurrentRangeFrontier::new(start_offset);
             while let Some(chunk) = next_chunk.take() {
-                if controller.is_paused() {
+                while controller.is_paused() {
                     let paused_offset = frontier.contiguous_checkpoint();
                     if let Some(ptx) = &progress_tx {
                         let _ = ptx
@@ -511,7 +621,9 @@ pub async fn transfer_file_with_progress(
                             .await;
                     }
                     controller.wait_if_paused().await?;
-                } else if controller.cancel.is_cancelled() {
+                    controller.validate_resumed_source().await?;
+                }
+                if controller.cancel.is_cancelled() {
                     return Err(TransportError::Cancelled);
                 }
                 let n = chunk.len() as u64;
@@ -645,5 +757,48 @@ async fn read_snapshot(
     match result {
         Err(TransportError::Cancelled) if stopped && !cancel.is_cancelled() => Ok(sent),
         other => other.map(|_| sent),
+    }
+}
+
+#[cfg(test)]
+mod pause_source_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pipelined_pause_rejects_rewritten_source_before_next_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        std::fs::write(&source, b"AAAABBBB").unwrap();
+        let mut control = TransferController::new();
+        control.pause_source = Some(Arc::new(LocalPauseSource::capture(
+            source.clone(), true, control.cancel_token(),
+        ).await.unwrap()));
+        control.pause();
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (_disconnect, connected) = watch::channel(false);
+        let (paused_tx, paused_rx) = async_channel::bounded(1);
+        let mut progress = |offset, state| {
+            if state == TransferState::Paused {
+                let _ = paused_tx.try_send(offset);
+            }
+        };
+        let mut writes = 0;
+        let result = russh_session::write_window(
+            4, Some(Bytes::from_static(b"BBBB")), rx,
+            control.cancel_token(), connected, 2,
+            Some(russh_session::ControlledUpload { control: &control, progress: &mut progress }),
+            |_, _| {
+                writes += 1;
+                Ok(std::future::ready(Ok(())))
+            },
+        );
+        let (result, ()) = tokio::join!(result, async {
+            assert_eq!(tokio::time::timeout(Duration::from_secs(3), paused_rx.recv()).await.unwrap().unwrap(), 4);
+            std::fs::write(&source, b"CCCCDDDD").unwrap();
+            control.resume();
+        });
+        assert!(result.is_err());
+        assert_eq!(writes, 0, "no stale suffix may reach the next WRITE");
     }
 }
