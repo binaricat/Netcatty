@@ -4,6 +4,9 @@ use serde::Deserialize;
 
 mod manifest;
 pub use manifest::{manifest_url, verify_manifest};
+pub use manifest::v2::{
+    InstallForm, manifest_v2_url, select_update_asset_for_install, verify_manifest_v2,
+};
 #[cfg(all(target_os = "macos", feature = "desktop-fixtures"))]
 pub use manifest::fixture;
 
@@ -24,6 +27,8 @@ pub struct ReleaseInfo {
     // Only a trusted GPUI distribution channel may populate this list.
     // In particular, never deserialize GitHub's unverified assets into it.
     gpui_assets: Vec<UpdateAsset>,
+    // Separate authority: a v1 asset has no trusted install-form identity.
+    install_assets: Vec<manifest::v2::VerifiedInstallAsset>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +111,7 @@ pub fn parse_github_release(body: &str) -> Result<ReleaseInfo, String> {
         body: release.body,
         html_url,
         gpui_assets: Vec::new(),
+        install_assets: Vec::new(),
         published_at: release.published_at,
     })
 }

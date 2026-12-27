@@ -1,6 +1,8 @@
 use super::*;
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 
+pub(super) mod v2;
+
 const MANIFEST: &str = "netcatty-gpui-update-v1.json";
 // Provision only after the independent release key has been approved.
 const RELEASE_KEY: Option<&[u8; 32]> = None;
@@ -79,6 +81,7 @@ fn verify(
     }
     let mut result = release.clone();
     result.gpui_assets.clear();
+    result.install_assets.clear();
     for a in m.assets {
         let ext = a.name.rsplit_once('.')?.1;
         let arch = match a.arch.as_str() {

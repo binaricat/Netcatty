@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Offline preparation and verification of the native v1 update manifest.
+"""Offline preparation and verification of native update manifests.
 
-Only macOS ZIP updates have a production installer contract in schema v1.
+Schema v1 retains the macOS ZIP contract. Schema v2 describes explicit Windows
+and Linux installation forms; it does not attest or enable an installer.
 Never publish files with this tool. It does not hold a private signing key,
 change the application's trusted key, or attest platform signatures.
 """
@@ -16,6 +17,7 @@ import subprocess
 import tempfile
 
 MANIFEST = "netcatty-gpui-update-v1.json"
+MANIFEST_V2 = "netcatty-gpui-update-v2.json"
 RELEASE_ROOT = "https://github.com/binaricat/Netcatty/releases"
 MAX_ASSET = 512 * 1024 * 1024
 MAX_MANIFEST = 65536
@@ -98,6 +100,59 @@ def build(version: str, arm64: Path, arm64_sha256: str, x64: Path, x64_sha256: s
     return result
 
 
+# Match release_check/manifest/v2.rs and the actual platform package scripts.
+# Preview NSIS shares the official legacy NSIS basename, but is a different
+# installer identity. No preview form may be authorized by this public map.
+V2_SUFFIXES = {
+    ("windows", "x86_64", "windows-nsis-legacy"): "win-x64.exe",
+    ("windows", "x86_64", "windows-portable"): "win-x64.zip",
+    ("linux", "x86_64", "linux-appimage"): "linux-x86_64.AppImage",
+    ("linux", "aarch64", "linux-appimage"): "linux-aarch64.AppImage",
+    ("linux", "x86_64", "linux-deb"): "linux-amd64.deb",
+    ("linux", "aarch64", "linux-deb"): "linux-arm64.deb",
+    ("linux", "x86_64", "linux-rpm"): "linux-x86_64.rpm",
+    ("linux", "aarch64", "linux-rpm"): "linux-aarch64.rpm",
+    ("linux", "x86_64", "linux-pacman"): "linux-x64.pacman",
+    ("linux", "aarch64", "linux-pacman"): "linux-aarch64.pacman",
+}
+
+
+def build_v2(version: str, reviewed_assets: list[tuple[str, str, str, Path, str]]) -> bytes:
+    """Explicit form + reviewed CI SHA is required; do not infer from basenames."""
+    version_number(version)
+    tag = f"v{version}"
+    assets = []
+    tuples, names = set(), set()
+    for os_name, arch, form, path, expected in reviewed_assets:
+        identity = (os_name, arch, form)
+        suffix = V2_SUFFIXES.get(identity)
+        if suffix is None:
+            raise ValueError(f"Unsupported native install form: {identity}")
+        name = f"Netcatty-{version}-{suffix}"
+        if path.name != name:
+            raise ValueError(f"Expected native release asset name: {name}")
+        if identity in tuples or name in names:
+            raise ValueError(f"Duplicate native install form or asset: {name}")
+        tuples.add(identity)
+        names.add(name)
+        size, digest = measured_asset(path, expected)
+        assets.append({
+            "os": os_name, "arch": arch, "form": form, "name": name,
+            "url": f"{RELEASE_ROOT}/download/{tag}/{name}",
+            "size": size, "sha256": digest,
+        })
+    if not assets:
+        raise ValueError("At least one reviewed v2 install-form asset is required")
+    assets.sort(key=lambda asset: (asset["os"], asset["arch"], asset["form"]))
+    result = json.dumps({
+        "schema": 2, "product": "com.netcatty.app", "channel": "stable",
+        "version": version, "tag": tag, "assets": assets,
+    }, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii") + b"\n"
+    if len(result) > MAX_MANIFEST:
+        raise ValueError("Manifest exceeds native verifier limit")
+    return result
+
+
 def bounded(path: Path, limit: int) -> bytes:
     with open_regular(path) as stream:
         data = stream.read(limit + 1)
@@ -126,8 +181,9 @@ def verify_signature(body: bytes, signature: bytes, public_key_hex: str,
 
 
 def verify(body_path: Path, signed_path: Path, expected_body: bytes,
-           public_key_hex: str, openssl: str = "openssl") -> None:
-    if body_path.name != MANIFEST or signed_path.name != f"{MANIFEST}.sig":
+           public_key_hex: str, openssl: str = "openssl", manifest_name: str = MANIFEST) -> None:
+    if (manifest_name not in (MANIFEST, MANIFEST_V2) or body_path.name != manifest_name
+            or signed_path.name != f"{manifest_name}.sig"):
         raise ValueError("Expected stable native manifest and raw detached signature filenames")
     body = bounded(body_path, MAX_MANIFEST)
     signature = bounded(signed_path, 64)
@@ -138,9 +194,9 @@ def verify(body_path: Path, signed_path: Path, expected_body: bytes,
     verify_signature(body, signature, public_key_hex, openssl)
 
 
-def write_new(path: Path, body: bytes) -> None:
-    if path.name != MANIFEST:
-        raise ValueError(f"Output filename must be {MANIFEST}")
+def write_new(path: Path, body: bytes, manifest_name: str = MANIFEST) -> None:
+    if manifest_name not in (MANIFEST, MANIFEST_V2) or path.name != manifest_name:
+        raise ValueError(f"Output filename must be {manifest_name}")
     # Never overwrite a reviewed/signed manifest or follow an existing symlink.
     with path.open("xb") as stream:
         stream.write(body)
@@ -152,26 +208,40 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "verify"))
     parser.add_argument("--version", required=True)
-    parser.add_argument("--mac-arm64", required=True, type=Path)
-    parser.add_argument("--mac-arm64-sha256", required=True)
-    parser.add_argument("--mac-x64", required=True, type=Path)
-    parser.add_argument("--mac-x64-sha256", required=True)
+    parser.add_argument("--schema", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--mac-arm64", type=Path)
+    parser.add_argument("--mac-arm64-sha256")
+    parser.add_argument("--mac-x64", type=Path)
+    parser.add_argument("--mac-x64-sha256")
+    parser.add_argument("--asset", nargs=5, action="append", default=[],
+                        metavar=("OS", "ARCH", "FORM", "PATH", "SHA256"),
+                        help="Schema v2: explicit approved package identity and reviewed CI digest; repeat")
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--signature", type=Path)
     parser.add_argument("--approved-public-key-hex")
     parser.add_argument("--openssl", default="openssl")
     args = parser.parse_args()
     try:
-        body = build(args.version, args.mac_arm64, args.mac_arm64_sha256,
-                     args.mac_x64, args.mac_x64_sha256)
+        mac_args = (args.mac_arm64, args.mac_arm64_sha256, args.mac_x64, args.mac_x64_sha256)
+        if args.schema == 1:
+            if not all(mac_args) or args.asset:
+                raise ValueError("Schema v1 requires both macOS ZIP packages and hashes, without --asset")
+            body = build(args.version, *mac_args)
+            manifest_name = MANIFEST
+        else:
+            if any(arg is not None for arg in mac_args):
+                raise ValueError("Schema v2 requires explicit --asset records, not schema v1 macOS arguments")
+            body = build_v2(args.version, [(os_name, arch, form, Path(path), digest)
+                for os_name, arch, form, path, digest in args.asset])
+            manifest_name = MANIFEST_V2
         if args.action == "prepare":
             if args.signature or args.approved_public_key_hex:
                 raise ValueError("prepare does not sign or read a key")
-            write_new(args.manifest, body)
+            write_new(args.manifest, body, manifest_name)
         else:
             if not args.signature or not args.approved_public_key_hex:
                 raise ValueError("verify requires the detached signature and explicitly approved public key")
-            verify(args.manifest, args.signature, body, args.approved_public_key_hex, args.openssl)
+            verify(args.manifest, args.signature, body, args.approved_public_key_hex, args.openssl, manifest_name)
             print("Verified exact native manifest, approved public key and reviewed package digests.")
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")

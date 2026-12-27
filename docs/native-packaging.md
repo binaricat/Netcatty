@@ -63,3 +63,41 @@ The new launch entry accepts only its signed installed bundle and the canonical 
 If ShipIt is interrupted after replacing the application but before calling its new launch helper, no trusted launch intent exists. Finder launch stays blocked before opening either existing profile. Do not manually invoke `___launch___` to bypass that boundary. Quit both apps, keep both profiles and all hidden recovery files, and reinstall the exact previously used signed Electron version from the official release (1.2.4 only if that was the source). A healthy native installation must never be downgraded this way. This interruption is a documented manual recovery case, not an automatically adopted legacy update.
 
 The signed fixture tests exercise the post-replacement transaction and actual signed bundle checks with synthetic profiles and simulated child readiness. They do not replace an isolated test of the original Electron application's normal update UI, download/metadata verification, real ShipIt replacement and actual GPUI data/credential use. Keep production feeds unchanged until the complete test matrix passes.
+
+### Native Windows/Linux install-form manifest (contract only)
+
+The independent, signed native v2 manifest is named
+`netcatty-gpui-update-v2.json`, with an exact 64-byte detached Ed25519
+signature in the adjacent `.sig` file. It describes a version, platform,
+architecture, install form, exact official asset name, URL, size and SHA-256.
+It is separate from the macOS v1 manifest and from all Electron updater
+metadata. It does not authorize a local installation or enable automatic
+updates on Windows or Linux.
+
+The offline preparation tool accepts `--schema 2` and repeated
+`--asset OS ARCH FORM PATH SHA256` records. The supplied SHA must come from
+the reviewed CI artifact for the stated package form. Do not infer a form by
+renaming a file, or treat the filename/checksum alone as a platform signature.
+The private Windows preview NSIS has the same basename as the official
+legacy-compatible installer; the preview form is deliberately unsupported by
+this manifest until it has a separately reviewed, distinct distribution name.
+Windows x64 portable ZIP has a distinct form, not an installed NSIS update.
+
+For example, with an already reviewed local Linux DEB artifact and its
+reviewed digest:
+
+```sh
+python3 scripts/packaging/native-update-manifest.py prepare \
+  --schema 2 --version 2.0.1 \
+  --asset linux x86_64 linux-deb Netcatty-2.0.1-linux-amd64.deb REVIEWED_SHA256 \
+  --manifest netcatty-gpui-update-v2.json
+```
+
+Replace `REVIEWED_SHA256` with the actual independently reviewed checksum;
+the tool does not sign, publish or provision trusted keys. The verification
+mode additionally requires an explicitly approved public key and detached
+signature. An application adapter must first prove the installed form and
+architecture independently, then call `select_update_asset_for_install`.
+Unknown, ambiguous, portable-as-installed, cross-installer and cross-package
+manager fallback routes must remain disabled. Until this is implemented,
+Windows/Linux remain announcement-only; production release key remains absent.
