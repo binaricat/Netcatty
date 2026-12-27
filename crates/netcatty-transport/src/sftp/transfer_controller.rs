@@ -327,6 +327,29 @@ pub async fn transfer_file_with_progress(
     controller: TransferController,
     progress_tx: Option<async_channel::Sender<TransferProgress>>,
 ) -> Result<TransferProgress, TransportError> {
+    // A saved checkpoint must be rejected for a non-seekable local source
+    // before same_file opens the source path (opening a FIFO can block until
+    // a writer connects). Fresh streams still follow the existing live gate.
+    if resume_checkpoint.is_some()
+        && matches!(direction, TransferDirection::Upload | TransferDirection::LocalToLocal)
+        && source.local_writer().is_some()
+        && !tokio::fs::metadata(source_path).await?.is_file()
+    {
+        return Err(TransportError::Protocol(
+            "Cannot resume a non-regular local source from a saved checkpoint".into(),
+        ));
+    }
+    if resume_checkpoint.is_some() && direction == TransferDirection::LocalToLocal
+        && dest.local_writer().is_some()
+    {
+        // The same-file comparison also opens the destination. An existing
+        // nonregular destination (or symlink) cannot be a saved partial.
+        match tokio::fs::symlink_metadata(dest_path).await {
+            Ok(metadata) if !metadata.is_file() => return Err(unverified_partial(direction)),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
     if (Arc::ptr_eq(&source, &dest) && source_path == dest_path)
         || (direction == TransferDirection::LocalToLocal && same_file::is_same_file(source_path,dest_path).unwrap_or(false))
     {
