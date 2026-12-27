@@ -213,8 +213,22 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           extra=()
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
           cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
-          if [[ "$RUNNER_OS" == macOS ]]; then cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --example macos_recovery; fi
+      - name: Compile independent macOS recovery launcher
+        if: runner.os == 'macOS'
+        run: |
+          extra=()
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
+      - name: Upload non-release Cargo timing reports
+        if: success() && env.RELEASE_BUILD != 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cargo-timings-${{ matrix.target }}
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: error
+          retention-days: 7
       # Save after successful compilation, before packaging or signing. Never
       # cache dist/, signed executables, certificates, or release artifacts.
       # Cargo still validates inputs and rebuilds on every run.

@@ -1,4 +1,6 @@
 fn main() {
+    // The independent recovery package can omit only its optional profile fixture tests.
+    println!("cargo:rustc-check-cfg=cfg(netcatty_recovery_minimal)");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         compile_windows_version_info();

@@ -297,3 +297,9 @@ pub(super) fn after_exit(base: &Path, replace: impl FnOnce() -> io::Result<()>) 
 #[cfg(test)]
 #[path = "upgrade_macos/tests.rs"]
 mod tests;
+
+// Both the app tests and independent recovery tests use the exact same fixture.
+#[cfg(all(test, not(netcatty_recovery_minimal)))]
+pub(crate) fn write_roundtrip_script(path: &Path) -> io::Result<()> {
+    fs::write(path, include_bytes!("upgrade_macos/roundtrip.cjs"))
+}

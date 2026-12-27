@@ -66,13 +66,12 @@ fn mac_content_roundtrip() {
         let root = base.join("netcatty");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+        let script = base.join("roundtrip.cjs");
+        crate::upgrade_macos::write_roundtrip_script(&script).unwrap();
         let electron = |mode: &str| {
             assert!(
                 Command::new(std::env::var_os("NETCATTY_TEST_ELECTRON").unwrap())
-                    .arg(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/src/upgrade_macos/roundtrip.cjs"
-                    ))
+                    .arg(&script)
                     .arg(&root)
                     .arg(mode)
                     .env("HOME", base)

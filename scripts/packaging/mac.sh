@@ -33,7 +33,7 @@ sign() { codesign "${options[@]}" --sign "$identity" "$1"; }
 fw="$app/Contents/Frameworks/Squirrel.framework"
 v="$fw/Versions/A"
 mkdir -p "$v/Resources"
-cp target/release/examples/macos_recovery "$v/Resources/ShipIt"
+cp target/release/macos_recovery "$v/Resources/ShipIt"
 ln -s A "$fw/Versions/Current"
 ln -s Versions/Current/Resources "$fw/Resources"
 ln -s Versions/Current/Squirrel "$fw/Squirrel"
