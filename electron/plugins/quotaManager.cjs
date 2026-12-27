@@ -11,7 +11,7 @@ const DEFAULT_QUOTAS = Object.freeze({
   logWritesPerMinute: 240,
   bytesPerMinute: 128 * 1024 * 1024,
   streamBytesPerMinute: 512 * 1024 * 1024,
-  memoryBytes: 256 * 1024 * 1024,
+  memoryBytes: 512 * 1024 * 1024,
   cpuPercent: 80,
   sustainedCpuSamples: 3,
   sampleIntervalMs: 5_000,

@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { createPluginHostService } = require("./hostService.cjs");
+const { createPluginHostService, getElectronProcessMetrics } = require("./hostService.cjs");
 
 function createOptions(root, configureRpcRegistry) {
   return {
@@ -519,4 +519,47 @@ test("production host composition does not advertise or prompt for unavailable d
   await assert.rejects(routes.requestHandlers["filesystem.readDirectory"]({ path: root }, transportContext()),
     (error) => error.code === -32012 && /unavailable/.test(error.message));
   assert.equal(authorizations, 0); assert.equal(prompts, 0); assert.equal(probes, 0);
+});
+
+test("getElectronProcessMetrics prefers finite non-negative privateBytes over workingSetSize", () => {
+  const app = {
+    getAppMetrics: () => [{
+      pid: 42,
+      cpu: { percentCPUUsage: 1.5 },
+      memory: { workingSetSize: 268288, privateBytes: 65536 },
+    }],
+  };
+  assert.deepEqual(getElectronProcessMetrics(app, 42), {
+    cpuPercent: 1.5,
+    memoryBytes: 65536 * 1024,
+  });
+});
+
+test("getElectronProcessMetrics falls back to workingSetSize when privateBytes is missing", () => {
+  const app = {
+    getAppMetrics: () => [{
+      pid: 7,
+      cpu: { percentCPUUsage: 0 },
+      memory: { workingSetSize: 2048 },
+    }],
+  };
+  assert.deepEqual(getElectronProcessMetrics(app, 7), {
+    cpuPercent: 0,
+    memoryBytes: 2048 * 1024,
+  });
+});
+
+test("getElectronProcessMetrics falls back to workingSetSize when privateBytes is not usable", () => {
+  const cases = [
+    { privateBytes: undefined, workingSetSize: 4096 },
+    { privateBytes: Number.NaN, workingSetSize: 4096 },
+    { privateBytes: -1, workingSetSize: 4096 },
+    { privateBytes: Number.POSITIVE_INFINITY, workingSetSize: 4096 },
+  ];
+  for (const memory of cases) {
+    const app = {
+      getAppMetrics: () => [{ pid: 9, cpu: { percentCPUUsage: 0 }, memory }],
+    };
+    assert.equal(getElectronProcessMetrics(app, 9).memoryBytes, 4096 * 1024);
+  }
 });

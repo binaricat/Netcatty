@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { PluginQuotaManager } = require("./quotaManager.cjs");
+const { DEFAULT_QUOTAS, PluginQuotaManager } = require("./quotaManager.cjs");
 const { RPC_ERRORS } = require("./rpcRouter.cjs");
 
 test("transport, capability, log, concurrency, and byte quotas fail closed and refill", async () => {
@@ -88,5 +88,41 @@ test("runtime process quotas report sustained CPU and memory violations", async 
   );
   manager.releaseRuntime("runtime-3");
   assert.equal(cleared.length, 3, "runtime release disposes companion process monitors");
+  manager.shutdown();
+});
+
+test("default plugin memory quota is 512 MB and still reports over-quota processes", async () => {
+  assert.equal(DEFAULT_QUOTAS.memoryBytes, 512 * 1024 * 1024);
+
+  const violations = [];
+  const manager = new PluginQuotaManager({
+    getProcessMetrics: async () => ({
+      memoryBytes: DEFAULT_QUOTAS.memoryBytes + 1,
+      cpuPercent: 0,
+    }),
+    onViolation: async (_identity, error) => violations.push(error.message),
+    setInterval: () => ({ id: 1 }),
+    clearInterval: () => {},
+  });
+  manager.trackRuntime({ runtimeId: "runtime-over-quota" }, { getProcessId: () => 321 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(violations, ["Plugin memory quota exceeded"]);
+  manager.shutdown();
+});
+
+test("default plugin memory quota allows a 262 MB renderer working set", async () => {
+  const violations = [];
+  const manager = new PluginQuotaManager({
+    getProcessMetrics: async () => ({
+      memoryBytes: 262 * 1024 * 1024,
+      cpuPercent: 0,
+    }),
+    onViolation: async (_identity, error) => violations.push(error.message),
+    setInterval: () => ({ id: 1 }),
+    clearInterval: () => {},
+  });
+  manager.trackRuntime({ runtimeId: "runtime-baseline" }, { getProcessId: () => 322 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(violations, []);
   manager.shutdown();
 });

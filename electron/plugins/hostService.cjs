@@ -75,12 +75,21 @@ const { PluginTerminalDataPipelineService } = require("./terminalDataPipelineSer
 const { PluginExtensionProviderService } = require("./extensionProviderService.cjs");
 const { PluginSyncSidecarService } = require("./pluginSyncSidecarService.cjs");
 
+function readProcessMemoryKilobytes(memory) {
+  const privateBytes = Number(memory?.privateBytes);
+  if (Number.isFinite(privateBytes) && privateBytes >= 0) return privateBytes;
+  const workingSetSize = Number(memory?.workingSetSize ?? 0);
+  return Number.isFinite(workingSetSize) && workingSetSize >= 0 ? workingSetSize : 0;
+}
+
 function getElectronProcessMetrics(app, pid) {
   const metric = app.getAppMetrics?.().find((candidate) => candidate.pid === pid);
   if (!metric) return null;
   return {
     cpuPercent: Number(metric.cpu?.percentCPUUsage ?? 0),
-    memoryBytes: Number(metric.memory?.workingSetSize ?? 0) * 1024,
+    // workingSetSize includes shared Chromium/Electron pages. Prefer Windows
+    // privateBytes when Electron exposes a usable value.
+    memoryBytes: readProcessMemoryKilobytes(metric.memory) * 1024,
   };
 }
 
