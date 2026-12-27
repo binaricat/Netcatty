@@ -118,7 +118,9 @@ jobs:
           cd dist
           ls Netcatty-*
           python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*"))]' > SHA256SUMS
-      - uses: actions/upload-artifact@v7.0.2
+      # A PR should verify packaging without distributing a preview build.
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-${{ matrix.target }}-${{ runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: dist/

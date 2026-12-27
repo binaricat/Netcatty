@@ -1,6 +1,6 @@
 # Native desktop verification
 
-The [build-packages workflow](../.github/workflows/build.yml) stores GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. No job creates a Release, uploads update metadata or updates an existing installation. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
+The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. No job creates a Release, uploads update metadata or updates an existing installation. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
 | Runner | Packages | Scope |
 | --- | --- | --- |
