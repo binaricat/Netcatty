@@ -4,7 +4,7 @@ mod colors;
 mod replay;
 pub use replay::ReplayLog;
 mod retention;
-pub use retention::apply_connection_history_limits;
+pub use retention::{apply_connection_history_limits, apply_connection_history_limits_with_replays};
 mod echo;
 pub use echo::LogEchoFilter;
 mod format;

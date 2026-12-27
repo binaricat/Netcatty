@@ -29,6 +29,8 @@ impl VaultRuntime {
         update_merged: impl FnOnce(&mut VaultSnapshot),
     ) -> Result<(), DomainError> {
         let mut previous = self.last_saved.lock();
+        let native = !self.store.shares_desktop();
+        let mut prune_logs = false;
         self.store.edit_snapshot(|latest| {
             validate(latest)?;
             let chats = if import_chats {
@@ -49,7 +51,6 @@ impl VaultRuntime {
             // The shared desktop adapter decrypts privateKey and totp.uri on
             // read and encrypts them inline on write. Electron cannot resolve
             // native keychain markers. Merge all three snapshots in the same form.
-            let native = !self.store.shares_desktop();
             if native {
                 super::secret_seal::project_secrets_for_disk(&mut before);
             }
@@ -63,7 +64,9 @@ impl VaultRuntime {
             super::secret_seal::write_connection_log_blobs_and_project(
                 self.root_dir(),
                 &mut local.connection_logs,
+                native,
             )?;
+            prune_logs = local.connection_logs != before.connection_logs;
 
             if *latest == before {
                 *latest = local;
@@ -87,10 +90,16 @@ impl VaultRuntime {
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;
             }
-            super::secret_seal::finalize_connection_log_blobs(
-                self.root_dir(),
-                &mut latest.connection_logs,
-            )?;
+            if native {
+                prune_logs |= latest.connection_logs.iter().any(|log| log.terminal_data.is_some());
+                super::secret_seal::write_connection_log_blobs_and_project(
+                    self.root_dir(), &mut latest.connection_logs, true,
+                )?;
+            } else {
+                super::secret_seal::finalize_connection_log_blobs(
+                    self.root_dir(), &mut latest.connection_logs,
+                )?;
+            }
             Ok(())
         })?;
         // Keep this window's own projection as its comparison point. A later
@@ -99,7 +108,13 @@ impl VaultRuntime {
             || previous.payload.extras.get("managedSources")!=proposed.payload.extras.get("managedSources");
         let chats_changed=import_chats && previous.payload.ai_sessions!=proposed.payload.ai_sessions;
         previous.clone_from(proposed);
+        if native {
+            super::secret_seal::project_connection_logs_for_disk(&mut previous.connection_logs);
+        }
         drop(previous);
+        if native && prune_logs {
+            super::secret_seal::prune_committed_connection_log_blobs(&self.store);
+        }
         if chats_changed {super::chat_mirror::schedule(self.root_dir());}
         if hosts_changed {
             self.flush_managed_changes();

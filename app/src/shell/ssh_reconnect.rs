@@ -216,9 +216,13 @@ mod tests {
                 ui.debug_bounds("terminal-disconnected-notice").is_some() && ui.read(|cx| {
                     let t=terminal.read(cx);
                     t.exit_code==Some(code) && t.screen_snapshot_text(100).contains(&line) &&
-                    shell.read(cx).vault_runtime.as_ref().unwrap().snapshot().connection_logs.iter()
-                        .any(|l|l.session_id.as_deref()==Some(&id) && l.end_time.is_some()
-                            && l.terminal_data.as_deref().is_some_and(|text|text.contains(&line)))
+                    {
+                        let vault = shell.read(cx).vault_runtime.as_ref().unwrap();
+                        vault.snapshot().connection_logs.iter()
+                            .any(|l|l.session_id.as_deref()==Some(&id) && l.end_time.is_some()
+                                && vault.load_connection_log_terminal_data(&l.id).as_deref()
+                                    .is_some_and(|text|text.contains(&line)))
+                    }
                 })
             });
             assert_eq!(ui.debug_bounds("terminal-disconnected-notice").unwrap().size.height,px(28.));
@@ -263,7 +267,7 @@ mod tests {
         let records:Vec<_>=archive.snapshot().connection_logs.iter().filter(|r|r.session_id.as_deref()==Some(&id)).collect();
         assert_eq!(records.len(),2);
         assert!(records.iter().all(|r|{
-            let text=r.terminal_data.as_deref().unwrap();
+            let text=archive.load_connection_log_terminal_data(&r.id).unwrap();
             text.contains("[session closed (code 0)]") ^ text.contains("[session closed (code 23)]")
         }));
         crate::shell::ui_test_support::scroll_click(&mut settings,"term-auto-close-on-exit");

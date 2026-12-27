@@ -106,8 +106,26 @@ impl VaultRuntime {
             netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
                 &snapshot.payload.port_forwarding_rules,
             );
+        if store.shares_desktop() {
+            // Preserve the legacy shared Electron adapter's existing behavior.
+            secret_seal::hydrate_connection_log_blobs(store.root_dir(), &mut snapshot.connection_logs);
+        } else if snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
+            // Migrate legacy inline native replays once. Keep the original inline
+            // snapshot readable if the side store or metadata commit fails. Do
+            // not prune during this migration.
+            if let Ok(latest) = store.edit_snapshot_if_changed(|latest| {
+                if !latest.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
+                    return Ok(false);
+                }
+                secret_seal::write_connection_log_blobs_and_project(
+                    store.root_dir(), &mut latest.connection_logs, true,
+                )?;
+                Ok(true)
+            }) {
+                snapshot.connection_logs = latest.connection_logs;
+            }
+        }
         secret_seal::hydrate_snapshot_from_secrets(&*secrets, &mut snapshot);
-        secret_seal::hydrate_connection_log_blobs(store.root_dir(), &mut snapshot.connection_logs);
         let snapshot = SharedSnapshot::from(snapshot);
         let mut vault = Self { store, secrets, provider_keys, last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot };
         // A locked keychain can be retried after the user unlocks it.
@@ -434,6 +452,8 @@ impl VaultRuntime {
         let result = self.persist_window(&self.snapshot, false);
         if result.is_err() {
             self.snapshot.payload.omitted_optional_fields = omitted;
+        } else if !self.store.shares_desktop() {
+            secret_seal::project_connection_logs_for_disk(&mut self.snapshot.connection_logs);
         }
         result
     }
