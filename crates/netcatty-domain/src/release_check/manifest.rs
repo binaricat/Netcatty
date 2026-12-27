@@ -1,5 +1,5 @@
 use super::*;
-use aws_lc_rs::signature::{UnparsedPublicKey, ED25519};
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 
 const MANIFEST: &str = "netcatty-gpui-update-v1.json";
 // Provision only after the independent release key has been approved.
@@ -86,12 +86,20 @@ fn verify(
             "x86_64" => "x64",
             _ => return None,
         };
+        // Both legacy Electron metadata and the independently signed native
+        // manifest reference the same public macOS distribution filename.
+        // Only manifest signature establishes native authority, not the name.
+        let expected_name = if a.os == "macos" {
+            format!("Netcatty-{}-mac-{arch}.{ext}", m.version)
+        } else {
+            format!("Netcatty-GPUI-{}-{}-{arch}.{ext}", m.version, a.os)
+        };
         if !matches!(
             (a.os.as_str(), ext),
             ("macos", "zip" | "dmg")
                 | ("windows", "exe" | "msi")
                 | ("linux", "AppImage" | "deb" | "rpm" | "pacman")
-        ) || a.name != format!("Netcatty-GPUI-{}-{}-{arch}.{ext}", m.version, a.os)
+        ) || a.name != expected_name
             || a.url != format!("{RELEASE_ROOT}/download/{}/{}", m.tag, a.name)
             || !(1..=512 * 1024 * 1024).contains(&a.size)
             || a.sha256.len() != 64

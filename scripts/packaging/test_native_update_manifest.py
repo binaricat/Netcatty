@@ -15,8 +15,8 @@ class NativeManifest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.arm = self.root / "Netcatty-GPUI-2.0.0-macos-arm64.zip"
-        self.intel = self.root / "Netcatty-GPUI-2.0.0-macos-x64.zip"
+        self.arm = self.root / "Netcatty-2.0.0-mac-arm64.zip"
+        self.intel = self.root / "Netcatty-2.0.0-mac-x64.zip"
         self.arm.write_bytes(b"arm payload")
         self.intel.write_bytes(b"intel payload")
         self.arm_hash = hashlib.sha256(self.arm.read_bytes()).hexdigest()
@@ -47,6 +47,11 @@ class NativeManifest(unittest.TestCase):
     def test_fail_closed_on_mislabel_corrupt_link_version(self):
         with self.assertRaisesRegex(ValueError, "asset name"):
             tool["build"]("2.0.0", self.intel, self.intel_hash, self.arm, self.arm_hash)
+        # Obsolete native aliases are not another accepted public filename.
+        obsolete = self.root / "Netcatty-GPUI-2.0.0-macos-arm64.zip"
+        obsolete.write_bytes(self.arm.read_bytes())
+        with self.assertRaisesRegex(ValueError, "asset name"):
+            tool["build"]("2.0.0", obsolete, self.arm_hash, self.intel, self.intel_hash)
         with self.assertRaisesRegex(ValueError, "checksum"):
             tool["build"]("2.0.0", self.arm, "aa" * 32, self.intel, self.intel_hash)
         for version in ["v2.0.0", "2.00.0", "2.0.0-beta", "4294967296.0.0"]:

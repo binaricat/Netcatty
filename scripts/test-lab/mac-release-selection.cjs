@@ -33,8 +33,10 @@ function modules(archive, version) {
 
 const base = '/binaricat/Netcatty/releases'
 const download = `${base}/download/v2.0.0/`
-const old = arch => `Netcatty-2.0.0-mac-${arch}.zip`
-const native = arch => `Netcatty-GPUI-2.0.0-macos-${arch}.zip`
+// The real, public ZIP names are shared by both update channels.
+const published = arch => `Netcatty-2.0.0-mac-${arch}.zip`
+// A hypothetical obsolete alias is a decoy; never ship it.
+const obsoleteAlias = arch => `Netcatty-GPUI-2.0.0-macos-${arch}.zip`
 const sha512 = name => createHash('sha512').update(name).digest('base64')
 
 async function exercise(version, sources, arch, rosetta) {
@@ -55,10 +57,10 @@ async function exercise(version, sources, arch, rosetta) {
   const { GitHubProvider } = load('providers/GitHubProvider')
   const { MacUpdater } = load('MacUpdater')
   const cpu = rosetta ? 'arm64' : arch
-  const legacy = [old('x64'), old('arm64')]
-  const assets = [...legacy, native('arm64'), native('x64'), 'latest-mac.yml',
+  const released = [published('x64'), published('arm64')]
+  const assets = [...released, obsoleteAlias('arm64'), obsoleteAlias('x64'), 'latest-mac.yml',
     'netcatty-gpui-update-v1.json', 'netcatty-gpui-update-v1.json.sig']
-  async function select(files, listed = assets, fallback = old('x64')) {
+  async function select(files, listed = assets, fallback = published('x64')) {
     const requests = []
     const executor = { async request({ hostname, path }) {
       assert.equal(hostname, 'github.com')
@@ -85,18 +87,18 @@ async function exercise(version, sources, arch, rosetta) {
     }, { updateInfoAndProvider: { info, provider } })
   }
   for (const order of [assets, [...assets].reverse()]) {
-    for (const files of [legacy, [...legacy].reverse()]) assert.equal(await select(files, order), old(cpu))
+    for (const files of [released, [...released].reverse()]) assert.equal(await select(files, order), published(cpu))
   }
-  await assert.rejects(select(legacy, assets.filter(n => n !== 'latest-mac.yml')), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
+  await assert.rejects(select(released, assets.filter(n => n !== 'latest-mac.yml')), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
   // The provider does not test existence. A missing object still generates the original URL.
-  assert.equal(await select(legacy, assets.filter(n => n !== old(cpu))), old(cpu))
-  assert.equal(await select([native(cpu), ...legacy]), native(cpu))
-  assert.equal(await select([...legacy, native(cpu)]), old(cpu))
-  assert.equal(await select([], assets, native(cpu)), native(cpu))
-  assert.equal(await select([old('x64')]), old('x64'))
-  if (cpu === 'x64') await assert.rejects(select([old('arm64')]), { code: 'ERR_UPDATER_NO_FILES_PROVIDED' })
-  else await assert.rejects(select([old('x64'), 'Netcatty-2.0.0-mac-arm64.dmg']), { code: 'ERR_UPDATER_ZIP_FILE_NOT_FOUND' })
-  console.log(version, arch, { rosetta }, 'selected', old(cpu), 'mixed-first', native(cpu), 'x64-only', old('x64'))
+  assert.equal(await select(released, assets.filter(n => n !== published(cpu))), published(cpu))
+  assert.equal(await select([obsoleteAlias(cpu), ...released]), obsoleteAlias(cpu))
+  assert.equal(await select([...released, obsoleteAlias(cpu)]), published(cpu))
+  assert.equal(await select([], assets, obsoleteAlias(cpu)), obsoleteAlias(cpu))
+  assert.equal(await select([published('x64')]), published('x64'))
+  if (cpu === 'x64') await assert.rejects(select([published('arm64')]), { code: 'ERR_UPDATER_NO_FILES_PROVIDED' })
+  else await assert.rejects(select([published('x64'), 'Netcatty-2.0.0-mac-arm64.dmg']), { code: 'ERR_UPDATER_ZIP_FILE_NOT_FOUND' })
+  console.log(version, arch, { rosetta }, 'selected', published(cpu), 'decoy-first', obsoleteAlias(cpu), 'x64-only', published('x64'))
 }
 
 async function main() {

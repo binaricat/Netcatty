@@ -298,10 +298,10 @@ mod tests {
             }
         });
         let asset = UpdateAsset {
-            name: "Netcatty-GPUI-2.0.0-macos-x64.zip".into(),
+            name: "Netcatty-2.0.0-mac-x64.zip".into(),
             size: 9,
             sha256: format!("{:x}", Sha256::digest(b"candidate")),
-            url: "https://github.com/binaricat/Netcatty/releases/download/v2.0.0/Netcatty-GPUI-2.0.0-macos-x64.zip".into(),
+            url: "https://github.com/binaricat/Netcatty/releases/download/v2.0.0/Netcatty-2.0.0-mac-x64.zip".into(),
         };
         let release = parse_github_release(r#"{"tag_name":"v2.0.0"}"#).unwrap();
         let loopback = Loopback(addr, asset.clone(), release);

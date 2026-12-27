@@ -80,7 +80,7 @@ def build(version: str, arm64: Path, arm64_sha256: str, x64: Path, x64_sha256: s
         ("arm64", "aarch64", arm64, arm64_sha256),
         ("x64", "x86_64", x64, x64_sha256),
     ]:
-        name = f"Netcatty-GPUI-{version}-macos-{cpu}.zip"
+        name = f"Netcatty-{version}-mac-{cpu}.zip"
         if path.name != name:
             raise ValueError(f"Expected native release asset name: {name}")
         size, digest = measured_asset(path, expected)

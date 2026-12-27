@@ -76,7 +76,7 @@ fn linux_signed_v1_has_no_install_form_identity_and_accepts_pacman() {
 }
 
 #[test]
-fn mac_release_keeps_electron_and_native_archives_separate() {
+fn mac_release_shared_public_name_requires_independent_native_manifest() {
     let pair = Ed25519KeyPair::generate().unwrap();
     let mut listed = vec![
         "Netcatty-2.0.0-mac-arm64.zip",
@@ -93,10 +93,10 @@ fn mac_release_keeps_electron_and_native_archives_separate() {
             "url":format!("{RELEASE_ROOT}/download/v2.0.0/{name}")
         })
     };
-    let arm = asset(listed[2], "aarch64");
-    let intel = asset(listed[3], "x86_64");
-    let wrong_family = asset(listed[0], "aarch64");
-    let mislabeled = asset(listed[2], "x86_64");
+    let arm = asset(listed[0], "aarch64");
+    let intel = asset(listed[1], "x86_64");
+    let wrong_family = asset(listed[2], "aarch64");
+    let mislabeled = asset(listed[0], "x86_64");
     for _ in 0..2 {
         listed.reverse();
         let assets: Vec<_> = listed
@@ -133,6 +133,19 @@ fn mac_release_keeps_electron_and_native_archives_separate() {
         for bad in [&wrong_family, &mislabeled, &arm] {
             assert!(signed(&[&arm, bad]).is_none());
         }
+        // No legacy alias fallback, even when an obsolete name is explicitly signed.
+        assert!(signed(&[&wrong_family]).is_none());
+        for (arch, cpu) in [("aarch64", "arm64"), ("x86_64", "x64")] {
+            let dmg = asset(&format!("Netcatty-2.0.0-mac-{cpu}.dmg"), arch);
+            let zip = asset(&format!("Netcatty-2.0.0-mac-{cpu}.zip"), arch);
+            let verified = signed(&[&dmg, &zip]).unwrap();
+            assert_eq!(
+                select_update_asset(&verified, "macos", arch).unwrap().name,
+                zip["name"].as_str().unwrap()
+            );
+            assert!(signed(&[&asset(&format!("Netcatty-2.0.0-macos-{cpu}.zip"), arch)]).is_none());
+            assert!(signed(&[&asset(&format!("Netcatty-2.0.0-mac-{cpu}.exe"), arch)]).is_none());
+        }
     }
 }
 
@@ -141,7 +154,7 @@ fn signed_release_is_bound_to_channel_target_and_exact_bytes() {
     let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
     let public = key.public_key().as_ref();
     let release = parse_github_release(r#"{"tag_name":"v2.0.0"}"#).unwrap();
-    let name = "Netcatty-GPUI-2.0.0-macos-arm64.zip";
+    let name = "Netcatty-2.0.0-mac-arm64.zip";
     let json = serde_json::json!({"schema":1,"product":"com.netcatty.app","channel":"stable",
         "version":"2.0.0","tag":"v2.0.0","assets":[{"name":name,"os":"macos","arch":"aarch64",
         "url":format!("https://github.com/binaricat/Netcatty/releases/download/v2.0.0/{name}"),
@@ -160,12 +173,14 @@ fn signed_release_is_bound_to_channel_target_and_exact_bytes() {
         name
     );
     assert!(select_update_asset(&verified, "macos", "x86_64").is_none());
-    assert!(select_update_asset(
-        &cached_announcement(&announcement_record(&verified)).unwrap(),
-        "macos",
-        "aarch64"
-    )
-    .is_none());
+    assert!(
+        select_update_asset(
+            &cached_announcement(&announcement_record(&verified)).unwrap(),
+            "macos",
+            "aarch64"
+        )
+        .is_none()
+    );
     assert!(verify(&release, "1.0", bytes, sig, &[8; 32]).is_none());
     assert!(verify(&release, "1.0", format!("{raw} ").as_bytes(), sig, public).is_none());
     assert!(verify(&release, "2.0.1", bytes, sig, public).is_none());

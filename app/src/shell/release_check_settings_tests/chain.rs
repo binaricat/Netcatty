@@ -301,7 +301,7 @@ async fn serve() -> (String, app_update::Loopback, tokio::task::JoinHandle<()>) 
     let addr = listener.local_addr().unwrap();
     let arch = std::env::consts::ARCH;
     let suffix = if arch == "aarch64" { "arm64" } else { "x64" };
-    let name = format!("Netcatty-GPUI-2.0.0-macos-{suffix}.zip");
+    let name = format!("Netcatty-2.0.0-mac-{suffix}.zip");
     let manifest = serde_json::json!({"schema":1,"product":"com.netcatty.app","channel":"stable",
         "version":"2.0.0","tag":"v2.0.0","assets":[{"name":name,"os":"macos","arch":arch,
         "url":format!("https://github.com/binaricat/Netcatty/releases/download/v2.0.0/{name}"),

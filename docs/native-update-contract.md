@@ -18,18 +18,16 @@ size and SHA256. The download and installer validate package bytes again.
 The currently implemented automatic installer is the macOS ZIP protected
 handoff; Windows/Linux identity is not established by v1.
 
-A separate native-name ZIP alias is required because the legacy
-Electron filename is not a native v1 asset identity. Copy the final
-platform-signed, reviewed CI ZIP bytes without altering them, e.g.:
+The native v1 manifest references the same exact public macOS ZIP names
+emitted by signed packaging and used in the Electron updater metadata:
+`Netcatty-{version}-mac-arm64.zip` and `Netcatty-{version}-mac-x64.zip`.
+No additional GPUI-named ZIP alias is needed or accepted. The common name
+does not authorize an update: only the independent native manifest
+signature, reviewed package SHA256, and the local installer validating
+the platform-signed native runtime identity can do that.
 
-```sh
-cp Netcatty-2.0.0-mac-arm64.zip Netcatty-GPUI-2.0.0-macos-arm64.zip
-cp Netcatty-2.0.0-mac-x64.zip Netcatty-GPUI-2.0.0-macos-x64.zip
-```
-
-This alias must receive the exact SHA256 recorded for the original archive
-after verifying the CI provenance and platform signature. A renamed file
-alone is not an authenticated candidate.
+Use the original final signed CI ZIP bytes and their reviewed SHA256
+without renaming, rebuilding, or modifying the packages.
 
 ### Offline manifest review
 
@@ -39,8 +37,8 @@ capability or private-key handling and does not change application trust:
 ```sh
 python3 scripts/packaging/native-update-manifest.py prepare \
   --version 2.0.0 \
-  --mac-arm64 Netcatty-GPUI-2.0.0-macos-arm64.zip --mac-arm64-sha256 "$CI_ARM_SHA256" \
-  --mac-x64 Netcatty-GPUI-2.0.0-macos-x64.zip --mac-x64-sha256 "$CI_INTEL_SHA256" \
+  --mac-arm64 Netcatty-2.0.0-mac-arm64.zip --mac-arm64-sha256 "$CI_ARM_SHA256" \
+  --mac-x64 Netcatty-2.0.0-mac-x64.zip --mac-x64-sha256 "$CI_INTEL_SHA256" \
   --manifest netcatty-gpui-update-v1.json
 ```
 
