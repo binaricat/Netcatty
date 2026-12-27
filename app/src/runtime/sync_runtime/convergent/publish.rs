@@ -206,14 +206,33 @@ impl SyncRuntime {
                 continue;
             }
             let latest = vault.cloud_payload()?;
-            if !legacy::same_cloud_content(&self.migration_local(&latest)?, &local) {
+            let latest_local = self.migration_local(&latest)?;
+            if !legacy::same_cloud_content(&latest_local, &local) {
                 return Err(blocked(
                     "Local data changed during sync. Retry to include the newer edits.",
                 ));
             }
-            self.apply_replica_payload(vault, &latest, &outgoing, key)?;
+            // The complete cloud document keeps merged chats for opted-in peers.
+            // Compare only the fields this device participates in before deciding
+            // whether we need a protective checkpoint and a local vault write.
+            // Keep the verified replica/provider observations even on a no-op.
+            let outgoing_local = Value::Object(
+                outgoing.as_object().ok_or_else(|| blocked("Invalid merged cloud payload"))?
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != "convergentSync"
+                        && (self.include_chat_history || name.as_str() != "aiSessions"))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            );
+            let local_applied = !legacy::same_cloud_content(&latest_local, &outgoing_local);
+            let snapshot = if local_applied {
+                self.apply_replica_payload(vault, &latest, &outgoing, key)?;
+                self.migration_local(&vault.cloud_payload()?)?
+            } else {
+                latest_local
+            };
             records.replica = Some(canonical);
-            records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+            records.local_snapshot = Some(snapshot);
             let mut result = Vec::new();
             let mut changed = Vec::new();
             for (id, copy) in verified {
@@ -237,6 +256,7 @@ impl SyncRuntime {
                 result.push(VerifiedProvider {
                     version: copy.version,
                     resource_id: resources.remove(&id),
+                    local_applied,
                     id,
                 });
             }

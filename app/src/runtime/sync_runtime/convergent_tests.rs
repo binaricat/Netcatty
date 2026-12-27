@@ -496,3 +496,114 @@ async fn chat_shrink_cannot_recreate_missing_webdav_with_empty_history() {
     assert!(after.custom_groups.is_empty());
     assert!(after.ai_sessions.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() {
+    let root = tempdir().unwrap();
+    let (url, stored) = super::super::tests::spawn_mock_gist_server().await;
+    let service = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(),
+        gist_id: Some("gist-mock-1".into()),
+        filename: None,
+        api_base: Some(url),
+    })
+    .unwrap();
+    let providers = vec![service.clone()];
+    let mut a = SyncRuntime::new(root.path().join("a/checkpoints"));
+    let mut va = VaultRuntime::open_in_dir(root.path().join("a"), true).unwrap();
+    let mut b = SyncRuntime::new(root.path().join("b/checkpoints"));
+    let mut vb = VaultRuntime::open_in_dir(root.path().join("b"), true).unwrap();
+    let pass = "fixture chat sync";
+    let ka = a.unlock_master_key(pass).unwrap();
+    let kb = b.unlock_master_key(pass).unwrap();
+    a.include_chat_history = true;
+    b.include_chat_history = false;
+    let mut remote_seed = chat_fixture(1);
+    remote_seed.custom_groups = vec!["shared vault".into()];
+    va.replace_payload(remote_seed.clone()).unwrap();
+    let mut private_local = remote_seed.clone();
+    private_local.ai_sessions.as_mut().unwrap()[0]["id"] = "private-only".into();
+    vb.replace_payload(private_local).unwrap();
+
+    let first = a.prepare_migration(&providers, &va.cloud_payload().unwrap(), pass, &ka).await.unwrap();
+    a.initialize_replica(&first, &mut va, &ka).unwrap();
+    a.sync_replica(&providers, &mut va, pass, &ka).await.unwrap();
+    let adopt = b.prepare_migration(&providers, &vb.cloud_payload().unwrap(), pass, &kb).await.unwrap();
+    b.initialize_replica(&adopt, &mut vb, &kb).unwrap();
+    b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+
+    // Snapshot protective checkpoint files, the actual local vault bytes and
+    // modification time, not just an in-memory payload comparison.
+    let checkpoints = || {
+        std::fs::read_dir(root.path().join("b/checkpoints")).unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("checkpoint-"))
+            .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let local_file = root.path().join("b/vault.json");
+    let local_snapshot = || (
+        std::fs::read(&local_file).unwrap(),
+        std::fs::metadata(&local_file).unwrap().modified().unwrap(),
+    );
+    let before_local = local_snapshot();
+    let before_checkpoint = checkpoints();
+    let local_chats = vb.cloud_payload().unwrap().ai_sessions;
+    assert_eq!(local_chats.as_ref().unwrap()[0]["id"], "private-only");
+    let mut edited = va.cloud_payload().unwrap();
+    edited.ai_sessions.as_mut().unwrap()[0]["title"] = "remote-only edit".into();
+    edited.ai_sessions.as_mut().unwrap()[0]["updatedAt"] = 99.into();
+    va.replace_payload(edited).unwrap();
+    a.sync_replica(&providers, &mut va, pass, &ka).await.unwrap();
+    let remote_wire = stored.lock().clone();
+    let remote = transport_to_domain_synced(&service.pull().await.unwrap().unwrap());
+    let remote_doc = b.crypto.decrypt_cloud_document(&remote, pass).unwrap();
+    assert_eq!(remote_doc["aiSessions"][0]["title"], "remote-only edit");
+    for _ in 0..2 {
+        let verified = b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+        assert_eq!(verified[0].version, remote.meta.version);
+        assert!(!verified[0].local_applied);
+        assert!(verified[0].resource_id.is_none());
+        assert_eq!(*stored.lock(), remote_wire, "opted-out peer must not rewrite cloud chat");
+        assert_eq!(vb.cloud_payload().unwrap().ai_sessions, local_chats);
+        assert_eq!(checkpoints(), before_checkpoint, "idle convergence must not create a recovery checkpoint");
+        assert_eq!(local_snapshot(), before_local, "idle convergence must not rewrite the local vault");
+    }
+
+    // A genuine remote vault change still has to apply with protection.
+    let mut edited = va.cloud_payload().unwrap();
+    edited.custom_groups.push("new shared group".into());
+    va.replace_payload(edited).unwrap();
+    a.sync_replica(&providers, &mut va, pass, &ka).await.unwrap();
+    let changed_wire = stored.lock().clone();
+    // Compare the exact cloud chats immediately before this opted-out peer
+    // contributes its own edit, not the previous opted-in device revision.
+    let changed_remote = transport_to_domain_synced(&service.pull().await.unwrap().unwrap());
+    let changed_doc = b.crypto.decrypt_cloud_document(&changed_remote, pass).unwrap();
+    assert_eq!(changed_doc["aiSessions"][0]["title"], "remote-only edit");
+    let verified = b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+    assert!(verified[0].local_applied);
+    assert_eq!(*stored.lock(), changed_wire);
+    assert!(vb.cloud_payload().unwrap().custom_groups.contains(&"new shared group".into()));
+    assert_eq!(vb.cloud_payload().unwrap().ai_sessions, local_chats);
+    assert_eq!(checkpoints().len(), before_checkpoint.len() + 1);
+    assert_ne!(local_snapshot().0, before_local.0);
+
+    // A local-only edit should still upload even though there is no local apply.
+    // Keeping the two signals separate lets automatic sync complete rather
+    // than retrying the same edit or reloading all vault views.
+    let mut local_edit = vb.cloud_payload().unwrap();
+    local_edit.custom_groups.push("edit from opted-out peer".into());
+    vb.replace_payload(local_edit).unwrap();
+    let before_push = local_snapshot();
+    let before_push_cp = checkpoints();
+    let uploaded = b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+    assert!(uploaded[0].resource_id.is_some());
+    assert!(!uploaded[0].local_applied);
+    assert_eq!(checkpoints(), before_push_cp);
+    assert_eq!(local_snapshot(), before_push);
+    let remote = transport_to_domain_synced(&service.pull().await.unwrap().unwrap());
+    let doc = b.crypto.decrypt_cloud_document(&remote, pass).unwrap();
+    assert!(doc["customGroups"].as_array().unwrap().iter().any(|v| v == "edit from opted-out peer"));
+    assert_eq!(doc["aiSessions"], changed_doc["aiSessions"]);
+}

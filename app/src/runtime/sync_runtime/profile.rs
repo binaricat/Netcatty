@@ -140,6 +140,7 @@ fn mirrors(host: &cloud_connections::plugin::Host, settings: &SettingsRuntime, v
 #[derive(Default)]
 pub(crate) struct ProfileProgress {
     pub applied: bool,
+    pub uploaded: bool,
     // Absent means this round did not reach the provider; None means it recovered.
     pub checked: BTreeMap<String, Option<String>>,
 }
@@ -197,7 +198,8 @@ impl SyncRuntime {
                 }
                 Err(error) => return Err(error),
             };
-            progress.applied = true;
+            progress.applied |= verified.iter().any(|result| result.local_applied);
+            progress.uploaded |= verified.iter().any(|result| result.resource_id.is_some());
             for result in verified {
                 if let Some(mirror) = mirrors
                     .iter_mut()
@@ -319,6 +321,7 @@ impl SyncRuntime {
                             id: mirror.id.clone(),
                             version,
                             resource_id,
+                            local_applied: progress.applied,
                         },
                     ).inspect_err(|e| { progress.checked.insert(mirror.id.clone(), Some(e.to_string())); })?;
                     progress.applied = true;
@@ -682,6 +685,7 @@ impl SyncRuntime {
                 id: first.id.clone(),
                 version,
                 resource_id,
+                local_applied: true,
             },
         )
     }

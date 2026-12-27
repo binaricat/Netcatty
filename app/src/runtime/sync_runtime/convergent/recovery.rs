@@ -83,6 +83,7 @@ impl SyncRuntime {
             verified.push(VerifiedProvider {
                 version: copy.version,
                 resource_id: None,
+                local_applied: true,
                 id,
             });
         }

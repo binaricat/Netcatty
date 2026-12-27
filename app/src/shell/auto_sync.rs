@@ -281,7 +281,7 @@ impl NetcattyShell {
             let after = vault.vault_modified().max(portable_changed);
             if skipped_edit {
                 sync.schedule.edits_unchanged(Instant::now(), after, stamp);
-            } else if action == Tick::Inspect && result.is_ok() && !progress.applied {
+            } else if action == Tick::Inspect && result.is_ok() && !progress.applied && !progress.uploaded {
                 // A visibility check can run during the three-second edit
                 // debounce. An unchanged mirror did not upload those edits.
                 sync.schedule.inspected(Instant::now(), after, stamp);

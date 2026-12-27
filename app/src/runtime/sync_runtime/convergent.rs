@@ -381,6 +381,7 @@ pub(crate) struct VerifiedProvider {
     pub id: String,
     pub version: u64,
     pub resource_id: Option<String>,
+    pub local_applied: bool,
 }
 
 impl SyncRuntime {
@@ -739,6 +740,7 @@ impl SyncRuntime {
                 id: id.clone(),
                 version: verified.meta.version,
                 resource_id: Some(resource),
+                local_applied: true,
             });
         }
         records.replica = None;
