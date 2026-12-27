@@ -1,0 +1,37 @@
+--- a/src/drivers/sqlDialect.ts
++++ b/src/drivers/sqlDialect.ts
+@@ -79,6 +79,7 @@
+ }
+ 
+ function quoteString(text: string, dialect: SqlDialect): string {
++  if (dialect === 'mssql') return quoteMssqlUnicodeString(text);
+   if (dialect === 'mysql' || dialect === 'clickhouse') {
+     return (
+       "'" +
+--- a/tests/drivers/neo4jMssqlDriver.test.ts
++++ b/tests/drivers/neo4jMssqlDriver.test.ts
+@@ -1166,6 +1166,24 @@
+   // After BEGIN TRANSACTION, subsequent SQL_BATCH packets carry activeTx descriptor
+   assert.deepEqual(seenTxDescs[1], activeTx);
+ 
++  // SQL_BATCH is UTF-16LE, but a bare literal still goes through the
++  // database code page before assignment to an NVARCHAR column.
++  const keyed = { ...struct, columns: struct.columns.map(c => ({ ...c, isPrimaryKey: c.name === 'note' })) };
++  const unicode = driver.generateBatchMutations('shopdb', 'dbo', 'orders', keyed, {
++    inserts: [{ values: { customer_id: 10, note: "中文'🧪" } }],
++    updates: [{ keyValues: { note: "中文'🧪" }, changes: { note: '来自表格' } }],
++    deletes: [{ keyValues: { note: '来自表格' } }],
++  });
++  const start = seenSql.length;
++  await driver.applyBatchMutations(unicode.statements);
++  assert.deepEqual(seenSql.slice(start), [
++    'BEGIN TRANSACTION',
++    "INSERT INTO [shopdb].[dbo].[orders] ([customer_id], [note]) VALUES (10, N'中文''🧪')",
++    "UPDATE [shopdb].[dbo].[orders] SET [note] = N'来自表格' WHERE [note] = N'中文''🧪'",
++    "DELETE FROM [shopdb].[dbo].[orders] WHERE [note] = N'来自表格'",
++    'COMMIT TRANSACTION',
++  ]);
++
+   // EXPLAIN via SHOWPLAN_TEXT
+   const plan = await driver.explain('SELECT * FROM dbo.orders');
+   assert.equal(plan.dialect, 'mssql');

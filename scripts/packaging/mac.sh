@@ -1,0 +1,70 @@
+#!/bin/bash
+set -euo pipefail
+app="$PWD/stage/Netcatty.app"
+version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+base="dist/Netcatty-$version-mac-${TARGET_ID#darwin-}"
+work=$(mktemp -d)
+keychain="$work/build.keychain-db"
+cleanup() {
+  if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+identity=-
+options=(--force --timestamp=none)
+if [[ ${1:-} == --sign ]]; then
+  : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}"
+  [[ "$APPLE_TEAM_ID" == H7WS5L2ML4 ]]
+  printf '%s' "${CSC_LINK#*,}" | base64 -D > "$work/sign.p12"
+  password=$(openssl rand -hex 32)
+  security create-keychain -p "$password" "$keychain"
+  security set-keychain-settings -lut 7200 "$keychain"
+  security unlock-keychain -p "$password" "$keychain"
+  security import "$work/sign.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+  rm "$work/sign.p12"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+  security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+  identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application: .*H7WS5L2ML4/{print $2}')
+  [[ ${#identity} == 40 ]]
+  options=(--force --timestamp --options runtime --keychain "$keychain")
+fi
+sign() { codesign "${options[@]}" --sign "$identity" "$1"; }
+# Preserve the legacy helper lookup path, with the native recovery executable.
+fw="$app/Contents/Frameworks/Squirrel.framework"
+v="$fw/Versions/A"
+mkdir -p "$v/Resources"
+cp target/release/examples/macos_recovery "$v/Resources/ShipIt"
+ln -s A "$fw/Versions/Current"
+ln -s Versions/Current/Resources "$fw/Resources"
+ln -s Versions/Current/Squirrel "$fw/Squirrel"
+printf 'void netcatty_recovery(void) {}\n' | clang -dynamiclib -x c - -o "$v/Squirrel" -install_name @rpath/Squirrel.framework/Versions/A/Squirrel
+plist="$v/Resources/Info.plist"
+plutil -create xml1 "$plist"
+plutil -insert CFBundleIdentifier -string com.netcatty.app.recovery "$plist"
+plutil -insert CFBundlePackageType -string FMWK "$plist"
+plutil -insert CFBundleExecutable -string Squirrel "$plist"
+plutil -insert CFBundleVersion -string "$version" "$plist"
+sign "$v/Resources/ShipIt"
+sign "$fw"
+res="$app/Contents/Resources"
+for file in "$res"/media/"$TARGET_ID"/ff{mpeg,probe,play} "$res"/et/darwin-universal/et "$res"/mosh/darwin-universal/mosh-client; do
+  sign "$file"
+done
+sign "$app"
+codesign --verify --deep --strict "$app"
+notarize() {
+  xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --timeout 30m
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
+if [[ "$identity" != - ]]; then
+  ditto -c -k --keepParent "$app" "$work/upload.zip"
+  notarize "$work/upload.zip" "$app"
+  spctl -a -t exec -vv "$app"
+fi
+ditto -c -k --keepParent "$app" "$base.zip"
+python3 scripts/package-macos-dmg.py --app "$app" --output "$base.dmg"
+if [[ "$identity" != - ]]; then
+  codesign --timestamp -s "$identity" "$base.dmg"
+  notarize "$base.dmg" "$base.dmg"
+fi

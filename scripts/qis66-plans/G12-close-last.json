@@ -1,0 +1,81 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G12-0-workspace"
+  },
+  {
+    "op": "key",
+    "key": "ctrl+shift+w",
+    "wait": 3.0
+  },
+  {
+    "op": "shot",
+    "name": "G12-1-one-pane"
+  },
+  {
+    "op": "key",
+    "key": "ctrl+shift+w",
+    "wait": 3.0
+  },
+  {
+    "op": "shot",
+    "name": "G12-2-after-close-last"
+  }
+]

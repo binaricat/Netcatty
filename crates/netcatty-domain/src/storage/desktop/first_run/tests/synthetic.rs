@@ -1,0 +1,481 @@
+//! Cross-platform synthetic LevelDB/IndexedDB first-run & cross-version readback tests.
+use super::*;
+use crate::storage::desktop::db::{ensure_private_dir, fragment, install_fixture, write_private_file};
+
+pub(super) fn hosts_log(hop: &str) -> Vec<u8> {
+    let hosts = serde_json::json!([
+        {"id":"a","label":"A","hostname":"a.invalid"},
+        {"id":"b","label":"B","hostname":"b.invalid","hostChain":{"hostIds":[hop]}}
+    ]);
+    let mut batch = 1u64.to_le_bytes().to_vec();
+    batch.extend(2u32.to_le_bytes());
+    batch.extend_from_slice(b"\x01\x07VERSION\x011\x01");
+    let key = b"_app://netcatty\0\x01netcatty_hosts_v1";
+    batch.push(key.len() as u8);
+    batch.extend_from_slice(key);
+    let value = format!("\x01{hosts}");
+    let mut len = value.len();
+    while len >= 128 {
+        batch.push((len as u8) | 128);
+        len >>= 7;
+    }
+    batch.push(len as u8);
+    batch.extend_from_slice(value.as_bytes());
+    fragment(&batch)
+}
+
+#[test]
+fn first_run_auto_update() {
+    let off = r#"{"enabled":false}"#;
+    let mut observed = Vec::new();
+    for (file, local) in [
+        (Some(off), None),
+        (Some(off), Some("true")),
+        (Some(r#"{"enabled":true}"#), Some("false")),
+        (Some("{"), Some("false")),
+        (Some("{"), Some("true")),
+        (Some(r#"{"enabled":"false"}"#), Some("true")),
+        (None, None),
+        (Some(off), Some("no-db")),
+        (None, Some("no-db")),
+    ] {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        let root = dir.join("data");
+        ensure_private_dir(&dir);
+        ensure_private_dir(&root);
+        write_private_file(&dir.join("auto-update-pref.json"), off.as_bytes());
+        if let Some(raw) = file {
+            write_private_file(&root.join("auto-update-pref.json"), raw.as_bytes());
+        }
+        if local != Some("no-db") {
+            let (key, value) = match local {
+                Some(flag) => ("netcatty_auto_update_enabled_v1", flag),
+                None => ("netcatty_hosts_v1", "[]"),
+            };
+            install_fixture(&root, &[(key, value)]);
+        }
+        let native = root.join("netcatty-gpui");
+        let store = FileVaultStore::with_dir(native.clone());
+        let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+        import();
+        let path = native.join(SETTINGS_FILE_NAME);
+        if path.exists() {
+            let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            observed.push(doc["settings"]["systemPrefs"]["autoUpdateEnabled"].as_bool());
+            assert_ne!(local, Some("no-db"));
+            store.confirm_desktop_import().unwrap();
+            doc["settings"]["systemPrefs"]["autoUpdateEnabled"] = true.into();
+            let changed = serde_json::to_vec(&doc).unwrap();
+            fs::write(&path, &changed).unwrap();
+            assert!(import().is_none());
+            assert_eq!(fs::read(path).unwrap(), changed);
+        } else {
+            assert!(!store.vault_file_path().exists());
+            assert_eq!(local, Some("no-db"));
+            let mut initial = SettingsDiskEnvelope::default();
+            inherit_update_opt_out(&root, &mut initial);
+            observed.push(
+                initial
+                    .settings
+                    .extras
+                    .get("systemPrefs")
+                    .and_then(|v| v["autoUpdateEnabled"].as_bool()),
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(
+        observed,
+        [
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(true),
+            Some(true),
+            None,
+            Some(false),
+            None
+        ]
+    );
+}
+
+#[test]
+fn malformed_system_preferences_are_only_repaired_in_a_new_seed() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let native = root.join("netcatty-gpui");
+    ensure_private_dir(&root);
+    ensure_private_dir(&native);
+    write_private_file(&root.join("auto-update-pref.json"), br#"{"enabled":false}"#);
+    for broken in [json!(null), json!([]), json!(3), json!("bad")] {
+        let mut seed = SettingsDiskEnvelope::default();
+        seed.settings
+            .extras
+            .insert("systemPrefs".into(), broken.clone());
+        inherit_update_opt_out(&root, &mut seed);
+        assert_eq!(
+            seed.settings.extras["systemPrefs"]["autoUpdateEnabled"],
+            false
+        );
+        let bytes = serde_json::to_vec(&json!({"settings":{"systemPrefs":broken}})).unwrap();
+        let path = native.join(SETTINGS_FILE_NAME);
+        fs::write(&path, &bytes).unwrap();
+        let store = FileVaultStore::with_dir(native.clone());
+        assert!(store
+            .import_from(&root, VaultSnapshot::default, |_| panic!())
+            .unwrap()
+            .is_none());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
+    for portable in [false, true] {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        ensure_private_dir(&dir);
+        let root = dir.join(if portable {
+            "USB space/data"
+        } else {
+            "netcatty"
+        });
+        if portable {
+            ensure_private_dir(&dir.join("USB space"));
+        }
+        ensure_private_dir(&root);
+        let native = if portable { &root } else { &dir }.join("netcatty-gpui");
+        ensure_private_dir(&root.join("Local Storage"));
+        let db = root.join("Local Storage/leveldb");
+        ensure_private_dir(&db);
+        write_private_file(&db.join("LOCK"), &[]);
+        write_private_file(&db.join("CURRENT"), b"MANIFEST-000001\n");
+        write_private_file(
+            &db.join("MANIFEST-000001"),
+            &fragment(b"\x01\x1aleveldb.BytewiseComparator\x02\x02"),
+        );
+        let log = db.join("000002.log");
+        let store = FileVaultStore::with_dir(native.clone());
+        let import = || {
+            store.import_from(&root, VaultSnapshot::default, |_| {
+                panic!("unexpected connection")
+            })
+        };
+        write_private_file(&log, &hosts_log("missing"));
+        for _ in 0..2 {
+            assert!(import().is_err());
+            assert!(!store.vault_file_path().exists());
+            assert!(!native.join(SETTINGS_FILE_NAME).exists());
+            assert_eq!(fs::read(&log).unwrap(), hosts_log("missing"));
+        }
+        write_private_file(&log, &hosts_log("a"));
+        ensure_private_dir(&root.join("IndexedDB"));
+        let idb = root.join("IndexedDB/app_netcatty_0.indexeddb.leveldb");
+        ensure_private_dir(&idb);
+        write_private_file(&idb.join("LOCK"), &[]);
+        write_private_file(&idb.join("CURRENT"), b"MANIFEST-000001\n");
+        write_private_file(
+            &idb.join("MANIFEST-000001"),
+            &fragment(b"\x01\x08idb_cmp1\x02\x02"),
+        );
+        let wal = idb.join("000002.log");
+        for (name, table) in [
+            ("netcatty_ai_sessions", "sessions"),
+            ("netcatty_connection_log_terminal_data", "entries"),
+        ] {
+            let be = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+            let mut key = vec![0, 0, 0, 0, 201];
+            for text in ["app_netcatty_0", name] {
+                key.push(text.len() as u8);
+                key.extend(be(text));
+            }
+            let mut batch = 1u64.to_le_bytes().to_vec();
+            batch.extend(3u32.to_le_bytes());
+            for (key, value) in [
+                (key, vec![1]),
+                (vec![0, 1, 0, 0, 50, 1, 0], be(table)),
+                (vec![0, 1, 1, 1, 1, 1, 0, b'x'], vec![1, 255]),
+            ] {
+                batch.extend([1, key.len() as u8]);
+                batch.extend(key);
+                batch.push(value.len() as u8);
+                batch.extend(value);
+            }
+            write_private_file(&wal, &fragment(&batch));
+            for _ in 0..2 {
+                assert!(import().is_err());
+                assert!(!store.vault_file_path().exists());
+                assert!(!native.join(SETTINGS_FILE_NAME).exists());
+                assert_eq!(fs::read(&wal).unwrap(), fragment(&batch));
+            }
+        }
+        fs::rename(&idb, dir.join("saved-idb")).unwrap();
+        assert!(import().unwrap().is_some());
+        assert!(native.join(SETTINGS_FILE_NAME).is_file());
+        let reopened = FileVaultStore::with_dir(native);
+        let hosts = reopened.load_snapshot().unwrap().payload.hosts;
+        assert_eq!(
+            hosts.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(hosts[1].host_chain.as_ref().unwrap().host_ids, ["a"]);
+        assert!(import().unwrap().is_none());
+        assert_eq!(fs::read(log).unwrap(), hosts_log("a"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and_history() {
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("nc-xver-{}", Uuid::new_v4()));
+    let root = base.join("electron");
+    let local = base.join("native");
+    ensure_private_dir(&base);
+    ensure_private_dir(&root);
+
+    let png = "![图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEUlEQVR4nGN4y7scK2KgngQAN/o0IVbMUcUAAAAASUVORK5CYII=)";
+    let custom_theme = json!([{
+        "id": "custom-nord-lab",
+        "name": "Lab Nord",
+        "type": "dark",
+        "colors": {
+            "background": "#1e222a",
+            "foreground": "#eceff4",
+            "cursor": "#88c0d0",
+            "selection": "#434c5e",
+            "black": "#3b4252", "red": "#bf616a", "green": "#a3be8c", "yellow": "#ebcb8b",
+            "blue": "#81a1c1", "magenta": "#b48ead", "cyan": "#88c0d0", "white": "#e5e9f0",
+            "brightBlack": "#4c566a", "brightRed": "#bf616a", "brightGreen": "#a3be8c", "brightYellow": "#ebcb8b",
+            "brightBlue": "#81a1c1", "brightMagenta": "#b48ead", "brightCyan": "#8fbcbb", "brightWhite": "#eceff4"
+        }
+    }]);
+    let shortcuts = json!({
+        "version": 4,
+        "origin": "electron-lab",
+        "bindings": {
+            "quick-switch": {"pc": "Disabled", "mac": "⌘ + K", "extra": [{"pc": "Ctrl + F9"}]},
+            "new-tab": {"pc": "Ctrl + Shift + T"}
+        }
+    });
+    let term_settings = json!({
+        "fontWeight": 500,
+        "cursorShape": "bar",
+        "autoCloseOnExit": true,
+        "shiftEnterNewlineText": "\\n",
+        "scrollOnInput": false
+    });
+    let notes = json!([{
+        "id": "note-img",
+        "title": "运维笔记",
+        "content": format!("Header\n{png}"),
+        "group": "Ops/Runbooks",
+        "createdAt": 100,
+        "updatedAt": 200,
+        "futureField": {"keep": true}
+    }]);
+    let snippets = json!([{
+        "id": "snip-deploy",
+        "label": "Deploy Script",
+        "command": "echo {{env}} && uname -a",
+        "package": "Deploy"
+    }]);
+    let snippet_vars = json!({
+        "snip-deploy": {"env": "staging-测试"}
+    });
+    let shell_history = json!([{
+        "id": "cmd-1", "hostId": "app", "hostLabel": "App",
+        "command": "systemctl status nginx", "sessionId": "s1", "timestamp": 500
+    }]);
+    let conn_logs = json!([{
+        "id": "log-1", "hostId": "app", "hostLabel": "App", "hostname": "app.invalid",
+        "username": "ops", "protocol": "ssh", "startTime": 600,
+        "localUsername": "user", "localHostname": "local", "saved": true,
+        "recordings": [{"id": "rec-1", "startedAt": 600, "endedAt": 610, "durationMs": 10, "bytes": 128}]
+    }]);
+    let replay_map = json!({"log-1": "legacy replay 终端回放"});
+    let completions = json!({
+        "clearGeneration": 2,
+        "version": 1,
+        "entries": [{"command": "kubectl get pods", "hostId": "local-terminal", "os": "linux", "frequency": 4, "createdAt": 1, "lastUsedAt": 9}]
+    });
+    let hosts = json!([
+        {"id": "jump", "label": "Jump", "hostname": "jump.invalid", "username": "ops", "port": 22},
+        {"id": "app", "label": "App 🐈", "hostname": "app.invalid", "group": "Prod", "hostChain": {"hostIds": ["jump"]}, "proxyProfileId": "gw"}
+    ]);
+    let proxies = json!([
+        {"id": "gw", "label": "Gateway", "createdAt": 1, "config": {"type": "socks5", "host": "proxy.invalid", "port": 1080}}
+    ]);
+    let group_configs = json!([
+        {"path": "Prod", "username": "deploy", "port": 2222}
+    ]);
+    let forwards = json!([
+        {"id": "pf-1", "label": "DB", "type": "local", "bindAddress": "127.0.0.1", "localPort": 15432, "remoteHost": "db.invalid", "remotePort": 5432, "hostId": "app", "createdAt": 1, "autoStart": false, "autoReconnect": false, "status": "active", "error": "old"}
+    ]);
+
+    let custom_theme_s = custom_theme.to_string();
+    let shortcuts_s = shortcuts.to_string();
+    let term_s = term_settings.to_string();
+    let notes_s = notes.to_string();
+    let snippets_s = snippets.to_string();
+    let snippet_vars_s = snippet_vars.to_string();
+    let shell_history_s = shell_history.to_string();
+    let conn_logs_s = conn_logs.to_string();
+    let replay_map_s = replay_map.to_string();
+    let completions_s = completions.to_string();
+    let hosts_s = hosts.to_string();
+    let proxies_s = proxies.to_string();
+    let group_configs_s = group_configs.to_string();
+    let forwards_s = forwards.to_string();
+
+    install_fixture(
+        &root,
+        &[
+            ("netcatty_theme_v1", "dark"),
+            ("netcatty_ui_language_v1", "zh-CN"),
+            ("netcatty_term_font_size_v1", "18|2|origin"),
+            ("netcatty_custom_themes_v1", &custom_theme_s),
+            ("netcatty_hotkey_scheme_v1", "pc"),
+            ("netcatty_custom_key_bindings_v1", &shortcuts_s),
+            ("netcatty_term_settings_v1", &term_s),
+            ("netcatty_window_opacity_v1", r#"{"version":2,"opacity":1,"preferredOpacity":0.75}"#),
+            ("netcatty_notes_v1", &notes_s),
+            ("netcatty_note_groups_v1", r#"["Ops/Runbooks"]"#),
+            ("netcatty_snippets_v1", &snippets_s),
+            ("netcatty_snippet_packages_v1", r#"["Deploy"]"#),
+            ("netcatty_snippet_var_values_v1", &snippet_vars_s),
+            ("netcatty_shell_history_v1", &shell_history_s),
+            ("netcatty_connection_logs_v1", &conn_logs_s),
+            ("netcatty_connection_log_terminal_data_v1", &replay_map_s),
+            ("netcatty:commandHistoryCleared", "true"),
+            ("netcatty:commandHistory", &completions_s),
+            ("netcatty_hosts_v1", &hosts_s),
+            ("netcatty_proxy_profiles_v1", &proxies_s),
+            ("netcatty_group_configs_v1", &group_configs_s),
+            ("netcatty_groups_v1", r#"["Prod"]"#),
+            ("netcatty_port_forwarding_v1", &forwards_s),
+        ],
+    );
+    write_private_file(
+        &root.join("host-browser-bookmarks.json"),
+        br#"[{"id":"bm-1","hostId":"app","title":"Metrics","url":"https://metrics.invalid"}]"#,
+    );
+
+    let store = FileVaultStore::with_dir(local.clone());
+    let report = store
+        .import_from(&root, VaultSnapshot::default, |_| panic!("manual forward only"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.imported_hosts, 2);
+    assert!(store.desktop_import_pending().unwrap());
+    store.confirm_desktop_import().unwrap();
+    assert!(!store.desktop_import_pending().unwrap());
+
+    // 1. Verify Settings, Custom Themes, Shortcuts, Terminal Migrations, and Snippet Vars
+    let mut raw_prefs: Value =
+        serde_json::from_slice(&fs::read(local.join(SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    electron::unpack_settings(&mut raw_prefs).unwrap();
+    let prefs: SettingsDiskEnvelope = serde_json::from_value(raw_prefs).unwrap();
+    assert_eq!(prefs.settings.theme, "dark");
+    assert_eq!(prefs.settings.ui_language, "zh-CN");
+    assert_eq!(prefs.settings.terminal_font_size, 18.0);
+    assert_eq!(prefs.settings.custom_terminal_themes.len(), 1);
+    assert_eq!(prefs.settings.custom_terminal_themes[0]["id"], "custom-nord-lab");
+    assert_eq!(prefs.settings.extras["hotkeyScheme"], "pc");
+    assert_eq!(
+        prefs.settings.custom_key_bindings["quick-switch"].pc.as_deref(),
+        Some("Disabled")
+    );
+    assert_eq!(
+        prefs.settings.custom_key_bindings["quick-switch"].extra[0].pc.as_deref(),
+        Some("Ctrl + F9")
+    );
+    // Unmigrated materialized defaults must migrate once to GPUI/Electron new defaults
+    assert!(!prefs.settings.terminal_settings.auto_close_on_exit);
+    assert_eq!(prefs.settings.terminal_settings.shift_enter_newline_text, r"\e\r");
+    assert!(!prefs.settings.terminal_settings.scroll_on_input);
+    assert_eq!(
+        prefs.settings.extras["netcatty_snippet_var_values_v1"]["snip-deploy"]["env"],
+        "staging-测试"
+    );
+
+    // 2. Verify Notes (+ PNG + unknown field), Snippets, History, Replay, Recordings, Completions, Bookmarks
+    let mut snap = store.load_snapshot().unwrap();
+    assert_eq!(snap.payload.notes.len(), 1);
+    assert!(snap.payload.notes[0].content.contains(png));
+    assert_eq!(snap.payload.notes[0].extras["futureField"]["keep"], true);
+    assert_eq!(snap.payload.note_groups, ["Ops/Runbooks"]);
+    assert_eq!(snap.payload.snippets[0].command, "echo {{env}} && uname -a");
+    assert_eq!(snap.payload.snippet_packages, ["Deploy"]);
+    assert_eq!(snap.shell_history[0].command, "systemctl status nginx");
+    assert_eq!(
+        snap.connection_logs[0].terminal_data.as_deref(),
+        Some("legacy replay 终端回放")
+    );
+    assert_eq!(snap.connection_logs[0].recordings.as_ref().unwrap()[0].id, "rec-1");
+    assert!(snap.completion_history_cleared);
+    assert_eq!(snap.completion_history[0].command, "kubectl get pods");
+    assert_eq!(snap.payload.browser_bookmarks.as_ref().unwrap()[0].id, "bm-1");
+    assert_eq!(
+        snap.payload.port_forwarding_rules[0].status,
+        crate::models::PortForwardStatus::Inactive
+    );
+
+    // 3. Edit Notes (preserving PNG), Snippets, Hosts -> Save -> Cold Reopen -> No Second Import
+    snap.payload.notes[0].title = "运维笔记 v2".into();
+    snap.payload.notes[0].content.push_str("\nEdited line");
+    snap.payload.snippets[0].command = "echo {{env}} && uptime".into();
+    snap.payload.hosts[1].label = "App Edited 🐈".into();
+    store.save_snapshot(&snap).unwrap();
+
+    let reopened = FileVaultStore::with_dir(local.clone());
+    assert!(reopened
+        .import_from(&root, || panic!("must not re-import"), |_| false)
+        .unwrap()
+        .is_none());
+    let reloaded = reopened.load_snapshot().unwrap();
+    assert_eq!(reloaded.payload.notes[0].title, "运维笔记 v2");
+    assert!(reloaded.payload.notes[0].content.contains(png));
+    assert!(reloaded.payload.notes[0].content.ends_with("\nEdited line"));
+    assert_eq!(reloaded.payload.notes[0].extras["futureField"]["keep"], true);
+    assert_eq!(reloaded.payload.snippets[0].command, "echo {{env}} && uptime");
+    assert_eq!(reloaded.payload.hosts[1].label, "App Edited 🐈");
+
+    // 4. On Linux, downgrade-export Vault collections to Electron LevelDB and read back cleanly
+    #[cfg(target_os = "linux")]
+    {
+        let mut export_payload = reloaded.payload.clone();
+        export_payload.browser_bookmarks = None;
+        let out = base.join("downgrade-electron");
+        ensure_private_dir(&out);
+        export::write_profile_with(&out, export_payload, |doc| {
+            credentials::seal_with(doc, || panic!("secret-free downgrade export"))
+        })
+        .unwrap();
+        let db = Db::open(&out).unwrap();
+        let back_notes: Vec<Value> =
+            serde_json::from_str(&db.read("netcatty_notes_v1").unwrap().unwrap()).unwrap();
+        let back_snippets: Vec<Value> =
+            serde_json::from_str(&db.read("netcatty_snippets_v1").unwrap().unwrap()).unwrap();
+        let back_hosts: Vec<Value> =
+            serde_json::from_str(&db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap();
+        assert_eq!(back_notes[0]["title"], "运维笔记 v2");
+        assert!(back_notes[0]["content"].as_str().unwrap().contains(png));
+        assert_eq!(back_notes[0]["futureField"]["keep"], true);
+        assert_eq!(back_snippets[0]["command"], "echo {{env}} && uptime");
+        assert_eq!(back_hosts[1]["label"], "App Edited 🐈");
+    }
+
+    fs::remove_dir_all(base).unwrap();
+}

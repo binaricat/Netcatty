@@ -1,0 +1,250 @@
+use super::*;
+use crate::models::{HostAuthMethod, IdentityAuthMethod, KeySource};
+use std::collections::HashSet;
+use zeroize::Zeroizing;
+
+pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
+    let state = load(root)?;
+    decrypt(&state, blob).map(Zeroizing::new)
+}
+
+pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
+    let mut keys = HashSet::new();
+    for key in &payload.keys {
+        if key.id.trim().is_empty()
+            || !keys.insert(key.id.as_str())
+            || !key.extras.is_empty()
+            || key.source == KeySource::Reference
+            || key.private_key.is_empty()
+        {
+            return Err(invalid());
+        }
+    }
+    let mut identities = HashSet::new();
+    for identity in &payload.identities {
+        if identity.id.trim().is_empty()
+            || !identities.insert(identity.id.as_str())
+            || !identity.extras.is_empty()
+            || identity
+                .key_id
+                .as_deref()
+                .is_some_and(|id| !keys.contains(id))
+            || (identity.auth_method != IdentityAuthMethod::Password && identity.key_id.is_none())
+        {
+            return Err(invalid());
+        }
+    }
+    let hosts = payload.hosts.iter().map(|h| {
+        (
+            &h.identity_id,
+            &h.telnet_identity_id,
+            &h.identity_file_id,
+            h.auth_method,
+        )
+    });
+    let groups = payload.group_configs.iter().map(|g| {
+        (
+            &g.identity_id,
+            &g.telnet_identity_id,
+            &g.identity_file_id,
+            g.auth_method,
+        )
+    });
+    for (identity, telnet, key, method) in hosts.chain(groups) {
+        if [identity, telnet].into_iter().any(|v| {
+            v.as_deref()
+                .is_some_and(|id| !id.is_empty() && !identities.contains(id))
+        }) || key
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && !keys.contains(id))
+            || (matches!(
+                method,
+                Some(HostAuthMethod::Key | HostAuthMethod::Certificate)
+            ) && key.as_deref().unwrap_or_default().is_empty()
+                && identity.as_deref().unwrap_or_default().is_empty())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];
+const FIELDS: [&str; 6] = ["/password", "/telnetPassword", "/proxyConfig/password", "/config/password", "/privateKey", "/passphrase"];
+
+fn paths(collection: &str) -> impl Iterator<Item = &'static str> {
+    FIELDS.into_iter().chain((collection == "hosts").then_some("/totp/uri"))
+}
+
+fn check_totp(row: &Value) -> Result<(), DomainError> {
+    use crate::totp::TotpEngine;
+    let Some(config) = row.get("totp").filter(|v| !v.is_null()) else { return Ok(()) };
+    let config: crate::models::HostTotpConfig = serde_json::from_value(config.clone()).map_err(|_| invalid())?;
+    if !config.extras.is_empty() || !config.uri.starts_with("otpauth://totp/")
+        || TotpEngine::parse_otpauth_uri(&config.uri).is_err()
+    {
+        return Err(invalid());
+    }
+    if let Some(pattern) = config.prompt_pattern.as_deref() {
+        if !TotpEngine::valid_prompt_pattern(pattern) {
+            if TotpEngine::unsupported_prompt_syntax(pattern) {
+                return Err(DomainError::UnsupportedTotpPrompt);
+            }
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), DomainError> {
+    let mut source = None;
+    for collection in COLLECTIONS {
+        let Some(rows) = doc["payload"]
+            .get_mut(collection)
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for row in rows {
+            for pointer in paths(collection) {
+                let Some(Value::String(text)) = row.pointer_mut(pointer) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                if !protected {
+                    return Err(invalid());
+                }
+                let blob = BASE64
+                    .decode(text.strip_prefix("enc:v1:").ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+                if source.is_none() {
+                    source = Some(load(root)?);
+                }
+                let plain = decrypt(source.as_ref().ok_or_else(invalid)?, &blob)?;
+                if plain.is_empty() || plain.starts_with("enc:") {
+                    return Err(invalid());
+                }
+                *text = plain;
+            }
+            if collection == "hosts" {
+                check_totp(row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn load(root: &Path) -> Result<Vec<u8>, DomainError> {
+    use std::io::Read;
+    let file = windows_io::open(&root.join("Local State")).map_err(|_| invalid())?;
+    let mut state = Vec::new();
+    file.take(4_194_305)
+        .read_to_end(&mut state)
+        .map_err(|_| invalid())?;
+    if state.len() > 4_194_304 {
+        return Err(invalid());
+    }
+    Ok(state)
+}
+
+#[cfg(windows)]
+fn decrypt(state: &[u8], blob: &[u8]) -> Result<String, DomainError> {
+    windows_io::decrypt_field(state, blob).map_err(|_| invalid())
+}
+
+#[cfg(target_os = "linux")]
+fn load(_: &Path) -> Result<Zeroizing<[u8; 16]>, DomainError> {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    fn unavailable() -> DomainError {
+        DomainError::SecretStore(
+            "Unlock the original Netcatty keyring and retry. Shared KWallet keys are unsupported."
+                .into(),
+        )
+    }
+    // The blocking D-Bus client owns its runtime. Never unlock or create a key here.
+    std::thread::spawn(|| {
+        let service = SecretService::connect(EncryptionType::Dh).map_err(|_| unavailable())?;
+        // Neither KDE nor v11 identifies the owner. Never try a shared Chromium key.
+        let expected = [
+            ("application", ELECTRON_NAME),
+            ("xdg:schema", "chrome_libsecret_os_crypt_password_v2"),
+        ];
+        let items = service
+            .search_items(expected.into())
+            .map_err(|_| unavailable())?;
+        let [item] = items.unlocked.as_slice() else {
+            return Err(unavailable());
+        };
+        if !items.locked.is_empty() || item.is_locked().map_err(|_| unavailable())? {
+            return Err(unavailable());
+        }
+        let attributes = item.get_attributes().map_err(|_| unavailable())?;
+        if !expected
+            .iter()
+            .all(|(name, value)| attributes.get(*name).map(String::as_str) == Some(*value))
+        {
+            return Err(unavailable());
+        }
+        let password = Zeroizing::new(item.get_secret().map_err(|_| unavailable())?);
+        if password.is_empty() {
+            return Err(unavailable());
+        }
+        let mut key = Zeroizing::new([0; 16]);
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&password, b"saltysalt", 1, &mut *key);
+        Ok(key)
+    })
+    .join()
+    .map_err(|_| unavailable())?
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn seal(doc: &mut Value) -> Result<(), DomainError> {
+    seal_with(doc, || load(Path::new("")))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn seal_with(
+    doc: &mut Value,
+    mut load_key: impl FnMut() -> Result<Zeroizing<[u8; 16]>, DomainError>,
+) -> Result<(), DomainError> {
+    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+    let mut cached: Option<Zeroizing<[u8; 16]>> = None;
+    for field in COLLECTIONS {
+        for row in doc[field].as_array_mut().ok_or_else(invalid)? {
+            if field == "hosts" { check_totp(row)?; }
+            for path in paths(field) {
+                let Some(value) = row.pointer_mut(path) else { continue };
+                if value.is_null() { continue; }
+                let text = value.as_str().ok_or_else(invalid)?;
+                if text.is_empty() { continue; }
+                if text.starts_with("enc:") { return Err(invalid()); }
+                if cached.is_none() {
+                    cached = Some(load_key()?);
+                }
+                let key = cached.as_ref().ok_or_else(invalid)?;
+                let mut bytes = Zeroizing::new(vec![0; text.len() + 16]);
+                let encrypted = cbc::Encryptor::<aes::Aes128>::new((&**key).into(), (&[b' '; 16]).into())
+                    .encrypt_padded_b2b_mut::<Pkcs7>(text.as_bytes(), &mut bytes).map_err(|_| invalid())?;
+                let blob = [b"v11".as_slice(), encrypted].concat();
+                if decrypt(key, &blob)? != text { return Err(invalid()); }
+                *value = format!("enc:v1:{}", BASE64.encode(blob)).into();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn decrypt(key: &[u8; 16], blob: &[u8]) -> Result<String, DomainError> {
+    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    let mut bytes = Zeroizing::new(blob.strip_prefix(b"v11").ok_or_else(invalid)?.to_vec());
+    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), (&[b' '; 16]).into())
+        .decrypt_padded_mut::<Pkcs7>(&mut bytes)
+        .map_err(|_| invalid())?;
+    std::str::from_utf8(plain)
+        .map(str::to_owned)
+        .map_err(|_| invalid())
+}

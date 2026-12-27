@@ -1,0 +1,15 @@
+FROM debian:trixie
+
+# verify-desktop-copy.py starts each service with its own credentials.
+RUN --mount=type=secret,id=apt_ca,mode=0444 \
+    set -eu; \
+    if [ -f /run/secrets/apt_ca ]; then \
+        sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+        printf 'Acquire::https::CaInfo "/run/secrets/apt_ca";\n' >/etc/apt/apt.conf.d/99-test-ca; \
+    fi; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        iproute2 libx11-6 openssh-server procps python3 ssl-cert tigervnc-standalone-server \
+        tigervnc-tools xauth xorgxrdp xrdp xserver-xorg-core xterm; \
+    rm -f /etc/apt/apt.conf.d/99-test-ca /etc/ssh/ssh_host_*; \
+    rm -rf /var/lib/apt/lists/*

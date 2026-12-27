@@ -1,57 +1,31 @@
 name: test
-
 on:
   pull_request:
   push:
-    branches:
-      - main
-
-concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+    branches: [main]
 permissions:
   contents: read
-
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     name: lint-and-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
-
-      - name: Install deps
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Verify generated Catty tool specs
-        run: |
-          npm run generate:capability-tools
-          git diff --exit-code infrastructure/ai/harness/generated/cattyToolSpecs.json infrastructure/ai/harness/generated/globalAgentToolSpecs.json
-
-      - name: Verify Codex App Server schema
-        run: npm run check:codex-app-server-schema
-
-      - name: Verify plugin contract and runtime boundaries
-        run: |
-          npm run check:plugin-contract
-          npm run test:plugin-runtime
-          npm run test:plugin-examples
-
-      - name: Test
-        run: npm test
-
-      - name: Build
-        run: npm run build
+      - run: npm ci && npm test
+      - run: python3 scripts/test_stage_native_app.py && python3 scripts/test_package_macos_dmg.py
+      - run: bash scripts/packaging/linux-deps.sh
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core
+      - run: cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'

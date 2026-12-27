@@ -1,0 +1,566 @@
+use super::{process::Process, ExternalAgentTurn};
+use crate::types::{AiPermissionMode, AiStreamChunk};
+use async_channel::Sender;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+#[cfg(all(test, unix))]
+mod tests;
+mod config;
+pub use config::ClaudeOptions;
+
+const CANCELLED: &str = "external agent cancelled";
+const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+pub(super) fn argv() -> Vec<String> {
+    [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--disallowedTools",
+        "EnterPlanMode,ExitPlanMode,AskUserQuestion",
+        "--include-partial-messages",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn build_claude_mcp_config_json(url: &str, bearer_token: &str) -> String {
+    json!({
+        "mcpServers": {
+            "netcatty": {
+                "type": "http",
+                "url": url,
+                "headers": {
+                    "Authorization": format!("Bearer {bearer_token}")
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+pub(crate) fn argv_for_request(request: &ClaudeRequest<'_>) -> Vec<String> {
+    let mut args = argv();
+    match request.permission_mode {
+        AiPermissionMode::Auto => {
+            args.push("--permission-mode".into());
+            args.push("bypassPermissions".into());
+            args.push("--allow-dangerously-skip-permissions".into());
+        }
+        AiPermissionMode::Observer | AiPermissionMode::Confirm => {
+            args.push("--permission-mode".into());
+            args.push("default".into());
+        }
+    }
+    if let Some(model) = request.model.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--model".into());
+        args.push(model.to_owned());
+    }
+    if let Some(resume) = request
+        .resume_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--resume".into());
+        args.push(resume.to_owned());
+    }
+    match request.tool_integration_mode.map(str::trim) {
+        Some("skills") => {
+            args.push("--tools".into());
+            args.push("Bash,Skill".into());
+        }
+        Some("mcp" | "disabled") => {
+            args.push("--tools".into());
+            args.push(String::new());
+        }
+        _ => {}
+    }
+    if matches!(
+        request.tool_integration_mode.map(str::trim),
+        None | Some("mcp")
+    ) {
+        if let Some(mcp_cfg) = request
+            .mcp_config_json
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push("--mcp-config".into());
+            args.push(mcp_cfg.to_owned());
+        }
+    }
+    args
+}
+
+pub struct ClaudeRequest<'a> {
+    pub command: &'a str,
+    pub cwd: &'a Path,
+    pub prompt: &'a str,
+    pub permission_mode: AiPermissionMode,
+    pub model: Option<&'a str>,
+    pub resume_session_id: Option<&'a str>,
+    pub mcp_config_json: Option<&'a str>,
+    pub system_context: Option<&'a str>,
+    pub tool_integration_mode: Option<&'a str>,
+}
+
+pub async fn run_claude_turn(
+    request: ClaudeRequest<'_>,
+    cancel: &CancellationToken,
+    events: Option<&Sender<AiStreamChunk>>,
+) -> Result<ExternalAgentTurn, String> {
+    let result = run_managed_claude_turn(request, cancel, events, None).await;
+    if let Some(tx) = events {
+        let event = match &result {
+            Ok(_) => AiStreamChunk::Done,
+            Err(e) if e == CANCELLED => return result,
+            Err(e) => AiStreamChunk::Error(e.clone()),
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CANCELLED.into()),
+            sent = tx.send(event) => sent.map_err(|_| CANCELLED)?,
+        }
+    }
+    result
+}
+
+/// The panel handles terminal events and keeps the native ID outside message metadata.
+pub async fn run_managed_claude_turn(
+    request: ClaudeRequest<'_>,
+    cancel: &CancellationToken,
+    events: Option<&Sender<AiStreamChunk>>,
+    on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<ExternalAgentTurn, String> {
+    run_configured_claude_turn(request, &ClaudeOptions::default(), cancel, events, on_thread).await
+}
+
+pub async fn run_configured_claude_turn(
+    request: ClaudeRequest<'_>,
+    options: &ClaudeOptions,
+    cancel: &CancellationToken,
+    events: Option<&Sender<AiStreamChunk>>,
+    on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<ExternalAgentTurn, String> {
+    if cancel.is_cancelled() || events.is_some_and(Sender::is_closed) {
+        return Err(CANCELLED.into());
+    }
+    if !Path::new(request.command).is_absolute() {
+        return Err("Claude executable must be an absolute path".into());
+    }
+    let cwd = std::path::absolute(request.cwd).map_err(|e| e.to_string())?;
+    if request.resume_session_id.is_some_and(|id| {
+        id.is_empty() || id.starts_with('-') || id.chars().any(char::is_whitespace)
+    }) {
+        return Err("invalid Claude resume session ID".into());
+    }
+    let mut args = argv_for_request(&request);
+    if let Some(settings) = options.settings.as_ref() {
+        args.push("--settings".into());
+        args.push(settings.clone());
+    }
+    let mut child = Process::spawn_with_env(request.command, &args, &cwd, &options.env)?;
+    let mut client = Client {
+        input: child.0.stdin.take().ok_or("Claude stdin unavailable")?,
+        output: BufReader::new(child.0.stdout.take().ok_or("Claude stdout unavailable")?),
+        remaining: 32 * 1024 * 1024,
+        permission_mode: request.permission_mode,
+        events,
+        cancel,
+        emitted_tool_calls: HashSet::new(),
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(CANCELLED.to_owned()),
+        _ = async {
+            match events {
+                Some(tx) => tx.closed().await,
+                None => std::future::pending().await,
+            }
+        } => Err(CANCELLED.to_owned()),
+        result = client.prompt(&request, on_thread) => result,
+    };
+    drop(client);
+    child
+        .stop(result.as_ref().is_err_and(|e| e == CANCELLED))
+        .await;
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
+    result
+}
+
+struct Client<'a> {
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    remaining: usize,
+    permission_mode: AiPermissionMode,
+    events: Option<&'a Sender<AiStreamChunk>>,
+    cancel: &'a CancellationToken,
+    emitted_tool_calls: HashSet<String>,
+}
+
+impl Client<'_> {
+    async fn write(&mut self, frame: Value) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
+        if bytes.len() > LINE_LIMIT {
+            return Err("Claude request too large".into());
+        }
+        bytes.push(b'\n');
+        timeout(Duration::from_secs(10), self.input.write_all(&bytes))
+            .await
+            .map_err(|_| "Claude write timed out")?
+            .map_err(|e| format!("Claude write failed: {e}"))
+    }
+
+    async fn emit(&self, chunk: AiStreamChunk) -> Result<(), String> {
+        if let Some(tx) = self.events {
+            tx.send(chunk).await.map_err(|_| CANCELLED)?;
+        }
+        Ok(())
+    }
+
+    async fn read(&mut self) -> Result<Value, String> {
+        loop {
+            let mut line = Vec::new();
+            let n = (&mut self.output)
+                .take((LINE_LIMIT + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("Claude stream ended before result".into());
+            }
+            if n > LINE_LIMIT || n > self.remaining {
+                return Err("Claude response too large".into());
+            }
+            self.remaining -= n;
+            let frame: Value = serde_json::from_slice(&line).map_err(|_| "invalid Claude JSON")?;
+            if frame["type"] != "control_request" {
+                return Ok(frame);
+            }
+            let id = frame["request_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing Claude control request id")?;
+            let request = &frame["request"];
+            let subtype = request["subtype"]
+                .as_str()
+                .ok_or("missing Claude control subtype")?;
+            let response = if subtype == "can_use_tool" {
+                let tool_name = request["tool_name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("tool");
+                let tool_use_id = request["tool_use_id"].as_str();
+                let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                let approved = match self.permission_mode {
+                    AiPermissionMode::Auto => true,
+                    AiPermissionMode::Observer => false,
+                    AiPermissionMode::Confirm => {
+                        if let Some(tx) = self.events {
+                            let tool_call_id = tool_use_id
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("claude-approval-{id}"));
+                            let (resp_tx, resp_rx) = async_channel::bounded::<bool>(1);
+                            let _ = tx
+                                .send(AiStreamChunk::ToolApprovalRequired {
+                                    tool_call_id,
+                                    tool_name: tool_name.to_owned(),
+                                    arguments_json: input.to_string(),
+                                    respond: resp_tx,
+                                })
+                                .await;
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel.cancelled() => false,
+                                res = resp_rx.recv() => res.unwrap_or(false),
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if approved {
+                    json!({
+                        "subtype": "success",
+                        "request_id": id,
+                        "response": {
+                            "behavior": "allow",
+                            "updatedInput": input,
+                            "toolUseID": tool_use_id
+                        }
+                    })
+                } else {
+                    json!({
+                        "subtype": "success",
+                        "request_id": id,
+                        "response": {
+                            "behavior": "deny",
+                            "message": "Tool execution denied",
+                            "toolUseID": tool_use_id
+                        }
+                    })
+                }
+            } else {
+                json!({
+                    "subtype": "error",
+                    "request_id": id,
+                    "error": format!("Unsupported control request subtype: {subtype}")
+                })
+            };
+            self.write(json!({"type":"control_response","response":response}))
+                .await?;
+        }
+    }
+
+    async fn prompt(
+        &mut self,
+        request: &ClaudeRequest<'_>,
+        on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+    ) -> Result<ExternalAgentTurn, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::ai_model_privacy::external::check_handoff().await?;
+        let system_prompt = match request
+            .system_context
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(ctx) => json!([ctx]),
+            None => json!([""]),
+        };
+        self.write(json!({
+            "request_id": id,
+            "type": "control_request",
+            "request": { "subtype": "initialize", "systemPrompt": system_prompt }
+        }))
+        .await?;
+        let ack = timeout(Duration::from_secs(10), self.read())
+            .await
+            .map_err(|_| "Claude initialization timed out")??;
+        if ack["type"] != "control_response"
+            || ack["response"]["request_id"] != id
+            || ack["response"]["subtype"] != "success"
+        {
+            return Err("Claude initialization failed".into());
+        }
+        crate::ai_model_privacy::external::check_handoff().await?;
+        self.write(json!({
+            "type": "user",
+            "session_id": request.resume_session_id.unwrap_or(""),
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "text", "text": request.prompt }] }
+        }))
+        .await?;
+        let mut session = None;
+        let mut turn = ExternalAgentTurn {
+            text: String::new(),
+            raw: vec![],
+        };
+        loop {
+            let frame = timeout(Duration::from_secs(120), self.read())
+                .await
+                .map_err(|_| "Claude stream timed out")??;
+            let kind = frame["type"].as_str().ok_or("missing Claude event type")?;
+            let sid = frame["session_id"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing Claude session id")?;
+            if let Some(current) = &session {
+                if current != sid {
+                    continue;
+                }
+            } else if kind == "system" && frame["subtype"] == "init" {
+                session = Some(sid.to_owned());
+                if let Some(publish) = on_thread {
+                    publish(sid);
+                }
+            } else {
+                return Err("missing Claude system init".into());
+            }
+            match kind {
+                "error" | "control_response" => {
+                    return Err("unexpected Claude error or control response".into());
+                }
+                "stream_event" => {
+                    let event = &frame["event"];
+                    if event["type"] == "content_block_start"
+                        && event.pointer("/content_block/type").and_then(Value::as_str)
+                            == Some("tool_use")
+                    {
+                        let block = &event["content_block"];
+                        let call_id = block["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("tool")
+                            .to_owned();
+                        if self.emitted_tool_calls.insert(call_id.clone()) {
+                            let name = block["name"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("tool")
+                                .to_owned();
+                            let arguments_json = block
+                                .get("input")
+                                .filter(|v| !v.is_null())
+                                .map(Value::to_string)
+                                .unwrap_or_else(|| "{}".to_owned());
+                            self.emit(AiStreamChunk::ToolCall {
+                                id: call_id,
+                                name,
+                                arguments_json,
+                            })
+                            .await?;
+                        }
+                        turn.raw.push(frame);
+                        continue;
+                    }
+                    if event["type"] != "content_block_delta" {
+                        continue;
+                    }
+                    let delta = &event["delta"];
+                    let chunk = match delta["type"].as_str() {
+                        Some("text_delta") => {
+                            let text = delta["text"].as_str().ok_or("invalid Claude text")?;
+                            if text.is_empty() {
+                                continue;
+                            }
+                            turn.text.push_str(text);
+                            AiStreamChunk::TextDelta(text.into())
+                        }
+                        Some("thinking_delta") => {
+                            let text = delta["thinking"]
+                                .as_str()
+                                .ok_or("invalid Claude reasoning")?;
+                            if text.is_empty() {
+                                continue;
+                            }
+                            AiStreamChunk::ReasoningDelta(text.into())
+                        }
+                        _ => continue,
+                    };
+                    self.emit(chunk).await?;
+                }
+                "assistant" | "user" => {
+                    if !frame["error"].is_null() {
+                        return Err("Claude returned an error".into());
+                    }
+                    if let Some(blocks) = frame["message"]["content"].as_array() {
+                        for block in blocks {
+                            match block["type"].as_str() {
+                                Some("tool_use") => {
+                                    let call_id = block["id"]
+                                        .as_str()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("tool")
+                                        .to_owned();
+                                    if self.emitted_tool_calls.insert(call_id.clone()) {
+                                        let name = block["name"]
+                                            .as_str()
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or("tool")
+                                            .to_owned();
+                                        let input_val = block
+                                            .get("input")
+                                            .filter(|v| !v.is_null())
+                                            .cloned()
+                                            .unwrap_or_else(|| json!({}));
+                                        if let Some(activity) =
+                                            super::activity::claude_tool_activity(
+                                                &call_id,
+                                                &name,
+                                                &input_val,
+                                                netcatty_domain::agent_activity::ActivityStatus::Running,
+                                            )
+                                        {
+                                            self.emit(AiStreamChunk::Activity(activity)).await?;
+                                        }
+                                        self.emit(AiStreamChunk::ToolCall {
+                                            id: call_id,
+                                            name,
+                                            arguments_json: input_val.to_string(),
+                                        })
+                                        .await?;
+                                    }
+                                }
+                                Some("tool_result") => {
+                                    let tool_call_id = block["tool_use_id"]
+                                        .as_str()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("tool")
+                                        .to_owned();
+                                    let output = match block.get("content") {
+                                        Some(Value::String(s)) => s.clone(),
+                                        Some(Value::Array(items)) => items
+                                            .iter()
+                                            .filter_map(|item| item["text"].as_str())
+                                            .collect::<Vec<_>>()
+                                            .join("\n"),
+                                        Some(other) if !other.is_null() => other.to_string(),
+                                        _ => String::new(),
+                                    };
+                                    let is_error = block["is_error"].as_bool().unwrap_or(false);
+                                    self.emit(AiStreamChunk::ToolResult {
+                                        tool_call_id,
+                                        output,
+                                        is_error,
+                                    })
+                                    .await?;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    continue;
+                }
+                "result" => {
+                    if frame["subtype"] != "success" || frame["is_error"] != false {
+                        return Err("Claude turn failed".into());
+                    }
+                    if turn.text.is_empty() && self.emitted_tool_calls.is_empty() {
+                        return Err("Claude returned an empty response".into());
+                    }
+                    // The final result covers all tool steps. Do not add partial
+                    // assistant usage to it or count cache writes as hits.
+                    let usage = &frame["usage"];
+                    if let (Some(input), Some(output)) =
+                        (usage["input_tokens"].as_u64(), usage["output_tokens"].as_u64())
+                    {
+                        let read = usage["cache_read_input_tokens"].as_u64();
+                        let written = usage["cache_creation_input_tokens"].as_u64();
+                        let input_tokens = input.saturating_add(read.unwrap_or_default())
+                            .saturating_add(written.unwrap_or_default());
+                        self.emit(AiStreamChunk::Usage {
+                            turn: netcatty_domain::agent_activity::AgentUsage {
+                                input_tokens,
+                                output_tokens: output,
+                                cached_input_tokens: read,
+                                estimated: Some(false),
+                                ..Default::default()
+                            },
+                            // Turn totals are not the context length of the last step.
+                            step_input_tokens: 0,
+                        }).await?;
+                    }
+                    turn.raw.push(frame);
+                    return Ok(turn);
+                }
+                "system" if frame["subtype"] == "init" => {}
+                _ => continue,
+            }
+            turn.raw.push(frame);
+        }
+    }
+}

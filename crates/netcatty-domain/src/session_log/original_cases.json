@@ -1,0 +1,404 @@
+[
+  {
+    "label": "plain text rendering applies backspace edits",
+    "raw": "hellp\bo\n",
+    "txt": "hello",
+    "html": "hello"
+  },
+  {
+    "label": "cursor state preserves ambiguous blank replacement output",
+    "raw": "prompt> x\b \b",
+    "txt": "prompt>",
+    "html": "prompt&gt;"
+  },
+  {
+    "label": "cursor state preserves ambiguous blank replacement output",
+    "raw": "prompt> xx\b\b  \b\b",
+    "txt": "prompt>",
+    "html": "prompt&gt;"
+  },
+  {
+    "label": "cursor state preserves ambiguous blank replacement output",
+    "raw": "prompt> xxxxx\b\b\b\b\b     \b\b\b\b\b",
+    "txt": "prompt>",
+    "html": "prompt&gt;"
+  },
+  {
+    "label": "cursor state preserves ambiguous blank replacement output",
+    "raw": "prompt> xxxxxxxxxxx\b\b\b\b\b\b\b\b\b\b\b           \b\b\b\b\b\b\b\b\b\b\b",
+    "txt": "prompt>",
+    "html": "prompt&gt;"
+  },
+  {
+    "label": "cursor state preserves ambiguous blank replacement output",
+    "raw": "prompt> \u001b[?1049halt",
+    "txt": "prompt>",
+    "html": "prompt&gt;"
+  },
+  {
+    "label": "cursor columns use display widths without inserting padding into log text",
+    "raw": "界😀é",
+    "txt": "界😀é",
+    "html": "界😀é"
+  },
+  {
+    "label": "wide-cell overwrites, erases and preserved screens render complete glyphs",
+    "raw": "界A\rX",
+    "txt": "X A",
+    "html": "X A"
+  },
+  {
+    "label": "wide-cell overwrites, erases and preserved screens render complete glyphs",
+    "raw": "界A\r\u001b[CX",
+    "txt": " XA",
+    "html": " XA"
+  },
+  {
+    "label": "wide-cell overwrites, erases and preserved screens render complete glyphs",
+    "raw": "A界B\r\u001b[2CX",
+    "txt": "A XB",
+    "html": "A XB"
+  },
+  {
+    "label": "wide-cell overwrites, erases and preserved screens render complete glyphs",
+    "raw": "界A\r\u001b[C\u001b[K",
+    "txt": "",
+    "html": ""
+  },
+  {
+    "label": "wide-cell overwrites, erases and preserved screens render complete glyphs",
+    "raw": "界\u001b[2J\u001b[H新",
+    "txt": "界\n新",
+    "html": "界\n新"
+  },
+  {
+    "label": "wide and combining erasures preserve displayed blanks",
+    "raw": "界> 界\b\b  \b\b",
+    "txt": "界>",
+    "html": "界&gt;"
+  },
+  {
+    "label": "wide and combining erasures preserve displayed blanks",
+    "raw": "界> 😀\b\b  \b\b",
+    "txt": "界>",
+    "html": "界&gt;"
+  },
+  {
+    "label": "wide and combining erasures preserve displayed blanks",
+    "raw": "界> é\b \b",
+    "txt": "界>",
+    "html": "界&gt;"
+  },
+  {
+    "label": "wide and combining erasures preserve displayed blanks",
+    "raw": "界> 👍🏽\b\b  \b\b",
+    "txt": "界> 👍",
+    "html": "界&gt; 👍"
+  },
+  {
+    "label": "spacing marks and soft hyphens remain separate input cells",
+    "raw": "xा",
+    "txt": "xा",
+    "html": "xा"
+  },
+  {
+    "label": "spacing marks and soft hyphens remain separate input cells",
+    "raw": "xा\b \b",
+    "txt": "x",
+    "html": "x"
+  },
+  {
+    "label": "spacing marks and soft hyphens remain separate input cells",
+    "raw": "x­",
+    "txt": "x­",
+    "html": "x­"
+  },
+  {
+    "label": "spacing marks and soft hyphens remain separate input cells",
+    "raw": "x­\b \b",
+    "txt": "x",
+    "html": "x"
+  },
+  {
+    "label": "spacing marks and soft hyphens remain separate input cells",
+    "raw": "각",
+    "txt": "각",
+    "html": "각"
+  },
+  {
+    "label": "plain text rendering applies carriage-return overwrites",
+    "raw": "progress 10%\rprogress 100%\n",
+    "txt": "progress 100%",
+    "html": "progress 100%"
+  },
+  {
+    "label": "plain text rendering applies erase-line controls",
+    "raw": "loading...\r\u001b[Kdone\n",
+    "txt": "done",
+    "html": "done"
+  },
+  {
+    "label": "erase display from carriage return preserves overwrite semantics",
+    "raw": "progress 10%\r\u001b[Jprogress 20%\n",
+    "txt": "progress 20%",
+    "html": "progress 20%"
+  },
+  {
+    "label": "stateful renderer handles CSI sequences split across chunks",
+    "raw": "red \u001b[31mtext\u001b[0m\n",
+    "txt": "red text",
+    "html": "red <span style=\"color: var(--ansi-1, #cd3131)\">text</span>"
+  },
+  {
+    "label": "plain text rendering removes OSC payloads",
+    "raw": "before\u001b]0;secret title\u0007after\n",
+    "txt": "beforeafter",
+    "html": "beforeafter"
+  },
+  {
+    "label": "HTML rendering escapes content and strips terminal controls",
+    "raw": "a < b\u001b[31m & c\u001b[0m\r\u001b[Kdone\n",
+    "txt": "done",
+    "html": "done"
+  },
+  {
+    "label": "display clear preserves prior log history",
+    "raw": "login banner\n$ tmux\n\u001b[H\u001b[2Jtmux pane\n",
+    "txt": "login banner\n$ tmux\n\ntmux pane",
+    "html": "login banner\n$ tmux\n\ntmux pane"
+  },
+  {
+    "label": "ED3 after ED2 does not add a duplicate log separator",
+    "raw": "login banner\n$ clear\n\u001b[H\u001b[2J\u001b[3Jafter clear\n",
+    "txt": "login banner\n$ clear\n\nafter clear",
+    "html": "login banner\n$ clear\n\nafter clear"
+  },
+  {
+    "label": "cursor home after display clear stays within the new log screen",
+    "raw": "old1\nold2\n\u001b[2J\u001b[Hnew\n",
+    "txt": "old1\nold2\n\nnew",
+    "html": "old1\nold2\n\nnew"
+  },
+  {
+    "label": "erase display backward after full clear preserves prior log history",
+    "raw": "old\n\u001b[2Jnew\u001b[1Jafter\n",
+    "txt": "old\n\n   after",
+    "html": "old\n\n   after"
+  },
+  {
+    "label": "clear from home preserves prior log history",
+    "raw": "before zellij\n$ zellij\n\u001b[H\u001b[Jzellij pane\n",
+    "txt": "before zellij\n$ zellij\n\nzellij pane",
+    "html": "before zellij\n$ zellij\n\nzellij pane"
+  },
+  {
+    "label": "home clear repaint updates current preserved screen instead of appending frames",
+    "raw": "before tui\n\u001b[H\u001b[Jframe one\n\u001b[H\u001b[Jframe two\n",
+    "txt": "before tui\n\nframe two",
+    "html": "before tui\n\nframe two"
+  },
+  {
+    "label": "line timestamps follow writes, erasure and preserved cleared screens",
+    "raw": "before tui\n\u001b[H\u001b[2Jframe one\n\u001b[H\u001b[2Jframe two\n",
+    "txt": "before tui\n\nframe one\n\nframe two",
+    "html": "before tui\n\nframe one\n\nframe two"
+  },
+  {
+    "label": "repeated ED2 preserves cleared screens even without ED3",
+    "raw": "before tui\n\u001b[2Jframe one\r\u001b[2Jframe two\n",
+    "txt": "before tui\n\nframe one\n\nframe two",
+    "html": "before tui\n\nframe one\n\nframe two"
+  },
+  {
+    "label": "redundant ED2 keeps pending cleared screen when current screen is empty",
+    "raw": "before\n\u001b[2Jfirst\u001b[2J\u001b[2Jsecond\n",
+    "txt": "before\n\nfirst\n\n     second",
+    "html": "before\n\nfirst\n\n     second"
+  },
+  {
+    "label": "home ED2 preserves each cleared shell frame without ED3",
+    "raw": "before\n\u001b[H\u001b[2Jone\n\u001b[H\u001b[2Jtwo\n",
+    "txt": "before\n\none\n\ntwo",
+    "html": "before\n\none\n\ntwo"
+  },
+  {
+    "label": "pending ED2 snapshot rendering does not mutate repaint state",
+    "raw": "before tui\n\u001b[H\u001b[2Jframe one\n\u001b[H\u001b[2Jframe two\n\u001b[H\u001b[2Jframe three\n",
+    "txt": "before tui\n\nframe two\n\nframe three",
+    "html": "before tui\n\nframe two\n\nframe three"
+  },
+  {
+    "label": "committing pending ED2 preserves cursor movement before printable output",
+    "raw": "before\n\u001b[H\u001b[2Jone\n\u001b[2J\u001b[10;5Htext\n",
+    "txt": "before\n\none\n\n\n\n\n\n\n\n\n\n\n    text",
+    "html": "before\n\none\n\n\n\n\n\n\n\n\n\n\n    text"
+  },
+  {
+    "label": "later shell clear preserves intervening screen output",
+    "raw": "before\n\u001b[H\u001b[2Jfirst screen\n\u001b[H\u001b[2J\u001b[3Jsecond screen\n",
+    "txt": "before\n\nfirst screen\n\nsecond screen",
+    "html": "before\n\nfirst screen\n\nsecond screen"
+  },
+  {
+    "label": "standalone ED3 preserves current visible screen",
+    "raw": "before\n\u001b[H\u001b[2Jscreen\n\u001b[3Jafter\n",
+    "txt": "before\n\nscreen\nafter",
+    "html": "before\n\nscreen\nafter"
+  },
+  {
+    "label": "alternate screen body is omitted from plain text session logs",
+    "raw": "$ vim file\n\u001b[?1049h\u001b[H~\n~\n\"file\" 0L, 0B\u001b[?1049l$ ls\n",
+    "txt": "$ vim file\n$ ls",
+    "html": "$ vim file\n$ ls"
+  },
+  {
+    "label": "alternate screen omit tracks enter/leave split across chunks",
+    "raw": "$ vim\n\u001b[?1049h\u001b[H~\nstatus line\u001b[?1049l$ done\n",
+    "txt": "$ vim\n$ done",
+    "html": "$ vim\n$ done"
+  },
+  {
+    "label": "seeded alternate screen omits TUI paint until leave",
+    "raw": "~\nstatus line\n\u001b[?1049l$ done\n",
+    "txt": "~\nstatus line\n$ done",
+    "html": "~\nstatus line\n$ done"
+  },
+  {
+    "label": "legacy smcup/rmcup alternate screen modes are omitted",
+    "raw": "shell\n\u001b[?47hTUI\n\u001b[?47lafter\n",
+    "txt": "shell\nafter",
+    "html": "shell\nafter"
+  },
+  {
+    "label": "legacy smcup/rmcup alternate screen modes are omitted",
+    "raw": "shell\n\u001b[?1047hTUI\n\u001b[?1047lafter\n",
+    "txt": "shell\nafter",
+    "html": "shell\nafter"
+  },
+  {
+    "label": "split RIS during alternate screen restores logging of later shell output",
+    "raw": "before\n\u001b[?1049hTUI\u001bcshell-after\n",
+    "txt": "before\nshell-after",
+    "html": "before\nshell-after"
+  },
+  {
+    "label": "RIS after mid-line TUI does not glue post-reset shell text",
+    "raw": "before\u001b[?1049hTUI\u001bcshell-after\n",
+    "txt": "before\nshell-after",
+    "html": "before\nshell-after"
+  },
+  {
+    "label": "RIS resets SGR so post-reset text is not colored from pre-entry style",
+    "raw": "\u001b[31mbefore\u001b[?1049hTUI\u001bcshell-after\n",
+    "txt": "before\nshell-after",
+    "html": "<span style=\"color: var(--ansi-1, #cd3131)\">before</span>\nshell-after"
+  },
+  {
+    "label": "RIS rebases screen so later cursor-home does not overwrite history",
+    "raw": "before\u001bcshell\u001b[Hnew",
+    "txt": "before\nnewll",
+    "html": "before\nnewll"
+  },
+  {
+    "label": "C1 CSI alternate-screen modes are omitted like ESC [ forms",
+    "raw": "before\n?1049hTUI\n?1049lafter\n",
+    "txt": "before\nafter",
+    "html": "before\nafter"
+  },
+  {
+    "label": "C1 CSI alternate-screen modes are omitted like ESC [ forms",
+    "raw": "before\n?47hTUI\n?47lafter\n",
+    "txt": "before\nafter",
+    "html": "before\nafter"
+  },
+  {
+    "label": "split C1 CSI alternate-screen enter still omits TUI paint",
+    "raw": "before\n?1049h~\nstatus\n?1049l$ done\n",
+    "txt": "before\n$ done",
+    "html": "before\n$ done"
+  },
+  {
+    "label": "SGR colors are emitted as themeable CSS variables with hex fallbacks",
+    "raw": "\u001b[31mred \u001b[91mbright-red \u001b[44mbg-blue \u001b[0mplain\n",
+    "txt": "red bright-red bg-blue plain",
+    "html": "<span style=\"color: var(--ansi-1, #cd3131)\">red </span><span style=\"color: var(--ansi-9, #f14c4c)\">bright-red </span><span style=\"color: #f14c4c; background-color: #2472c8\">bg-blue </span>plain"
+  },
+  {
+    "label": "256-color base and cube foregrounds use themeable variables",
+    "raw": "\u001b[38;5;1mbase\u001b[0m \u001b[38;5;208mcube\n",
+    "txt": "base cube",
+    "html": "<span style=\"color: var(--ansi-1, #cd3131)\">base</span> <span style=\"color: var(--term-custom-ff8700, #ff8700)\">cube</span>"
+  },
+  {
+    "label": "inverse text falls back to themeable default background/foreground",
+    "raw": "\u001b[7minversed\u001b[0m\n",
+    "txt": "inversed",
+    "html": "<span style=\"color: var(--term-default-bg, #1e1e1e); background-color: var(--term-default-fg, #d4d4d4)\">inversed</span>"
+  },
+  {
+    "label": "explicit backgrounds preserve original foreground/background pairs across themes",
+    "raw": "\u001b[37;41mERROR\u001b[0m \u001b[40mTEXT\u001b[0m \u001b[38;5;15;48;5;1mindexed\u001b[0m \u001b[31;7minverse\u001b[0m \u001b[48;2;0;0;0mRGB background\u001b[0m",
+    "txt": "ERROR TEXT indexed inverse RGB background",
+    "html": "<span style=\"color: #e5e5e5; background-color: #cd3131\">ERROR</span> <span style=\"color: #d4d4d4; background-color: #000000\">TEXT</span> <span style=\"color: #ffffff; background-color: #cd3131\">indexed</span> <span style=\"color: #1e1e1e; background-color: #cd3131\">inverse</span> <span style=\"color: #d4d4d4; background-color: #000000\">RGB background</span>"
+  },
+  {
+    "label": "line timestamps track split ANSI writes and partial line erasure",
+    "raw": "unchanged\r\nlong tail\r\u001b[31mshort\u001b[K",
+    "txt": "unchanged\nshort",
+    "html": "unchanged\n<span style=\"color: var(--ansi-1, #cd3131)\">short</span>"
+  },
+  {
+    "label": "no-op line erasure preserves the output timestamp",
+    "raw": "completed\u001b[K",
+    "txt": "completed",
+    "html": "completed"
+  },
+  {
+    "label": "no-op line erasure preserves the output timestamp",
+    "raw": "completed\u001b[K\r\u001b[4C\u001b[K",
+    "txt": "comp",
+    "html": "comp"
+  },
+  {
+    "label": "erasing styled spaces updates the visible line timestamp",
+    "raw": "\u001b[41m   \u001b[0mtext",
+    "txt": "   text",
+    "html": "<span style=\"color: #d4d4d4; background-color: #cd3131\">   </span>text"
+  },
+  {
+    "label": "erasing styled spaces updates the visible line timestamp",
+    "raw": "\u001b[41m   \u001b[0mtext\r\u001b[2C\u001b[1K",
+    "txt": "   text",
+    "html": "   text"
+  },
+  {
+    "label": "cells share style snapshots without recoloring earlier output on SGR changes",
+    "raw": "ab\u001b[31mcd\u001b[1mef\u001b[0mgh",
+    "txt": "abcdefgh",
+    "html": "ab<span style=\"color: var(--ansi-1, #cd3131)\">cd</span><span style=\"color: var(--ansi-1, #cd3131); font-weight: 700\">ef</span>gh"
+  },
+  {
+    "label": "SGR attribute and color resets leave previous snapshots unchanged",
+    "raw": "\u001b[1;3;4;7;38;5;196;48;2;1;2;3mA\u001b[22;23;24;27;39;49mB\u001b[0;32;1mC\u001b[mD",
+    "txt": "ABCD",
+    "html": "<span style=\"color: #010203; background-color: #ff0000; font-weight: 700; font-style: italic; text-decoration: underline\">A</span>B<span style=\"color: var(--ansi-2, #0dbc79); font-weight: 700\">C</span>D"
+  },
+  {
+    "label": "cursor overwrites and erasure do not mutate adjacent shared styles",
+    "raw": "\u001b[31mabcd\r\u001b[32mX\u001b[3G\u001b[0mY",
+    "txt": "XbYd",
+    "html": "<span style=\"color: var(--ansi-2, #0dbc79)\">X</span><span style=\"color: var(--ansi-1, #cd3131)\">b</span>Y<span style=\"color: var(--ansi-1, #cd3131)\">d</span>"
+  },
+  {
+    "label": "cursor overwrites and erasure do not mutate adjacent shared styles",
+    "raw": "\u001b[31mabcd\r\u001b[32mX\u001b[3G\u001b[0mY\u001b[1K",
+    "txt": "",
+    "html": ""
+  },
+  {
+    "label": "pending cleared-screen clones share immutable styles but retain independent cells",
+    "raw": "first\u001b[H\u001b[2J\u001b[31mold\u001b[H\u001b[2J\u001b[32mnew",
+    "txt": "first\nold\n\nnew",
+    "html": "first\n<span style=\"color: var(--ansi-1, #cd3131)\">old</span>\n\n<span style=\"color: var(--ansi-2, #0dbc79)\">new</span>"
+  }
+]

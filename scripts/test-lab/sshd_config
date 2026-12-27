@@ -1,0 +1,15 @@
+Port 22
+ListenAddress 0.0.0.0
+PermitRootLogin no
+PasswordAuthentication yes
+PubkeyAuthentication yes
+KbdInteractiveAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+AllowTcpForwarding yes
+GatewayPorts yes
+X11Forwarding no
+PermitTunnel yes
+ClientAliveInterval 30
+ClientAliveCountMax 3
+Subsystem sftp /usr/lib/ssh/sftp-server
+LogLevel INFO

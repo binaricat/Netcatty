@@ -1,0 +1,248 @@
+--- /dev/null
++++ b/src/domain/reauthorize.ts
+@@ -0,0 +1,32 @@
++import type { MonitorHostRef } from './types';
++
++const key = (h: MonitorHostRef) => JSON.stringify([
++  h.label, h.hostname, h.port, h.username, h.protocol, h.group,
++]);
++
++// The native picker issues durable grants on confirmation. If no visible
++// entry can match uniquely, avoid requesting any grant in the first place.
++export function uniqueCandidates(visibleStale: MonitorHostRef[], allPanelHosts: MonitorHostRef[]) {
++  return visibleStale.filter(h => {
++    const matches = allPanelHosts.filter(other => key(other) === key(h));
++    return matches.length === 1 && matches[0].hostId === h.hostId;
++  });
++}
++
++// A label or an address alone is insufficient. Only reconcile explicitly
++// selected, unambiguous entries with an unavailable previous grant.
++export function reauthorizedHosts(
++  visibleStale: MonitorHostRef[], selected: MonitorHostRef[], allPanelHosts = visibleStale,
++) {
++  // One binding can appear in multiple panels. Different bindings with
++  // indistinguishable metadata must not inherit one another's history.
++  const visible = new Set(visibleStale.map(h => h.hostId));
++  const changes = new Map<string, MonitorHostRef>();
++  for (const fresh of selected) {
++    if (!fresh.hostname || !fresh.hostBindingToken || fresh.hostBindingToken !== fresh.hostId) continue;
++    const matches = allPanelHosts.filter(h => key(h) === key(fresh));
++    if (matches.length !== 1 || !visible.has(matches[0].hostId) || selected.filter(h => key(h) === key(fresh)).length !== 1) continue;
++    if (matches[0].hostId !== fresh.hostId) changes.set(matches[0].hostId, fresh);
++  }
++  return changes;
++}
+--- a/src/ui/MonitorWorkbench.tsx
++++ b/src/ui/MonitorWorkbench.tsx
+@@ -1,3 +1,4 @@
++import { uniqueCandidates, reauthorizedHosts } from '../domain/reauthorize';
+ import { diagnosticScope } from '../domain/diagnosticScope';
+ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
+@@ -101,6 +102,7 @@
+ 
+   const [panels, setPanels] = useState<MonitorPanel[]>(() => [createDefaultPanel(resolveMonitorLocale(context.environment?.locale))]);
+   const [activePanelId, setActivePanelId] = useState<string>('default-fleet');
++  const [unavailable, setUnavailable] = useState<string[]>([]);
+   const [hostCatalog, setHostCatalog] = useState<Record<string, MonitorHostRef>>({});
+   const [pinnedHostIds, setPinnedHostIds] = useState<string[]>([]);
+   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+@@ -276,9 +278,13 @@
+         ...new Set(effectivePanels.flatMap((p) => p.hostIds).filter((id) => id.startsWith('hb_'))),
+       ];
+       if (allTokens.length > 0) {
+-        const resolved = await bridge.resolveHostBindings(allTokens);
++        const resolved: Awaited<ReturnType<MonitorHostBridge['resolveHostBindings']>> = [];
++        for (let offset = 0; offset < allTokens.length && !cancelled; offset += 100) {
++          resolved.push(...await bridge.resolveHostBindings(allTokens.slice(offset, offset + 100)));
++        }
+         if (cancelled) return;
+         if (resolved.length > 0) {
++          setUnavailable(resolved.filter(item => item.status !== 'available').map(item => item.hostBindingToken));
+           setHostCatalog((prev) => {
+             const next = { ...prev };
+             for (const item of resolved) {
+@@ -397,6 +403,10 @@
+         const release = async () => {
+           engine.removeHostAlerts(id);
+           if (id.startsWith('hb_') && !await bridge.revokeHostBinding(id)) {
++            // A previous package's token can already be revoked. Missing
++            // hosts can still carry grants, so require an explicit status.
++            const [binding] = await bridge.resolveHostBindings([id]);
++            if (binding?.hostBindingToken === id && binding.status === 'revoked') return;
+             flashToast(locale === 'zh-CN' ? '未能撤销主机访问授权。' : 'Host access could not be revoked.', 'warn');
+           }
+         };
+@@ -425,6 +435,74 @@
+     },
+     [activePanel, panels, persistPanels],
+   );
++
++  const staleHosts = activePanelHosts.filter(h => unavailable.includes(h.hostId));
++  const reauthorize = async () => {
++    if (!bridge.withHostSelection || !bridge.afterStorageCommit) return;
++    const existing = new Set(panels.flatMap(p => p.hostIds));
++    await bridge.withHostSelection(existing, async () => {
++      const allPanelHosts = [...existing].map(id => hostCatalog[id]).filter(Boolean);
++      const candidates = uniqueCandidates(staleHosts, allPanelHosts);
++      if (!candidates.length) {
++        flashToast(locale === 'zh-CN'
++          ? '有多台已保存的主机信息相同，请先核对各面板中的重复记录。'
++          : 'Multiple saved hosts match. Review duplicate entries across panels before reconnecting.', 'warn');
++        return;
++      }
++      const selected = await bridge.selectHosts(t('selectHosts'), [...existing], {
++        candidates,
++        mismatch: () => flashToast(locale === 'zh-CN'
++          ? '所选主机与已保存的记录不匹配，未新增任何授权。'
++          : 'Selection did not match the saved hosts. No new access was granted.', 'warn'),
++      });
++      if (!selected.length) return;
++      const release = async () => {
++        let ok = true;
++        for (const h of selected) {
++          if (!existing.has(h.hostId) && !await bridge.revokeHostBinding(h.hostId)) ok = false;
++        }
++        return ok;
++      };
++      const changes = reauthorizedHosts(staleHosts, selected, allPanelHosts);
++      if (changes.size !== selected.length || selected.some(h => existing.has(h.hostId))) {
++        const released = await release();
++        if (!released) onFailure(true);
++        else flashToast(locale === 'zh-CN' ? '请选择对应的原主机，名称和连接信息必须唯一匹配。' : 'Choose the original hosts with unique matching names and connection details.', 'warn');
++        return;
++      }
++      const id = (old: string) => changes.get(old)?.hostId ?? old;
++      const catalog = { ...hostCatalog };
++      for (const [old, fresh] of changes) {
++        delete catalog[old];
++        catalog[fresh.hostId] = fresh;
++      }
++      const updated = panels.map(p => ({ ...p, hostIds: p.hostIds.map(id), compareHostIds: p.compareHostIds?.map(id) }));
++      const pins = pinnedHostIds.map(id);
++      const checks = healthChecks.map(c => ({ ...c, hostId: id(c.hostId) }));
++      const rules = mutes.map(m => m.hostId && changes.has(m.hostId)
++        ? { ...m, hostId: id(m.hostId), id: m.id.replace(m.hostId, id(m.hostId)) } : m);
++      const alerts = engine.getSnapshot().alerts.map(a => changes.has(a.hostId)
++        ? { ...a, hostId: id(a.hostId), id: a.id.replace(a.hostId, id(a.hostId)) } : a);
++      const write = (key: string, value: unknown) => void bridge.saveStorage(key, value as JsonValue);
++      write(STORAGE_HOSTS, catalog);
++      write(STORAGE_PANELS, updated);
++      write(STORAGE_PINNED, pins);
++      write(STORAGE_HEALTH_CHECKS, checks);
++      write(STORAGE_MUTES, rules);
++      write(STORAGE_ALERTS, alerts);
++      bridge.onStorageConflict?.(release);
++      bridge.afterStorageCommit?.(async () => {
++        setHostCatalog(catalog);
++        setPanels(updated);
++        setPinnedHostIds(pins);
++        setHealthChecks(checks);
++        setMutes(rules);
++        engine.hydrateAlerts(alerts);
++        setFocusedHostId(current => current && id(current));
++        setUnavailable(ids => ids.filter(old => !changes.has(old)));
++      });
++    });
++  };
+ 
+   const handleAddHosts = useCallback(async () => {
+     if (!activePanel) return;
+@@ -837,6 +915,14 @@
+             </div>
+           )}
+ 
++          {staleHosts.length > 0 && bridge.withHostSelection && (
++            <div className="nm-inline-banner">
++              <span>{locale === 'zh-CN' ? '请重新选择需要恢复访问的主机' : 'Select these hosts again to restore access'} — {staleHosts.map(h => h.label).join(', ')}</span>
++              <button type="button" className="nm-btn" onClick={() => void reauthorize()}>
++                {locale === 'zh-CN' ? '重新授权主机' : 'Reauthorize hosts'}
++              </button>
++            </div>
++          )}
+           {statusToast && (
+             <div className={`nm-toast-bar ${statusToast.tone === 'ok' ? 'nm-toast-ok' : 'nm-toast-warn'}`}>
+               <span>{statusToast.text}</span>
+--- a/src/services/hostBridge.ts
++++ b/src/services/hostBridge.ts
+@@ -39,11 +39,16 @@
+   tooltip?: string;
+ }
+ 
++interface SelectionGuard {
++  candidates: readonly MonitorHostRef[];
++  mismatch: () => void;
++}
++
+ export interface MonitorHostBridge {
+   readonly supportsHostExec: boolean;
+   readonly supportsHostProbe: boolean;
+   withHostSelection?(existing: Set<string>, select: () => Promise<void>, busy?: () => void): Promise<void>;
+-  selectHosts(title: string, existing?: readonly string[]): Promise<MonitorHostRef[]>;
++  selectHosts(title: string, existing?: readonly string[], guard?: SelectionGuard): Promise<MonitorHostRef[]>;
+   resolveHostBindings(tokens: readonly string[]): Promise<ResolvedHostBinding[]>;
+   revokeHostBinding(token: string): Promise<boolean>;
+   execHostCommand(options: HostExecOptions): Promise<HostExecResult>;
+@@ -210,13 +215,17 @@
+       }
+     },
+ 
+-    async selectHosts(title: string, existing?: readonly string[]): Promise<MonitorHostRef[]> {
++    async selectHosts(title: string, existing?: readonly string[], guard?: SelectionGuard): Promise<MonitorHostRef[]> {
+       const tokens = [...new Set(existing)].filter(id => /^hb_[a-zA-Z0-9_-]{32}$/.test(id));
+       if (tokens.length > 128) { fail(); return []; }
+       const params = {
+         title,
+         durable: true,
+         ...(tokens.length ? { reuseHostBindingTokens: tokens } : {}),
++        ...(guard ? { expectedHostMetadata: guard.candidates.map(h => ({
++          label: h.label, hostname: h.hostname, port: h.port,
++          username: h.username, protocol: h.protocol, group: h.group ?? '',
++        })) } : {}),
+       };
+       let res;
+       try {
+@@ -227,7 +236,10 @@
+         fail();
+         return [];
+       }
+-      if (res.cancelled) return [];
++      if (res.cancelled) {
++        if ('reason' in res && res.reason === 'selectionMismatch') guard?.mismatch();
++        return [];
++      }
+       const hosts: MonitorHostRef[] = [];
+       for (const item of res.hosts) {
+         const token = item.hostBindingToken || item.target.handle;
+--- /dev/null
++++ b/tests/reauthorize.test.ts
+@@ -0,0 +1,28 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { uniqueCandidates, reauthorizedHosts } from '../src/domain/reauthorize';
++
++test('only a unique explicit re-selection with matching endpoint metadata can replace a stale reference', () => {
++  const old = { label: 'East', hostname: 'host.invalid', port: 22, username: 'test', hostId: 'old' };
++  const next = { ...old, hostId: 'new', hostBindingToken: 'new' };
++  assert.equal(reauthorizedHosts([old], [next]).get('old'), next);
++  for (const patch of [{username:'other'}, {port:23}, {label:'West'}, {hostname:'other.invalid'}, {protocol:'vnc'}, {hostBindingToken:''}]) {
++    assert.equal(reauthorizedHosts([old], [{...next, ...patch}]).size, 0);
++  }
++  assert.equal(reauthorizedHosts([old, old], [next]).size, 0);
++  assert.equal(reauthorizedHosts([old], [next, next]).size, 0);
++  assert.equal(reauthorizedHosts([old], []).size, 0);
++});
++
++test('a second panel cannot silently disambiguate or authorize a hidden host', () => {
++  const old = { label: 'East', hostname: 'host.invalid', hostId: 'old' };
++  const duplicate = { ...old, hostId: 'duplicate' };
++  const west = { ...old, hostId: 'west', label: 'West' };
++  const next = { ...old, hostId: 'fresh', hostBindingToken: 'fresh' };
++  assert.equal(uniqueCandidates([old], [old, duplicate, west]).length, 0);
++  assert.deepEqual(uniqueCandidates([old, west], [old, duplicate, west]), [west]);
++  assert.equal(uniqueCandidates([old], [old, west]).length, 1);
++  assert.equal(reauthorizedHosts([old], [next], [old, duplicate]).size, 0);
++  assert.equal(reauthorizedHosts([west], [next], [old, west]).size, 0);
++  assert.equal(reauthorizedHosts([old], [next], [old, west]).get('old'), next);
++});

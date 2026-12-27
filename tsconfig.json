@@ -1,36 +1,9 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
-    "experimentalDecorators": true,
-    "useDefineForClassFields": false,
-    "module": "ESNext",
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
-    "skipLibCheck": true,
-    "resolveJsonModule": true,
-    "types": [
-      "node",
-      "vite/client"
-    ],
-    "moduleResolution": "bundler",
-    "isolatedModules": true,
-    "moduleDetection": "force",
-    "allowJs": true,
     "jsx": "react-jsx",
-    "paths": {
-      "@/*": [
-        "./*"
-      ]
-    },
-    "allowImportingTsExtensions": true,
+    "module": "NodeNext",
+    "target": "ES2022",
     "noEmit": true
   },
-  "include": [
-    "global.d.ts",
-    "**/*.ts",
-    "**/*.tsx"
-  ]
+  "include": ["packages/plugin-*/src"]
 }

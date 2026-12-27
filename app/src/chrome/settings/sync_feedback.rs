@@ -1,0 +1,203 @@
+//! Only render user-facing classifications of transport failures. Remote
+//! response bodies, credential-bearing URLs and parser dumps stay off screen.
+use crate::chrome::i18n::Messages;
+
+pub(super) fn name(id: &str, fallback: &str, m: Messages) -> String {
+    match id {
+        "s3" => m.text("cloudSync.provider.s3").into(),
+        "webdav" => m.text("cloudSync.provider.webdav").into(),
+        _ => fallback.into(),
+    }
+}
+
+fn http_code(message: &str) -> Option<u16> {
+    [
+        "http/1.1 ",
+        "http ",
+        "status code: ",
+        "status code ",
+        "status: ",
+        "status ",
+    ]
+    .iter()
+    .filter_map(|mark| message.split_once(mark).map(|(_, tail)| tail))
+    .filter_map(|tail| {
+        tail.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    })
+    .find(|v| (400..=599).contains(v))
+}
+
+pub(crate) fn failure(message: &str, m: Messages) -> String {
+    use crate::runtime::cloud_connections::plugin::{FAILED, SAVE_FAILED, UNAVAILABLE};
+    // Locally generated messages may have already gone through i18n.
+    for key in [
+        "cloudSync.conflict.decryptFailed",
+        "cloudSync.revisionHistory.decryptFailed",
+        "cloudSync.revisionHistory.revisionNotFound",
+        "cloudSync.provider.denied",
+        "cloudSync.provider.expired",
+        "cloudSync.provider.reconnect",
+        "cloudSync.pluginConfig.invalidJson",
+        "cloudSync.pluginConfig.schemaInvalid",
+        "cloudSync.provider.pluginUnavailable",
+        "cloudSync.provider.saveFailed",
+        "cloudSync.task.changed",
+        "cloudSync.task.connectionChanged",
+        "cloudSync.provider.vaultUnavailable",
+        "cloudSync.unlock.empty",
+        "cloudSync.task.busy",
+    ] {
+        if message == m.text(key) {
+            return message.to_owned();
+        }
+    }
+    for name in ["Google Drive", "Microsoft OneDrive", "GitHub Gist"] {
+        if message == m.format("cloudSync.provider.oauthMissing", &[("name", name)]) {
+            return message.into();
+        }
+    }
+    let text = message.to_ascii_lowercase();
+    let code = http_code(&text);
+    let has = |patterns: &[&str]| patterns.iter().any(|needle| text.contains(needle));
+    let key = match code {
+        Some(409 | 412) => "cloudSync.task.changed",
+        Some(401) => "cloudSync.task.credentials",
+        Some(403) => "cloudSync.task.forbidden",
+        Some(404) => "cloudSync.task.missing",
+        Some(429) => "cloudSync.task.rateLimit",
+        Some(500..=599) => "cloudSync.task.service",
+        _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",
+        _ if message.contains(SAVE_FAILED) => "cloudSync.provider.saveFailed",
+        _ if message.contains(FAILED) => "cloudSync.provider.pluginFailed",
+        _ if has(&["webdav digest challenge", "supported digest challenge"]) => {
+            "cloudSync.webdav.validation.digest"
+        }
+        _ if has(&["certificate", "tls handshake", "unknownissuer"]) => "cloudSync.task.tls",
+        _ if has(&[
+            "undecryptable",
+            "decrypt",
+            "invalid password or tampered",
+            "crypto error",
+        ]) =>
+        {
+            "cloudSync.conflict.decryptFailed"
+        }
+        _ if has(&[
+            "review both copies",
+            "snapshot changed",
+            "changed since",
+            "sync again to review",
+        ]) =>
+        {
+            "cloudSync.task.changed"
+        }
+        _ if has(&["cloud connection changed", "connection is missing"]) => {
+            "cloudSync.task.connectionChanged"
+        }
+        _ if has(&["credentials are missing", "credentials unavailable"]) => {
+            "cloudSync.provider.missingCredentials"
+        }
+        _ if has(&["vault unavailable", "vault is unavailable"]) => {
+            "cloudSync.provider.vaultUnavailable"
+        }
+        _ if has(&[
+            "master key is locked",
+            "unlock the vault",
+            "unlock master key",
+        ]) =>
+        {
+            "cloudSync.unlock.empty"
+        }
+        _ if has(&["sync in progress", "already syncing"]) => "cloudSync.task.busy",
+        _ if has(&["permission denied", "access denied", "forbidden"]) => {
+            "cloudSync.task.forbidden"
+        }
+        _ if has(&[
+            "reauth",
+            "unauthoriz",
+            "unauthoris",
+            "invalid_grant",
+            "invalid_token",
+            "authentication failed",
+            "expired token",
+        ]) =>
+        {
+            "cloudSync.task.credentials"
+        }
+        _ if has(&[
+            "timed out",
+            "timeout",
+            "dns",
+            "network",
+            "connect error",
+            "connection refused",
+            "error sending request",
+            "unreachable",
+        ]) =>
+        {
+            "cloudSync.task.network"
+        }
+        _ => "cloudSync.sync.failed",
+    };
+    match code {
+        Some(code) => format!("{} (HTTP {code})", m.text(key)),
+        None => m.text(key).to_owned(),
+    }
+}
+
+pub(super) fn status(state: &super::SettingsState, m: Messages) -> String {
+    let value = state.sync_last_status.as_str();
+    match value {
+        "Ready" | "Vault unlocked" => m.text("cloudSync.unlock.readyToast").into(),
+        "Sync in progress" => m.text("sync.syncing").into(),
+        "Master key locked" => m.text("cloudSync.unlock.empty").into(),
+        "Restored the selected local backup." => {
+            m.text("cloudSync.localBackups.restoreSuccess").into()
+        }
+        "Could not save the sync connection." => m.text("cloudSync.provider.saveFailed").into(),
+        _ if state
+            .sync_providers
+            .iter()
+            .any(|p| p.last_error.as_deref() == Some(value)) =>
+        {
+            failure(value, m)
+        }
+        _ => value.into(),
+    }
+}
+
+pub(super) fn update_mirrors(
+    state: &mut super::SettingsState,
+    result: &super::sync_overview::MirrorsChecked,
+    m: Messages,
+) {
+    let mut replaces_status = false;
+    for provider in state
+        .sync_providers
+        .iter_mut()
+        .filter(|p| p.connected && !p.busy)
+    {
+        if let Some(error) = result.1.get(&provider.id) {
+            replaces_status |= provider.last_error.as_ref().is_some_and(|error| {
+                error == &state.sync_last_status || failure(error, m) == state.sync_last_status
+            });
+            provider.last_error.clone_from(error);
+        }
+    }
+    if replaces_status {
+        state.sync_last_status = state
+            .sync_providers
+            .iter()
+            .filter(|p| p.connected)
+            .find_map(|p| p.last_error.as_deref())
+            .map(|err| failure(err, m))
+            .unwrap_or_else(|| "Ready".into());
+    }
+}
+
+#[cfg(test)]
+#[path = "sync_feedback_tests.rs"]
+mod tests;

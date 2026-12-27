@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { validateManifestValue } from './manifest.js';
-const manifest = JSON.parse(await readFile(new URL('../../../examples/plugins/terminal-selection-draft/netcatty.plugin.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(await readFile(new URL('../test/fixtures/terminal-selection-draft.json', import.meta.url), 'utf8'));
 test('selection and draft declarations are additive, optional-only, and feature negotiated', () => {
   assert.equal(validateManifestValue(manifest).valid, true);
   for (const [permission, feature] of [['terminal.selection.read', 'terminal.selection-sharing'], ['terminal.input.propose', 'terminal.input-drafts']]) {

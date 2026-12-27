@@ -1,0 +1,112 @@
+//! Electron Windows safeStorage. The caller owns the source lock and path checks.
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::ptr::null_mut;
+use zeroize::{Zeroize, Zeroizing};
+
+#[repr(C)]
+struct Blob {
+    len: u32,
+    data: *mut u8,
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    fn CryptUnprotectData(
+        input: *const Blob,
+        description: *mut *mut u16,
+        entropy: *const Blob,
+        reserved: *mut (),
+        prompt: *mut (),
+        flags: u32,
+        output: *mut Blob,
+    ) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn LocalFree(data: *mut u8) -> *mut u8;
+}
+
+fn unprotect(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, ()> {
+    let input = Blob {
+        len: bytes.len().try_into().map_err(|_| ())?,
+        data: bytes.as_ptr().cast_mut(),
+    };
+    let mut output = Blob {
+        len: 0,
+        data: null_mut(),
+    };
+    // SAFETY: input stays live; DPAPI allocates the result on success. Forbid UI.
+    unsafe {
+        if CryptUnprotectData(
+            &input,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            1,
+            &mut output,
+        ) == 0
+            || output.data.is_null()
+        {
+            return Err(());
+        }
+        let plain = std::slice::from_raw_parts_mut(output.data, output.len as usize);
+        let result = Zeroizing::new(plain.to_vec());
+        plain.zeroize();
+        LocalFree(output.data);
+        Ok(result)
+    }
+}
+
+pub(crate) fn decrypt_field(local_state: &[u8], blob: &[u8]) -> Result<String, ()> {
+    if blob.starts_with(b"\x01\0\0\0\xd0\x8c\x9d\xdf\x01\x15\xd1\x11\x8c\x7a\0\xc0\x4f\xc2\x97\xeb")
+    {
+        return std::str::from_utf8(&unprotect(blob)?)
+            .map(str::to_owned)
+            .map_err(|_| ());
+    }
+    let body = blob
+        .strip_prefix(b"v10")
+        .filter(|v| v.len() >= 28)
+        .ok_or(())?;
+    let state: serde_json::Value = serde_json::from_slice(local_state).map_err(|_| ())?;
+    let wrapped = STANDARD
+        .decode(state["os_crypt"]["encrypted_key"].as_str().ok_or(())?)
+        .map_err(|_| ())?;
+    let key = unprotect(wrapped.strip_prefix(b"DPAPI").ok_or(())?)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| ())?;
+    let plain = cipher
+        .decrypt(Nonce::from_slice(&body[..12]), &body[12..])
+        .map_err(|_| ())?;
+    String::from_utf8(plain).map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_incomplete_source() {
+        for blob in [b"v10".as_slice(), b"v11", b"plaintext", &[0; 31]] {
+            assert!(decrypt_field(b"{}", blob).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "Run only under an isolated Windows test account with synthetic DPAPI fixtures"]
+    fn windows_dpapi_fixture() {
+        let read = |name| STANDARD.decode(std::env::var(name).unwrap()).unwrap();
+        let state = read("NC_TEST_STATE");
+        let mut field = read("NC_TEST_FIELD");
+        for _ in 0..2 {
+            assert_eq!(decrypt_field(&state, &field).unwrap(), "synthetic-secret");
+            assert_eq!(
+                decrypt_field(&[], &read("NC_TEST_LEGACY")).unwrap(),
+                "synthetic-secret"
+            );
+        }
+        *field.last_mut().unwrap() ^= 1;
+        assert!(decrypt_field(&state, &field).is_err());
+    }
+}

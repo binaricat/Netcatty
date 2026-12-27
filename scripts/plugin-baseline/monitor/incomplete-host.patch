@@ -1,0 +1,88 @@
+--- a/src/domain/reauthorize.ts
++++ b/src/domain/reauthorize.ts
+@@ -13,6 +13,21 @@
+     const matches = allPanelHosts.filter(other => key(other) === key(h));
+     return matches.length === 1 && matches[0].hostId === h.hostId;
+   });
++}
++
++// Match the host's expectedHostMetadata contract before opening the picker.
++// Missing endpoint fields must never be guessed or sent as wildcards.
++export function hasHostDetails(h: MonitorHostRef) {
++  if (!h.hostname || !h.port || !Number.isInteger(h.port) || h.port < 1 || h.port > 65535) return false;
++  if (h.protocol !== 'ssh' && h.protocol !== 'rdp' && h.protocol !== 'vnc') return false;
++  const encoder = new TextEncoder();
++  return [h.label, h.hostname, h.username, h.group ?? ''].every(value =>
++    typeof value === 'string' && !value.includes('\0') && encoder.encode(value).byteLength <= 1024,
++  );
++}
++
++export function restorableHosts(stale: MonitorHostRef[], all: MonitorHostRef[]) {
++  return uniqueCandidates(stale.filter(hasHostDetails), all);
+ }
+ 
+ // A label or an address alone is insufficient. Only reconcile explicitly
+--- a/src/ui/MonitorWorkbench.tsx
++++ b/src/ui/MonitorWorkbench.tsx
+@@ -1,4 +1,4 @@
+-import { uniqueCandidates, reauthorizedHosts } from '../domain/reauthorize';
++import { hasHostDetails, restorableHosts, reauthorizedHosts } from '../domain/reauthorize';
+ import { diagnosticScope } from '../domain/diagnosticScope';
+ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
+@@ -442,8 +442,14 @@
+     const existing = new Set(panels.flatMap(p => p.hostIds));
+     await bridge.withHostSelection(existing, async () => {
+       const allPanelHosts = [...existing].map(id => hostCatalog[id]).filter(Boolean);
+-      const candidates = uniqueCandidates(staleHosts, allPanelHosts);
++      const candidates = restorableHosts(staleHosts, allPanelHosts);
+       if (!candidates.length) {
++        if (staleHosts.some(h => !hasHostDetails(h))) {
++          flashToast(locale === 'zh-CN'
++            ? '主机信息不完整。请移除信息不完整的记录，再重新添加。'
++            : 'Incomplete host details. Remove the affected entries and add them again.', 'warn');
++          return;
++        }
+         flashToast(locale === 'zh-CN'
+           ? '有多台已保存的主机信息相同，请先核对各面板中的重复记录。'
+           : 'Multiple saved hosts match. Review duplicate entries across panels before reconnecting.', 'warn');
+@@ -463,7 +469,7 @@
+         }
+         return ok;
+       };
+-      const changes = reauthorizedHosts(staleHosts, selected, allPanelHosts);
++      const changes = reauthorizedHosts(candidates, selected, allPanelHosts);
+       if (changes.size !== selected.length || selected.some(h => existing.has(h.hostId))) {
+         const released = await release();
+         if (!released) onFailure(true);
+diff --git a/tests/incompleteHost.test.ts b/tests/incompleteHost.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/incompleteHost.test.ts
+@@ -0,0 +1,26 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { restorableHosts, reauthorizedHosts } from '../src/domain/reauthorize';
++
++const east = { hostId: 'east', label: 'East', hostname: 'east.invalid', port: 22, username: 'reader', protocol: 'ssh' };
++const west = { ...east, hostId: 'west', label: 'West', hostname: 'west.invalid' };
++
++test('one malformed record must not poison the entire reauthorization request', () => {
++  for (const patch of [
++    { port: undefined }, { port: 0 }, { port: -1 }, { port: 65536 }, { port: 22.5 },
++    { username: undefined }, { hostname: undefined }, { hostname: '' }, { protocol: 'local' },
++    { group: 'x\0y' }, { label: '组'.repeat(342) },
++  ]) {
++    const all = [{ ...east, ...patch }, west];
++    const candidates = restorableHosts(all, all);
++    assert.deepEqual(candidates, [west]);
++    assert.equal(reauthorizedHosts(candidates, [{ ...east, hostId: 'new', hostBindingToken: 'new' }], all).size, 0);
++  }
++});
++
++test('empty user is explicit, missing user is not, and duplicates remain ineligible', () => {
++  const guest = { ...east, username: '', group: '组'.repeat(341) };
++  assert.deepEqual(restorableHosts([guest], [guest]), [guest]);
++  assert.deepEqual(restorableHosts([east], [east, { ...east, hostId: 'other' }]), []);
++  assert.deepEqual(restorableHosts([{ ...east, username: undefined }], [east]), []);
++});

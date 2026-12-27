@@ -1,0 +1,6 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "eval", "save": "top-tabs-subtree", "expr": "(() => { const root = document.querySelector('[data-section=\"top-tabs\"]'); const out = []; const walk = (el, depth) => { const r = el.getBoundingClientRect(); if (r.width >= 1 && r.height >= 1 && depth <= 5) { out.push({d: depth, tag: el.tagName, cls: String(el.className.baseVal !== undefined ? el.className.baseVal : el.className).slice(0, 70), aria: el.getAttribute('aria-label'), title: el.getAttribute('title'), tab: el.dataset.tabId || null, draggable: el.getAttribute('draggable'), text: (el.childElementCount === 0 ? el.textContent : '').slice(0, 24), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)}); } for (const c of el.children) walk(c, depth + 1); }; if (root) walk(root, 0); return out; })()"},
+  {"op": "shot", "name": "01-top-tabs"}
+]

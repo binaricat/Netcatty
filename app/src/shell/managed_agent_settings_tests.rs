@@ -1,0 +1,491 @@
+use super::ui_test_support::{scroll_click, offline_window as window};
+use super::*;
+use crate::chrome::settings::{AiSubTab, SettingsTab, SettingsWindowView};
+use crate::runtime::settings_runtime::SettingsRuntime;
+use crate::ui_bridge::UiInputRegistry;
+use gpui_kit::test::TestWindowExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const KEYS: [&str; 9] = [
+    "codex",
+    "claude",
+    "copilot",
+    "agy",
+    "cursor",
+    "opencode",
+    "grok",
+    "codebuddy",
+    "mimo",
+];
+
+fn write_cli(path: &Path, body: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn agents_ui(root: &Path) -> (VisualTestContext, Entity<SettingsWindowView>) {
+    let (app, shell, mut main) = window(root);
+    let (settings, view) = main.update(|w, cx| {
+        shell.update(cx, |shell, cx| shell.open_settings(w, cx));
+        let settings = shell.read(cx).settings_window(cx).unwrap();
+        let view = settings
+            .update(cx, |root, _, cx| {
+                root.downcast::<gpui_kit::base::Root>()
+                    .unwrap()
+                    .read(cx)
+                    .view()
+                    .clone()
+                    .downcast::<SettingsWindowView>()
+                    .unwrap()
+            })
+            .unwrap();
+        (settings, view)
+    });
+    let mut ui = VisualTestContext::from_window(settings, &app);
+    ui.update(|w, cx| {
+        view.update(cx, |view, cx| {
+            view.active_tab = SettingsTab::Ai;
+            view.state.ai_sub_tab = AiSubTab::Agents;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    ui.run_until_parked();
+    ui.cx
+        .background_executor
+        .advance_clock(Duration::from_secs(3));
+    (ui, view)
+}
+
+fn settle(ui: &mut VisualTestContext, view: &Entity<SettingsWindowView>) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+        let busy = view.read_with(ui, |view, _| {
+            view.state.ai_external_agents.iter().any(|agent| {
+                matches!(
+                    agent.detected_status.as_str(),
+                    "Not checked" | "Detecting..."
+                )
+            })
+        });
+        if !busy {
+            break;
+        }
+        assert!(Instant::now() < deadline, "agent probes did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn saved(root: &Path) -> serde_json::Value {
+    SettingsRuntime::open_in_dir(root.to_owned())
+        .unwrap()
+        .settings()
+        .ai
+        .extras["externalAgents"]
+        .clone()
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_validate_all_nine_with_isolated_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    for key in KEYS {
+        if key == "cursor" {
+            write_cli(
+                &bin.join("cursor-agent"),
+                r#"[ "$*" = "status --format json" ] && echo '{"isAuthenticated":true}'"#,
+            );
+        } else {
+            write_cli(
+                &bin.join(key),
+                r#"[ "$1" = "--version" ] && echo "fixture 1.2.3""#,
+            );
+        }
+    }
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    let rows = saved(dir.path());
+    assert_eq!(rows.as_array().unwrap().len(), 9);
+    for key in KEYS {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == format!("discovered_{key}"))
+            .unwrap();
+        assert_eq!(row["available"], true);
+        assert_eq!(row["commandSource"], "auto");
+        assert_eq!(
+            row["cliVersion"],
+            if key == "cursor" {
+                "Cursor Agent CLI"
+            } else {
+                "fixture 1.2.3"
+            }
+        );
+        let selector = Box::leak(format!("ai-agent-card-{key}").into_boxed_str());
+        assert!(ui.debug_bounds(selector).is_some());
+    }
+    scroll_click(&mut ui, "ai-default-agent");
+    assert!(ui
+        .debug_bounds("ai-default-agent-popover-option-9")
+        .is_some());
+    super::ui_test_support::click(&mut ui, "ai-default-agent-popover-option-1");
+    let selected = view.read_with(&ui, |v, _| v.state.ai_default_agent.clone());
+    assert_ne!(selected, "catty");
+    let read_default = || {
+        let settings = SettingsRuntime::open_in_dir(dir.path().to_owned()).unwrap();
+        settings.settings().ai.default_agent_id().to_owned()
+    };
+    assert_eq!(read_default(), selected);
+    let (mut reopened, view) = agents_ui(dir.path());
+    settle(&mut reopened, &view);
+    assert_eq!(saved(dir.path()), rows);
+    assert_eq!(
+        view.read_with(&reopened, |v, _| v.state.ai_default_agent.clone()),
+        selected
+    );
+    scroll_click(&mut reopened, "ai-default-agent");
+    super::ui_test_support::click(&mut reopened, "ai-default-agent-popover-option-0");
+    assert_eq!(read_default(), "catty");
+    assert!(reopened.debug_bounds("ai-agent-check-mimo").is_some());
+    assert!(reopened.debug_bounds("ai-agent-reset-cursor").is_none());
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_manual_failure_preserves_saved_command_and_reset_rediscovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let custom = dir.path().join("custom-cli");
+    write_cli(&custom, "echo 'fixture 2.3.4'");
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    assert!(view.read_with(&ui, |v, _| {
+        v.state
+            .ai_external_agents
+            .iter()
+            .all(|agent| agent.detected_status == "Not found")
+    }));
+    let check = |ui: &mut VisualTestContext, path: &Path| {
+        ui.update(|w, cx| {
+            UiInputRegistry::set_value(
+                "settings.ai.agent.copilot.path",
+                path.to_str().unwrap(),
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+        });
+        scroll_click(ui, "ai-agent-check-copilot");
+        settle(ui, &view);
+    };
+    check(&mut ui, &custom);
+    let rows = saved(dir.path());
+    assert_eq!(rows[0]["commandSource"], "manual");
+    assert_eq!(rows[0]["command"], custom.to_str().unwrap());
+    for invalid in [
+        "exit 1",
+        "echo 'SyntaxError: fixture 1.0.0'",
+        "echo unknown",
+    ] {
+        let bad = dir.path().join("unusable-cli");
+        write_cli(&bad, invalid);
+        check(&mut ui, &bad);
+        assert_eq!(saved(dir.path()), rows);
+        assert!(view.read_with(&ui, |v, _| {
+            v.state
+                .ai_external_agents
+                .iter()
+                .any(|a| a.id == "copilot" && a.detected_status == "Unavailable")
+        }));
+    }
+    write_cli(&bin.join("copilot"), "echo 'auto 3.4.5' >&2");
+    scroll_click(&mut ui, "ai-agent-reset-copilot");
+    settle(&mut ui, &view);
+    let rows = saved(dir.path());
+    assert_eq!(rows[0]["commandSource"], "auto");
+    assert_eq!(rows[0]["cliVersion"], "auto 3.4.5");
+    assert_eq!(rows[0]["command"], bin.join("copilot").to_str().unwrap());
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_codex_questions_are_opt_in_and_survive_reprobe() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    write_cli(
+        &bin.join("codex"),
+        r#"case "$*" in
+        --version) echo "fixture 1.2.3" ;;
+        "app-server --help") echo "Run the app server" ;;
+        *) exit 2 ;;
+    esac"#,
+    );
+    let read = || {
+        saved(dir.path())
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "discovered_codex")
+            .unwrap()
+            .clone()
+    };
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    assert!(ui.debug_bounds("ai-codex-native-questions").is_none());
+    scroll_click(&mut ui, "ai-codex-app-server");
+    assert_eq!(read()["codexRuntime"], "app-server");
+    assert_ne!(read()["allowNativeUserQuestions"], true);
+    scroll_click(&mut ui, "ai-codex-native-questions");
+    assert_eq!(read()["allowNativeUserQuestions"], true);
+    let (mut reopened, view) = agents_ui(dir.path());
+    settle(&mut reopened, &view);
+    assert_eq!(read()["allowNativeUserQuestions"], true);
+    scroll_click(&mut reopened, "ai-codex-native-questions");
+    assert_eq!(read()["allowNativeUserQuestions"], false);
+    scroll_click(&mut reopened, "ai-codex-app-server");
+    assert_eq!(read()["codexRuntime"], "sdk");
+    assert!(reopened.debug_bounds("ai-codex-native-questions").is_none());
+}
+
+#[::core::prelude::v1::test]
+fn claude_config_card_keeps_drafts_and_uses_only_local_values() {
+    use crate::chrome::settings::tab_ai::claude_config::for_launch;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    write_cli(&claude, r#"[ "$1" = "--version" ] && echo "fixture 1.2.3""#);
+    let (mut ui, view) = agents_ui(root);
+    settle(&mut ui, &view);
+    let launch = || for_launch(Some(root), "discovered_claude", claude.to_str().unwrap());
+    assert!(launch().unwrap().1.is_none());
+    scroll_click(&mut ui, "ai-claude-config-toggle");
+    let edit = |ui: &mut VisualTestContext, key, value: &str| {
+        ui.update(|w, _| w.activate_window());
+        scroll_click(ui, key);
+        ui.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        ui.simulate_input(value);
+        ui.run_until_parked();
+        assert_eq!(
+            ui.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), key, cx)),
+            value
+        );
+    };
+    let env = "settings.ai.claude.env";
+    edit(&mut ui, "settings.ai.claude.config", "~");
+    edit(
+        &mut ui,
+        "settings.ai.claude.settings",
+        r#"{"model":"sonnet"}"#,
+    );
+    edit(&mut ui, env, "NODE_OPTIONS=denied");
+    assert!(launch().is_err());
+    let raw = "ANTHROPIC_API_KEY=fixture-secret\n# local\nPARTIAL";
+    edit(&mut ui, env, raw);
+    let profile = launch().unwrap().1.unwrap();
+    scroll_click(&mut ui, "ai-claude-config-toggle");
+    scroll_click(&mut ui, "ai-claude-config-toggle");
+    assert!(!saved(root).to_string().contains("fixture-secret"));
+    let (mut reopened, view) = agents_ui(root);
+    settle(&mut reopened, &view);
+    assert_eq!(launch().unwrap().1, Some(profile));
+    assert_eq!(
+        reopened.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), env, cx)),
+        raw
+    );
+    let second = root.join("alternative-cli");
+    write_cli(&second, "echo 'fixture 2.3.4'");
+    reopened.update(|w, cx| {
+        UiInputRegistry::set_value("settings.ai.agent.claude.path", second.to_str().unwrap(), w, cx);
+        w.render_frame(cx);
+    });
+    scroll_click(&mut reopened, "ai-agent-check-claude");
+    settle(&mut reopened, &view);
+    let other = || for_launch(Some(root), "discovered_claude", second.to_str().unwrap());
+    assert!(other().is_err());
+    edit(&mut reopened, "settings.ai.claude.settings", r#"{"model":"haiku"}"#);
+    assert!(other().is_err(), "editing settings must not transfer credentials");
+    assert!(launch().is_ok());
+    edit(&mut reopened, env, "ANTHROPIC_MODEL=haiku");
+    assert!(launch().is_err());
+    let launch = other;
+    assert_ne!(launch().unwrap().1, Some(profile));
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_cursor_isolates_cli_and_key_and_checks_binding() {
+    use crate::chrome::settings::tab_ai::cursor::for_launch;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let path=bin.join("cursor-agent");
+    write_cli(&path, r#"[ "$*" = "status --format json" ] && echo '{"isAuthenticated":false}'"#);
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui,&view);
+    let read=||saved(dir.path()).as_array().unwrap().iter().find(|row|row["id"]=="discovered_cursor").unwrap().clone();
+    let key = |exe:&Path| for_launch(Some(dir.path()),"discovered_cursor",exe.to_str().unwrap(),&["acp".into()]);
+    assert_eq!(read()["available"],false);
+    scroll_click(&mut ui,"ai-cursor-key");
+    ui.simulate_input("fixture-mode-key");
+    scroll_click(&mut ui,"ai-cursor-save");
+    assert_eq!(read()["available"],true);
+    assert_eq!(key(&path).unwrap().key,"fixture-mode-key");
+    assert!(!saved(dir.path()).to_string().contains("fixture-mode-key"));
+    assert!(key(Path::new("/bin/sh")).is_err());
+    scroll_click(&mut ui,"ai-cursor-cli");
+    assert_eq!(read()["cursorAuthMode"],"cli-login");
+    assert_eq!(read()["available"],false);
+    let (mut other, other_view) = agents_ui(dir.path());
+    settle(&mut other,&other_view);
+    scroll_click(&mut other,"ai-cursor-api");
+    assert_eq!(read()["available"],true);
+    assert_eq!(key(&path).unwrap().key,"fixture-mode-key");
+    scroll_click(&mut other,"ai-cursor-key");
+    other.update(|w, cx| {
+        w.press(super::ui_test_support::SELECT_ALL, cx);
+        w.press("backspace", cx);
+    });
+    scroll_click(&mut other,"ai-cursor-save");
+    assert!(key(&path).is_err());
+    assert_eq!(read()["available"],false);
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_native_questions_follow_backend_and_version() {
+    let root=tempfile::tempdir().unwrap();
+    let bin=root.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    for key in ["opencode","codebuddy"] {write_cli(&bin.join(key),r#"echo "fixture 1.2.3""#);}
+    let (mut ui,view)=agents_ui(root.path());
+    settle(&mut ui,&view);
+    scroll_click(&mut ui,"ai-opencode-native-questions");
+    scroll_click(&mut ui,"ai-codebuddy-native-questions");
+    assert_eq!(saved(root.path()).as_array().unwrap().iter().filter(|r|r["allowNativeUserQuestions"]==true).count(),2);
+    write_cli(&bin.join("opencode"),r#"echo "fixture 2.0.1""#);
+    let (mut other,view)=agents_ui(root.path());
+    settle(&mut other,&view);
+    assert!(other.debug_bounds("ai-opencode-native-questions").is_none());
+    assert!(other.debug_bounds("ai-codebuddy-native-questions").is_some());
+}
+
+#[path = "codex_auth_window_tests.rs"]
+mod codex_auth_window_tests;
+
+#[path = "codebuddy_config_tests.rs"]
+mod codebuddy_config_tests;
+
+#[::core::prelude::v1::test]
+fn managed_agent_environment_label_drag_and_keyboard_preserve_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    ui.update(|w, _| w.activate_window());
+    let frame = |ui: &mut VisualTestContext| {
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+    };
+    for (toggle, env, label, resize, draft) in [
+        ("ai-claude-config-toggle", "settings.ai.claude.env", "settings.ai.claude.env-label",
+         "settings.ai.claude.env-resize", "ANTHROPIC_MODEL=fixture"),
+        ("ai-codebuddy-config-toggle", "settings.ai.codebuddy.env", "settings.ai.codebuddy.env-label",
+         "settings.ai.codebuddy.env-resize", "# mock"),
+    ] {
+        scroll_click(&mut ui, toggle);
+        assert!(ui.debug_bounds(env).is_some());
+        ui.simulate_keystrokes("enter");
+        frame(&mut ui);
+        assert!(ui.debug_bounds(env).is_none(), "Enter should collapse {toggle}");
+        ui.simulate_keystrokes("space");
+        frame(&mut ui);
+        scroll_click(&mut ui, label);
+        ui.simulate_input(draft);
+        frame(&mut ui);
+        let read = |ui: &mut VisualTestContext| {
+            ui.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), env, cx))
+        };
+        assert_eq!(read(&mut ui), draft);
+        scroll_click(&mut ui, resize);
+        let start = ui.debug_bounds(resize).unwrap().center();
+        assert_eq!(ui.debug_bounds(env).unwrap().size.height, px(78.));
+        super::ui_test_support::drag_points(&mut ui, start, start - point(px(0.), px(24.)));
+        frame(&mut ui);
+        assert_eq!(ui.debug_bounds(env).unwrap().size.height, px(54.));
+        assert_eq!(read(&mut ui), draft);
+        scroll_click(&mut ui, toggle);
+        scroll_click(&mut ui, toggle);
+        assert_eq!(read(&mut ui), draft);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_review_imported_path_before_running_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("isolated-agent-bin")).unwrap();
+    let custom = dir.path().join("custom copilot");
+    let marker = dir.path().join("executed");
+    write_cli(&custom, &format!(": > '{}'; echo 'fixture 2.3.4'",marker.display()));
+    let mut settings=SettingsRuntime::open_in_dir(dir.path().to_owned()).unwrap();
+    settings.update_local_ui::<serde_json::Value>("electronAgentPathDrafts", |d| {
+        *d=serde_json::json!({"copilot":custom});
+    }).unwrap();
+    drop(settings);
+    let (mut ui,view)=agents_ui(dir.path());
+    settle(&mut ui,&view);
+    assert!(!marker.exists());
+    ui.update(|w,cx| {
+        assert_eq!(UiInputRegistry::value(w.window_handle().window_id(),"settings.ai.agent.copilot.path",cx),custom.to_str().unwrap());
+    });
+    scroll_click(&mut ui,"ai-agent-check-copilot");
+    settle(&mut ui,&view);
+    assert!(marker.exists());
+    assert_eq!(saved(dir.path())[0]["command"],custom.to_str().unwrap());
+    let settings=SettingsRuntime::open_in_dir(dir.path().to_owned()).unwrap();
+    assert_eq!(settings.local_ui::<serde_json::Value>("electronAgentPathDrafts"),Some(serde_json::json!({})));
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_rescan_installs_then_removes_and_updates_login_status() {
+    let dir=tempfile::tempdir().unwrap();
+    let bin=dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let (mut ui,view)=agents_ui(dir.path());
+    settle(&mut ui,&view);
+    let refresh=|ui:&mut VisualTestContext| {
+        scroll_click(ui,"ai-agent-rescan-settings");
+        ui.run_until_parked();
+        ui.cx.background_executor.advance_clock(Duration::from_secs(3));
+        settle(ui,&view);
+    };
+    let status=|ui:&VisualTestContext| view.read_with(ui,|v,_|v.state.ai_external_agents.iter().find(|a|a.id=="agy"||a.id=="discovered_agy").unwrap().detected_status.clone());
+    assert_eq!(status(&ui),"Not found");
+    let agy=bin.join("agy");
+    write_cli(&agy,r#"
+case "$*" in
+  --version) echo '1.6.1' ;;
+  "login --status") if test -f "$HOME/connected"; then echo 'Signed in as PRIVATE_ACCOUNT'; else echo 'Error: not signed in' >&2; exit 1; fi;;
+  *) exit 3 ;;
+esac"#);
+    refresh(&mut ui);
+    assert!(status(&ui).starts_with("Detected signed-out"));
+    std::fs::write(bin.join("connected"),[]).unwrap();
+    refresh(&mut ui);
+    assert!(status(&ui).starts_with("Detected signed-in"));
+    assert!(!status(&ui).contains("PRIVATE_ACCOUNT"));
+    assert!(!saved(dir.path()).to_string().contains("PRIVATE_ACCOUNT"));
+    std::fs::remove_file(agy).unwrap();
+    refresh(&mut ui);
+    assert_eq!(status(&ui),"Not found");
+    assert_eq!(saved(dir.path())[0]["available"],false);
+}

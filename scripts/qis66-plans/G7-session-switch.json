@@ -1,0 +1,202 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-0-workspace"
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Return",
+    "wait": 5.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-1-orphan-tab-created"
+  },
+  {
+    "op": "click",
+    "at": [
+      150,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-2-back-to-workspace"
+  },
+  {
+    "op": "click",
+    "at": [
+      344,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-3-switched-to-orphan"
+  },
+  {
+    "op": "click",
+    "at": [
+      150,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-4-back-again"
+  },
+  {
+    "op": "click",
+    "at": [
+      56,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "shot",
+    "name": "G7-5-sftp-view"
+  },
+  {
+    "op": "click",
+    "at": [
+      260,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G7-6-back-from-sftp"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G7-7-magnified-after"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G7-8-restored-after"
+  }
+]

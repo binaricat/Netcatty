@@ -1,0 +1,316 @@
+diff --git a/src/ui/storage.ts b/src/ui/storage.ts
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -26,16 +26,59 @@
+ export class WorkbenchStorage {
+   constructor(private readonly context: PluginContext) {}
+ 
++  private loading?: Promise<SavedConnection[]>;
++
+   async loadConnections(): Promise<SavedConnection[]> {
+-    try {
+-      const raw = await this.context.storage.get<JsonValue>(CONNECTIONS_KEY);
+-      if (!Array.isArray(raw)) return [];
+-      return raw
+-        .filter((item): item is Record<string, JsonValue> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+-        .map((item) => sanitizeConnection(item));
+-    } catch {
+-      return [];
+-    }
++    if (this.loading) return this.loading;
++    this.loading = this.loadAndUpgrade();
++    try {
++      return await this.loading;
++    } finally {
++      this.loading = undefined;
++    }
++  }
++
++  private async loadAndUpgrade(): Promise<SavedConnection[]> {
++    const raw = await this.context.storage.get<JsonValue>(CONNECTIONS_KEY);
++    if (raw == null) return [];
++    const failed = new Error('Could not protect saved connections');
++    if (!Array.isArray(raw)) throw failed;
++    const rows = raw.filter((item): item is Record<string, JsonValue> =>
++      Boolean(item && typeof item === 'object' && !Array.isArray(item)));
++    if (rows.length !== raw.length) throw failed;
++    // Only upgrade this plugin's own persisted list, never imported JSON.
++    if (!rows.some(row => 'apiKey' in row)) return rows.map(sanitizeConnection);
++    const ids = new Set<string>();
++    for (const row of rows) {
++      if (typeof row.id !== 'string' || !row.id || ids.has(row.id)) throw failed;
++      if (row.apiKey != null && typeof row.apiKey !== 'string') throw failed;
++      ids.add(row.id);
++    }
++    // Both primitives are required before starting an upgrade. On an older
++    // host keep the inline list intact rather than falling back to a blind write.
++    const storage = this.context.storage as PluginContext['storage'] & {
++      compareAndSet?(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
++    };
++    const secrets = this.context.secrets as PluginContext['secrets'] & {
++      setIfAbsent?(key: string, value: string): Promise<boolean>;
++    };
++    if (typeof storage.compareAndSet !== 'function' || typeof secrets?.setIfAbsent !== 'function') throw failed;
++    const upgraded = [];
++    for (const { apiKey, ...row } of rows) {
++      if (typeof apiKey === 'string' && apiKey) {
++        const id = String(row.id);
++        const key = API_KEY_PREFIX + id;
++        // A previous attempt may have saved the secret before the JSON write failed.
++        if (!await secrets.setIfAbsent(key, apiKey)) {
++          const saved = await this.readApiKey(sanitizeConnection({ ...row, hasApiKey: true }));
++          if (saved !== apiKey) throw failed;
++        }
++        row.hasApiKey = true;
++      }
++      upgraded.push(row);
++    }
++    if (!await storage.compareAndSet(CONNECTIONS_KEY, raw, upgraded)) throw failed;
++    return upgraded.map(sanitizeConnection);
+   }
+ 
+   async saveConnections(connections: SavedConnection[]): Promise<void> {
+diff --git a/src/ui/DatabaseWorkbench.tsx b/src/ui/DatabaseWorkbench.tsx
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -334,6 +334,8 @@
+     [updateSession],
+   );
+ 
++  const [loadAttempt, retryLoad] = useState(0);
++  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+   // Load persisted connections, history, snippets on mount
+   useEffect(() => {
+     let alive = true;
+@@ -347,14 +349,17 @@
+       setConnections(conns);
+       setHistory(hist);
+       setSnippets(snips);
+-    })();
++      setLoadState('ready');
++    })().catch(() => {
++      if (alive) setLoadState('failed');
++    });
+     return () => {
+       alive = false;
+       for (const sess of Object.values(sessionsRef.current)) {
+         void sess.driver.close().catch(() => {});
+       }
+     };
+-  }, [storage]);
++  }, [storage, loadAttempt]);
+ 
+   // Helper to update a single tab
+   const updateTab = useCallback(<T extends WorkspaceTab>(tabId: string, patch: Partial<T>) => {
+@@ -1862,6 +1867,10 @@
+       if (changedFile && sessionsRef.current[conn.id]) {
+         throw new Error('Disconnect before changing the SQLite source.');
+       }
++      if (loadState !== 'ready') {
++        notify('warning', t('Loading...'));
++        return;
++      }
+       if (conn.apiKey !== undefined) conn = await storage.saveApiKey(conn);
+       let hasPassword = conn.hasPassword;
+       if (password !== undefined) {
+@@ -1889,13 +1898,14 @@
+         notify('success', `Saved connection: ${finalConn.name}`);
+       }
+     },
+-    [connectTo, notify, storage, updateSession, releaseUnusedSqliteFile],
++    [connectTo, notify, storage, updateSession, releaseUnusedSqliteFile, loadState, t],
+   );
+ 
+   useEffect(() => {
++    if (loadState !== 'ready') return;
+     modalBridge.setSaveHandler(handleSaveConnection);
+     return () => modalBridge.setSaveHandler(null);
+-  }, [modalBridge, handleSaveConnection]);
++  }, [modalBridge, handleSaveConnection, loadState]);
+ 
+   const connectToRef = useRef(connectTo);
+   connectToRef.current = connectTo;
+@@ -1932,13 +1942,15 @@
+           cacheSqliteRuntimeFile(req.connectionId, { bytes: pendingBytes, handleId: target.sqliteFileHandleId });
+         }
+         await connectToRef.current(target, undefined, pendingBytes);
+-      })();
++      })().catch(() => {
++        if (!disposed) notify('error', t('Could not open saved connection'));
++      });
+     });
+     return () => {
+       disposed = true;
+       sub.dispose();
+     };
+-  }, [context.views, notify, storage, updateSession]);
++  }, [context.views, notify, storage, updateSession, t]);
+ 
+   // Export & Import Connections JSON / DBeaver data-sources.json (P1-5)
+   const handleExportConnections = useCallback(async () => {
+@@ -1958,6 +1970,10 @@
+   }, [context.ui, notify, t]);
+ 
+   const handleImportConnections = useCallback(async () => {
++    if (loadState !== 'ready') {
++      notify('warning', t('Loading...'));
++      return;
++    }
+     try {
+       const res = await context.ui.openFile({
+         title: t('Import Connections'),
+@@ -1981,7 +1997,7 @@
+     } catch (err) {
+       notify('error', err instanceof Error ? err.message : String(err));
+     }
+-  }, [context.ui, notify, storage, t]);
++  }, [context.ui, notify, storage, t, loadState]);
+ 
+   // Quick Open Local SQLite File
+   const handleQuickOpenSqliteFile = useCallback(async () => {
+@@ -2994,6 +3010,22 @@
+     },
+     [storage],
+   );
++
++  if (loadState === 'failed' || (loadState === 'loading' && loadAttempt > 0)) {
++    return (
++      <main className="ndb-workbench database-workbench" data-plugin-chrome="full-bleed" data-theme={resolveThemeVariant(theme)}>
++        {loadState === 'loading' ? t('Loading...') : (
++          <div>
++            <p>{t('Cannot load saved connections. Check storage and secret access, then retry.')}</p>
++            <button type="button" onClick={() => {
++              setLoadState('loading');
++              retryLoad(n => n + 1);
++            }}>{t('Retry')}</button>
++          </div>
++        )}
++      </main>
++    );
++  }
+ 
+   return (
+     <main
+diff --git a/tests/connectionUpgrade.test.ts b/tests/connectionUpgrade.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/connectionUpgrade.test.ts
+@@ -0,0 +1,118 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { WorkbenchStorage } from '../src/ui/storage';
++
++const prefix = 'netcatty.database.token.v1.';
++function profile() {
++  const records = new Map<string, string>();
++  const state = {
++    raw: [{ id: 'one', apiKey: 'fixture-A', namespace: '中文', extra: 1 },
++          { id: 'two', apiKey: 'fixture-B', namespace: 'south', extra: 2 }],
++    deny: '', full: false, concurrent: false, lateEdit: false, lateKey: false, writes: 0,
++  };
++  const storage = new WorkbenchStorage({
++    storage: {
++      get: async () => structuredClone(state.raw),
++      compareAndSet: async (_: string, before: typeof state.raw, value: typeof state.raw) => {
++        if (state.lateEdit) state.raw[0].extra = 99;
++        if (JSON.stringify(before) !== JSON.stringify(state.raw)) return false;
++        if (state.full) throw new Error('quota');
++        state.raw = structuredClone(value);
++        return true;
++      },
++      set: async (_: string, value: typeof state.raw) => {
++        if (state.lateEdit) state.raw[0].extra = 99;
++        if (state.full) throw new Error('quota');
++        state.raw = structuredClone(value);
++      },
++    },
++    secrets: {
++      get: async (id: string) => records.has(id) ? { key: id } : undefined,
++      getPlaintext: async (id: string) => records.get(id),
++      setIfAbsent: async (id: string, value: string) => {
++        if (state.lateKey) records.set(id, 'external');
++        if (records.has(id)) return false;
++        if (state.deny === id) throw new Error('denied');
++        if (state.concurrent) state.raw[0].extra++;
++        state.writes++;
++        records.set(id, value);
++        return true;
++      },
++      set: async (id: string, value: string) => {
++        if (state.lateKey) records.set(id, 'external');
++        if (state.deny === id) throw new Error('denied');
++        if (state.concurrent) state.raw[0].extra++;
++        state.writes++;
++        records.set(id, value);
++      },
++    },
++  } as unknown as PluginContext);
++  return { records, state, storage };
++}
++
++test('upgrade resumes after denial and ordinary storage failure without replacing secrets', async () => {
++  const { state, storage, records } = profile();
++  const original = structuredClone(state.raw);
++  state.deny = prefix + 'two';
++  await assert.rejects(storage.loadConnections());
++  assert.deepEqual(state.raw, original);
++  assert.equal(records.size, 1);
++  state.deny = '';
++  state.full = true;
++  await assert.rejects(storage.loadConnections());
++  assert.deepEqual(state.raw, original);
++  state.full = false;
++  const rows = await storage.loadConnections();
++  assert.equal(state.writes, 2);
++  assert.equal(rows[0].namespace, '中文');
++  assert.ok(!JSON.stringify([rows, state.raw]).includes('fixture-'));
++  for (const [i, row] of rows.entries()) {
++    assert.equal(row.hasApiKey, true);
++    assert.equal(await storage.readApiKey(row), original[i].apiKey);
++    assert.equal(state.raw[i].extra, original[i].extra);
++  }
++  await storage.loadConnections();
++  assert.equal(state.writes, 2);
++});
++
++test('migration refuses ambiguous identities and conflicting secrets', async () => {
++  const { records, state, storage } = profile();
++  state.raw[1].id = 'one';
++  await assert.rejects(storage.loadConnections());
++  assert.equal(records.size, 0);
++  state.raw[1].id = 'two';
++  records.set(prefix + 'one', 'newer');
++  await assert.rejects(storage.loadConnections());
++  assert.equal(records.get(prefix + 'one'), 'newer');
++  assert.equal(state.writes, 0);
++  assert.equal(state.raw[0].apiKey, 'fixture-A');
++});
++
++test('migration does not replace an external edit while awaiting secret service', async () => {
++  const { state, storage } = profile();
++  state.concurrent = true;
++  await assert.rejects(storage.loadConnections());
++  assert.ok(state.raw[0].extra > 1);
++  assert.equal(state.raw[0].apiKey, 'fixture-A');
++});
++
++test('late list replacement during final commit is retained', async () => {
++  const { storage, state } = profile();
++  state.lateEdit = true;
++  await assert.rejects(storage.loadConnections());
++  assert.equal(state.raw[0].extra, 99);
++  state.lateEdit = false;
++  await storage.loadConnections();
++  assert.equal(state.raw[0].extra, 99);
++  assert.equal(state.writes, 2);
++});
++
++test('concurrent key creation after lookup cannot be overwritten', async () => {
++  const { storage, state, records } = profile();
++  state.lateKey = true;
++  await assert.rejects(storage.loadConnections());
++  assert.equal(records.get(prefix + 'one'), 'external');
++  assert.equal(state.writes, 0);
++  assert.equal(state.raw[0].apiKey, 'fixture-A');
++});

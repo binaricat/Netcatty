@@ -1,0 +1,63 @@
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -90,4 +90,16 @@
+     this.baseline = upgraded;
+     return upgraded.map(sanitizeConnection);
++  }
++
++  // A rejected reply does not prove the underlying write failed. Read the
++  // durable list without replacing the optimistic concurrency baseline.
++  async sqliteBindingUnused(token: string): Promise<boolean> {
++    try {
++      const raw = await this.context.storage.get<JsonValue>(CONNECTIONS_KEY);
++      return raw === undefined || (Array.isArray(raw) && raw.every(row =>
++        row !== null && typeof row === 'object' && !Array.isArray(row) && row.sqliteFileBindingToken !== token));
++    } catch {
++      return false;
++    }
+   }
+ 
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -2031,9 +2031,17 @@
+         database: res.name,
+       };
+-      await handleSaveConnection(conn, undefined, true, bytes);
++      try {
++        await handleSaveConnection(conn, undefined, true, bytes);
++      } finally {
++        // Quick Open has no drawer to dispose of the pick on failure.
++        if (!connectionsRef.current.some(c => c.sqliteFileHandleId === res.handleId)) {
++          const unused = bindingToken && await storage.sqliteBindingUnused(bindingToken);
++          await releaseUnusedSqliteFile({ ...conn, sqliteFileBindingToken: unused ? bindingToken : undefined });
++        }
++      }
+     } catch (err) {
+       notify('error', err instanceof Error ? err.message : String(err));
+     }
+-  }, [context.ui, handleSaveConnection, notify, t]);
++  }, [context.ui, handleSaveConnection, notify, releaseUnusedSqliteFile, storage, t]);
+ 
+   // Quick Launch Sample SQLite
+--- /dev/null
++++ b/tests/quickOpenGrant.test.ts
+@@ -0,0 +1,19 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { WorkbenchStorage } from '../src/ui/storage';
++
++test('quick open revokes only a provably unreferenced grant', async () => {
++  let value: unknown;
++  const store = new WorkbenchStorage({ storage: { get: async () => {
++    if (value instanceof Error) throw value;
++    return value;
++  } } } as any);
++  assert.equal(await store.sqliteBindingUnused('new'), true);
++  value = [{ sqliteFileBindingToken: 'old' }];
++  assert.equal(await store.sqliteBindingUnused('new'), true);
++  value = [{ sqliteFileBindingToken: 'new' }];
++  assert.equal(await store.sqliteBindingUnused('new'), false);
++  for (value of [null, [null], 'broken', new Error('read failed')]) {
++    assert.equal(await store.sqliteBindingUnused('new'), false);
++  }
++});

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { validateManifestValue } from './manifest.js';
 import { checkPluginCompatibility } from './compatibility.js';
-const manifest = JSON.parse(await readFile(new URL('../../../examples/plugins/session-scratchpad/netcatty.plugin.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(await readFile(new URL('../test/fixtures/session-scratchpad.json', import.meta.url), 'utf8'));
 test('terminal sidebar pages require views and their exact feature without session data permissions', () => {
   assert.equal(validateManifestValue(manifest).valid, true);
   assert.equal(validateManifestValue({ ...manifest, features: {} }).valid, false);

@@ -176,3 +176,40 @@ build_with_vs2022.bat
 
 # Local plugin example staging and bundles
 /examples/plugins/*/.package/
+# Rebuildable cargo output (about 8.7G on the experiment box)
+target/
+app/target/
+
+# Local ephemeral Docker/OrbStack verification artifacts
+evidence/test-lab/
+__pycache__/
+*.py[cod]
+
+# Nested official-clone metadata; this repo keeps a working-tree snapshot only
+/netcatty-ref/.git/
+
+# Accidental local binary, not source
+/app/rust_out
+
+# Reproducible platform-specific terminal clients
+/resources/mosh/
+/resources/et/
+
+# Reproducible desktop media tools; source manifest stays in scripts.
+/resources/media/
+
+# GPUI plugin development workspace
+node_modules/
+/packages/plugin-*/dist/
+/examples/plugins/*/dist/
+/examples/plugins/*/.package/
+/dist/
+
+!/.cargo/
+!/.cargo/config.toml
+!/app/
+!/crates/
+!/vendor/
+!/shared/
+!/Cargo.toml
+!/Cargo.lock

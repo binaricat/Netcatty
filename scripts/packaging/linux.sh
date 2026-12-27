@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+arch=$(uname -m)
+case "$arch" in
+  aarch64)
+    goarch=arm64
+    runtime=9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900
+    nfpm=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde ;;
+  x86_64)
+    goarch=amd64
+    runtime=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+    nfpm=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15 ;;
+  *) exit 1 ;;
+esac
+tools=$(mktemp -d)
+trap 'rm -rf "$tools"' EXIT
+fetch() {
+  curl -fsSL --retry 4 "$1" -o "$tools/$2"
+  echo "$3  $tools/$2" | sha256sum -c -
+}
+fetch "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch" runtime "$runtime"
+fetch "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${arch/aarch64/arm64}.tar.gz" nfpm.tar.gz "$nfpm"
+tar -C "$tools" -xf "$tools/nfpm.tar.gz" nfpm
+version=$(awk '/^version = /{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+base="dist/Netcatty-$version-linux"
+app=stage/AppDir
+mkdir -p "$app/usr/"{lib,bin,share/applications,share/icons/hicolor/512x512/apps}
+mv stage/Netcatty "$app/usr/lib/netcatty"
+ln -s ../lib/netcatty/netcatty-gpui "$app/usr/bin/netcatty"
+ln -s usr/bin/netcatty "$app/AppRun"
+cp build/icons/512x512.png "$app/usr/share/icons/hicolor/512x512/apps/netcatty.png"
+ln -s usr/share/icons/hicolor/512x512/apps/netcatty.png "$app/netcatty.png"
+ln -s netcatty.png "$app/.DirIcon"
+cat > "$app/usr/share/applications/netcatty.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Netcatty
+Exec=netcatty %U
+Icon=netcatty
+Categories=Network;TerminalEmulator;
+MimeType=x-scheme-handler/ssh;x-scheme-handler/telnet;x-scheme-handler/jms;
+DESKTOP
+ln -s usr/share/applications/netcatty.desktop "$app/netcatty.desktop"
+image="$base-$arch.AppImage"
+cp "$tools/runtime" "$image"
+mksquashfs "$app" "$image" -offset "$(stat -c %s "$tools/runtime")" -noappend -all-root -comp zstd
+chmod +x "$image"
+"$image" --appimage-extract-and-run --check-bundled-assets
+cat > "$tools/nfpm.yml" <<CONFIG
+name: netcatty
+arch: $goarch
+platform: linux
+version: $version
+maintainer: Netcatty <support@netcatty.com>
+description: Netcatty SSH workspace
+license: GPL-3.0-only
+contents:
+  - src: $PWD/$app/usr
+    dst: /usr
+    type: tree
+CONFIG
+for format in deb rpm archlinux; do
+  case $format in
+    deb) file="$base-$goarch.deb" ;;
+    rpm) file="$base-$arch.rpm" ;;
+    archlinux) file="$base-$arch.pacman" ;;
+  esac
+  "$tools/nfpm" package --config "$tools/nfpm.yml" --packager "$format" --target "$file"
+done
+dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
+"$tools/probe/usr/bin/netcatty" --check-bundled-assets

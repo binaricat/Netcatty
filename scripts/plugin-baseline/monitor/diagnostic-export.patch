@@ -1,0 +1,187 @@
+--- /dev/null
++++ b/src/domain/diagnosticScope.ts
+@@ -0,0 +1,34 @@
++import type { AlertEvent, HostRuntimeState, MonitorHostRef, MonitorPanel } from './types';
++
++// The same opaque value identifies a host and authorizes future operations.
++// Keep joins inside this report without exporting a reusable Vault reference.
++export function diagnosticScope(panel: MonitorPanel, selected: MonitorHostRef[],
++  runtime: Record<string, HostRuntimeState>, alerts: AlertEvent[]) {
++  const ids = new Map(selected.map((h, i) => [h.hostId, `host-${i + 1}`]));
++  const hosts = selected.map(h => {
++    const hostId = ids.get(h.hostId)!;
++    const label = h.label === h.hostId.slice(0, 12) || h.label === h.hostId ? hostId : h.label;
++    const { hostname, port, protocol, group, tags, os } = h;
++    const state = runtime[h.hostId];
++    return {
++      host: { hostId, label, hostname, port, protocol, group, tags, os },
++      runtime: state && { ...state, hostId },
++    };
++  });
++  const labels = new Map(hosts.map(row => [row.host.hostId, row.host.label]));
++  return {
++    panel: {
++      ...panel,
++      hostIds: [...ids.values()],
++      compareHostIds: panel.compareHostIds?.filter(id => ids.has(id)).map(id => ids.get(id)!),
++    },
++    hosts,
++    alerts: alerts.filter(a => ids.has(a.hostId)).map((a, i) => {
++      const hostId = ids.get(a.hostId)!;
++      const hostLabel = labels.get(hostId)!;
++      const message = a.message.startsWith(a.hostLabel + ':')
++        ? hostLabel + a.message.slice(a.hostLabel.length) : a.message;
++      return { ...a, hostId, hostLabel, message, id: `alert-${i + 1}` };
++    }),
++  };
++}
+--- a/src/services/hostBridge.ts
++++ b/src/services/hostBridge.ts
+@@ -374,7 +374,9 @@
+           data: JSON.stringify(payload, null, 2),
+           encoding: 'utf8',
+         });
+-        return !res.cancelled;
++        if (res.cancelled) return false;
++        await context.ui.closeFileHandle?.(res.handleId).catch(() => {});
++        return true;
+       } catch {
+         return false;
+       }
+@@ -389,7 +391,9 @@
+           data: markdown,
+           encoding: 'utf8',
+         });
+-        return !res.cancelled;
++        if (res.cancelled) return false;
++        await context.ui.closeFileHandle?.(res.handleId).catch(() => {});
++        return true;
+       } catch {
+         return false;
+       }
+--- a/src/ui/MonitorWorkbench.tsx
++++ b/src/ui/MonitorWorkbench.tsx
+@@ -1,3 +1,4 @@
++import { diagnosticScope } from '../domain/diagnosticScope';
+ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
+ import { PluginSplitPane, usePluginShortcuts } from '@netcatty/plugin-sdk/host-react';
+@@ -120,10 +121,17 @@
+ 
+   const flashToast = useCallback((text: string, tone: 'ok' | 'warn' = 'ok') => {
+     setStatusToast({ text, tone });
+-    setTimeout(() => {
+-      setStatusToast((curr) => (curr?.text === text ? null : curr));
++  }, []);
++
++  // Repeated exports have identical messages. An older timeout must not
++  // remove the latest notice and move the toolbar during the next click.
++  useEffect(() => {
++    if (!statusToast) return;
++    const timer = setTimeout(() => {
++      setStatusToast(curr => curr === statusToast ? null : curr);
+     }, 2_600);
+-  }, []);
++    return () => clearTimeout(timer);
++  }, [statusToast]);
+ 
+   // 2-second UI clock ticker for live Stale detection, relative timestamps, and mute expiration
+   useEffect(() => {
+@@ -656,19 +664,20 @@
+   const handleExportSnapshot = useCallback(
+     async (format: 'json' | 'md', hostId?: string) => {
+       const nowIso = new Date().toISOString();
+-      const baseName = hostId
+-        ? `monitor-${(hostCatalog[hostId]?.label || 'host').replace(/[^a-zA-Z0-9_-]/g, '_')}`
+-        : `monitor-${(activePanel?.name || 'fleet').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
++      const selected = hostId ? activePanelHosts.filter(h => h.hostId === hostId) : activePanelHosts;
++      if (!activePanel || (hostId && !selected.length)) {
++        flashToast(t('exportFailed'), 'warn');
++        return;
++      }
++      const report = diagnosticScope(activePanel, selected, engineSnap.hosts, engineSnap.alerts);
++      const title = hostId ? report.hosts[0].host.label : activePanel.name;
++      const baseName = `monitor-${title.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+ 
+       if (format === 'md') {
+-        const targetHosts = hostId
+-          ? activePanelHosts.filter((h) => h.hostId === hostId)
+-          : activePanelHosts;
+         const md = formatMarkdownDiagnostics({
+-          title: hostId ? (hostCatalog[hostId]?.label || 'Host') : (activePanel?.name || 'Fleet'),
++          title,
+           generatedAt: nowIso,
+-          hosts: targetHosts.map((h) => {
+-            const st = engineSnap.hosts[h.hostId];
++          hosts: report.hosts.map(({ host: h, runtime: st }) => {
+             const s = st?.stats;
+             return {
+               label: h.label,
+@@ -682,8 +691,8 @@
+               os: s?.osName || h.os,
+             };
+           }),
+-          activeAlerts: engineSnap.alerts
+-            .filter((a) => !a.resolvedAt && (!hostId || a.hostId === hostId))
++          activeAlerts: report.alerts
++            .filter(a => !a.resolvedAt)
+             .map((a) => ({ severity: a.severity, message: a.message })),
+         });
+         const ok = await bridge.saveMarkdownReport(`${baseName}.md`, md);
+@@ -691,22 +700,11 @@
+         return;
+       }
+ 
+-      const payload = hostId
+-        ? {
+-            exportedAt: nowIso,
+-            host: hostCatalog[hostId],
+-            runtime: engineSnap.hosts[hostId],
+-          }
+-        : {
+-            exportedAt: nowIso,
+-            panel: activePanel,
+-            hosts: activePanelHosts.map((h) => ({ host: h, runtime: engineSnap.hosts[h.hostId] })),
+-            alerts: engineSnap.alerts,
+-          };
++      const payload = { exportedAt: nowIso, ...(hostId ? report.hosts[0] : report) };
+       const ok = await bridge.saveJsonSnapshot(`${baseName}.json`, payload);
+       flashToast(ok ? t('exportedOk') : t('exportFailed'), ok ? 'ok' : 'warn');
+     },
+-    [activePanel, activePanelHosts, bridge, engineSnap, flashToast, hostCatalog, t],
++    [activePanel, activePanelHosts, bridge, engineSnap, flashToast, t],
+   );
+ 
+   usePluginShortcuts((shortcut) => {
+--- /dev/null
++++ b/tests/diagnosticScope.test.ts
+@@ -0,0 +1,29 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { diagnosticScope } from '../src/domain/diagnosticScope';
++import type { AlertEvent, HostRuntimeState, MonitorPanel } from '../src/domain/types';
++
++test('reports keep host joins local and exclude unrelated alerts without mutating live state', () => {
++  const first = 'hb_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
++  const second = 'hb_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
++  const hosts = [first, second].map((hostId, i) => ({
++    hostId, hostBindingToken: hostId, label: i ? hostId.slice(0, 12) : '测试',
++    notes: 'internal', username: 'operator',
++  }));
++  const panel = { hostIds: [first, second], compareHostIds: [second, first] } as MonitorPanel;
++  const runtime = { [first]: { hostId: first, status: 'live', updatedAt: 1, stats: null, points: [] } as HostRuntimeState };
++  const alerts = [second, 'removed'].map(hostId => ({
++    id: hostId + ':cpu:1', hostId, hostLabel: hostId.slice(0, 12), message: hostId.slice(0, 12) + ': CPU',
++  } as AlertEvent));
++  const report = diagnosticScope(panel, hosts, runtime, alerts);
++  assert.doesNotMatch(JSON.stringify(report), /hb_|hostBindingToken|internal|operator|removed/);
++  assert.deepEqual(report.panel.hostIds, ['host-1', 'host-2']);
++  assert.deepEqual(report.panel.compareHostIds, ['host-2', 'host-1']);
++  assert.equal(report.hosts[0].runtime.hostId, 'host-1');
++  assert.equal(report.alerts.length, 1);
++  assert.equal(report.alerts[0].hostId, 'host-2');
++  assert.equal(report.alerts[0].message, 'host-2: CPU');
++  assert.equal(runtime[first].hostId, first);
++  assert.equal(hosts[1].hostBindingToken, second);
++  assert.deepEqual(panel.hostIds, [first, second]);
++});

@@ -1,0 +1,161 @@
+//! JavaScript script API templates from Electron infrastructure/scripts/nctMonacoCompletion.ts.
+use super::Method;
+
+pub(super) const METHODS: &[Method] = &[
+    Method {
+        label: "nct.dialog.alert",
+        detail: "Alert dialog",
+        documentation: "Show an informational alert dialog.",
+        template: "await nct.dialog.alert('${1:Message}');",
+    },
+    Method {
+        label: "nct.dialog.checkbox",
+        detail: "Checkbox dialog",
+        documentation: "Show a checkbox dialog and return whether it is checked.",
+        template: "const checked = await nct.dialog.checkbox('${1:Enable option}', ${2:true});",
+    },
+    Method {
+        label: "nct.dialog.confirm",
+        detail: "Confirm dialog",
+        documentation: "Show a confirm dialog and return true when accepted.",
+        template: "const ok = await nct.dialog.confirm('${1:Continue?}');",
+    },
+    Method {
+        label: "nct.dialog.form",
+        detail: "Form dialog",
+        documentation: "Show a form dialog with select, checkbox, radio, textarea, and number fields. Fields can use visibleWhen for conditional display. Returns an object keyed by visible field name.",
+        template: "const values = await nct.dialog.form({\n  title: '${1:Options}',\n  message: '${2:Choose how to continue}',\n  fields: [\n    { type: 'select', name: '${3:env}', label: '${4:Environment}', options: ['${5:dev}', '${6:prod}'], defaultValue: '${5:dev}' },\n    { type: 'checkbox', name: '${7:restart}', label: '${8:Restart service}', defaultValue: true },\n    { type: 'textarea', name: '${9:notes}', label: '${10:Notes}', required: false, visibleWhen: { field: '${3:env}', notEquals: '${5:dev}' } },\n    { type: 'number', name: '${11:retries}', label: '${12:Retries}', defaultValue: 3, min: 0, step: 1 },\n  ],\n});",
+    },
+    Method {
+        label: "nct.dialog.prompt",
+        detail: "Prompt dialog",
+        documentation: "Show an input dialog and return the entered string.",
+        template: "const value = await nct.dialog.prompt('${1:Input}', '${2:}');",
+    },
+    Method {
+        label: "nct.dialog.radio",
+        detail: "Radio dialog",
+        documentation: "Show a radio-choice dialog and return the selected option value.",
+        template: "const value = await nct.dialog.radio('${1:Choose one}', ['${2:first}', '${3:second}'], '${2:first}');",
+    },
+    Method {
+        label: "nct.dialog.select",
+        detail: "Select dialog",
+        documentation: "Show a single-select dialog and return the selected option value.",
+        template: "const value = await nct.dialog.select('${1:Choose one}', ['${2:first}', '${3:second}'], '${2:first}');",
+    },
+    Method {
+        label: "nct.log",
+        detail: "Script log",
+        documentation: "Append a line to the script run log panel.",
+        template: "nct.log('${1:message}');",
+    },
+    Method {
+        label: "nct.progress.done",
+        detail: "Finish progress phase",
+        documentation: "Complete the current determinate progress phase.",
+        template: "nct.progress.done();",
+    },
+    Method {
+        label: "nct.progress.set",
+        detail: "Set progress position",
+        documentation: "Set determinate progress to a specific index.",
+        template: "nct.progress.set(${1:current}, '${2:detail}');",
+    },
+    Method {
+        label: "nct.progress.start",
+        detail: "Start determinate progress",
+        documentation: "Opt in to a labeled X/Y progress bar for known-length loops.",
+        template: "nct.progress.start('${1:Phase name}', ${2:total});",
+    },
+    Method {
+        label: "nct.progress.step",
+        detail: "Advance progress",
+        documentation: "Increment determinate progress by one step.",
+        template: "nct.progress.step('${1:detail}');",
+    },
+    Method {
+        label: "nct.screen.clear",
+        detail: "Clear terminal screen",
+        documentation: "Send a clear-screen sequence to the terminal.",
+        template: "await nct.screen.clear();",
+    },
+    Method {
+        label: "nct.screen.getText",
+        detail: "Read terminal text",
+        documentation: "Read visible terminal buffer text or a row range.",
+        template: "const output = await nct.screen.getText();",
+    },
+    Method {
+        label: "nct.screen.send",
+        detail: "Send text",
+        documentation: "Send text to the terminal without pressing Enter.",
+        template: "await nct.screen.send('${1:text}');",
+    },
+    Method {
+        label: "nct.screen.sendLine",
+        detail: "Send line + Enter",
+        documentation: "Send text to the terminal followed by carriage return.",
+        template: "await nct.screen.sendLine('${1:command}');",
+    },
+    Method {
+        label: "nct.screen.waitForPrompt",
+        detail: "Wait for shell prompt",
+        documentation: "Wait until an interactive shell prompt appears (# for root, $ for regular user).",
+        template: "await nct.screen.waitForPrompt(${1:30000});",
+    },
+    Method {
+        label: "nct.screen.waitForText",
+        detail: "Wait for literal text",
+        documentation: "Wait until the exact text appears in session output. Regex characters are treated as normal text.",
+        template: "await nct.screen.waitForText('${1:text}', ${2:30000});",
+    },
+    Method {
+        label: "nct.screen.waitForRegex",
+        detail: "Wait for regex match",
+        documentation: "Wait until session output matches a regular expression. String patterns use dotAll matching for multiline output.",
+        template: "await nct.screen.waitForRegex('${1:pattern}', ${2:30000});",
+    },
+    Method {
+        label: "nct.screen.waitFor",
+        detail: "Wait for terminal output (legacy)",
+        documentation: "Compatibility helper. Plain string patterns are literal; legacy /regex/flags strings still work, but prefer waitForText for text or waitForRegex for regular expressions.",
+        template: "await nct.screen.waitFor('${1:text}', ${2:30000});",
+    },
+    Method {
+        label: "nct.screen.waitForAny",
+        detail: "Wait for any pattern",
+        documentation: "Wait until any of the given patterns appears in session output.",
+        template: "await nct.screen.waitForAny(['# ', '$ ', '~# ', '~$ '], ${1:30000});",
+    },
+    Method {
+        label: "nct.session.disconnect",
+        detail: "Disconnect session",
+        documentation: "Close the current terminal session.",
+        template: "await nct.session.disconnect();",
+    },
+    Method {
+        label: "nct.session.sleep",
+        detail: "Pause script",
+        documentation: "Pause script execution for the given milliseconds.",
+        template: "await nct.session.sleep(${1:1000});",
+    },
+    Method {
+        label: "nct.session.startLog",
+        detail: "Start session log",
+        documentation: "Start writing session output to a local log file.",
+        template: "await nct.session.startLog('${1:./script.log}');",
+    },
+    Method {
+        label: "nct.session.stopLog",
+        detail: "Stop session log",
+        documentation: "Stop the active script log stream.",
+        template: "await nct.session.stopLog();",
+    },
+    Method {
+        label: "nct.sleep",
+        detail: "Pause script",
+        documentation: "Alias for nct.session.sleep.",
+        template: "await nct.sleep(${1:1000});",
+    },
+];

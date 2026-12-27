@@ -1,0 +1,480 @@
+//! One-way first-run import. Only read checked, bounded, in-memory copies of
+//! the Netcatty origin under a platform-specific read lock. Never open IndexedDB with a
+//! writable database engine, execute JS or replay an unsupported record.
+use super::*;
+#[cfg(unix)]
+use rustix::fs::{FlockOperation, Mode, OFlags, fcntl_lock};
+use std::{collections::BTreeSet, io::Read};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+pub(super) use super::windows_io::open;
+#[cfg(windows)]
+use super::windows_io::{lock_database, check_directory};
+mod attachments;
+mod blink;
+mod level;
+mod legacy;
+#[cfg(target_os="macos")]
+pub(super) use legacy::has_legacy;
+#[cfg(test)]
+mod tests;
+
+type Result<T> = std::result::Result<T, ()>;
+const MAX_TOTAL: usize = 64 << 20;
+const MAX_ROW: usize = 8 << 20;
+// A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
+// aggregate read, inflated-byte and node limits across all databases.
+const MAX_CHAT: usize = 32 << 20;
+const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
+
+fn ensure(valid: bool) -> Result<()> {
+    valid.then_some(()).ok_or(())
+}
+fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+    let (head, tail) = input.split_at_checked(len).ok_or(())?;
+    *input = tail;
+    Ok(head)
+}
+fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
+    take(input, N)?.try_into().map_err(|_| ())
+}
+fn byte(input: &mut &[u8]) -> Result<u8> {
+    Ok(array::<1>(input)?[0])
+}
+fn varint(input: &mut &[u8]) -> Result<usize> {
+    let mut value = 0;
+    for shift in (0..63).step_by(7) {
+        let octet = byte(input)?;
+        value |= usize::from(octet & 127) << shift;
+        if octet & 128 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(())
+}
+fn sized<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let len = varint(input)?;
+    take(input, len)
+}
+fn utf16(bytes: &[u8], decode: fn([u8; 2]) -> u16) -> Result<String> {
+    ensure(bytes.len() % 2 == 0)?;
+    char::decode_utf16(bytes.chunks_exact(2).map(|b| decode([b[0], b[1]])))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| ())
+}
+fn string(input: &mut &[u8]) -> Result<String> {
+    let len = varint(input)?;
+    ensure(len <= 2048)?;
+    utf16(take(input, 2 * len)?, u16::from_be_bytes)
+}
+
+#[cfg(unix)]
+fn check_directory(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    ensure(meta.is_dir() && meta.mode() & 0o022 == 0 && meta.uid() == rustix::process::geteuid().as_raw())
+}
+
+#[cfg(unix)]
+fn lock_database(path: &Path) -> Result<File> {
+    let file = open(path)?;
+    fcntl_lock(&file, FlockOperation::NonBlockingLockShared).map_err(|_| ())?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+pub(super) fn open(path: &Path) -> Result<File> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    #[cfg(target_os="macos")]
+    let file = File::from(rustix::fs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty()).map_err(|_| ())?);
+    #[cfg(target_os="linux")]
+    let file = File::from(rustix::fs::openat2(
+        rustix::fs::CWD, path, flags, Mode::empty(), rustix::fs::ResolveFlags::NO_SYMLINKS
+    ).map_err(|_| ())?);
+    let meta = file.metadata().map_err(|_| ())?;
+    ensure(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.mode() & 0o022 == 0
+            && meta.uid() == rustix::process::geteuid().as_raw(),
+    )?;
+    Ok(file)
+}
+
+pub(super) struct Source {
+    comparator: &'static [u8],
+    path: PathBuf,
+    _lock: File,
+    remaining: usize,
+}
+impl Source {
+    fn new(root: &Path) -> Result<Self> {
+        Self::database(root, PATH, b"idb_cmp1")
+    }
+    fn database(root: &Path, relative: &str, comparator: &'static [u8]) -> Result<Self> {
+        let path = root.join(relative);
+        for dir in [root, path.parent().ok_or(())?, &path] {
+            check_directory(dir)?;
+        }
+        let lock = lock_database(&path.join("LOCK"))?;
+        Ok(Self {
+            path,
+            comparator,
+            _lock: lock,
+            remaining: MAX_TOTAL,
+        })
+    }
+
+    fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>> {
+        self.copy(&self.path.join(name), limit)
+    }
+    fn copy(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>> {
+        let file = open(path)?;
+        let meta = file.metadata().map_err(|_| ())?;
+        let len = usize::try_from(meta.len()).map_err(|_| ())?;
+        ensure(len <= limit)?;
+        self.remaining = self.remaining.checked_sub(len).ok_or(())?;
+        let mut bytes = Vec::with_capacity(len);
+        (&file)
+            .take(len as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ())?;
+        let after = file.metadata().map_err(|_| ())?;
+        ensure(
+            len == bytes.len()
+                && meta.len() == after.len()
+                && meta.modified().ok() == after.modified().ok(),
+        )?;
+        Ok(bytes)
+    }
+
+    fn blob(&mut self, db: u8, mut link: &[u8], mut wrapper: &[u8], max: usize) -> Result<Vec<u8>> {
+        ensure(byte(&mut link)? == 0)?;
+        let number = varint(&mut link)?;
+        // Chromium partitions external objects by the next byte of
+        // their number. Once the counter passes 255, files move to 01/.
+        let number = u16::try_from(number).map_err(|_| ())?;
+        ensure(number != 0)?;
+        ensure(string(&mut link)? == "application/vnd.blink-idb-value-wrapper")?;
+        let size = varint(&mut link)?;
+        ensure(
+            size <= max
+                && link.is_empty()
+                && varint(&mut wrapper)? == size
+                && varint(&mut wrapper)? == 0
+                && wrapper.is_empty(),
+        )?;
+        let path = self
+            .path
+            .with_extension("blob")
+            .join(format!("{db:x}/{:02x}/{number:x}", number >> 8));
+        let data = self.copy(&path, size)?;
+        ensure(data.len() == size)?;
+        Ok(data)
+    }
+}
+
+#[cfg(any(target_os="linux",windows,test))]
+pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
+    let mut source = Source::database(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator")?;
+    let mut rows = level::live(&mut source)?;
+    ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
+    // The autocomplete store predates the netcatty_ convention. Keep
+    // the origin check and admit only its known colon-style keys.
+    rows.retain(|key, _| {
+        key.strip_prefix(b"_app://netcatty\0\x01").is_some_and(|name| {
+            name.starts_with(b"netcatty_")
+                || name == completions::HISTORY.as_bytes()
+                || name == completions::CLEARED.as_bytes()
+                || name.starts_with(completions::SEEDED_PREFIX.as_bytes())
+        })
+    });
+    Ok((source,rows))
+}
+
+type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+fn store(rows: &Rows, name: &str, store: &str) -> Result<Option<(u8, u8)>> {
+    let mut database = None;
+    for (key, value) in rows {
+        let Some(mut input) = key.strip_prefix(&[0, 0, 0, 0, 201]) else {
+            continue;
+        };
+        let origin = string(&mut input)?;
+        let db = string(&mut input)?;
+        if db == name {
+            ensure(
+                input.is_empty()
+                    && matches!(origin.as_str(), "app_netcatty_0@1" | "app_netcatty_0"),
+            )?;
+            let [id] = value.as_slice() else {
+                return Err(());
+            };
+            ensure(*id != 0 && database.replace(*id).is_none())?;
+        }
+    }
+    let Some(database) = database else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for (key, value) in rows {
+        if let [0, id, 0, 0, 50, table, 0] = key.as_slice() {
+            if *id == database && utf16(value, u16::from_be_bytes)? == store {
+                ensure(*table > 0 && *table < 128 && found.replace((database, *table)).is_none())?;
+            }
+        }
+    }
+    found.map(Some).ok_or(())
+}
+
+fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
+    let Some(raw) = recovery else {
+        return Ok(BTreeSet::new());
+    };
+    let recovery: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let pending = recovery.get("pendingReadId").and_then(Value::as_str);
+    Ok(recovery
+        .get("quarantinedIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(pending)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+// Only isolate individual values after level::live validated the manifest,
+// checksums, record versions and deletions. Never retry a failed decode with
+// fresh budgets or an older version of the key.
+struct Decoder<'a> {
+    source: &'a mut Source,
+    rows: &'a Rows,
+    limit: usize,
+    nodes: usize,
+}
+
+impl Decoder<'_> {
+    fn decode(&mut self, key: &[u8], mut data: &[u8], max: usize) -> Result<Value> {
+        varint(&mut data)?;
+        let separate;
+        let data = if let Some(wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) {
+            let mut blob_key = key.to_owned();
+            blob_key[3] = 3;
+            separate =
+                self.source
+                    .blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper, max)?;
+            separate.as_slice()
+        } else {
+            data
+        };
+        ensure(data.len() <= max)?;
+        blink::decode(data, &mut self.limit, &mut self.nodes, max)
+    }
+}
+
+#[derive(Default)]
+struct Imported {
+    migration_completed: bool,
+    unreadable_ids: BTreeSet<String>,
+    report: crate::models::DesktopHistoryImport,
+    chats: Option<Vec<Value>>,
+    replay: BTreeMap<String, String>,
+}
+impl Imported {
+    fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
+        let mut source = Source::new(root)?;
+        let rows = level::live(&mut source)?;
+        let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
+        let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
+        // Older profiles can lack the optional mirror. A broken recovery
+        // marker must not allow a chat read or suppress unrelated replays.
+        let metadata = store(&rows, "netcatty_ai_sessions", "meta");
+        let meta = metadata.ok().flatten();
+        let excluded = blocked(recovery);
+        let mut output = Self {
+            migration_completed: metadata.is_err(),
+            chats: chats.map(|_| Vec::new()),
+            ..Default::default()
+        };
+        let mut decoder = Decoder {
+            source: &mut source,
+            rows: &rows,
+            limit: MAX_TOTAL,
+            nodes: 500_000,
+        };
+        let mut mirror = None;
+        for (key, value) in &rows {
+            let [0, db, table, 1, tail @ ..] = key.as_slice() else {
+                continue;
+            };
+            let source_id = Some((*db, *table));
+            if source_id != chats && source_id != replay && source_id != meta {
+                continue;
+            }
+            let mut tail = tail;
+            ensure(byte(&mut tail)? == 1)?;
+            let id = string(&mut tail)?;
+            ensure(tail.is_empty() && !id.is_empty())?;
+            if source_id == meta {
+                if id == "migrationCompleted" {
+                    output.migration_completed = true;
+                }
+                if id == "activeSessionMap" {
+                    mirror = Some((key, value));
+                }
+                continue;
+            }
+            let chat = source_id == chats;
+            if chat && excluded.as_ref().map_or(true, |ids| ids.contains(&id)) {
+                output.report.skipped_chats += 1;
+                continue;
+            }
+            let decoded = decoder
+                .decode(key, value, if chat { MAX_CHAT } else { MAX_ROW })
+                .ok()
+                .filter(|item| item["id"].as_str() == Some(&id));
+            if chat {
+                if let Some(mut item) = decoded.filter(|item| {
+                    item["messages"].is_array()
+                        && item["updatedAt"].is_u64()
+                        && item["title"].is_string()
+                        && item["agentId"].is_string()
+                        && matches!(
+                            item["scope"]["type"].as_str(),
+                            Some("terminal" | "workspace" | "global")
+                        )
+                }) {
+                    attachments::strip_oversized(&mut item);
+                    output.chats.as_mut().ok_or(())?.push(item);
+                } else {
+                    output.unreadable_ids.insert(id);
+                    output.report.skipped_chats += 1;
+                }
+            } else if let Some(Value::String(text)) = decoded.map(|mut row| row["data"].take()) {
+                output.replay.insert(id, text);
+            } else {
+                output.report.skipped_replays += 1;
+            }
+        }
+        // Decode optional metadata last so it cannot displace actual history.
+        if let (Some((key, value)), Some(chats)) = (mirror, output.chats.as_ref()) {
+            if let Ok(row) = decoder.decode(key, value, MAX_ROW) {
+                if let Some(map) = row["value"]
+                    .as_object()
+                    .filter(|_| row["key"] == "activeSessionMap")
+                {
+                    let live = chats
+                        .iter()
+                        .filter_map(|c| c["id"].as_str())
+                        .collect::<BTreeSet<_>>();
+                    for (scope, id) in map {
+                        if scope.len() > 2048 {
+                            continue;
+                        }
+                        let Some((kind, target)) = scope.split_once(':') else {
+                            continue;
+                        };
+                        if !matches!(kind, "global" | "workspace" | "terminal")
+                            || (kind != "global" && target.is_empty())
+                        {
+                            continue;
+                        }
+                        if id.is_null() || id.as_str().is_some_and(|s| live.contains(s)) {
+                            output
+                                .report
+                                .selections
+                                .insert(scope.clone(), id.as_str().map(str::to_owned));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(chats) = &mut output.chats {
+            chats.sort_by_key(|row| std::cmp::Reverse(row["updatedAt"].as_u64().unwrap_or(0)));
+        }
+        Ok(output)
+    }
+
+    fn attach(mut self, doc: &mut Value) {
+        if let Some(chats) = self.chats {
+            if doc["payload"]["aiSessions"].is_null() {
+                doc["payload"]["aiSessions"] = Value::Array(chats);
+            }
+        }
+        if self.report != Default::default() {
+            doc["desktopHistoryImport"] = serde_json::json!(self.report);
+        }
+        if let Some(logs) = doc["connectionLogs"].as_array_mut() {
+            for log in logs {
+                if log["terminalData"].as_str().is_some_and(|v| !v.is_empty()) {
+                    continue;
+                }
+                if let Some(data) = log["id"].as_str().and_then(|id| self.replay.remove(id)) {
+                    log["terminalData"] = data.into();
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn exists(root: &Path) -> bool {
+    root.join(PATH).join("CURRENT").is_file()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), DomainError> {
+    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
+    blocked(recovery.as_deref()).map_err(|_| invalid())?;
+    let mut items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
+        Imported::read(&data.root, recovery.as_deref()).map_err(|_| invalid())?
+    } else {
+        Imported::default()
+    };
+    if !items.migration_completed {
+        legacy::recover(data, &mut items, recovery.as_deref())?;
+    }
+    if items.report.skipped_chats != 0 || items.report.skipped_replays != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn seed(data: &Desktop, doc: &mut Value) -> std::result::Result<bool, DomainError> {
+    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
+    let read = if exists(&data.root) {
+        Imported::read(&data.root, recovery.as_deref())
+    } else {
+        Ok(Imported::default())
+    };
+    let Ok(mut items) = read else {
+        eprintln!(
+            "Skipped Netcatty chat and replay import: unsupported, busy or invalid IndexedDB. Original files were not changed."
+        );
+        #[cfg(any(target_os="linux",windows))]
+        return Err(invalid());
+        #[cfg(target_os="macos")]
+        return Ok(false);
+    };
+    if !items.migration_completed {
+        legacy::recover(data, &mut items, recovery.as_deref())?;
+    }
+    if !items.report.selections.is_empty()
+        && data.db.read("netcatty_ai_active_session_map_v1")?.is_some()
+    {
+        items.report.selections.clear();
+    }
+    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
+        eprintln!(
+            "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
+            items.report.skipped_chats, items.report.skipped_replays
+        );
+        // Publishing even one native file prevents a corrected first-run retry.
+        #[cfg(any(target_os = "linux", windows))]
+        return Err(invalid());
+    }
+    let recognized =
+        items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;
+    items.attach(doc);
+    Ok(recognized)
+}

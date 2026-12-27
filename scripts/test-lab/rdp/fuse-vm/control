@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+name=nc-fuse-$UID
+docker exec "$name" sh -ec 'mkdir /tmp/NCRW /tmp/NCRO; echo rw-seed >/tmp/NCRW/seed.txt; echo ro-seed >/tmp/NCRO/seed.txt; chmod 500 /tmp/NCRO'
+"$(dirname "$0")/vm" password | docker exec -i "$name" xvfb-run -a xfreerdp /v:127.0.0.1:3389 /u:lab /from-stdin:force /sec:tls /cert:ignore /size:1024x768 /drive:NCRW,/tmp/NCRW /drive:NCRO,/tmp/NCRO -clipboard >/dev/null 2>&1

@@ -1,0 +1,164 @@
+diff --git a/src/drivers/httpSqlDriver.ts b/src/drivers/httpSqlDriver.ts
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -499,6 +499,7 @@
+   errors?: Array<{ code?: number; message?: string }>;
+   result?: Array<{
+     success?: boolean;
++    error?: string;
+     results?: Array<Record<string, unknown>> | { columns?: string[]; rows?: unknown[][] };
+     meta?: {
+       changes?: number;
+@@ -986,7 +987,8 @@
+       case 'cloudflare-d1': {
+         const res = await this.executeSingle('SELECT sqlite_version()');
+         const v = res.rows[0]?.[0];
+-        return v ? `Cloudflare D1 (SQLite ${String(v)})` : 'Cloudflare D1';
++        if (typeof v !== 'string' || !v.trim()) throw new QueryError('Invalid Cloudflare D1 version response');
++        return `Cloudflare D1 (SQLite ${v})`;
+       }
+ 
+       case 'iotdb': {
+@@ -2095,27 +2097,54 @@
+       timeoutMs: options?.timeoutMs ?? config.timeoutMs ?? 30000,
+       signal: options?.signal,
+     });
+-    if (resp.status >= 400) {
+-      throw new QueryError(decodeResponseText(resp).trim() || `Cloudflare D1 HTTP ${resp.status}`);
+-    }
+-
+-    const parsed = decodeResponseJson<CloudflareD1Response>(resp);
+-    if (parsed.success === false) {
+-      const firstErr = parsed.errors?.[0];
+-      throw new QueryError(firstErr?.message || 'Cloudflare D1 query error', {
++    const invalid = 'Invalid Cloudflare D1 response';
++    const httpFailure = resp.status < 200 || resp.status >= 300;
++    const httpError = `Cloudflare D1 HTTP ${resp.status}`;
++    let parsed: CloudflareD1Response;
++    try {
++      parsed = decodeResponseJson<CloudflareD1Response>(resp);
++    } catch {
++      throw new QueryError(httpFailure ? decodeResponseText(resp).trim() || httpError : invalid);
++    }
++    const firstErr = parsed?.errors?.[0];
++    if (httpFailure || parsed?.success === false || firstErr) {
++      throw new QueryError(firstErr?.message || (httpFailure ? httpError : 'Cloudflare D1 query error'), {
+         code: firstErr?.code !== undefined ? String(firstErr.code) : undefined,
+       });
+     }
+ 
+-    const stmtResult = parsed.result?.[0];
+-    if (stmtResult && stmtResult.success === false) {
+-      throw new QueryError('Cloudflare D1 statement failed');
++    // query() splits statements before sending. Never report a missing result as zero affected rows.
++    if (parsed?.success !== true || !Array.isArray(parsed.result) || parsed.result.length !== 1) {
++      throw new QueryError(invalid);
++    }
++    const stmtResult = parsed.result[0];
++    if (!stmtResult || (stmtResult.success !== undefined && typeof stmtResult.success !== 'boolean')) {
++      throw new QueryError(invalid);
++    }
++    if (stmtResult.success === false || stmtResult.error) {
++      throw new QueryError(stmtResult.error || 'Cloudflare D1 statement failed');
++    }
++    // D1 permits a metadata-only response and does not require per-statement success.
++    const rawResults = stmtResult.results === undefined && (stmtResult.success || stmtResult.meta)
++      ? [] : stmtResult.results;
++    if (!rawResults || typeof rawResults !== 'object') {
++      throw new QueryError(invalid);
++    }
++    if (Array.isArray(rawResults)) {
++      if (rawResults.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
++        throw new QueryError(invalid);
++      }
++    } else {
++      const { columns, rows } = rawResults;
++      if (!Array.isArray(columns) || columns.some(c => typeof c !== 'string') ||
++          !Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length !== columns.length)) {
++        throw new QueryError(invalid);
++      }
+     }
+ 
+     let columns: ColumnMeta[] = [];
+     const rows: CellValue[][] = [];
+     let truncated = false;
+-    const rawResults = stmtResult?.results;
+ 
+     if (Array.isArray(rawResults)) {
+       const colNames = rawResults.length > 0 ? Object.keys(rawResults[0]) : [];
+diff --git a/tests/d1Response.test.ts b/tests/d1Response.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/d1Response.test.ts
+@@ -0,0 +1,71 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
++
++const ok = (results: unknown) => ({success:true, result:[{success:true,results}]});
++async function query(payload: unknown, status = 200, maxRows?: number) {
++  const driver = new HttpSqlDriver('cloudflare-d1');
++  let count = 0;
++  await driver.connect({ engine: 'cloudflare-d1', accountId: 'project', database: 'db-id', apiKey: 'fixture' }, {
++    connect: async () => { throw new Error('unexpected stream'); },
++    httpRequest: async req => {
++      assert.equal(new URL(req.url).pathname, '/client/v4/accounts/project/d1/database/db-id/query');
++      const probe = count++ === 0;
++      const data = probe ? ok([{version:'3.45'}]) : payload;
++      return { status: probe ? 200 : status, headers:{},
++        body:new TextEncoder().encode(typeof data === 'string' ? data : JSON.stringify(data)) };
++    },
++  });
++  return (await driver.query('SELECT title FROM sample', {maxRows})).results[0];
++}
++
++test('D1 surfaces API message and code on a failed HTTP request', async () => {
++  await assert.rejects(query({success:false,errors:[{code:7500,message:'no such table: missing_table'}]},400),
++    {message:'no such table: missing_table',code:'7500'});
++});
++
++test('D1 rejects missing or ambiguous statement responses', async () => {
++  for (const body of [{}, {success:true,result:[]}, {success:true,result:[{}]}, {success:true,result:[null]}, ok(null),
++                       {success:true,result:[{success:true,results:[]},{success:false}]}, '', 'not-json']) {
++    await assert.rejects(query(body), /Invalid Cloudflare D1 response/);
++  }
++});
++
++test('D1 rejects malformed rows including data outside the display limit', async () => {
++  for (const results of [[null],[{title:'a'},'bad'], {columns:['title'],rows:[[1,2]]}, {rows:[]}]) {
++    await assert.rejects(query(ok(results),200,1), /Invalid Cloudflare D1 response/);
++  }
++});
++
++test('D1 retains statement error details and non-JSON HTTP errors', async () => {
++  await assert.rejects(query({success:true,result:[{success:false,error:'write rejected'}]}), /write rejected/);
++  await assert.rejects(query('service unavailable',503), /service unavailable/);
++});
++
++test('D1 preserves empty results, Unicode, nulls, row limits and write metadata', async () => {
++  const empty = await query(ok([]));
++  assert.deepEqual(empty.rows,[]);
++  const grid = await query(ok([{title:'中文',n:null},{title:'余',n:2}]),200,1);
++  assert.deepEqual(grid.rows,[['中文',null]]);
++  assert.equal(grid.truncated,true);
++  const written = await query({success:true,result:[{success:true,results:[],meta:{changes:1,last_row_id:7}}]});
++  assert.equal(written.affectedRows,1);
++  assert.equal(written.insertId,7);
++  assert.deepEqual((await query(ok({columns:['title'],rows:[['列']]}))).rows,[['列']]);
++});
++
++test('D1 accepts optional statement fields and metadata-only responses', async () => {
++  const rows = await query({success:true,result:[{results:[{title:'可选'}]}]});
++  assert.deepEqual(rows.rows,[['可选']]);
++  const write = await query({success:true,result:[{meta:{changes:3}}]});
++  assert.equal(write.affectedRows,3);
++  assert.deepEqual(write.rows,[]);
++});
++
++test('D1 version probe cannot accept an empty response as a live connection', async () => {
++  const driver = new HttpSqlDriver('cloudflare-d1');
++  await assert.rejects(driver.connect({ engine:'cloudflare-d1', accountId:'project', database:'db-id' }, {
++    connect: async () => { throw new Error('unexpected stream'); },
++    httpRequest: async () => ({status:200, headers:{}, body:new TextEncoder().encode(JSON.stringify(ok([])))}),
++  }), /Invalid Cloudflare D1 version response/);
++});

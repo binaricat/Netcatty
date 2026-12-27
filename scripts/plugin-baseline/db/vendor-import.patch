@@ -1,0 +1,114 @@
+--- a/src/ui/connectionTransfer.ts
++++ b/src/ui/connectionTransfer.ts
+@@ -4,7 +4,7 @@
+  */
+ 
+ import type { DriverId } from '../driverRegistry';
+-import { driverById } from '../driverRegistry';
++import { driverById, drivers } from '../driverRegistry';
+ import { connectionOptions } from './storage';
+ import { makeDefaultConnection } from './sessionManager';
+ import type { SavedConnection } from './types';
+@@ -34,6 +34,28 @@
+     }),
+   };
+   return JSON.stringify(bundle, null, 2);
++}
++
++// A generic provider (e.g. PostgreSQL) may be paired with a product-specific
++// driver and vice versa. Match known identifiers, never names or hostnames.
++const wireAliases = drivers.filter(d =>
++  (d.wireFamily === 'mysql' || d.wireFamily === 'postgres') &&
++  d.id !== 'mysql' && d.id !== 'postgres',
++);
++
++function dbeaverDefaults(provider?: string, driver?: string) {
++  const ids = [provider, driver].map(s =>
++    (s ?? '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
++  );
++  const gaussMysql = ids.some(id => ['gaussdb-mysql', 'gaussdb-for-mysql'].includes(id));
++  if (gaussMysql || ids.includes('gaussdb-dws') || ids.includes('gaussdb')) {
++    const mysql = gaussMysql || (!ids.includes('gaussdb-dws') && ids.some(id => /^mysql[0-9]*$/.test(id)));
++    return makeDefaultConnection('gaussdb', mysql ? 'gaussdb-mysql' : 'gaussdb-dws');
++  }
++  const product = wireAliases.find(d => ids.includes(d.id) ||
++    (d.id === 'kingbase' && ids.includes('kingbasees')) ||
++    (d.id === 'gbase8c' && ids.includes('gbase-8c')));
++  return makeDefaultConnection(product?.id ?? mapDbeaverProvider(provider, driver));
+ }
+ 
+ function mapDbeaverProvider(provider?: string, driver?: string): DriverId {
+@@ -117,11 +139,10 @@
+       const cfg = (entry.configuration && typeof entry.configuration === 'object'
+         ? entry.configuration
+         : {}) as Record<string, unknown>;
+-      const engine = mapDbeaverProvider(
++      const base = dbeaverDefaults(
+         typeof entry.provider === 'string' ? entry.provider : undefined,
+         typeof entry.driver === 'string' ? entry.driver : undefined,
+       );
+-      const base = makeDefaultConnection(engine);
+       const parsedPort = Number(cfg.port);
+       imported.push({
+         ...base,
+diff --git a/tests/vendorImport.test.ts b/tests/vendorImport.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/vendorImport.test.ts
+@@ -0,0 +1,56 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { importConnectionsJson, exportConnectionsJson } from '../src/ui/connectionTransfer';
++import { buildDriverConfig, engineToSqlDialect } from '../src/ui/sessionManager';
++
++function imported(provider: string, driver: string, port?: string) {
++  return importConnectionsJson(JSON.stringify({ connections: { sample: {
++    provider, driver, name: 'Alias', 'read-only': true,
++    configuration: { host: 'db.invalid', port, password: 'fixture-private' },
++  } } }))[0];
++}
++
++test('DBeaver GaussDB protocol survives native export and reimport', () => {
++  for (const [provider, driver, variant, port, family] of [
++    ['GaussDB', 'mysql', 'gaussdb-mysql', 3306, 'mysql'],
++    ['GaussDB for MySQL', 'mysql8', 'gaussdb-mysql', 3306, 'mysql'],
++    ['mysql', 'gaussdb-mysql', 'gaussdb-mysql', 3306, 'mysql'],
++    ['postgresql', 'gaussdb-dws', 'gaussdb-dws', 8000, 'postgres'],
++    ['gaussdb', 'postgresql', 'gaussdb-dws', 8000, 'postgres'],
++  ] as const) {
++    const row = imported(provider, driver);
++    const wire = exportConnectionsJson([row]);
++    assert.ok(!wire.includes('fixture-private'));
++    for (const item of [row, importConnectionsJson(wire)[0]]) {
++      assert.equal(item.engine, 'gaussdb');
++      assert.equal(item.variant, variant);
++      assert.equal(item.port, port);
++      assert.equal(item.readOnly, true);
++      assert.equal(item.hasPassword, false);
++      assert.equal(engineToSqlDialect(item), family);
++    }
++    assert.equal(buildDriverConfig(imported(provider, driver, '16543'), undefined).port, 16543);
++  }
++});
++
++test('DBeaver vendor identifiers take precedence over generic wire family names', () => {
++  for (const [engine, family, port] of [
++    ['kingbase', 'postgresql', 54321], ['highgo', 'postgresql', 5866],
++    ['uxdb', 'postgresql', 52025], ['gbase8c', 'postgresql', 5432],
++    ['vastbase', 'postgresql', 5432], ['redshift', 'postgresql', 5439],
++    ['goldendb', 'mysql', 3306], ['selectdb', 'mysql', 9030],
++    ['polardb', 'mysql', 3306], ['tdsql', 'mysql', 3306],
++    ['tidb', 'mysql', 4000], ['oceanbase', 'mysql', 2883],
++    ['opengauss', 'postgresql', 5432], ['oceanbase-oracle', 'mysql', 2883],
++  ] as const) {
++    for (const row of [imported(engine, family), imported(family, engine)]) {
++      assert.equal(row.engine, engine);
++      assert.equal(row.port, port);
++    }
++  }
++  assert.equal(imported('mysql', 'mysql8').engine, 'mysql');
++  assert.equal(imported('mysql', 'polardb-x').engine, 'mysql');
++  assert.equal(imported('KingbaseES', 'postgresql').engine, 'kingbase');
++  assert.equal(imported('postgresql', 'GBase-8c').engine, 'gbase8c');
++  assert.equal(imported('postgresql', 'postgres-jdbc').engine, 'postgres');
++});

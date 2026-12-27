@@ -1,0 +1,186 @@
+--- a/src/domain/collectors.ts
++++ b/src/domain/collectors.ts
+@@ -320,6 +320,18 @@
+   return `${bin} logs --tail ${safeLines} --timestamps -- '${id}' 2>&1`;
+ }
+ 
++// Use the same hint for the initial UI and the command chosen before
++// the first sample. A detected family always takes precedence.
++export function monitorOsHint(os?: string): MonitorOsFamily | undefined {
++  const hint = String(os || '').toLowerCase();
++  if (hint.includes('windows')) return 'windows';
++  if (hint.includes('mac') || hint.includes('darwin')) return 'macos';
++  if (hint.includes('freebsd')) return 'freebsd';
++  if (hint.includes('openbsd')) return 'openbsd';
++  if (hint.includes('netbsd')) return 'netbsd';
++  if (hint.includes('linux')) return 'linux';
++}
++
+ export function buildSystemLogsCommand(
+   source: SystemLogSource,
+   lines = 120,
+@@ -335,6 +347,9 @@
+   if (source === 'dmesg') {
+     return `(LC_ALL=C.UTF-8 dmesg -T 2>/dev/null || LC_ALL=C.UTF-8 dmesg 2>&1) | tail -n ${safeLines}`;
+   }
++  if (source === 'syslog' && osFamily === 'macos') {
++    return `tail -n ${safeLines} /var/log/system.log 2>&1`;
++  }
+   if (source === 'syslog') {
+     return `if [ -r /var/log/syslog ]; then tail -n ${safeLines} /var/log/syslog 2>&1; elif [ -r /var/log/messages ]; then tail -n ${safeLines} /var/log/messages 2>&1; else echo "System log file (/var/log/syslog or /var/log/messages) is not readable."; fi`;
+   }
+--- a/src/domain/i18n.ts
++++ b/src/domain/i18n.ts
+@@ -210,6 +210,7 @@
+   logSourceDmesg: 'dmesg',
+   logSourceSyslog: 'syslog',
+   logSourceMacos: 'macOS log',
++  logSourceWindows: 'Windows Event Log',
+   logPriorityAll: 'All',
+   logPriorityWarn: 'Warn+',
+   logPriorityErr: 'Error+',
+@@ -494,6 +495,7 @@
+   logSourceDmesg: 'dmesg',
+   logSourceSyslog: 'syslog',
+   logSourceMacos: 'macOS 日志',
++  logSourceWindows: 'Windows 事件日志',
+   logPriorityAll: '全部',
+   logPriorityWarn: '警告+',
+   logPriorityErr: '错误+',
+--- a/src/ui/tabs/ServicesTab.tsx
++++ b/src/ui/tabs/ServicesTab.tsx
+@@ -5,7 +5,7 @@
+   type PluginDataGridColumn,
+   type PluginDataGridSort,
+ } from '@netcatty/plugin-sdk/host-react';
+-import type { SafeContainerAction, SafeServiceAction } from '../../domain/collectors';
++import { monitorOsHint, type SafeContainerAction, type SafeServiceAction } from '../../domain/collectors';
+ import type { I18nKey } from '../../domain/i18n';
+ import type {
+   ContainerRow,
+@@ -34,6 +34,26 @@
+   | { kind: 'service'; unit: string }
+   | { kind: 'container'; runtime: 'docker' | 'podman'; id: string; name: string }
+   | { kind: 'system'; source: SystemLogSource };
++
++const logLabels: Record<SystemLogSource, I18nKey> = {
++  journald: 'logSourceJournald',
++  dmesg: 'logSourceDmesg',
++  syslog: 'logSourceSyslog',
++  macos: 'logSourceMacos',
++  windows: 'logSourceWindows',
++};
++
++function logSourcesFor(os?: MonitorOsFamily): SystemLogSource[] {
++  switch (os) {
++    case 'windows': return ['windows'];
++    case 'macos': return ['macos', 'syslog', 'dmesg'];
++    case 'freebsd':
++    case 'openbsd':
++    case 'netbsd': return ['syslog', 'dmesg'];
++    case 'linux': return ['journald', 'dmesg', 'syslog'];
++    default: return ['journald', 'dmesg', 'syslog', 'macos', 'windows'];
++  }
++}
+ 
+ export default function ServicesTab({ host, osFamily, engine, bridge, t }: ServicesTabProps) {
+   const [services, setServices] = useState<SystemdServiceRow[]>([]);
+@@ -175,8 +195,9 @@
+     [],
+   );
+ 
+-  const defaultSystemLogSource: SystemLogSource =
+-    osFamily === 'macos' ? 'macos' : osFamily === 'windows' ? 'windows' : 'journald';
++  const logFamily = osFamily && osFamily !== 'unknown' ? osFamily : monitorOsHint(host.os);
++  const logSources = useMemo(() => logSourcesFor(logFamily), [logFamily]);
++  const defaultSystemLogSource = logSources[0]!;
+ 
+   const fetchLogsForTarget = useCallback(
+     async (target: LogTarget, lines: 50 | 120 | 500, priority: LogPriorityFilter) => {
+@@ -201,6 +222,14 @@
+     },
+     [engine, host, t],
+   );
++
++  // OS detection may finish after the log viewer has opened. Re-read the
++  // source for that OS and invalidate any late reply from the previous one.
++  useEffect(() => {
++    if (logTarget?.kind === 'system' && !logSources.includes(logTarget.source)) {
++      void fetchLogsForTarget({ kind: 'system', source: defaultSystemLogSource }, logLines, logPriority);
++    }
++  }, [logTarget, logSources, defaultSystemLogSource, logLines, logPriority, fetchLogsForTarget]);
+ 
+   const executeOp = async (op: PendingOp) => {
+     setOpBusy(true);
+@@ -553,27 +582,19 @@
+               <span className="nm-mono">{logTitle}</span>
+               {logTarget.kind === 'system' && (
+                 <div className="nm-segmented">
+-                  {(['journald', 'dmesg', 'syslog', 'macos'] as const).map((src) => (
++                  {logSources.map((src) => (
+                     <button
+                       key={src}
+                       type="button"
+                       className={`nm-seg-btn ${logTarget.source === src ? 'nm-seg-btn-active' : ''}`}
+                       onClick={() => void fetchLogsForTarget({ kind: 'system', source: src }, logLines, logPriority)}
+                     >
+-                      {t(
+-                        src === 'journald'
+-                          ? 'logSourceJournald'
+-                          : src === 'dmesg'
+-                            ? 'logSourceDmesg'
+-                            : src === 'syslog'
+-                              ? 'logSourceSyslog'
+-                              : 'logSourceMacos',
+-                      )}
++                      {t(logLabels[src])}
+                     </button>
+                   ))}
+                 </div>
+               )}
+-              {(logTarget.kind === 'service' || (logTarget.kind === 'system' && (logTarget.source === 'journald' || logTarget.source === 'macos'))) && (
++              {(logTarget.kind === 'service' || (logTarget.kind === 'system' && (logTarget.source === 'journald' || logTarget.source === 'macos' || logTarget.source === 'windows'))) && (
+                 <select
+                   className="nm-select"
+                   value={logPriority}
+--- a/src/services/monitorEngine.ts
++++ b/src/services/monitorEngine.ts
+@@ -22,6 +22,7 @@
+   buildServicesAndContainersCommand,
+   buildSystemAuditCommand,
+   buildSystemLogsCommand,
++  monitorOsHint,
+   buildWindowsStatsCommand,
+   type SafeContainerAction,
+   type SafeProcessSignal,
+@@ -340,11 +341,7 @@
+     if (entry?.useWindowsFallback) return 'windows';
+     const fam = entry?.state.stats?.osFamily;
+     if (fam && fam !== 'unknown') return fam;
+-    const osHint = String(host.os || '').toLowerCase();
+-    if (osHint.includes('windows')) return 'windows';
+-    if (osHint.includes('mac') || osHint.includes('darwin')) return 'macos';
+-    if (osHint.includes('freebsd')) return 'freebsd';
+-    return 'linux';
++    return monitorOsHint(host.os) ?? 'linux';
+   }
+ 
+   #clearTimer(entry: HostInternal): void {
+--- a/tests/parsers.test.ts
++++ b/tests/parsers.test.ts
+@@ -38,6 +38,15 @@
+ 
+ const HOST_EXEC_MAX_BYTES = 8192;
+ 
++test('macOS file log and Windows Event Log respect source, limits and priority', () => {
++  assert.equal(buildSystemLogsCommand('syslog', 900, 'all', 'macos'), 'tail -n 500 /var/log/system.log 2>&1');
++  assert.match(buildSystemLogsCommand('syslog', 50, 'all', 'linux'), /var\/log\/messages/);
++  for (const [priority, filter] of [['warn', ';Level=1,2,3'], ['err', ';Level=1,2'], ['all', '']] as const) {
++    const command = buildSystemLogsCommand('windows', 50, priority, 'windows');
++    assert.ok(command.includes("Get-WinEvent -FilterHashtable @{LogName='System'" + filter + '} -MaxEvents 50'));
++  }
++});
++
+ test('Darwin unified log bypasses the zsh log builtin for every priority', () => {
+   for (const level of ['warn', 'err', 'all'] as const) {
+     const cmd = buildSystemLogsCommand('macos', 120, level);

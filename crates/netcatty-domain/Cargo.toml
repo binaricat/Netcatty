@@ -1,0 +1,72 @@
+[package]
+name = "netcatty-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure domain models, vault codecs, crypto, and helpers for Netcatty GPUI."
+
+[dependencies]
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+netcatty-quick-connect.workspace = true
+netcatty-vault-core.workspace = true
+netcatty-notes-core.workspace = true
+async-channel.workspace = true
+same-file = "1"
+icu_normalizer = "2"
+icu_collator = "2"
+icu_locale_core = "2"
+roxmltree = "0.21"
+aes-gcm.workspace = true
+argon2 = "0.6"
+base64.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+hmac.workspace = true
+keyring.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+sha2.workspace = true
+sys-locale = "0.3.2"
+thiserror.workspace = true
+totp-rs.workspace = true
+url.workspace = true
+percent-encoding = "2.3"
+uuid.workspace = true
+zeroize.workspace = true
+icu_decimal = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio.workspace = true
+secret-service = "5.2"
+rusty-leveldb = { version = "4.0.2", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+leveldb = "0.8.6"
+leveldb-sys = "2.0.9"
+db-key = "0.0.5"
+
+[features]
+desktop-fixtures = []
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]
+netcatty-catty-core.workspace = true
+crc32c = "0.6"
+snap = "1"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+aes = "0.8.4"
+cbc = "0.1.2"
+sha1 = "0.10"
+rustix = { version = "1", features = ["process"] }

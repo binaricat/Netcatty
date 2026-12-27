@@ -1,0 +1,35 @@
+use super::*;
+
+#[test]
+fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
+    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
+        let m = Messages::for_locale(locale);
+        for (raw, key) in [
+            ("Cloud GET HTTP 403", "cloudSync.task.forbidden"),
+            (
+                "WebDAV snapshot changed (HTTP 412)",
+                "cloudSync.task.changed",
+            ),
+            ("OAuth HTTP 401", "cloudSync.task.credentials"),
+            ("Status code: 503", "cloudSync.task.service"),
+            ("GET status 429", "cloudSync.task.rateLimit"),
+            ("certificate expired", "cloudSync.task.tls"),
+            ("connection refused", "cloudSync.task.network"),
+            (
+                "invalid password or tampered ciphertext",
+                "cloudSync.conflict.decryptFailed",
+            ),
+            ("unrecognized server failure", "cloudSync.sync.failed"),
+        ] {
+            let shown = failure(
+                &format!("{raw} https://demo:private@test.invalid/?token=private\n<x>"),
+                m,
+            );
+            assert!(shown.starts_with(m.text(key)), "{shown}");
+            assert!(!shown.contains("private") && !shown.contains("test.invalid"));
+            if raw.contains("412") {
+                assert!(shown.contains("412"));
+            }
+        }
+    }
+}

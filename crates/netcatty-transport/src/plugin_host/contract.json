@@ -1,0 +1,4211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "PluginManifest": {
+      "type": "object",
+      "required": [
+        "manifestVersion",
+        "id",
+        "name",
+        "version",
+        "publisher",
+        "engines",
+        "main"
+      ],
+      "properties": {
+        "$schema": {
+          "type": "string",
+          "format": "uri-reference"
+        },
+        "manifestVersion": {
+          "const": 1
+        },
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "displayName": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "version": {
+          "$ref": "#/$defs/SemanticVersion"
+        },
+        "publisher": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "icon": {
+          "$ref": "#/$defs/IconReference"
+        },
+        "homepage": {
+          "type": "string",
+          "format": "uri"
+        },
+        "repository": {
+          "type": "string",
+          "format": "uri"
+        },
+        "engines": {
+          "$ref": "#/$defs/PluginEngines"
+        },
+        "features": {
+          "$ref": "#/$defs/PluginFeatures"
+        },
+        "main": {
+          "$ref": "#/$defs/PluginEntrypoints"
+        },
+        "activationEvents": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ActivationEvent"
+          }
+        },
+        "permissions": {
+          "$ref": "#/$defs/PermissionSet"
+        },
+        "contributes": {
+          "$ref": "#/$defs/PluginContributions"
+        },
+        "companionExecutables": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/CompanionExecutable"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "main": {
+            "required": [
+              "data"
+            ],
+            "type": "object",
+            "properties": {
+              "data": {
+                "const": "theme"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "contributes": {
+            "required": [
+              "themes"
+            ],
+            "maxProperties": 1,
+            "type": "object",
+            "properties": {
+              "themes": true
+            }
+          },
+          "permissions": {
+            "maxProperties": 0,
+            "type": "object"
+          },
+          "activationEvents": {
+            "maxItems": 0,
+            "type": "array"
+          },
+          "companionExecutables": {
+            "maxItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "contributes"
+        ]
+      }
+    },
+    "PluginId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+    },
+    "LocalizedText": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      ]
+    },
+    "SemanticVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "IconReference": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ThemeIcon"
+        },
+        {
+          "$ref": "#/$defs/PackageIcon"
+        }
+      ]
+    },
+    "ThemeIcon": {
+      "type": "object",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "const": "theme"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PackageIcon": {
+      "type": "object",
+      "required": [
+        "kind",
+        "light"
+      ],
+      "properties": {
+        "kind": {
+          "const": "package"
+        },
+        "light": {
+          "$ref": "#/$defs/RelativePackagePath"
+        },
+        "dark": {
+          "$ref": "#/$defs/RelativePackagePath"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RelativePackagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*//)(?!.*\\\\)(?!.*[\\u0000-\\u001F<>:\"|?*])(?!\\.{1,2}(?:/|$))(?!.*\\/\\.{1,2}(?:/|$))(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\.[^/]*)?(?:/|$))(?!.*\\/(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\.[^/]*)?(?:/|$))(?!.*[. ](?:/|$))[^/]+(?:/[^/]+)*$"
+    },
+    "PluginEngines": {
+      "type": "object",
+      "required": [
+        "netcatty",
+        "api"
+      ],
+      "properties": {
+        "netcatty": {
+          "$ref": "#/$defs/SemverRange"
+        },
+        "api": {
+          "$ref": "#/$defs/SemverRange"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemverRange": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "A node-semver compatible range. Official consumers must also run semantic validation.",
+      "pattern": "^(?! *$)[0-9A-Za-z<>=~^*xX|.\\-+ ]+$"
+    },
+    "PluginFeatures": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/FeatureId"
+          }
+        },
+        "optional": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/FeatureId"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FeatureId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z0-9][a-z0-9_-]*)+$"
+    },
+    "PluginEntrypoints": {
+      "type": "object",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/RelativePackagePath"
+        },
+        "node": {
+          "$ref": "#/$defs/RelativePackagePath"
+        },
+        "data": {
+          "const": "theme"
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "data"
+        ],
+        "type": "object",
+        "properties": {
+          "data": {
+            "const": "theme"
+          }
+        }
+      },
+      "then": {
+        "maxProperties": 1
+      }
+    },
+    "ActivationEvent": {
+      "oneOf": [
+        {
+          "const": "onStartupFinished"
+        },
+        {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^on(?:Command|View|Provider):[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\\.[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*$"
+        }
+      ]
+    },
+    "PermissionSet": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/RequiredPermissionDeclaration"
+          }
+        },
+        "optional": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/PermissionDeclaration"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RequiredPermissionDeclaration": {
+      "description": "Required resource-scoped permissions must name their complete activation-time approval bounds.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/NonResourceScopedPermission"
+        },
+        {
+          "$ref": "#/$defs/RequiredPermissionResourceDeclaration"
+        }
+      ],
+      "not": {
+        "enum": [
+          "terminal.selection.read",
+          "terminal.input.propose"
+        ]
+      }
+    },
+    "NonResourceScopedPermission": {
+      "description": "A permission whose complete activation-time scope is represented by the permission name itself.",
+      "type": "string",
+      "enum": [
+        "storage",
+        "ai.invoke",
+        "ai.agent.use",
+        "ai.agent.actions",
+        "context.selected.list",
+        "context.selected.read",
+        "runtime.advanced",
+        "settings.read",
+        "settings.write",
+        "commands",
+        "menus",
+        "views",
+        "ui.interact",
+        "clipboard.read",
+        "clipboard.write",
+        "terminal.metadata",
+        "terminal.output",
+        "terminal.input",
+        "terminal.decorate",
+        "terminal.complete",
+        "terminal.intercept.input",
+        "terminal.intercept.output",
+        "vault.metadata",
+        "vault.write",
+        "vault.credentials",
+        "vault.hostExec",
+        "portForward.read",
+        "portForward.manage",
+        "snippets.read",
+        "snippets.write",
+        "workspace.read",
+        "workspace.navigate",
+        "sftp.read",
+        "sftp.write",
+        "secrets",
+        "provider.terminal",
+        "provider.connection",
+        "provider.authentication",
+        "provider.sync",
+        "provider.importer",
+        "terminal.selection.read",
+        "terminal.input.propose",
+        "network.hostStream"
+      ]
+    },
+    "RequiredPermissionResourceDeclaration": {
+      "type": "object",
+      "required": [
+        "permission",
+        "resources"
+      ],
+      "properties": {
+        "permission": {
+          "$ref": "#/$defs/ResourceScopedPermission"
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/BoundedPermissionResource"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "if": {
+        "properties": {
+          "permission": {
+            "const": "network.stream"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ByteStreamEndpoint"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResourceScopedPermission": {
+      "description": "A permission whose approval must be constrained to explicit canonical resources.",
+      "type": "string",
+      "enum": [
+        "network",
+        "network.stream",
+        "filesystem.read",
+        "filesystem.write",
+        "companion.execute"
+      ]
+    },
+    "BoundedPermissionResource": {
+      "description": "An explicit resource bound; the all-resources wildcard is not an activation-time bound.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "not": {
+        "const": "*"
+      }
+    },
+    "ByteStreamEndpoint": {
+      "description": "An exact outgoing TCP or TLS endpoint. No userinfo, path, wildcard, query, or implicit port. The host further canonicalizes and checks DNS and control addresses.",
+      "type": "string",
+      "minLength": 9,
+      "maxLength": 512,
+      "pattern": "^(tcp|tls)://(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9.-]+):[1-9][0-9]{0,4}$"
+    },
+    "PermissionDeclaration": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PluginPermission"
+        },
+        {
+          "$ref": "#/$defs/PermissionResourceDeclaration"
+        }
+      ]
+    },
+    "PluginPermission": {
+      "type": "string",
+      "enum": [
+        "storage",
+        "ai.invoke",
+        "ai.agent.use",
+        "ai.agent.actions",
+        "context.selected.list",
+        "context.selected.read",
+        "runtime.advanced",
+        "settings.read",
+        "settings.write",
+        "commands",
+        "menus",
+        "views",
+        "ui.interact",
+        "clipboard.read",
+        "clipboard.write",
+        "terminal.metadata",
+        "terminal.output",
+        "terminal.input",
+        "terminal.decorate",
+        "terminal.complete",
+        "terminal.intercept.input",
+        "terminal.intercept.output",
+        "vault.metadata",
+        "vault.write",
+        "vault.credentials",
+        "vault.hostExec",
+        "portForward.read",
+        "portForward.manage",
+        "snippets.read",
+        "snippets.write",
+        "workspace.read",
+        "workspace.navigate",
+        "sftp.read",
+        "sftp.write",
+        "network",
+        "network.stream",
+        "filesystem.read",
+        "filesystem.write",
+        "secrets",
+        "companion.execute",
+        "provider.terminal",
+        "provider.connection",
+        "provider.authentication",
+        "provider.sync",
+        "provider.importer",
+        "terminal.selection.read",
+        "terminal.input.propose",
+        "network.hostStream"
+      ]
+    },
+    "PermissionResourceDeclaration": {
+      "type": "object",
+      "required": [
+        "permission",
+        "resources"
+      ],
+      "properties": {
+        "permission": {
+          "$ref": "#/$defs/PluginPermission"
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/PermissionResource"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "if": {
+        "properties": {
+          "permission": {
+            "const": "network.stream"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ByteStreamEndpoint"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PermissionResource": {
+      "description": "A host-canonicalized permission resource. Filesystem resources may be absolute platform paths; other permission kinds impose narrower runtime limits.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "PluginContributions": {
+      "type": "object",
+      "properties": {
+        "themes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ThemePackContribution"
+          },
+          "minItems": 1
+        },
+        "settings": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/SettingContribution"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/CommandContribution"
+          }
+        },
+        "keybindings": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/KeybindingContribution"
+          }
+        },
+        "menus": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/MenuContribution"
+          }
+        },
+        "views": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ViewContribution"
+          }
+        },
+        "providers": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ProviderContribution"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemePackContribution": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "variant": {
+          "$ref": "#/$defs/ThemePackVariant"
+        },
+        "entry": {
+          "$ref": "#/$defs/RelativePackagePath"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "variant",
+        "entry"
+      ]
+    },
+    "ContributionId": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 192,
+      "description": "A globally unique contribution id. Semantic validation requires the exact '<pluginId>.' prefix.",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\\.[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*$"
+    },
+    "ThemePackVariant": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "SettingContribution": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "control",
+        "scope"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "control": {
+          "$ref": "#/$defs/SettingControl"
+        },
+        "scope": {
+          "$ref": "#/$defs/SettingScope"
+        },
+        "default": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "secret": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/SettingOption"
+          }
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "pattern": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "placeholder": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "when": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "restartRequired": {
+          "type": "boolean",
+          "default": false
+        },
+        "sync": {
+          "type": "boolean",
+          "default": false
+        },
+        "sortable": {
+          "type": "boolean",
+          "default": false
+        },
+        "valueSchema": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "group": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Host-rendered section heading. Settings and groups retain declaration order; no custom markup or styles."
+        }
+      },
+      "additionalProperties": false
+    },
+    "SettingControl": {
+      "type": "string",
+      "enum": [
+        "switch",
+        "radio",
+        "select",
+        "multiselect",
+        "text",
+        "textarea",
+        "number",
+        "slider",
+        "password",
+        "color",
+        "font",
+        "file",
+        "directory",
+        "keybinding",
+        "list",
+        "table"
+      ]
+    },
+    "SettingScope": {
+      "type": "string",
+      "enum": [
+        "application",
+        "workspace",
+        "host",
+        "session",
+        "device"
+      ]
+    },
+    "JsonValue": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/JsonPrimitive"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
+    },
+    "JsonPrimitive": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "SettingOption": {
+      "type": "object",
+      "required": [
+        "value",
+        "label"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContextKeyExpression": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "A host-parsed Context Key expression. Plugins must not evaluate this string themselves."
+    },
+    "CommandContribution": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "category": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "icon": {
+          "$ref": "#/$defs/IconReference"
+        },
+        "enablement": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "interactive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require commands.interactive for this command's fixed bounded host interaction budget. Does not grant UI or clipboard permissions."
+        }
+      },
+      "additionalProperties": false
+    },
+    "KeybindingContribution": {
+      "type": "object",
+      "required": [
+        "command",
+        "key"
+      ],
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mac": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "linux": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "windows": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "when": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MenuContribution": {
+      "type": "object",
+      "required": [
+        "command",
+        "location"
+      ],
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "alt": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "location": {
+          "$ref": "#/$defs/MenuLocation"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "icon": {
+          "$ref": "#/$defs/IconReference"
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "order": {
+          "type": "number"
+        },
+        "when": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "enablement": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "checked": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        },
+        "showKeybinding": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "MenuLocation": {
+      "type": "string",
+      "enum": [
+        "commandPalette",
+        "application",
+        "host/context",
+        "terminal/context",
+        "terminal/toolbar",
+        "statusBar"
+      ]
+    },
+    "ViewContribution": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "location"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "location": {
+          "$ref": "#/$defs/ViewLocation"
+        },
+        "icon": {
+          "$ref": "#/$defs/IconReference"
+        },
+        "order": {
+          "type": "number"
+        },
+        "when": {
+          "$ref": "#/$defs/ContextKeyExpression"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ViewLocation": {
+      "type": "string",
+      "enum": [
+        "aside",
+        "panel",
+        "tab",
+        "modal",
+        "vault-page",
+        "terminal-sidebar"
+      ]
+    },
+    "ProviderContribution": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/FeatureId"
+          }
+        },
+        "configurationSchema": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProviderKind": {
+      "type": "string",
+      "enum": [
+        "terminal.completion",
+        "terminal.decoration",
+        "terminal.link",
+        "terminal.hover",
+        "terminal.matcher",
+        "terminal.semantic",
+        "terminal.prompt",
+        "terminal.background",
+        "terminal.theme",
+        "terminal.interceptor.input",
+        "terminal.interceptor.output",
+        "connection",
+        "authentication",
+        "sync",
+        "importer"
+      ]
+    },
+    "CompanionExecutable": {
+      "type": "object",
+      "required": [
+        "id",
+        "variants"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "variants": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/CompanionExecutableVariant"
+          }
+        },
+        "permissions": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/PluginPermission"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CompanionExecutableVariant": {
+      "type": "object",
+      "required": [
+        "path",
+        "platforms",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/RelativePackagePath"
+        },
+        "platforms": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/CompanionPlatform"
+          }
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CompanionPlatform": {
+      "type": "string",
+      "enum": [
+        "darwin-arm64",
+        "darwin-x64",
+        "linux-arm64",
+        "linux-x64",
+        "win32-arm64",
+        "win32-x64"
+      ]
+    },
+    "PluginNetworkAuthorization": {
+      "type": "object",
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "enum": [
+            "Basic",
+            "Bearer"
+          ]
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemePackPalette": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "base": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "colors": {
+          "$ref": "#/$defs/ThemePackColors"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "formatVersion",
+        "base",
+        "colors"
+      ]
+    },
+    "ThemePackColors": {
+      "type": "object",
+      "properties": {
+        "background": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "foreground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "card": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "cardForeground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "popover": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "popoverForeground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "secondary": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "secondaryForeground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "muted": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "mutedForeground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "destructive": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "destructiveForeground": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "input": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "ImporterLimits": {
+      "description": "Host-enforced byte and record limits for one importer operation.",
+      "const": {
+        "maxInputBytes": 67108864,
+        "maxOutputBytes": 67108864,
+        "maxRecordBytes": 67108864,
+        "maxRecords": 10000
+      }
+    },
+    "ImporterDetectResult": {
+      "type": "object",
+      "required": [
+        "confidence"
+      ],
+      "properties": {
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "format": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterParseResult": {
+      "type": "object",
+      "required": [
+        "parsed",
+        "warnings",
+        "errors"
+      ],
+      "properties": {
+        "parsed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterRecord": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "draft"
+          ],
+          "properties": {
+            "type": {
+              "const": "draft"
+            },
+            "draft": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "host"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ImporterHostDraft"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "identity"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ImporterIdentityDraft"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "key"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ImporterKeyDraft"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "snippet"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ImporterSnippetDraft"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "group"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ImporterGroupDraft"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "message"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "warning",
+                "error"
+              ]
+            },
+            "code": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "completed"
+          ],
+          "properties": {
+            "type": {
+              "const": "progress"
+            },
+            "completed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ImporterHostDraft": {
+      "description": "A host draft normalized by Netcatty before Vault persistence. Executable startup commands and plaintext built-in credentials are intentionally not part of this public importer shape.",
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "hostname"
+          ],
+          "properties": {
+            "hostname": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          }
+        },
+        {
+          "required": [
+            "protocol",
+            "pluginConnection"
+          ],
+          "properties": {
+            "protocol": {
+              "$ref": "#/$defs/PluginHostProtocol"
+            },
+            "pluginConnection": {
+              "$ref": "#/$defs/ImporterPluginConnectionDraft"
+            }
+          }
+        }
+      ],
+      "if": {
+        "type": "object",
+        "required": [
+          "protocol"
+        ],
+        "properties": {
+          "protocol": {
+            "$ref": "#/$defs/PluginHostProtocol"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "pluginConnection"
+        ]
+      },
+      "dependentRequired": {
+        "pluginConnection": [
+          "protocol"
+        ]
+      },
+      "dependentSchemas": {
+        "pluginConnection": {
+          "type": "object",
+          "required": [
+            "protocol"
+          ],
+          "properties": {
+            "protocol": {
+              "$ref": "#/$defs/PluginHostProtocol"
+            }
+          }
+        }
+      },
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "os": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "windows",
+            "macos"
+          ]
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": [
+            "general",
+            "network"
+          ]
+        },
+        "identityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "identityFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "telnetIdentityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "protocol": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "ssh",
+                "telnet",
+                "mosh",
+                "et",
+                "local",
+                "serial"
+              ]
+            },
+            {
+              "$ref": "#/$defs/PluginHostProtocol"
+            }
+          ]
+        },
+        "pluginConnection": {
+          "$ref": "#/$defs/ImporterPluginConnectionDraft"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "theme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sftpEncoding": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sftpFileProtocol": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "sftp",
+            "scp"
+          ]
+        },
+        "moshEnabled": {
+          "type": "boolean"
+        },
+        "etEnabled": {
+          "type": "boolean"
+        },
+        "telnetEnabled": {
+          "type": "boolean"
+        },
+        "sftpSudo": {
+          "type": "boolean"
+        },
+        "requiresMfa": {
+          "type": "boolean"
+        },
+        "useSshAgent": {
+          "type": "boolean"
+        },
+        "identitiesOnly": {
+          "type": "boolean"
+        },
+        "agentForwarding": {
+          "type": "boolean"
+        },
+        "x11Forwarding": {
+          "type": "boolean"
+        },
+        "showLineTimestamps": {
+          "type": "boolean"
+        },
+        "disableDynamicTabTitle": {
+          "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "autoOpenSftpPanel": {
+          "type": "boolean"
+        },
+        "sftpFollowTerminalCwd": {
+          "type": "boolean"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "telnetPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "etPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "keepaliveInterval": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "keepaliveCountMax": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "PluginHostProtocol": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 199,
+      "description": "A host protocol owned by a connection Provider contribution: plugin:<providerId>.",
+      "pattern": "^plugin:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\\.[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*$"
+    },
+    "ImporterPluginConnectionDraft": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "configuration"
+      ],
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "configuration": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "authenticationProviderId": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "credentialId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Source id of an identity or key draft in the same import. Netcatty maps it to the newly persisted host-owned credential id."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterIdentityDraft": {
+      "type": "object",
+      "required": [
+        "label",
+        "username",
+        "authMethod"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": [
+            "password",
+            "key",
+            "certificate"
+          ]
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterKeyDraft": {
+      "type": "object",
+      "required": [
+        "label",
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "privateKey"
+          ],
+          "properties": {
+            "privateKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2097152
+            }
+          }
+        },
+        {
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          }
+        }
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "RSA",
+            "ECDSA",
+            "ED25519"
+          ]
+        },
+        "privateKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2097152
+        },
+        "publicKey": {
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "certificate": {
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "passphrase": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "filePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "key",
+            "certificate",
+            "identity"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterSnippetDraft": {
+      "type": "object",
+      "required": [
+        "label",
+        "command"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1048576
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "snippet",
+            "script"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImporterGroupDraft": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "anyOf": [
+            {
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            },
+            {
+              "required": [
+                "label"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TerminalSessionControlFeature": {
+      "const": "terminal.session-control"
+    },
+    "WorkspaceTabsFeature": {
+      "const": "workspace.tabs"
+    },
+    "TerminalSessionSummary": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "label",
+        "hostname",
+        "protocol",
+        "status",
+        "active"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "hostname": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "protocol": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TerminalListSessionsResult": {
+      "type": "object",
+      "required": [
+        "sessions"
+      ],
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/TerminalSessionSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TerminalReadScreenParams": {
+      "type": "object",
+      "required": [
+        "sessionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        }
+      },
+      "additionalProperties": false
+    },
+    "TerminalReadScreenResult": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "rows",
+        "cols",
+        "lines"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "array",
+          "maxItems": 300,
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TerminalSendInputParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "data"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TerminalOpenResult": {
+      "type": "object",
+      "required": [
+        "opened"
+      ],
+      "properties": {
+        "opened": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceTabSummary": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "active"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "enum": [
+            "vault",
+            "sftp",
+            "session",
+            "workspace",
+            "log"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceListTabsResult": {
+      "type": "object",
+      "required": [
+        "activeTabId",
+        "tabs"
+      ],
+      "properties": {
+        "activeTabId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tabs": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/WorkspaceTabSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceFocusTabParams": {
+      "type": "object",
+      "required": [
+        "tabId"
+      ],
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncLimits": {
+      "description": "Host-enforced byte and identifier limits for one encrypted sync-object operation. inlineObjectBytes is the maximum ciphertext size that may travel inline on the control plane (below the 128 KiB provider JSON budget after base64 expansion).",
+      "const": {
+        "maxObjectBytes": 67108864,
+        "maxObjectKeyLength": 1024,
+        "maxRevisionLength": 256,
+        "inlineObjectBytes": 92160
+      }
+    },
+    "CredentialRef": {
+      "description": "An opaque host-issued reference to a Netcatty-owned credential. The host validates ownership and provider-operation scope before issuing a plaintext lease.",
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "credential"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetSummary": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "command"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "package": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "shortcut": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetListParams": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "tag": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "package": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetListResult": {
+      "type": "object",
+      "required": [
+        "snippets"
+      ],
+      "properties": {
+        "snippets": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/SnippetSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetGetParams": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetSaveParams": {
+      "type": "object",
+      "required": [
+        "label",
+        "command"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "package": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          }
+        },
+        "shortcut": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnippetDeleteParams": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionConfigurationPayload": {
+      "type": "object",
+      "required": [
+        "configuration"
+      ],
+      "properties": {
+        "configuration": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionValidateResult": {
+      "type": "object",
+      "required": [
+        "valid",
+        "issues"
+      ],
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ProviderValidationIssue"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProviderValidationIssue": {
+      "type": "object",
+      "required": [
+        "severity",
+        "message"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "warning",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionProbeResult": {
+      "type": "object",
+      "required": [
+        "available"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "capabilities": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionOpenPayload": {
+      "type": "object",
+      "required": [
+        "configuration",
+        "operationId",
+        "columns",
+        "rows",
+        "inputStreamId",
+        "outputStreamId",
+        "windowBytes"
+      ],
+      "properties": {
+        "configuration": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "inputStreamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "outputStreamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "windowBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "$ref": "#/$defs/CredentialRef"
+            },
+            {
+              "$ref": "#/$defs/SecretLeaseRef"
+            }
+          ]
+        },
+        "authenticationProviderId": {
+          "$ref": "#/$defs/ContributionId"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SecretRef": {
+      "description": "A host-issued reference to secret material. The random identifier is opaque and never sufficient authority on its own. The non-secret key binds permission authorization to the packaged manifest resource; privileged consumers must revalidate identifier ownership, key binding, and operation scope.",
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "key"
+      ],
+      "properties": {
+        "kind": {
+          "const": "secret"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SecretLeaseRef": {
+      "description": "An opaque, operation-bound, single-consumption lease. Only a host capability broker can consume it after revalidating runtime identity and operation scope.",
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "operationId",
+        "expiresAt"
+      ],
+      "properties": {
+        "kind": {
+          "const": "secret-lease"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/SafePositiveInteger"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SafePositiveInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "ConnectionOpenResult": {
+      "type": "object",
+      "required": [
+        "connectionId",
+        "status"
+      ],
+      "properties": {
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "connecting",
+            "connected"
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ProviderValidationIssue"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionControlPayload": {
+      "type": "object",
+      "required": [
+        "connectionId",
+        "operationId"
+      ],
+      "properties": {
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionResizePayload": {
+      "type": "object",
+      "required": [
+        "connectionId",
+        "operationId",
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionSignalPayload": {
+      "type": "object",
+      "required": [
+        "connectionId",
+        "operationId",
+        "signal"
+      ],
+      "properties": {
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "signal": {
+          "type": "string",
+          "enum": [
+            "interrupt",
+            "terminate",
+            "kill",
+            "eof",
+            "break"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConnectionControlResult": {
+      "description": "resize, signal, reconnect, and close are acknowledged by returning JSON null. Any object result is rejected.",
+      "const": null
+    },
+    "ConnectionStatusResult": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "connecting",
+            "connected",
+            "reconnecting",
+            "closed",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ProviderValidationIssue"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "AuthenticationChallenge": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "title"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text",
+                "password",
+                "otp"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "placeholder": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "title",
+            "choices"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "kind": {
+              "const": "choice"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "choices": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "label"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "multiple": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "title"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "kind": {
+              "const": "confirmation"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "confirmLabel": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "cancelLabel": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "kind": {
+              "const": "browser"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "maxLength": 8192
+            },
+            "callbackUri": {
+              "type": "string",
+              "format": "uri",
+              "maxLength": 8192
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "title",
+            "verificationUri",
+            "userCode",
+            "expiresAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "kind": {
+              "const": "deviceCode"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "verificationUri": {
+              "type": "string",
+              "format": "uri",
+              "maxLength": 8192
+            },
+            "userCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "expiresAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "intervalMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 300000
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AuthenticationBeginPayload": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "connectionProviderId",
+        "configuration"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "connectionProviderId": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "configuration": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "$ref": "#/$defs/CredentialRef"
+            },
+            {
+              "$ref": "#/$defs/SecretLeaseRef"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AuthenticationResponsePayload": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "challengeId",
+        "response"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "response": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            {
+              "$ref": "#/$defs/SecretLeaseRef"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AuthenticationResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "challenge"
+          ],
+          "properties": {
+            "status": {
+              "const": "challenge"
+            },
+            "challenge": {
+              "$ref": "#/$defs/AuthenticationChallenge"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "authenticated"
+            },
+            "credential": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/SecretRef"
+                },
+                {
+                  "$ref": "#/$defs/CredentialRef"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "cancelled"
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "failed"
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SyncObjectKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "SyncObjectRevision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "SyncAccount": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncConnectPayload": {
+      "type": "object",
+      "required": [
+        "configuration",
+        "operationId"
+      ],
+      "properties": {
+        "configuration": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "$ref": "#/$defs/CredentialRef"
+            },
+            {
+              "$ref": "#/$defs/SecretLeaseRef"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncConnectResult": {
+      "type": "object",
+      "required": [
+        "account"
+      ],
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncDisconnectPayload": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncDisconnectResult": {
+      "type": "null"
+    },
+    "SyncGetAccountPayload": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncGetAccountResult": {
+      "type": "object",
+      "required": [
+        "account"
+      ],
+      "properties": {
+        "account": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SyncAccount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncGetCapabilitiesPayload": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncCapabilitiesResult": {
+      "type": "object",
+      "required": [
+        "revisions",
+        "conditionalWrites",
+        "atomicReplacement"
+      ],
+      "properties": {
+        "revisions": {
+          "type": "boolean"
+        },
+        "conditionalWrites": {
+          "type": "boolean"
+        },
+        "atomicReplacement": {
+          "type": "boolean"
+        },
+        "maxObjectBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "maxObjects": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncReadObjectPayload": {
+      "type": "object",
+      "required": [
+        "key",
+        "operationId"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SyncObjectKey"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "outputStreamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "windowBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncReadObjectResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "found"
+          ],
+          "properties": {
+            "found": {
+              "const": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "found",
+            "byteLength",
+            "encoding",
+            "data"
+          ],
+          "properties": {
+            "found": {
+              "const": true
+            },
+            "byteLength": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 67108864
+            },
+            "encoding": {
+              "const": "base64"
+            },
+            "data": {
+              "type": "string",
+              "maxLength": 9007199254740991
+            },
+            "revision": {
+              "$ref": "#/$defs/SyncObjectRevision"
+            },
+            "contentType": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "found",
+            "byteLength",
+            "streamed"
+          ],
+          "properties": {
+            "found": {
+              "const": true
+            },
+            "byteLength": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 67108864
+            },
+            "streamed": {
+              "const": true
+            },
+            "revision": {
+              "$ref": "#/$defs/SyncObjectRevision"
+            },
+            "contentType": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SyncWriteObjectPayload": {
+      "type": "object",
+      "required": [
+        "key",
+        "operationId",
+        "byteLength"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SyncObjectKey"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "expectedRevision": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SyncObjectRevision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "encoding": {
+          "const": "base64"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 9007199254740991
+        },
+        "inputStreamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "windowBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncWriteObjectResult": {
+      "type": "object",
+      "required": [
+        "created"
+      ],
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "revision": {
+          "$ref": "#/$defs/SyncObjectRevision"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncDeleteObjectPayload": {
+      "type": "object",
+      "required": [
+        "key",
+        "operationId"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SyncObjectKey"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/SyncObjectRevision"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncDeleteObjectResult": {
+      "type": "object",
+      "required": [
+        "deleted"
+      ],
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostVaultSftpFeature": {
+      "const": "vault.host-sftp"
+    },
+    "HostPortForwardFeature": {
+      "const": "vault.port-forwarding"
+    },
+    "VaultHostBindingToken": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "VaultHostSftpLimits": {
+      "const": {
+        "maxPathBytes": 4096,
+        "maxFileBytes": 2097152,
+        "maxEntries": 2000,
+        "timeoutMs": 30000
+      }
+    },
+    "VaultHostSftpPathParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "path"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpEntry": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "size",
+        "mtime"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "type": {
+          "enum": [
+            "file",
+            "directory",
+            "symlink",
+            "other"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mtime": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpListResult": {
+      "type": "object",
+      "required": [
+        "path",
+        "entries",
+        "truncated"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/$defs/VaultHostSftpEntry"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpStatResult": {
+      "type": "object",
+      "required": [
+        "exists"
+      ],
+      "properties": {
+        "exists": {
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "file",
+            "directory",
+            "symlink",
+            "other"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mtime": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpReadParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "path"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "encoding": {
+          "enum": [
+            "utf8",
+            "base64"
+          ]
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpReadResult": {
+      "type": "object",
+      "required": [
+        "data",
+        "encoding",
+        "bytes",
+        "truncated"
+      ],
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "encoding": {
+          "enum": [
+            "utf8",
+            "base64"
+          ]
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpWriteParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "path",
+        "data"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 2800000
+        },
+        "encoding": {
+          "enum": [
+            "utf8",
+            "base64"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpWriteResult": {
+      "type": "object",
+      "required": [
+        "bytesWritten"
+      ],
+      "properties": {
+        "bytesWritten": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostSftpDeleteParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "path"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultListGroupsResult": {
+      "type": "object",
+      "required": [
+        "groups"
+      ],
+      "properties": {
+        "groups": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "hostCount"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "hostCount": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultUpdateHostNotesParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "notes"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultUpdateHostTagsParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "tags"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortForwardRuleSummary": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "type",
+        "localPort",
+        "bindAddress",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "type": {
+          "enum": [
+            "local",
+            "remote",
+            "dynamic"
+          ]
+        },
+        "localPort": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "bindAddress": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "remoteHost": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "remotePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "hostLabel": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "hostname": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "status": {
+          "enum": [
+            "inactive",
+            "connecting",
+            "active",
+            "error"
+          ]
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortForwardListResult": {
+      "type": "object",
+      "required": [
+        "rules"
+      ],
+      "properties": {
+        "rules": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/PortForwardRuleSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortForwardCreateParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "label",
+        "type",
+        "localPort"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "type": {
+          "enum": [
+            "local",
+            "remote",
+            "dynamic"
+          ]
+        },
+        "localPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "bindAddress": {
+          "enum": [
+            "127.0.0.1",
+            "::1",
+            "localhost"
+          ]
+        },
+        "remoteHost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "remotePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortForwardRuleIdParams": {
+      "type": "object",
+      "required": [
+        "ruleId"
+      ],
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortForwardActionResult": {
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "rule": {
+          "$ref": "#/$defs/PortForwardRuleSummary"
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultSelectHostsParams": {
+      "type": "object",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+          "minLength": 1
+        },
+        "durable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostConnectParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "target",
+            "expectedRevision"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/VaultHostRef"
+            },
+            "expectedRevision": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+              "minLength": 1
+            },
+            "mode": {
+              "$ref": "#/$defs/VaultHostConnectMode"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "hostBindingToken"
+          ],
+          "properties": {
+            "hostBindingToken": {
+              "$ref": "#/$defs/VaultHostBindingToken"
+            },
+            "mode": {
+              "$ref": "#/$defs/VaultHostConnectMode"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VaultHostRef": {
+      "type": "object",
+      "required": [
+        "kind",
+        "scope",
+        "handle",
+        "revision",
+        "expiresAt"
+      ],
+      "properties": {
+        "kind": {
+          "const": "host.selection"
+        },
+        "scope": {
+          "const": "metadata"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+          "minLength": 1
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/SafePositiveInteger"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Host-signed source/runtime/window-bound metadata selection. Identifies an exact saved host and revision; edit and connect require separate host confirmation and one-use action authority. AI text handles are not Host targets."
+    },
+    "VaultHostConnectMode": {
+      "enum": [
+        "terminal",
+        "sftp",
+        "remoteDesktop"
+      ]
+    },
+    "VaultResolveHostBindingsParams": {
+      "type": "object",
+      "required": [
+        "hostBindingTokens"
+      ],
+      "properties": {
+        "hostBindingTokens": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/VaultHostBindingToken"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostBindingRevokeParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostByteStreamConnectRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "target",
+            "expectedRevision",
+            "endpoint"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/VaultHostRef"
+            },
+            "expectedRevision": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+              "minLength": 1
+            },
+            "endpoint": {
+              "$ref": "#/$defs/ByteStreamEndpoint"
+            },
+            "durable": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "hostBindingToken",
+            "endpoint"
+          ],
+          "properties": {
+            "hostBindingToken": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "endpoint": {
+              "$ref": "#/$defs/ByteStreamEndpoint"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VaultHostProbeParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "protocol": {
+          "enum": [
+            "rdp",
+            "vnc",
+            "ssh"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 15000
+        }
+      },
+      "additionalProperties": false
+    },
+    "VaultHostExecParams": {
+      "type": "object",
+      "required": [
+        "hostBindingToken",
+        "command"
+      ],
+      "properties": {
+        "hostBindingToken": {
+          "$ref": "#/$defs/VaultHostBindingToken"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        },
+        "maxOutputBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1048576
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

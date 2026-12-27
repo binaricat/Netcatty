@@ -1,0 +1,106 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -1720,7 +1720,7 @@
+ 
+   const pendingSqliteSaves = useRef(new Set<string>());
+   const pendingDisconnects = useRef(new Set<string>());
+-  const sqliteCloseState = useCallback((session: ActiveSession) => {
++  const connectionCloseState = useCallback((session: ActiveSession) => {
+     const id = session.connectionId;
+     const tabs = tabsRef.current.filter(tab => tab.connectionId === id);
+     const busy = pendingSqliteSaves.current.has(id) ||
+@@ -1739,7 +1739,7 @@
+       }
+       const previous = sessionsRef.current[conn.id];
+       if (previous?.family === 'sqlite') {
+-        const state = sqliteCloseState(previous);
++        const state = connectionCloseState(previous);
+         if (state.busy || state.dirty || pendingDisconnects.current.has(conn.id)) {
+           notify('warning', t('Disconnect SQLite before reconnecting.'));
+           return;
+@@ -1868,7 +1868,7 @@
+       openSqlTab,
+       persistBindingToken,
+       persistUpdatedConnection,
+-      sqliteCloseState,
++      connectionCloseState,
+       storage,
+       t,
+     ],
+@@ -1879,17 +1879,17 @@
+     async (connectionId: string) => {
+       const sess = sessionsRef.current[connectionId];
+       if (!sess || pendingDisconnects.current.has(connectionId)) return;
+-      if (sess.family === 'sqlite') {
+-        const before = sqliteCloseState(sess);
++      if (isRelationalDriver(sess.driver)) {
++        const before = connectionCloseState(sess);
+         if (before.busy) {
+-          notify('warning', t('Wait for the SQLite operation to finish.'));
++          notify('warning', sess.family === 'sqlite' ? t('Wait for the SQLite operation to finish.') : t('Wait for the database operation to finish.'));
+           return;
+         }
+         if (before.dirty) {
+           pendingDisconnects.current.add(connectionId);
+           try {
+             const discard = await context.ui.confirm({
+-              title: t('Discard unsaved SQLite changes?'),
++              title: sess.family === 'sqlite' ? t('Discard unsaved SQLite changes?') : t('Discard unsaved changes?'),
+               message: t('Disconnecting {name} discards unsaved changes and rolls back any open transaction.', { name: sess.connection.name }),
+               confirmLabel: t('Discard and disconnect'),
+               cancelLabel: t('Cancel'),
+@@ -1898,11 +1898,11 @@
+             if (!discard) return;
+             const current = sessionsRef.current[connectionId];
+             if (current?.driver !== sess.driver) return;
+-            const after = sqliteCloseState(current);
++            const after = connectionCloseState(current);
+             if (after.busy || current.sqliteEditRevision !== sess.sqliteEditRevision ||
+                 after.transaction !== before.transaction || before.edits.length !== after.edits.length ||
+                 before.edits.some((tab, i) => tab !== after.edits[i])) {
+-              notify('warning', t('SQLite data changed. Review it before disconnecting.'));
++              notify('warning', sess.family === 'sqlite' ? t('SQLite data changed. Review it before disconnecting.') : t('Data changed. Review it before disconnecting.'));
+               return;
+             }
+           } catch (error) {
+@@ -1934,7 +1934,7 @@
+       }
+       notify('info', `${t('Disconnected')}: ${sess.connection.name}`);
+     },
+-    [activeConnectionId, context.ui, notify, sqliteCloseState, t],
++    [activeConnectionId, context.ui, notify, connectionCloseState, t],
+   );
+ 
+   // Save connection handler
+@@ -3919,10 +3919,10 @@
+               onExportUri={(conn) => void copyText(exportConnectionUri(conn), `${conn.name} URI`)}
+               onDeleteConnection={async (conn) => {
+                 const active = sessionsRef.current[conn.id];
+-                if (active?.family === 'sqlite') {
+-                  const state = sqliteCloseState(active);
++                if (active && isRelationalDriver(active.driver)) {
++                  const state = connectionCloseState(active);
+                   if (state.busy || state.dirty || pendingDisconnects.current.has(conn.id)) {
+-                    notify('warning', t('Disconnect SQLite before deleting this connection.'));
++                    notify('warning', active.family === 'sqlite' ? t('Disconnect SQLite before deleting this connection.') : t('Disconnect before deleting this connection.'));
+                     return;
+                   }
+                 }
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -29,11 +29,15 @@
+   'Reconnect': '重新连接',
+   'Disconnect': '断开连接',
+   'Disconnect SQLite before reconnecting.': '请先断开 SQLite 连接，再重新连接。',
++  'Disconnect before deleting this connection.': '请先断开连接，再删除连接记录。',
+   'Disconnect SQLite before deleting this connection.': '请先断开 SQLite 连接，再删除连接记录。',
++  'Wait for the database operation to finish.': '请等待数据库操作完成。',
+   'Wait for the SQLite operation to finish.': '请等待 SQLite 操作完成。',
++  'Discard unsaved changes?': '放弃未保存的修改？',
+   'Discard unsaved SQLite changes?': '放弃未保存的 SQLite 修改？',
+   'Disconnecting {name} discards unsaved changes and rolls back any open transaction.': '断开 {name} 将放弃未保存的修改，并回滚未结束的事务。',
+   'Discard and disconnect': '放弃修改并断开',
++  'Data changed. Review it before disconnecting.': '数据已更改，请检查后再断开连接。',
+   'SQLite data changed. Review it before disconnecting.': 'SQLite 数据已变化，请重新检查后再断开连接。',
+   'Connected': '已连接',
+   'Connecting...': '正在连接...',

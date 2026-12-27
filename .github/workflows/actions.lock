@@ -12,11 +12,8 @@ workflows:
     '.github/workflows/build.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-        - 'actions/download-artifact@v8.0.2'
         - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'ilammy/msvc-dev-cmd@v1.13.0'
-        - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/grokbot-issue-relay.yml': []
     '.github/workflows/issue-format.yml':
         - 'actions/checkout@v7.0.1'

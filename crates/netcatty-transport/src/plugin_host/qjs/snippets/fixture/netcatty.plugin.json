@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 1,
+  "name": "snippets",
+  "id": "example.snippets",
+  "version": "1.0.0",
+  "publisher": "Example",
+  "displayName": "Saved commands",
+  "engines": {"api": ">=0.1.0-internal.1 <0.2.0", "netcatty": ">=0.0.0"},
+  "main": {"browser": "main.js"},
+  "activationEvents": [
+    "onCommand:example.snippets.list",
+    "onCommand:example.snippets.get",
+    "onCommand:example.snippets.save",
+    "onCommand:example.snippets.delete"
+  ],
+  "features": {"required": ["vault.snippets"]},
+  "permissions": {"required": ["commands", "snippets.read", "snippets.write"]},
+  "contributes": {
+    "keybindings": [
+      {"key":"Ctrl+Shift+J","command":"example.snippets.save","args":{"id":"fixture-note","label":"初次保存","command":"echo sample","tags":["lab"],"shortcut":"demo"}},
+      {"key":"Ctrl+Shift+K","command":"example.snippets.save","args":{"id":"fixture-note","label":"编辑后","command":"echo revised"}},
+      {"key":"Ctrl+Shift+L","command":"example.snippets.list","args":{"query":"REVISED","tag":"lab"}},
+      {"key":"Ctrl+Shift+G","command":"example.snippets.get","args":{"id":"fixture-note"}},
+      {"key":"Ctrl+Shift+D","command":"example.snippets.delete","args":{"id":"fixture-note"}}
+    ],
+    "commands": [
+      {"id": "example.snippets.list", "title": "List saved commands"},
+      {"id": "example.snippets.get", "title": "Read a saved command"},
+      {"id": "example.snippets.save", "title": "Save a command"},
+      {"id": "example.snippets.delete", "title": "Delete a saved command"}
+    ]
+  }
+}

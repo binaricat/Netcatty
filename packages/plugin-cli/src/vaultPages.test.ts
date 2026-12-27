@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { validateManifestValue } from './manifest.js';
 import { checkPluginCompatibility } from './compatibility.js';
 
-const manifest = JSON.parse(await readFile(new URL('../../../examples/plugins/vault-scratchpad/netcatty.plugin.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(await readFile(new URL('../test/fixtures/vault-scratchpad.json', import.meta.url), 'utf8'));
 test('Vault pages require exact feature negotiation and the existing views permission', () => {
   assert.equal(validateManifestValue(manifest).valid, true);
   assert.equal(validateManifestValue({ ...manifest, features: {} }).valid, false);

@@ -1,0 +1,282 @@
+diff --git a/src/drivers/httpSqlDriver.ts b/src/drivers/httpSqlDriver.ts
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -2528,66 +2528,82 @@
+     }
+ 
+     let page = decodeResponseJson<BigQueryQueryResponse>(resp);
++    const rows: CellValue[][] = [];
++    const maxRows = options?.maxRows;
++    const seen = new Set<string>();
++    let jobId = page.jobReference?.jobId;
++    let location = page.jobReference?.location || config.region;
++    let schema = page.schema;
++    let affectedRows = 0;
+     let polls = 0;
+-    const maxPolls = 120;
+-
+-    while (page.jobComplete === false && page.jobReference?.jobId && polls < maxPolls) {
+-      if (options?.signal?.aborted) {
+-        throw new Error('Query cancelled');
+-      }
+-      polls++;
+-      const locParam = page.jobReference.location
+-        ? `?location=${encodeURIComponent(page.jobReference.location)}`
+-        : '';
+-      const pollResp = await sendHttpRequest(
++    let token = '';
++    let truncated = false;
++    while (true) {
++      if (options?.signal?.aborted) throw new Error('Query cancelled');
++      if (page.error) {
++        throw new QueryError(page.error.message || 'BigQuery error', {
++          code: page.error.code !== undefined ? String(page.error.code) : undefined,
++        });
++      }
++      if (page.errors?.length) {
++        throw new QueryError(page.errors[0].message || 'BigQuery query error', {
++          code: page.errors[0].reason,
++        });
++      }
++      jobId ||= page.jobReference?.jobId;
++      location = page.jobReference?.location || location;
++      schema ??= page.schema;
++      if (page.jobComplete === false) {
++        if (++polls > 120) throw new QueryError('BigQuery poll limit exceeded');
++      } else {
++        if (page.numDmlAffectedRows) affectedRows = Number(page.numDmlAffectedRows);
++        for (const row of page.rows ?? []) {
++          if (maxRows && rows.length >= maxRows) {
++            truncated = true;
++            break;
++          }
++          rows.push((row.f ?? []).map((cell, i) => coerceBigQueryCell(cell?.v, schema?.fields?.[i]?.type)));
++        }
++        token = page.pageToken || '';
++        if (truncated || !token) break;
++        if ((maxRows && rows.length >= maxRows) || seen.size >= 119) {
++          truncated = true;
++          break;
++        }
++        if (seen.has(token)) throw new QueryError('BigQuery repeated page token');
++        seen.add(token);
++      }
++      if (!jobId) throw new QueryError('BigQuery response missing job ID');
++      const params: string[] = [];
++      if (location) params.push('location=' + encodeURIComponent(location));
++      if (token) params.push('pageToken=' + encodeURIComponent(token));
++      if (maxRows) params.push('maxResults=' + (maxRows - rows.length));
++      const suffix = params.length ? '?' + params.join('&') : '';
++      const next = await sendHttpRequest(
+         transport,
+         endpoint,
+-        `/bigquery/v2/projects/${encodeURIComponent(project)}/queries/${encodeURIComponent(page.jobReference.jobId)}${locParam}`,
+-        {
+-          method: 'GET',
+-          headers: this.buildBearerJsonHeaders(),
+-          timeoutMs,
+-          signal: options?.signal,
+-        },
++        `/bigquery/v2/projects/${encodeURIComponent(project)}/queries/${encodeURIComponent(jobId)}${suffix}`,
++        { method: 'GET', headers: this.buildBearerJsonHeaders(), timeoutMs, signal: options?.signal },
+       );
+-      if (pollResp.status >= 400) {
+-        throw new QueryError(decodeResponseText(pollResp).trim() || `BigQuery poll HTTP ${pollResp.status}`);
+-      }
+-      page = decodeResponseJson<BigQueryQueryResponse>(pollResp);
+-    }
+-
+-    if (page.error) {
+-      throw new QueryError(page.error.message || 'BigQuery error', {
+-        code: page.error.code !== undefined ? String(page.error.code) : undefined,
+-      });
+-    }
+-    if (page.errors && page.errors.length > 0) {
+-      throw new QueryError(page.errors[0].message || 'BigQuery query error', {
+-        code: page.errors[0].reason,
+-      });
+-    }
+-
+-    const fields = page.schema?.fields ?? [];
++      if (next.status >= 400) {
++        throw new QueryError(decodeResponseText(next).trim() || `BigQuery results HTTP ${next.status}`);
++      }
++      page = decodeResponseJson<BigQueryQueryResponse>(next);
++    }
++
++    const fields = schema?.fields ?? [];
+     const columns: ColumnMeta[] = fields.map((f) => ({
+       name: f.name,
+       dataType: f.type || 'STRING',
+       nullable: f.mode !== 'REQUIRED',
+     }));
+ 
+-    const rawRows = page.rows ?? [];
+-    const maxRows = options?.maxRows;
+-    const truncated = Boolean(maxRows && rawRows.length > maxRows);
+-    const sliced = maxRows ? rawRows.slice(0, maxRows) : rawRows;
+-    const rows: CellValue[][] = sliced.map((r) =>
+-      (r.f ?? []).map((cell, idx) => coerceBigQueryCell(cell?.v, fields[idx]?.type)),
+-    );
+-
+     return {
+       sql,
+       columns,
+       rows,
+       rowCount: rows.length,
+-      affectedRows: page.numDmlAffectedRows ? Number(page.numDmlAffectedRows) : 0,
++      affectedRows,
+       executionMs: Math.round(performance.now() - started),
+       truncated,
+       commandTag: isReadSqlStatement(cleanSql) ? 'SELECT' : 'OK',
+@@ -2605,7 +2621,9 @@
+     let truncated = false;
+     let pages = 0;
+ 
++    const locators = new Set<string>();
+     while (path && pages < 20) {
++      if (options?.signal?.aborted) throw new Error('Query cancelled');
+       pages++;
+       const resp = await sendHttpRequest(transport, endpoint, path, {
+         method: 'GET',
+@@ -2635,10 +2653,18 @@
+         }
+         allRecords.push(rec);
+       }
+-      if (truncated || parsed.done !== false || !parsed.nextRecordsUrl) {
++      if (truncated || parsed.done !== false) break;
++      if (pages === 20 || (options?.maxRows && allRecords.length >= options.maxRows)) {
++        truncated = true;
+         break;
+       }
+-      path = parsed.nextRecordsUrl;
++      const locator = parsed.nextRecordsUrl;
++      // Only follow the service's relative SOQL locator, never a new origin.
++      if (!locator || !/^\/services\/data\/v\d+\.\d+\/query\/[A-Za-z0-9_-]+$/.test(locator) || locators.has(locator)) {
++        throw new QueryError('Invalid or repeated Salesforce query locator');
++      }
++      locators.add(locator);
++      path = locator;
+     }
+ 
+     const colSet = new Set<string>();
+diff --git a/tests/cloudPages.test.ts b/tests/cloudPages.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/cloudPages.test.ts
+@@ -0,0 +1,115 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
++
++async function fixture(engine: 'bigquery' | 'salesforce', pages: unknown[]) {
++  const driver = new HttpSqlDriver(engine);
++  const requests: URL[] = [];
++  await driver.connect({ engine, host: 'service.invalid', accountId: 'project', apiKey: 'fixture', region: 'EU' }, {
++    connect: async () => { throw new Error('unexpected stream'); },
++    httpRequest: async req => {
++      const url = new URL(req.url);
++      const probe = /\/(datasets|sobjects)$/.test(url.pathname);
++      if (!probe) requests.push(url);
++      if (!probe && !pages.length) throw new Error('unexpected request');
++      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(probe ? {} : pages.shift())) };
++    },
++  });
++  return { requests, run: async (maxRows?: number, signal?: AbortSignal) =>
++    (await driver.query('SELECT Name FROM Account', { maxRows, signal })).results[0] };
++}
++
++const jobReference = { jobId: 'job1', location: 'asia-east1' };
++const schema = { fields: [{ name: 'Name', type: 'STRING' }] };
++const rows = (name: string) => [{ f: [{ v: name }] }];
++const first = { jobComplete: true, jobReference, schema, rows: rows('甲'), pageToken: 'a+b/= ' };
++
++test('BigQuery polls then pages through empty batches using the original job and schema', async () => {
++  const { run, requests } = await fixture('bigquery', [
++    { jobComplete: false, jobReference }, { ...first, jobReference: undefined },
++    { jobComplete: true, rows: [], pageToken: 'two' }, { jobComplete: true, rows: rows('乙') },
++  ]);
++  const result = await run(3);
++  assert.deepEqual(result.rows, [['甲'], ['乙']]);
++  assert.equal(result.columns[0].name, 'Name');
++  assert.equal(result.truncated, false);
++  assert.equal(requests.length, 4);
++  assert.equal(requests[2].searchParams.get('pageToken'), first.pageToken);
++  assert.equal(requests[3].searchParams.get('maxResults'), '2');
++  assert.equal(requests[3].searchParams.get('location'), 'asia-east1');
++  assert.equal(requests[3].pathname, '/bigquery/v2/projects/project/queries/job1');
++});
++
++test('BigQuery limit reached exactly with another page does not fetch more', async () => {
++  const { run, requests } = await fixture('bigquery', [first]);
++  assert.equal((await run(1)).truncated, true);
++  assert.equal(requests.length, 1);
++});
++
++test('BigQuery does not return a partial success for missing job, repeated cursor or late error', async () => {
++  await assert.rejects((await fixture('bigquery', [{jobComplete:false}])).run(), /job ID/);
++  await assert.rejects((await fixture('bigquery', [first, first])).run(), /repeated/i);
++  await assert.rejects((await fixture('bigquery', [first, {error: {message:'page failed'}}])).run(), /page failed/);
++});
++
++test('BigQuery unfinished jobs cannot return an empty success at the poll limit', async () => {
++  const pending = { jobComplete: false, jobReference };
++  await assert.rejects((await fixture('bigquery', Array(121).fill(pending))).run(), /poll limit/);
++});
++
++const batch = (n: number) => ({ done: false, records: [{Name: String(n)}], nextRecordsUrl: '/services/data/v61.0/query/id-' + n });
++test('Salesforce follows query locators and honors the exact row boundary', async () => {
++  const { run, requests } = await fixture('salesforce', [batch(1), batch(2)]);
++  const result = await run(2);
++  assert.deepEqual(result.rows, [['1'], ['2']]);
++  assert.equal(result.truncated, true);
++  assert.equal(requests.length, 2);
++});
++
++test('Salesforce reports a remaining page at the existing 20 page guard', async () => {
++  const { run } = await fixture('salesforce', Array.from({length:20}, (_,i) => batch(i)));
++  const result = await run();
++  assert.equal(result.truncated, true);
++  assert.equal(result.rowCount, 20);
++});
++
++test('Salesforce rejects missing, repeated and off-service locators before requesting them', async () => {
++  for (const nextRecordsUrl of [undefined, 'https://other.invalid/query', '//other.invalid/query', '/wrong']) {
++    const { run, requests } = await fixture('salesforce', [{...batch(1), nextRecordsUrl}]);
++    await assert.rejects(run(), /locator/);
++    assert.equal(requests.length, 1);
++  }
++  await assert.rejects((await fixture('salesforce', [batch(1),batch(1)])).run(), /locator/);
++});
++
++test('BigQuery preserves a page cursor while waiting, and stops cleanly at the final row', async () => {
++  const {run, requests} = await fixture('bigquery', [first, {jobComplete:false}, {jobComplete:true,rows:rows('乙')}]);
++  const result = await run(2);
++  assert.equal(requests[2].searchParams.get('pageToken'), first.pageToken);
++  assert.equal(result.truncated, false);
++  assert.equal(result.rowCount, 2);
++});
++
++test('BigQuery empty result and DML count survive', async () => {
++  const {run} = await fixture('bigquery', [{jobComplete:true, schema, numDmlAffectedRows:'42'}]);
++  const result = await run();
++  assert.equal(result.affectedRows, 42);
++  assert.equal(result.rowCount, 0);
++  assert.equal(result.truncated, false);
++});
++
++test('BigQuery reports truncation when the page guard stops pagination', async () => {
++  const {run, requests} = await fixture('bigquery', Array.from({length:120}, (_,i) => ({...first,pageToken:String(i)})));
++  const result = await run();
++  assert.equal(result.rowCount, 120);
++  assert.equal(result.truncated, true);
++  assert.equal(requests.length, 120);
++});
++
++test('Salesforce final batch at the guard is complete and does not require another locator', async () => {
++  const {run} = await fixture('salesforce', [...Array.from({length:19}, (_,i) => batch(i)), {done:true,records:[{Name:'末页'}]}]);
++  const result = await run(20);
++  assert.equal(result.rowCount, 20);
++  assert.equal(result.rows[19][0], '末页');
++  assert.equal(result.truncated, false);
++});

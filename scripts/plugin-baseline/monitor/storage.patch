@@ -1,0 +1,536 @@
+diff --git a/src/index.tsx b/src/index.tsx
+--- a/src/index.tsx
++++ b/src/index.tsx
+@@ -7,11 +7,13 @@
+ 
+ export default definePlugin({
+   activate(context) {
++    // Each view receives a different scoped API. Share only the picker flag.
++    const picker = { busy: false };
+     context.subscriptions.add(
+       registerHostReactView(
+         context.views,
+         MONITOR_WORKBENCH_VIEW_ID,
+-        () => <MonitorWorkbench context={context} />,
++        () => <MonitorWorkbench context={context} picker={picker} />,
+         css,
+       ),
+     );
+diff --git a/src/services/hostBridge.ts b/src/services/hostBridge.ts
+--- a/src/services/hostBridge.ts
++++ b/src/services/hostBridge.ts
+@@ -42,7 +42,8 @@
+ export interface MonitorHostBridge {
+   readonly supportsHostExec: boolean;
+   readonly supportsHostProbe: boolean;
+-  selectHosts(title: string): Promise<MonitorHostRef[]>;
++  withHostSelection?(existing: Set<string>, select: () => Promise<void>, busy?: () => void): Promise<void>;
++  selectHosts(title: string, existing?: readonly string[]): Promise<MonitorHostRef[]>;
+   resolveHostBindings(tokens: readonly string[]): Promise<ResolvedHostBinding[]>;
+   revokeHostBinding(token: string): Promise<boolean>;
+   execHostCommand(options: HostExecOptions): Promise<HostExecResult>;
+@@ -55,6 +56,8 @@
+   saveMarkdownReport(defaultName: string, markdown: string): Promise<boolean>;
+   loadStorage<T extends JsonValue>(key: string): Promise<T | undefined>;
+   saveStorage(key: string, value: JsonValue): Promise<void>;
++  onStorageConflict?(action: () => Promise<boolean>): void;
++  afterStorageCommit?(action: () => Promise<void>): void;
+ }
+ 
+ function sanitizeWireValue(value: unknown, seen: WeakSet<object>): JsonValue | undefined {
+@@ -122,7 +125,57 @@
+   };
+ }
+ 
+-export function createMonitorHostBridge(context: PluginContext): MonitorHostBridge {
++// All mounted workbenches of one plugin activation share a picker. Keep
++// the guard through the catalog commit, including failed-grant cleanup.
++export type PickerState = { busy: boolean };
++
++type Change = { key: string; expected?: JsonValue; value?: JsonValue };
++const linked = ['monitor:panels', 'monitor:hosts', 'monitor:pinned', 'monitor:mutes', 'monitor:healthChecks'];
++
++export function createMonitorHostBridge(context: PluginContext, onFailure?: (grantRemains: boolean) => void, picker: PickerState = { busy: false }): MonitorHostBridge {
++  const storage = context.storage as PluginContext['storage'] & {
++    compareAndSetMany(changes: Change[]): Promise<boolean>;
++  };
++  const baseline = new Map<string, JsonValue | undefined>();
++  let failed = false;
++  let selecting = false;
++  const fail = (grantRemains = false) => {
++    if (failed) return;
++    failed = true;
++    context.logger.warn('Monitor settings unavailable or changed in another window');
++    onFailure?.(grantRemains);
++  };
++  // One UI action may change the panel, its catalog, pins, checks and mutes.
++  // Collect synchronous updates together, then serialize successive actions.
++  let pending: Map<string, JsonValue> | undefined;
++  let callbacks: Array<() => Promise<void>> = [];
++  let conflicts: Array<() => Promise<boolean>> = [];
++  let tail = Promise.resolve();
++  const commit = async (writes: Map<string, JsonValue>, after: Array<() => Promise<void>>, rejected: Array<() => Promise<boolean>>) => {
++    if (failed) return;
++    const keys = new Set(writes.keys());
++    if (keys.has('monitor:panels')) linked.forEach(key => keys.add(key));
++    else if (linked.some(key => keys.has(key)) || keys.has('monitor:activePanelId')) keys.add('monitor:panels');
++    const changes = [...keys].map(key => {
++      if (!baseline.has(key)) throw new Error('Monitor settings have not loaded');
++      const change: Change = { key };
++      const expected = baseline.get(key);
++      if (expected !== undefined) change.expected = expected;
++      if (writes.has(key)) change.value = writes.get(key)!;
++      return change;
++    });
++    const saved = await storage.compareAndSetMany(changes);
++    if (saved === false) {
++      // Only an explicit mismatch proves the write did not happen. A lost
++      // reply must never revoke a binding that may already be in storage.
++      let grantRemains = false;
++      for (const action of rejected) if (!await action()) grantRemains = true;
++      return fail(grantRemains);
++    }
++    if (saved !== true) return fail();
++    for (const [key, value] of writes) baseline.set(key, value);
++    for (const action of after) await action();
++  };
+   return {
+     get supportsHostExec() {
+       return typeof context.vault.execHostCommand === 'function';
+@@ -132,11 +185,48 @@
+       return typeof context.vault.probeHost === 'function';
+     },
+ 
+-    async selectHosts(title: string): Promise<MonitorHostRef[]> {
+-      const res = await context.vault.selectHosts({
++    async withHostSelection(existing, select, busy) {
++      if (failed || selecting) return;
++      if (picker.busy) return busy?.();
++      selecting = true;
++      picker.busy = true;
++      try {
++        await tail;
++        if (failed) return;
++        // A sibling may have saved a grant since this page was mounted.
++        // Present it to the picker and exclude it from conflict rollback.
++        const catalog = await storage.get<JsonValue>('monitor:hosts');
++        if (catalog !== undefined) {
++          if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return fail();
++          for (const id of Object.keys(catalog)) existing.add(id);
++        }
++        await select();
++        await tail;
++      } catch {
++        fail();
++      } finally {
++        selecting = false;
++        picker.busy = false;
++      }
++    },
++
++    async selectHosts(title: string, existing?: readonly string[]): Promise<MonitorHostRef[]> {
++      const tokens = [...new Set(existing)].filter(id => /^hb_[a-zA-Z0-9_-]{32}$/.test(id));
++      if (tokens.length > 128) { fail(); return []; }
++      const params = {
+         title,
+         durable: true,
+-      });
++        ...(tokens.length ? { reuseHostBindingTokens: tokens } : {}),
++      };
++      let res;
++      try {
++        res = await context.vault.selectHosts(params);
++      } catch {
++        // A competing host may have replaced the durable grant list while
++        // the picker was open. Never retry approval without another click.
++        fail();
++        return [];
++      }
+       if (res.cancelled) return [];
+       const hosts: MonitorHostRef[] = [];
+       for (const item of res.hosts) {
+@@ -307,18 +397,41 @@
+ 
+     async loadStorage<T extends JsonValue>(key: string): Promise<T | undefined> {
+       try {
+-        return await context.storage.get<T>(key);
+-      } catch {
++        const value = await storage.get<T>(key);
++        baseline.set(key, value === undefined ? undefined : toWireJson(value));
++        return value;
++      } catch {
++        fail();
+         return undefined;
+       }
+     },
+ 
+-    async saveStorage(key: string, value: JsonValue): Promise<void> {
+-      try {
+-        await context.storage.set(key, toWireJson(value));
+-      } catch (err) {
+-        context.logger.warn('Failed to persist monitor storage key', { key, error: String(err) });
+-      }
++    saveStorage(key: string, value: JsonValue): Promise<void> {
++      if (failed) return Promise.resolve();
++      if (!pending) {
++        pending = new Map();
++        const previous = tail;
++        tail = Promise.resolve().then(async () => {
++          const writes = pending!;
++          const after = callbacks;
++          const rejected = conflicts;
++          conflicts = [];
++          pending = undefined;
++          callbacks = [];
++          await previous;
++          await commit(writes, after, rejected);
++        }).catch(() => fail());
++      }
++      pending.set(key, toWireJson(value));
++      return tail;
++    },
++
++    onStorageConflict(action) {
++      if (!failed && pending) conflicts.push(action);
++    },
++
++    afterStorageCommit(action) {
++      if (!failed && pending) callbacks.push(action);
+     },
+   };
+ }
+diff --git a/src/ui/MonitorWorkbench.tsx b/src/ui/MonitorWorkbench.tsx
+--- a/src/ui/MonitorWorkbench.tsx
++++ b/src/ui/MonitorWorkbench.tsx
+@@ -31,7 +31,7 @@
+   MonitorPanel,
+   OverviewWidgetKey,
+ } from '../domain/types';
+-import { createMonitorHostBridge, type MonitorHostBridge } from '../services/hostBridge';
++import { createMonitorHostBridge, type MonitorHostBridge, type PickerState } from '../services/hostBridge';
+ import { MonitorEngine, type MonitorEngineSnapshot } from '../services/monitorEngine';
+ import { FleetOverview } from './FleetOverview';
+ 
+@@ -65,14 +65,33 @@
+ export interface MonitorWorkbenchProps {
+   context: PluginContext;
+   bridgeOverride?: MonitorHostBridge;
++  picker?: PickerState;
+ }
+ 
+-export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchProps) {
++export function MonitorWorkbench(props: MonitorWorkbenchProps) {
++  const [failed, setFailed] = useState<false | "storage" | "grant">(false);
++  const fail = useCallback((grantRemains: boolean) => setFailed(grantRemains ? 'grant' : 'storage'), []);
++  const zh = resolveMonitorLocale(props.context.environment?.locale) === 'zh-CN';
++  if (failed) return (
++    <div className="nm-root">
++      <div className="nm-inline-banner">
++        <span>{zh ? '无法保存或读取监控设置，请重新加载。' : 'Monitor settings changed or could not be accessed.'}</span>
++        {failed === 'grant' && <span>{zh ? '未能撤销主机访问授权。' : 'Host access could not be revoked.'}</span>}
++        <button type="button" className="nm-btn" onClick={() => setFailed(false)}>
++          {zh ? '重新加载已保存的设置' : 'Reload saved settings'}
++        </button>
++      </div>
++    </div>
++  );
++  return <MonitorSession context={props.context} picker={props.picker} bridgeOverride={props.bridgeOverride} onFailure={fail} />;
++}
++
++function MonitorSession({ context, picker, bridgeOverride, onFailure }: MonitorWorkbenchProps & { onFailure: (grantRemains: boolean) => void }) {
+   const [locale, setLocale] = useState(() => resolveMonitorLocale(context.environment?.locale));
+   const [theme, setTheme] = useState(() => context.environment?.theme ?? 'dark');
+   const t = useMemo(() => createTranslator(locale), [locale]);
+ 
+-  const bridge = useMemo(() => bridgeOverride ?? createMonitorHostBridge(context), [context, bridgeOverride]);
++  const bridge = useMemo(() => bridgeOverride ?? createMonitorHostBridge(context, onFailure, picker), [context, bridgeOverride, onFailure, picker]);
+   const engineRef = useRef<MonitorEngine | null>(null);
+   if (!engineRef.current) {
+     engineRef.current = new MonitorEngine(bridge);
+@@ -367,10 +386,14 @@
+           delete nextCatalog[id];
+           catalogChanged = true;
+         }
+-        engine.removeHostAlerts(id);
+-        if (id.startsWith('hb_')) {
+-          void bridge.revokeHostBinding(id);
+-        }
++        const release = async () => {
++          engine.removeHostAlerts(id);
++          if (id.startsWith('hb_') && !await bridge.revokeHostBinding(id)) {
++            flashToast(locale === 'zh-CN' ? '未能撤销主机访问授权。' : 'Host access could not be revoked.', 'warn');
++          }
++        };
++        if (bridge.afterStorageCommit) bridge.afterStorageCommit(release);
++        else void release();
+       }
+       if (catalogChanged) persistCatalog(nextCatalog);
+ 
+@@ -383,7 +406,7 @@
+       const nextMutes = mutes.filter((m) => !m.hostId || !orphanSet.has(m.hostId));
+       if (nextMutes.length !== mutes.length) persistMutes(nextMutes);
+     },
+-    [bridge, engine, healthChecks, hostCatalog, mutes, persistCatalog, persistHealthChecks, persistMutes, persistPinned, pinnedHostIds],
++    [bridge, engine, flashToast, locale, healthChecks, hostCatalog, mutes, persistCatalog, persistHealthChecks, persistMutes, persistPinned, pinnedHostIds],
+   );
+ 
+   const handleUpdatePanel = useCallback(
+@@ -397,18 +420,39 @@
+ 
+   const handleAddHosts = useCallback(async () => {
+     if (!activePanel) return;
+-    const selected = await bridge.selectHosts(t('selectHosts'));
+-    if (selected.length === 0) return;
+-    const nextCatalog = { ...hostCatalog };
+-    const nextIds = [...activePanel.hostIds];
+-    for (const h of selected) {
+-      nextCatalog[h.hostId] = h;
+-      if (!nextIds.includes(h.hostId)) nextIds.push(h.hostId);
++    const existing = new Set(panels.flatMap(panel => panel.hostIds));
++    const select = async () => {
++      const selected = await bridge.selectHosts(t('selectHosts'), [...existing]);
++      if (selected.length === 0) return;
++      const nextCatalog = { ...hostCatalog };
++      const nextIds = [...activePanel.hostIds];
++      for (const h of selected) {
++        nextCatalog[h.hostId] = h;
++        if (!nextIds.includes(h.hostId)) nextIds.push(h.hostId);
++      }
++      persistCatalog(nextCatalog);
++      persistPanels(panels.map((p) => (p.id === activePanel.id ? { ...p, hostIds: nextIds } : p)));
++      bridge.onStorageConflict?.(async () => {
++        let released = true;
++        for (const { hostId } of selected) {
++          if (!existing.has(hostId) && hostId.startsWith('hb_') && !await bridge.revokeHostBinding(hostId)) {
++            released = false;
++          }
++        }
++        return released;
++      });
++      setRunning(true);
++    };
++    if (bridge.withHostSelection) {
++      await bridge.withHostSelection(existing, select, () => {
++        flashToast(locale === 'zh-CN'
++          ? '另一页面正在选择主机，请在选择结束后重试。'
++          : 'Another host picker is open. Try again when it closes.', 'warn');
++      });
++    } else {
++      await select();
+     }
+-    persistCatalog(nextCatalog);
+-    persistPanels(panels.map((p) => (p.id === activePanel.id ? { ...p, hostIds: nextIds } : p)));
+-    setRunning(true);
+-  }, [activePanel, bridge, hostCatalog, panels, persistCatalog, persistPanels, t]);
++  }, [activePanel, bridge, flashToast, hostCatalog, locale, panels, persistCatalog, persistPanels, t]);
+ 
+   const handleRemoveHost = useCallback(
+     (hostId: string) => {
+diff --git a/tests/wire-json.test.ts b/tests/wire-json.test.ts
+--- a/tests/wire-json.test.ts
++++ b/tests/wire-json.test.ts
+@@ -145,6 +145,13 @@
+       async get() {
+         return undefined;
+       },
++      async compareAndSetMany(changes: {key: string; value: JsonValue}[]) {
++        for (const {key, value} of changes) {
++          assertJsonValue(value);
++          stored.set(key, value);
++        }
++        return true;
++      },
+       async set(key: string, value: JsonValue) {
+         assertJsonValue(value);
+         stored.set(key, value);
+@@ -190,6 +197,7 @@
+     [selected[0].hostId]: selected[0],
+     [selected[1].hostId]: { ...selected[1], hostname: undefined, port: undefined },
+   };
++  await bridge.loadStorage('nc_monitor_hosts_v1');
+   await bridge.saveStorage('nc_monitor_hosts_v1', catalogWithHydratedUndefined as unknown as JsonValue);
+ 
+   assert.equal(warnings.length, 0);
+diff --git a/tests/storage.test.ts b/tests/storage.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/storage.test.ts
+@@ -0,0 +1,178 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { createMonitorHostBridge } from '../src/services/hostBridge.js';
++
++type Change = {key: string; expected?: unknown; value?: unknown};
++const keys = ['monitor:panels', 'monitor:hosts', 'monitor:pinned', 'monitor:healthChecks', 'monitor:mutes'];
++function profile() {
++  const values = new Map<string, unknown>();
++  const state = { failRead: false, deny: false, failures: 0, calls: 0, released: 0 };
++  const client = async () => {
++    const bridge = createMonitorHostBridge({
++      logger: { warn() {} },
++      storage: {
++        async get(key: string) {
++          if (state.failRead) throw new Error('denied');
++          return structuredClone(values.get(key));
++        },
++        async compareAndSetMany(changes: Change[]) {
++          state.calls++;
++          await new Promise(resolve => setTimeout(resolve, 1));
++          if (state.deny) throw new Error('quota');
++          if (changes.some(c => JSON.stringify(values.get(c.key)) !== JSON.stringify(c.expected))) return false;
++          for (const c of changes) if ('value' in c) values.set(c.key, c.value);
++          return true;
++        },
++      },
++    } as unknown as PluginContext, () => { state.failures++; });
++    await Promise.all(keys.map(key => bridge.loadStorage(key)));
++    return bridge;
++  };
++  return { state, values, client };
++}
++
++test('one removal updates linked keys together and releases only after successful persistence', async () => {
++  const { state, values, client } = profile();
++  const bridge = await client();
++  const save = bridge.saveStorage(keys[0], []);
++  bridge.afterStorageCommit!(async () => {
++    assert.deepEqual(values.get(keys[1]), {});
++    state.released++;
++  });
++  await Promise.all([save, bridge.saveStorage(keys[1], {}), bridge.saveStorage(keys[2], [])]);
++  assert.equal(state.calls, 1);
++  assert.equal(state.released, 1);
++  assert.equal(state.failures, 0);
++});
++
++test('a concurrent pin prevents stale cleanup, reload can retry, rapid actions stay ordered', async () => {
++  const { state, values, client } = profile();
++  const stale = await client();
++  const writer = await client();
++  await writer.saveStorage(keys[2], ['a']);
++  const save = stale.saveStorage(keys[0], []);
++  stale.afterStorageCommit!(async () => { state.released++; });
++  await save;
++  assert.equal(state.failures, 1);
++  assert.equal(state.released, 0);
++  assert.equal(values.has(keys[0]), false);
++  const fresh = await client();
++  const one = fresh.saveStorage(keys[2], ['b']);
++  await Promise.resolve();
++  const two = fresh.saveStorage(keys[2], ['c']);
++  await Promise.all([one, two]);
++  assert.equal(state.failures, 1);
++  assert.deepEqual(values.get(keys[2]), ['c']);
++});
++
++test('read and write failures never publish defaults or revoke bindings', async () => {
++  for (const failRead of [true, false]) {
++    const { state, values, client } = profile();
++    state.failRead = failRead;
++    state.deny = true;
++    const bridge = await client();
++    const save = bridge.saveStorage(keys[0], []);
++    bridge.afterStorageCommit!(async () => { state.released++; });
++    await save;
++    await bridge.saveStorage(keys[1], {});
++    assert.equal(state.calls, failRead ? 0 : 1);
++    assert.equal(state.failures, 1);
++    assert.equal(state.released, 0);
++    assert.equal(values.size, 0);
++  }
++});
++
++test('picker presents only distinct durable tokens and rolls back only a confirmed conflict', async () => {
++  const token = 'hb_' + 'a'.repeat(32);
++  const picker = createMonitorHostBridge({ vault: {
++    async selectHosts(params: unknown) {
++      assert.deepEqual(params, { title: 'Add', durable: true, reuseHostBindingTokens: [token] });
++      return { cancelled: true };
++    },
++  } } as unknown as PluginContext);
++  await picker.selectHosts('Add', [token, 'bad', token]);
++  for (const mode of ['success', 'conflict', 'unknown']) {
++    const { state, values, client } = profile();
++    const bridge = await client();
++    state.deny = mode === 'unknown';
++    if (mode === 'conflict') values.set(keys[0], ['external']);
++    const save = bridge.saveStorage(keys[0], []);
++    bridge.onStorageConflict!(async () => { state.released++; return true; });
++    await save;
++    assert.equal(state.released, mode === 'conflict' ? 1 : 0);
++  }
++});
++
++test('a rejected picker asks for reload without retrying or persisting', async () => {
++  let approvals = 0;
++  let failures = 0;
++  const bridge = createMonitorHostBridge({
++    logger: { warn() {} },
++    vault: { async selectHosts() { approvals++; throw Error('changed'); } },
++  } as unknown as PluginContext, () => { failures++; });
++  assert.deepEqual(await bridge.selectHosts('Add'), []);
++  assert.equal(approvals, 1);
++  assert.equal(failures, 1);
++});
++
++test('picker ownership spans the commit, double clicks coalesce, other contexts remain independent', async () => {
++  const token = 'hb_' + 'z'.repeat(32);
++  let unblock!: () => void;
++  const wait = new Promise<void>(resolve => { unblock = resolve; });
++  let saving!: () => void;
++  const started = new Promise<void>(resolve => { saving = resolve; });
++  const context = {
++    logger: { warn() {} },
++    storage: {
++      async get(key: string) { return key === 'monitor:hosts' ? { [token]: {} } : undefined; },
++      async compareAndSetMany() { saving(); await wait; return true; },
++    },
++  } as unknown as PluginContext;
++  let failed = 0;
++  let attempts = 0;
++  const open = async () => { attempts++; };
++  const picker = { busy: false };
++  const first = createMonitorHostBridge(context, () => assert.fail('active picker was interrupted'), picker);
++  const sibling = createMonitorHostBridge({ ...context }, () => { failed++; }, picker);
++  const independent = createMonitorHostBridge({ ...context });
++  await Promise.all(keys.map(k => first.loadStorage(k)));
++  const latest = new Set<string>();
++  const result = first.withHostSelection!(latest, async () => {
++    await open();
++    void first.saveStorage('monitor:panels', []);
++  });
++  await started;
++  assert(latest.has(token));
++  await first.withHostSelection!(new Set(), open);
++  let busy = 0;
++  await sibling.withHostSelection!(new Set(), open, () => { busy++; });
++  assert.equal(failed, 0);
++  assert.equal(busy, 1);
++  assert.equal(attempts, 1);
++  await independent.withHostSelection!(new Set(), open);
++  assert.equal(attempts, 2);
++  unblock();
++  await result;
++  await sibling.withHostSelection!(new Set(), open);
++  assert.equal(attempts, 3);
++});
++
++test('catalog read failure prevents selection and releases the shared guard', async () => {
++  let failed = 0;
++  let reject = true;
++  const context = {
++    logger: { warn() {} },
++    storage: { async get() { if (reject) throw Error('unavailable'); return {}; } },
++  } as unknown as PluginContext;
++  const picker = { busy: false };
++  const open = () => createMonitorHostBridge(context, () => { failed++; }, picker);
++  let attempts = 0;
++  const select = async () => { attempts++; };
++  await open().withHostSelection!(new Set(), select);
++  assert.equal(failed, 1);
++  assert.equal(attempts, 0);
++  reject = false;
++  await open().withHostSelection!(new Set(), select);
++  assert.equal(attempts, 1);
++});

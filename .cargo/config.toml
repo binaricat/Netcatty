@@ -1,0 +1,10 @@
+[env]
+# aws-lc-sys uses bundled objects only on Windows x64 without NASM.
+AWS_LC_SYS_PREBUILT_NASM = { value = "1", force = false }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false

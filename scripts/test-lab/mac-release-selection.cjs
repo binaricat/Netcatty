@@ -1,0 +1,109 @@
+// Replay only the pinned updater modules. No Electron, real requests, or installation.
+const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+const { createRequire } = require('node:module')
+const vm = require('node:vm')
+
+const dependencies = createRequire(path.resolve(process.argv[2], 'package.json'))
+const hashes = {
+  'MacUpdater': '47a521a1698333b83d4308b38c4a7bacda5f2ca6b5a3627b45bed3f4ee2549c6',
+  'providers/Provider': '48601c5ceb7aaaeec096b84186a1155964128e64bbe8c009dd2d9cb9afccda37',
+  'providers/GitHubProvider': 'c87a47902214b4ffead637b6fb020268a01e305de0a0a4bd809e2da2ef6676bb',
+  'util': '104ee9520aecd56ec9311e2ac8980d02f86b07b20010b6b59a280c61478ce1a1',
+}
+
+function modules(archive, version) {
+  const bytes = fs.readFileSync(archive)
+  const index = JSON.parse(bytes.subarray(16, 16 + bytes.readUInt32LE(12)))
+  function read(name) {
+    const item = name.split('/').reduce((dir, key) => dir.files[key], index)
+    const start = 8 + bytes.readUInt32LE(4) + Number(item.offset)
+    return bytes.subarray(start, start + item.size)
+  }
+  assert.equal(JSON.parse(read('package.json')).version, version)
+  assert.equal(JSON.parse(read('node_modules/electron-updater/package.json')).version, '6.8.3')
+  return Object.fromEntries(Object.entries(hashes).map(([name, hash]) => {
+    const source = read(`node_modules/electron-updater/out/${name}.js`)
+    assert.equal(createHash('sha256').update(source).digest('hex'), hash)
+    return [name, source.toString()]
+  }))
+}
+
+const base = '/binaricat/Netcatty/releases'
+const download = `${base}/download/v2.0.0/`
+const old = arch => `Netcatty-2.0.0-mac-${arch}.zip`
+const native = arch => `Netcatty-GPUI-2.0.0-macos-${arch}.zip`
+const sha512 = name => createHash('sha512').update(name).digest('base64')
+
+async function exercise(version, sources, arch, rosetta) {
+  const cache = {}
+  function load(name) {
+    if (cache[name]) return cache[name]
+    const exports = {}
+    const local = id => {
+      if (id === './AppUpdater') return { AppUpdater: class {} }
+      if (id === 'child_process') return { execFileSync: tool => tool === 'sysctl' && rosetta ? 'sysctl.proc_translated: 1' : '' }
+      if (id.startsWith('.')) return load(path.posix.join(path.posix.dirname(name), id))
+      return dependencies(id)
+    }
+    vm.runInNewContext(sources[name], { exports, require: local, process: { arch, env: {} }, URL }, { filename: name })
+    cache[name] = exports
+    return exports
+  }
+  const { GitHubProvider } = load('providers/GitHubProvider')
+  const { MacUpdater } = load('MacUpdater')
+  const cpu = rosetta ? 'arm64' : arch
+  const legacy = [old('x64'), old('arm64')]
+  const assets = [...legacy, native('arm64'), native('x64'), 'latest-mac.yml',
+    'netcatty-gpui-update-v1.json', 'netcatty-gpui-update-v1.json.sig']
+  async function select(files, listed = assets, fallback = old('x64')) {
+    const requests = []
+    const executor = { async request({ hostname, path }) {
+      assert.equal(hostname, 'github.com')
+      requests.push(path)
+      if (path === `${base}.atom`) return `<feed><entry><title>Lab</title><link href="${base}/tag/v2.0.0"/></entry></feed>`
+      if (path === `${base}/latest`) return JSON.stringify({ tag_name: 'v2.0.0', assets: listed.map(name => ({ name })) })
+      assert.equal(path, download + 'latest-mac.yml')
+      if (!listed.includes('latest-mac.yml')) throw new (dependencies('builder-util-runtime').HttpError)(404)
+      return dependencies('js-yaml').dump({ version: '2.0.0', files: files.map(url => ({ url, sha512: sha512(url) })),
+        path: fallback, sha512: sha512(fallback) })
+    } }
+    const provider = new GitHubProvider({ owner: 'binaricat', repo: 'Netcatty' },
+      { currentVersion: version, allowPrerelease: false }, { platform: 'darwin', executor })
+    const info = await provider.getLatestVersion()
+    assert.deepEqual(requests, [`${base}.atom`, `${base}/latest`, download + 'latest-mac.yml'])
+    return MacUpdater.prototype.doDownloadUpdate.call({
+      debug() {}, _logger: { info() {}, warn() {} },
+      executeDownload({ fileInfo }) {
+        const name = fileInfo.info.url
+        assert.equal(fileInfo.url.href, `https://github.com${download}${name}`)
+        assert.equal(fileInfo.info.sha512, sha512(name))
+        return name
+      },
+    }, { updateInfoAndProvider: { info, provider } })
+  }
+  for (const order of [assets, [...assets].reverse()]) {
+    for (const files of [legacy, [...legacy].reverse()]) assert.equal(await select(files, order), old(cpu))
+  }
+  await assert.rejects(select(legacy, assets.filter(n => n !== 'latest-mac.yml')), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
+  // The provider does not test existence. A missing object still generates the original URL.
+  assert.equal(await select(legacy, assets.filter(n => n !== old(cpu))), old(cpu))
+  assert.equal(await select([native(cpu), ...legacy]), native(cpu))
+  assert.equal(await select([...legacy, native(cpu)]), old(cpu))
+  assert.equal(await select([], assets, native(cpu)), native(cpu))
+  assert.equal(await select([old('x64')]), old('x64'))
+  if (cpu === 'x64') await assert.rejects(select([old('arm64')]), { code: 'ERR_UPDATER_NO_FILES_PROVIDED' })
+  else await assert.rejects(select([old('x64'), 'Netcatty-2.0.0-mac-arm64.dmg']), { code: 'ERR_UPDATER_ZIP_FILE_NOT_FOUND' })
+  console.log(version, arch, { rosetta }, 'selected', old(cpu), 'mixed-first', native(cpu), 'x64-only', old('x64'))
+}
+
+async function main() {
+  const version = process.argv[4]
+  const sources = modules(process.argv[3], version)
+  for (const [arch, rosetta] of [['arm64', false], ['x64', false], ['x64', true]]) {
+    await exercise(version, sources, arch, rosetta)
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

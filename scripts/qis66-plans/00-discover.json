@@ -1,0 +1,7 @@
+[
+  {"op": "shot", "name": "00-launch"},
+  {"op": "eval", "save": "dom-launch", "expr": "(() => { const out = []; for (const el of document.querySelectorAll('[data-section],[data-tab-id],[data-top-tabs-root],button,[role=button]')) { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue; out.push({tag: el.tagName, section: el.dataset.section || null, tab: el.dataset.tabId || null, aria: el.getAttribute('aria-label') || null, title: el.getAttribute('title') || null, cls: (el.className && el.className.baseVal !== undefined ? el.className.baseVal : String(el.className || '')).slice(0, 80), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)}); } return out; })()"},
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "shot", "name": "01-one-terminal"},
+  {"op": "eval", "save": "dom-one-terminal", "expr": "(() => { const out = []; for (const el of document.querySelectorAll('[data-section],[data-tab-id],[data-top-tabs-root],[data-terminal-detach-drag-handle],button,[role=button]')) { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue; out.push({tag: el.tagName, section: el.dataset.section || null, tab: el.dataset.tabId || null, handle: el.dataset.terminalDetachDragHandle || null, aria: el.getAttribute('aria-label') || null, title: el.getAttribute('title') || null, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)}); } return out; })()"}
+]

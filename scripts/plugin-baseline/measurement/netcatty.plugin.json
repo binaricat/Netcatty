@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 1,
+  "id": "com.netcatty.measure-probe",
+  "name": "measure-probe",
+  "displayName": "Measurement",
+  "description": "Test measured boxes and wheel input.",
+  "version": "0.1.0",
+  "publisher": "netcatty",
+  "license": "MIT",
+  "engines": { "netcatty": ">=0.0.0", "api": ">=0.1.0-internal.1 <0.2.0" },
+  "features": { "required": ["views.vault-pages", "views.host-drawn"] },
+  "main": { "browser": "browser.js" },
+  "activationEvents": ["onView:com.netcatty.measure-probe.vault"],
+  "permissions": { "required": ["views"] },
+  "contributes": {
+    "views": [
+      {
+        "id": "com.netcatty.measure-probe.vault",
+        "title": "Measurement",
+        "location": "vault-page"
+      }
+    ]
+  }
+}

@@ -1,0 +1,158 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/netcatty-catty-core",
+    "crates/netcatty-catty-read",
+    "crates/netcatty-chat-ui",
+    "crates/netcatty-domain",
+    "crates/netcatty-editor-core",
+    "crates/netcatty-forms",
+    "crates/netcatty-notes-core",
+    "crates/netcatty-settings-core",
+    "crates/netcatty-quick-connect",
+    "crates/netcatty-rdp-core",
+    "crates/netcatty-sftp-core",
+    "crates/netcatty-sync-core",
+    "crates/netcatty-transport",
+    "crates/netcatty-terminal",
+    "crates/netcatty-ui",
+    "crates/netcatty-upload-plan",
+    "crates/netcatty-vault-core",
+    "app",
+]
+
+[patch.crates-io]
+# Native rendering of sized HTML images and per-block code presentation in Notes.
+gpui-kit-markdown-editor = { path = "vendor/gpui-kit-markdown-editor-0.5.1" }
+# Avoid a second retain of the descriptor array on macOS. See vendor/core-text-21.0.0/README.md.
+core-text = { path = "vendor/core-text-21.0.0" }
+# Local XIM negotiation until gpui-pre-linux supports position-only preedit.
+gpui-pre-linux = { path = "vendor/gpui-pre-linux-0.3.15" }
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+# Internal workspace crates
+netcatty-catty-core = { path = "crates/netcatty-catty-core" }
+netcatty-catty-read = { path = "crates/netcatty-catty-read" }
+netcatty-domain = { path = "crates/netcatty-domain" }
+netcatty-editor-core = { path = "crates/netcatty-editor-core" }
+netcatty-notes-core = { path = "crates/netcatty-notes-core" }
+netcatty-settings-core = { path = "crates/netcatty-settings-core" }
+netcatty-quick-connect = { path = "crates/netcatty-quick-connect" }
+netcatty-rdp-core = { path = "crates/netcatty-rdp-core" }
+netcatty-sftp-core = { path = "crates/netcatty-sftp-core" }
+netcatty-sync-core = { path = "crates/netcatty-sync-core" }
+netcatty-transport = { path = "crates/netcatty-transport" }
+netcatty-terminal = { path = "crates/netcatty-terminal" }
+netcatty-ui = { path = "crates/netcatty-ui" }
+netcatty-chat-ui = { path = "crates/netcatty-chat-ui" }
+netcatty-forms = { path = "crates/netcatty-forms" }
+netcatty-upload-plan = { path = "crates/netcatty-upload-plan" }
+netcatty-vault-core = { path = "crates/netcatty-vault-core" }
+
+# UI & assets
+gpui-kit = { version = "0.12", features = ["tree-sitter-languages"] }
+gpui-kit-markdown-editor = { version = "0.5.1", default-features = false, features = ["gpui-pre", "tree-sitter"] }
+rust-embed = "8"
+
+# Async & concurrency (aligned with gpui-kit 0.12 lockfile)
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "process", "fs"] }
+tokio-util = { version = "0.7", features = ["compat", "io"] }
+futures = "0.3"
+async-channel = "2"
+async-trait = "0.1"
+bytes = "1"
+parking_lot = "0.12"
+
+# Serialization, errors, utilities
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+regex = "1"
+url = "2"
+dirs = "6"
+
+# Crypto & vault security
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", features = ["hmac", "sha2"] }
+aes-gcm = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+rand = "0.9"
+totp-rs = { version = "5", features = ["otpauth"] }
+
+# Terminal emulation
+alacritty_terminal = "0.26"
+vte = "0.15"
+
+# SSH / SFTP / PTY / Serial / Keychain / Sync / FS
+russh = "0.65"
+russh-sftp = "4.0"
+portable-pty = "0.9"
+serialport = "4.10"
+keyring = "4.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "stream"] }
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+encoding_rs = "0.8"
+notify = "8"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.release.package.netcatty-terminal]
+opt-level = 3
+
+[profile.release.package.alacritty_terminal]
+opt-level = 3
+
+# The embedded interpreter also runs in dev/test builds. Optimize its C
+# execution loop without relaxing the per-turn plugin time budget.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
+# Keep the same interpreter throughput in packaged builds.
+[profile.release.package.rquickjs-sys]
+opt-level = 2
+
+# Keep the pixel conversion loop vectorized in local previews, too.
+[profile.dev.package.netcatty-rdp-core]
+opt-level = 3
+
+[profile.release.package.netcatty-rdp-core]
+opt-level = 3
+
+# Full-screen EGFX updates decode and composite millions of pixels before
+# the GPUI tile conversion. Keep those loops optimized in previews as well.
+[profile.dev.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.dev.package.ironrdp-egfx]
+opt-level = 3
+
+[profile.dev.package.ironrdp-session]
+opt-level = 3
+
+[profile.release.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.release.package.ironrdp-egfx]
+opt-level = 3
+
+[profile.release.package.ironrdp-session]
+opt-level = 3
