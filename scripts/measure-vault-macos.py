@@ -12,6 +12,8 @@ import argparse
 import csv
 import datetime
 import os
+from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
@@ -24,9 +26,23 @@ def read(*args):
 
 def identity(pid):
     result = read("/bin/ps", "-p", pid, "-o", "lstart=,comm=").strip()
-    if not result.endswith("/netcatty-gpui"):
-        raise ValueError("expected a running netcatty-gpui process")
-    return result
+    # ps lstart contains five whitespace-separated date/time fields; the
+    # remaining comm field can be an app path containing spaces.
+    fields = result.split(maxsplit=5)
+    if len(fields) != 6:
+        raise ValueError("expected a running Netcatty process")
+    exe = Path(fields[5])
+    if exe.name == "netcatty-gpui":
+        # Preserve the development binary/older local preview measurement.
+        return result
+    if exe.parts[-3:] == ("Contents", "MacOS", "Netcatty"):
+        try:
+            info = plistlib.loads((exe.parent.parent / "Info.plist").read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            info = {}
+        if info.get("NetcattyNativeRuntime") == "gpui" and info.get("CFBundleExecutable") == "Netcatty":
+            return result
+    raise ValueError("expected a running native Netcatty process")
 
 
 def measurements(report):
