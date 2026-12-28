@@ -293,6 +293,40 @@ fn keyword_highlight_fields_import_for_hosts_only() {
     );
 }
 
+#[test]
+fn keyword_highlight_fields_require_boolean_and_array_types() {
+    let rules = json!([
+        {"id":"r1","label":"Error","patterns":["ERROR"],"color":"#ff5555","enabled":true}
+    ]);
+    for same_profile in [false, true] {
+        let mut data = SyncPayload::default();
+        let rows = vec![
+            host(
+                "valid",
+                json!({"keywordHighlightEnabled": true, "keywordHighlightRules": rules}),
+            ),
+            host("bad-enabled", json!({"keywordHighlightEnabled": "true"})),
+            host("bad-rules", json!({"keywordHighlightRules": {"id": "r1"}})),
+        ];
+        let report = if same_profile {
+            transfer_same_profile(&mut data, rows, vec![], vec![], vec![], None)
+        } else {
+            transfer(&mut data, rows, vec![], vec![], vec![], None)
+        };
+        assert_eq!(report.imported_hosts, 1);
+        assert_eq!(report.skipped_hosts, 2);
+        assert_eq!(data.hosts[0].id, "valid");
+        assert_eq!(
+            data.hosts[0].extras.get("keywordHighlightEnabled"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            data.hosts[0].extras.get("keywordHighlightRules"),
+            Some(&rules)
+        );
+    }
+}
+
 fn saved_local(id: &str, fields: Value) -> Value {
     let mut row = json!({"id":id,"label":"QA Saved Local CMD","protocol":"local",
         "hostname":"localhost","username":"","tags":["local"],"os":"windows",
