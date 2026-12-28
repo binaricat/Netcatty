@@ -432,6 +432,8 @@ pub struct RdpConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore_cert_errors: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_tls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub load_balance_info: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternate_shell: Option<String>,
@@ -443,6 +445,13 @@ pub struct RdpConfig {
     pub remote_application_program: Option<String>,
     #[serde(flatten)]
     pub extras: BTreeMap<String, Value>,
+}
+
+impl RdpConfig {
+    pub fn windows_tls_enabled(&self) -> bool {
+        cfg!(windows) && self.windows_tls == Some(true)
+            && matches!(self.security_mode.unwrap_or(RdpSecurityMode::Auto), RdpSecurityMode::Auto | RdpSecurityMode::Nla)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

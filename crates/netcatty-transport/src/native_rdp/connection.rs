@@ -61,7 +61,7 @@ impl Connection {
             let timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
             let (clip_tx, clip_rx) = mpsc::unbounded_channel();
 
-            let modes = rdp_security_fallback_order(cfg.security);
+            let modes = rdp_connection_modes(cfg.security, cfg.windows_tls)?;
             let mut last = String::new();
             let mut negotiated = None;
             for requested in modes {
@@ -165,6 +165,7 @@ impl Connection {
                 }
                 _ => return Err(session_error("Missing RDP security negotiation")),
             };
+            check_windows_tls_selection(cfg.windows_tls, selected)?;
             let (tcp, remaining) = plain.into_inner();
             let (io, public_key): (Box<dyn Io>, Vec<u8>) = if selected == RDP_PROTO_STANDARD {
                 (Box::new(tcp), Vec::new())
@@ -172,7 +173,20 @@ impl Connection {
                 let _ = handshake.try_send(RemoteDesktopEvent::Stage("Establishing TLS".into()));
                 let prefer_krsa = cfg.prefer_rsa_key_exchange || auto_retry_krsa;
                 let (tls_io, cert_der, fingerprint_sha256): (Box<dyn Io>, Vec<u8>, String) =
-                    if cfg.allow_legacy_tls || prefer_krsa {
+                    if cfg.windows_tls {
+                        #[cfg(not(windows))]
+                        return Err(session_error("Windows TLS is unavailable"));
+                        #[cfg(windows)]
+                        {
+                            let (stream, der) = tokio::time::timeout(
+                                timeout, windows_tls::connect(tcp, &cfg.hostname),
+                            )
+                            .await
+                            .map_err(|_| TransportError::Timeout("RDP TLS handshake".into()))??;
+                            let fp = legacy_tls::format_sha256_fingerprint(&der);
+                            (Box::new(stream), der, fp)
+                        }
+                    } else if cfg.allow_legacy_tls || prefer_krsa {
                         let stream = tokio::time::timeout(
                             timeout,
                             legacy_tls::connect_tls(

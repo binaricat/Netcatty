@@ -1712,6 +1712,8 @@
   "hostDetails.rdp.domainPlaceholder": "CORP (необязательно)",
   "hostDetails.rdp.height": "Высота",
   "hostDetails.rdp.ignoreCertErrors": "Игнорировать ошибки сертификатов",
+  "hostDetails.rdp.windowsTls": "Использовать TLS Windows для этого узла (NLA)",
+  "hostDetails.rdp.windowsTlsDesc": "Для старых серверов. Даже при отключённых запросах требуется TLS 1.2 или выше и доверенный в Windows сертификат, соответствующий имени узла.",
   "hostDetails.rdp.ignoreCertErrorsDesc": "Пропускать проверку доверия TLS-сертификатов (не рекомендуется)",
   "hostDetails.rdp.loadBalanceInfo": "Информация балансировки (Load Balance Info)",
   "hostDetails.rdp.loadBalanceInfoPlaceholder": "tsv://MS Terminal Services Plugin.1.Collection",

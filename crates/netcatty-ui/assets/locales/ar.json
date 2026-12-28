@@ -2563,6 +2563,8 @@
   "hostDetails.rdp.securityMode.tls": "TLS",
   "hostDetails.rdp.securityMode.rdp": "RDP قياسي",
   "hostDetails.rdp.ignoreCertErrors": "تجاهل أخطاء الشهادات",
+  "hostDetails.rdp.windowsTls": "استخدام TLS من Windows لهذا المضيف (NLA)",
+  "hostDetails.rdp.windowsTlsDesc": "للخوادم القديمة. يتطلب TLS 1.2 أو أحدث وشهادة يثق بها Windows وتطابق اسم المضيف، حتى عند تخطي المطالبات.",
   "hostDetails.rdp.ignoreCertErrorsDesc": "تخطي مطالبات الثقة بشهادة TLS (غير موصى به)",
   "hostDetails.rdp.advanced": "خيارات RDP المتقدمة",
   "hostDetails.rdp.loadBalanceInfo": "معلومات موازنة الحمل",

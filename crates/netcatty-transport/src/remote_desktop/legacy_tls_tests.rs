@@ -315,6 +315,7 @@ async fn real_rdp_probe_with_cancel_legacy_tls1_0_and_stage_callbacks() {
             load_balance_info: None,
         },
         ProbeOptions {
+            windows_tls: false,
             allow_legacy_tls: true,
             prefer_rsa_key_exchange: false,
         },

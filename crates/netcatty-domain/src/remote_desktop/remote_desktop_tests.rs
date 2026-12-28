@@ -6,6 +6,18 @@ mod tests {
     use crate::models::IdentityAuthMethod;
 
     #[test]
+    fn windows_tls_is_opt_in_and_survives_rdp_normalization() {
+        let default = normalize_rdp_config(None);
+        assert!(serde_json::to_value(default).unwrap().get("windowsTls").is_none());
+        for enabled in [false, true] {
+            let cfg = serde_json::from_value(json!({"windowsTls": enabled})).unwrap();
+            let saved = normalize_rdp_config(Some(&cfg));
+            assert_eq!(saved.windows_tls, Some(enabled));
+            assert_eq!(saved.ignore_cert_errors, Some(false));
+        }
+    }
+
+    #[test]
     fn desktop_password_does_not_depend_on_ssh_auth_method() {
         for (protocol, kind) in [
             (RemoteDesktopProtocol::Rdp, BuiltInHostProtocol::Rdp),

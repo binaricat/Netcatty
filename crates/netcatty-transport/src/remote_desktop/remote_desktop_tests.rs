@@ -237,3 +237,24 @@ mod tests {
     }
 }
 
+
+#[test]
+fn windows_tls_requires_credssp_without_downgrade() {
+    assert!(!RdpConfig::default().windows_tls);
+    for mode in [RdpSecurityMode::StandardRdp, RdpSecurityMode::Tls] {
+        assert!(rdp_connection_modes(mode, true).is_err());
+    }
+    for mode in [RdpSecurityMode::Auto, RdpSecurityMode::Nla] {
+        assert_eq!(rdp_connection_modes(mode, false).unwrap(), rdp_security_fallback_order(mode));
+        let modes = rdp_connection_modes(mode, true);
+        if cfg!(windows) {
+            assert_eq!(modes.unwrap(), vec![RDP_PROTO_HYBRID_NLA]);
+        } else {
+            assert!(modes.is_err());
+        }
+    }
+    for selected in [0, 1, 2, 3, 4, 8] {
+        assert_eq!(check_windows_tls_selection(true, selected).is_ok(), matches!(selected, 2 | 8));
+        assert!(check_windows_tls_selection(false, selected).is_ok());
+    }
+}

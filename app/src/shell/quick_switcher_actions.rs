@@ -708,6 +708,7 @@ impl NetcattyShell {
                         load_balance_info:r.and_then(|r|r.load_balance_info.clone()),
                         alternate_shell:r.and_then(|r|r.alternate_shell.clone()),
                         shell_working_dir:r.and_then(|r|r.shell_working_dir.clone()),
+                        windows_tls: r.is_some_and(|r| r.windows_tls_enabled()),
                         accept_invalid_certs:r.and_then(|r|r.ignore_cert_errors).unwrap_or(false),
                         ..Default::default()
                     };

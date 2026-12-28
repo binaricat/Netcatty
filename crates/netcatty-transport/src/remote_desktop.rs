@@ -6,6 +6,8 @@
 //!   PDU tolerance, and error-recovering `CLIPRDR` state machine (#15 #13).
 
 pub mod legacy_tls;
+#[cfg(windows)]
+mod windows_tls;
 pub mod probe;
 pub mod cliprdr_files;
 pub mod rdpdr_jail;

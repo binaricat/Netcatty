@@ -169,6 +169,10 @@ pub fn sanitize_rdp_config(config: &RdpConfig) -> Option<RdpConfig> {
         out.security_mode = Some(m);
         any = true;
     }
+    if let Some(v) = config.windows_tls {
+        out.windows_tls = Some(v);
+        any = true;
+    }
     if let Some(v) = config.ignore_cert_errors {
         out.ignore_cert_errors = Some(v);
         any = true;
@@ -233,6 +237,7 @@ pub fn normalize_rdp_config(config: Option<&RdpConfig>) -> RdpConfig {
         if s.clipboard_sync.is_some() { out.clipboard_sync = s.clipboard_sync; }
         if s.clipboard_files_enabled.is_some() { out.clipboard_files_enabled = s.clipboard_files_enabled; }
         if s.security_mode.is_some() { out.security_mode = s.security_mode; }
+        out.windows_tls = s.windows_tls;
         if s.ignore_cert_errors.is_some() { out.ignore_cert_errors = s.ignore_cert_errors; }
         if s.load_balance_info.is_some() { out.load_balance_info = s.load_balance_info; }
         if s.alternate_shell.is_some() { out.alternate_shell = s.alternate_shell; }

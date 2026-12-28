@@ -515,6 +515,8 @@ pub struct RdpConfig {
     pub shell_working_dir: Option<String>,
     pub accept_invalid_certs: bool,
     #[serde(default)]
+    pub windows_tls: bool,
+    #[serde(default)]
     pub allow_legacy_tls: bool,
     #[serde(default)]
     pub prefer_rsa_key_exchange: bool,
@@ -543,6 +545,7 @@ impl Default for RdpConfig {
             alternate_shell: None,
             shell_working_dir: None,
             accept_invalid_certs: false,
+            windows_tls: false,
             allow_legacy_tls: false,
             prefer_rsa_key_exchange: false,
             connect_timeout_secs: 15,

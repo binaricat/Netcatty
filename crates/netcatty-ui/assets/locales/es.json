@@ -1712,6 +1712,8 @@
   "hostDetails.rdp.domainPlaceholder": "CORP (opcional)",
   "hostDetails.rdp.height": "Alto",
   "hostDetails.rdp.ignoreCertErrors": "Ignorar errores de certificado",
+  "hostDetails.rdp.windowsTls": "Usar TLS de Windows para este equipo (NLA)",
+  "hostDetails.rdp.windowsTlsDesc": "Para servidores antiguos. Requiere TLS 1.2 o posterior y un certificado de confianza para Windows que coincida con el nombre del servidor, incluso si se omiten los avisos.",
   "hostDetails.rdp.ignoreCertErrorsDesc": "Omitir avisos de confianza de certificados TLS (no recomendado)",
   "hostDetails.rdp.loadBalanceInfo": "Información de balanceo de carga",
   "hostDetails.rdp.loadBalanceInfoPlaceholder": "tsv://MS Terminal Services Plugin.1.Collection",

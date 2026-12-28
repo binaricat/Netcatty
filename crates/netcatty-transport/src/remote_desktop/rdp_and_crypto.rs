@@ -248,6 +248,31 @@ pub fn rdp_security_fallback_order(mode: RdpSecurityMode) -> Vec<u32> {
     }
 }
 
+pub(super) fn rdp_connection_modes(
+    mode: RdpSecurityMode,
+    windows_tls: bool,
+) -> Result<Vec<u32>, TransportError> {
+    if !windows_tls {
+        return Ok(rdp_security_fallback_order(mode));
+    }
+    if !cfg!(windows) {
+        return Err(TransportError::Protocol("Windows TLS is unavailable".into()));
+    }
+    // Only advertise CredSSP. IronRDP adds HYBRID_EX. No TLS-only or Standard retry.
+    match mode {
+        RdpSecurityMode::Auto | RdpSecurityMode::Nla => Ok(vec![RDP_PROTO_HYBRID_NLA]),
+        _ => Err(TransportError::Protocol("Windows TLS requires NLA".into())),
+    }
+}
+
+pub(super) fn check_windows_tls_selection(enabled: bool, selected: u32) -> Result<(), TransportError> {
+    const HYBRID_EX: u32 = 8;
+    if enabled && !matches!(selected, RDP_PROTO_HYBRID_NLA | HYBRID_EX) {
+        return Err(TransportError::Protocol("Windows TLS requires NLA".into()));
+    }
+    Ok(())
+}
+
 /// Build an X.224 Connection Request TPKT PDU carrying an `RDP_NEG_REQ`.
 pub fn build_x224_connection_request(requested_protocols: u32, cookie_user: &str) -> Vec<u8> {
     let cookie = if cookie_user.is_empty() {
