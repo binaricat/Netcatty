@@ -90,6 +90,10 @@ fn keyboard_grab_suppresses_host_shortcuts_and_releases_on_blur_and_tab_switch()
     });
 
     let before = tab_count(&mut ui);
+    let active = ui.read(|cx| shell.read(cx).active_tab_id.clone());
+    ui.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-1" } else { "ctrl-1" });
+    ui.run_until_parked();
+    assert_eq!(ui.read(|cx| shell.read(cx).active_tab_id.clone()), active);
     ui.simulate_keystrokes(new_tab);
     ui.run_until_parked();
     assert_eq!(tab_count(&mut ui), before, "{new_tab} opened a host tab while the grab held the keyboard");

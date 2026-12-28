@@ -148,6 +148,19 @@ impl NetcattyShell {
             cx.set_global(netcatty_terminal::backend::TerminalComposePreference { open, save });
         }
         let mut subscriptions = vec![Self::watch_terminal_shortcuts(window, cx)];
+        // A tab switch can unmount the focused pane without focusing a new control.
+        // GPUI then dispatches to the window root, outside NetcattyShell's capture path.
+        subscriptions.push(cx.on_focus_lost(window, |shell, window, cx| {
+            let tab = shell.active_tab_id.as_str();
+            let page = matches!(tab, VAULT_TAB_ID | SFTP_TAB_ID)
+                || tab.starts_with(EDITOR_TAB_ID_PREFIX)
+                || shell.log_replays.get(tab).is_some();
+            if page && !shell.app_locked
+                && window.focus_lost_restore_target(cx).as_ref() == Some(&shell.focus_handle)
+            {
+                shell.focus_handle.focus(window, cx);
+            }
+        }));
         subscriptions.push(cx.on_app_quit(|shell, cx| {
             shell.flush_sidebar_note_draft(cx);
             if shell.window_role == ShellWindowRole::Primary {

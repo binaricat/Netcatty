@@ -539,6 +539,51 @@ fn set01_all_twelve_configurable_app_and_tab_shortcuts_respect_rebinds_and_disab
 }
 
 #[::core::prelude::v1::test]
+fn tab_numbers_return_from_vault_and_sftp_without_refocusing_a_control() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+    runtime.update_settings(|s| {
+        s.extras.insert("hotkeyScheme".into(), "mac".into());
+        s.terminal_settings.local_start_dir = root.path().to_string_lossy().into_owned();
+        #[cfg(unix)]
+        { s.terminal_settings.local_shell = "/bin/cat".into(); }
+    }).unwrap();
+    let (app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
+    let active = |ui: &mut VisualTestContext| ui.read(|cx| shell.read(cx).active_tab_id.clone());
+    ui.simulate_keystrokes("cmd-t");
+    ui.run_until_parked();
+    let terminal = active(&mut ui);
+    assert!(terminal.starts_with("tab-local-"));
+    ui.simulate_keystrokes("cmd-3");
+    ui.run_until_parked();
+    for (key, selector, page) in [
+        ("cmd-1", "root-tab-vault", VAULT_TAB_ID),
+        ("cmd-2", "root-tab-sftp", SFTP_TAB_ID),
+    ] {
+        for by_click in [false, true] {
+            if by_click { click(&mut ui, selector); } else { ui.simulate_keystrokes(key); }
+            ui.run_until_parked();
+            assert_eq!(active(&mut ui), page);
+            ui.update(|w, cx| w.render_frame(cx));
+            ui.simulate_keystrokes("cmd-3");
+            ui.run_until_parked();
+            assert_eq!(active(&mut ui), terminal, "return from {page}, click={by_click}");
+            ui.update(|w, cx| {
+                let ws = shell.read(cx).workspace_controller.get_workspace(&terminal).unwrap();
+                assert!(ws.read(cx).target_pane().unwrap().read(cx).focus_handle.is_focused(w));
+            });
+        }
+    }
+    ui.simulate_keystrokes("cmd-j");
+    ui.run_until_parked();
+    assert!(ui.read(|cx| shell.read(cx).quick_switcher_open));
+    ui.simulate_keystrokes("cmd-1");
+    ui.run_until_parked();
+    assert_eq!(active(&mut ui), terminal);
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
 fn tab_numbers_follow_secondary_chords_after_reopen_but_badges_use_the_primary() {
     use crate::chrome::top_tabs::shortcuts::NumberShortcuts;
     use crate::runtime::settings_runtime::SettingsRuntime;

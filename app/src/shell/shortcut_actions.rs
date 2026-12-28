@@ -157,19 +157,22 @@ impl NetcattyShell {
             || self.vault_subpages.keychain.pending_delete.is_some()
     }
 
-            pub(super) fn switch_to_shortcut_slot(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
-                if self.app_locked {
-                    return;
-                }
-                let prefs = cx.global::<crate::chrome::vault::HostListPreferences>();
-                let targets = crate::chrome::top_tabs::shortcut_tabs(
-                    self.ordered_work_tab_ids().iter().map(String::as_str),
-                    prefs.shell_only_tab_numbers, prefs.show_sftp_tab,
-                );
-                if let Some(target_id) = slot.checked_sub(1).and_then(|i|targets.get(i)).cloned() {
-                    self.select_tab(target_id, window, cx);
-                }
-            }
+    pub(super) fn switch_to_shortcut_slot(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt as _;
+        if self.app_locked || self.has_open_closeable_dialog() || window.has_active_dialog(cx)
+            || self.editor_state.unsaved_prompt.pending.is_some()
+        {
+            return;
+        }
+        let prefs = cx.global::<crate::chrome::vault::HostListPreferences>();
+        let targets = crate::chrome::top_tabs::shortcut_tabs(
+            self.ordered_work_tab_ids().iter().map(String::as_str),
+            prefs.shell_only_tab_numbers, prefs.show_sftp_tab,
+        );
+        if let Some(target_id) = slot.checked_sub(1).and_then(|i| targets.get(i)).cloned() {
+            self.select_tab(target_id, window, cx);
+        }
+    }
 
     pub(super) fn on_split_action(&mut self, horizontal: bool, cx: &mut Context<Self>) {
         if self.app_locked {
