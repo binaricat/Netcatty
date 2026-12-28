@@ -80,7 +80,9 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 // Electron v1.2.4 applies these fixed local-host UI normalization values
                 // after creation. They are not SSH credentials or routing policy.
                 "authPolicyVersion" => value == 1,
-                "osOverride" => value == os,
+                // The old getHostOsSelection returns auto for a newly created
+                // Linux host, while Windows/macOS persist the matching OS.
+                "osOverride" => value == os || (os == "linux" && value == "auto"),
                 "distro" => value == "",
                 "startupCommand" => value == "",
                 _ => false,
@@ -102,12 +104,12 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
         _ => return false,
     };
     let stock_args = match (os, shell) {
-        (_, "") | ("windows", "cmd") | ("linux" | "macos", "sh") => args.is_empty(),
+        (_, "") | ("windows", "cmd") => args.is_empty(),
         ("windows", "powershell" | "pwsh") => args.is_empty() || args == [Value::from("-NoLogo")],
         ("windows", "git-bash" | "cygwin") => {
             args.is_empty() || args == [Value::from("--login"), Value::from("-i")]
         }
-        ("linux" | "macos", "bash" | "zsh" | "fish" | "ksh") => {
+        ("linux" | "macos", "bash" | "zsh" | "fish" | "ksh" | "sh") => {
             args.is_empty() || args == [Value::from("-l")]
         }
         _ => false,

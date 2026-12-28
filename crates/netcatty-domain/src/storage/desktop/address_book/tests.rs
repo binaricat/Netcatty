@@ -444,3 +444,32 @@ fn local_shell_cannot_be_used_as_a_network_jump_or_forward_target() {
     assert_eq!(skipped, 1);
     assert!(data.port_forwarding_rules.is_empty());
 }
+
+#[test]
+fn linux_factory_auto_os_and_stock_login_shell_are_valid_without_cross_os_relaxation() {
+    let linux = saved_local("linux-default", json!({
+        "os":"linux","osOverride":"auto"
+    }));
+    let shell = saved_local("linux-sh", json!({
+        "os":"linux","osOverride":"auto","localShell":"sh",
+        "localShellArgs":["-l"],"localShellName":"sh","localShellIcon":"terminal"
+    }));
+    assert!(local_shell(&linux, "linux"));
+    assert!(local_shell(&shell, "linux"));
+    assert!(!local_shell(&shell, "windows"));
+    for os in ["windows", "macos"] {
+        assert!(!local_shell(&saved_local("bad", json!({"os":os,"osOverride":"auto"})), os));
+    }
+
+    let mut data = SyncPayload::default();
+    let rows = if cfg!(target_os = "linux") { vec![linux, shell] } else { vec![linux] };
+    let expected = rows.len();
+    let report = transfer_same_profile(&mut data, rows, vec![], vec![], vec![], None);
+    assert_eq!(report.imported_hosts, expected);
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(data.hosts[0].os_override.as_deref(), Some("auto"));
+    if cfg!(target_os = "linux") {
+        assert_eq!(data.hosts[1].local_shell.as_deref(), Some("sh"));
+        assert_eq!(data.hosts[1].local_shell_args.as_ref().unwrap(), &["-l"]);
+    }
+}
