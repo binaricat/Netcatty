@@ -344,7 +344,7 @@ impl SshTransport {
             let mut end = remote_exit::ShellEnd::default();
             let mut write_error = None;
             loop {
-                tokio::select! {
+                let bytes = tokio::select! {
                     biased;
                     _ = cancel_loop.cancelled() => {
                         let _ = ch_write.eof().await;
@@ -356,21 +356,14 @@ impl SshTransport {
                         // Write only raw 0x03 to the PTY stream so the remote TTY line discipline
                         // delivers SIGINT without sending an unsolicited SSH signal("INT") packet (11b3-169).
                         while cmd_rx.try_recv().is_ok() {}
-                        if let Err(error) = ch_write.data_bytes(urgent).await {
-                            write_error = Some(error.to_string());
-                            break;
-                        }
+                        urgent
                     }
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            SshShellCmd::Data(bytes) => {
-                                if let Err(error) = ch_write.data_bytes(bytes).await {
-                                    write_error = Some(error.to_string());
-                                    break;
-                                }
-                            }
+                            SshShellCmd::Data(bytes) => bytes,
                             SshShellCmd::Resize(cols, rows) => {
                                 let _ = ch_write.window_change(u32::from(cols.max(1)), u32::from(rows.max(1)), 0, 0).await;
+                                continue;
                             }
                         }
                     }
@@ -402,11 +395,26 @@ impl SshTransport {
                             None => break,
                             _ => {}
                         }
+                        continue;
                     }
                     // The final data, exit-status and channel close may already be queued
                     // when the peer shuts down its transport immediately after logout.
                     Ok(()) = disc_rx.changed() => {
                         if *disc_rx.borrow() { break; }
+                        continue;
+                    }
+                };
+                // A peer may never replenish this channel's send window. On cancellation
+                // drop the pending write and let the loop close just this shell above.
+                tokio::select! {
+                    biased;
+                    _ = cancel_loop.cancelled() => continue,
+                    _ = disc_rx.changed() => break,
+                    result = ch_write.data_bytes(bytes) => {
+                        if let Err(error) = result {
+                            write_error = Some(error.to_string());
+                            break;
+                        }
                     }
                 }
             }
@@ -655,4 +663,3 @@ impl Drop for SshTransport {
 // ---------------------------------------------------------------------------
 // Distro & ServerStats Parsers
 // ---------------------------------------------------------------------------
-
