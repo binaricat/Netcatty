@@ -281,6 +281,7 @@ impl Default for SettingsState {
             sync_browser_oauth: None,
             sync_oauth_attempt_seq: 0,
             storage_draft: Default::default(),
+            sync_provider_dialog: None,
             sync_providers: vec![
                 CloudProviderState {
                     host: Default::default(), plugin: None, missing_slot: None,
@@ -291,7 +292,6 @@ impl Default for SettingsState {
                     account: None,
                     last_error: None,
                     busy: false,
-                    expanded: false,
                     creds: SyncProviderCredentials {
                         github_filename: "netcatty-vault.json".to_string(),
                         ..SyncProviderCredentials::default()
@@ -306,7 +306,6 @@ impl Default for SettingsState {
                     account: None,
                     last_error: None,
                     busy: false,
-                    expanded: false,
                     creds: SyncProviderCredentials {
                         google_folder_or_file: "netcatty-vault.json".to_string(),
                         ..SyncProviderCredentials::default()
@@ -321,7 +320,6 @@ impl Default for SettingsState {
                     account: None,
                     last_error: None,
                     busy: false,
-                    expanded: false,
                     creds: SyncProviderCredentials {
                         onedrive_folder_or_file: "netcatty-vault.json".to_string(),
                         ..SyncProviderCredentials::default()
@@ -336,7 +334,6 @@ impl Default for SettingsState {
                     account: None,
                     last_error: None,
                     busy: false,
-                    expanded: false,
                     creds: SyncProviderCredentials {
                         webdav_path: "/netcatty-vault.json".to_string(),
                         ..SyncProviderCredentials::default()
@@ -351,7 +348,6 @@ impl Default for SettingsState {
                     account: None,
                     last_error: None,
                     busy: false,
-                    expanded: false,
                     creds: SyncProviderCredentials {
                         s3_force_path_style: true,
                         ..SyncProviderCredentials::default()

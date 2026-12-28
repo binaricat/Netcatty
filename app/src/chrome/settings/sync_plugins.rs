@@ -31,7 +31,6 @@ impl CloudProviderState {
             account: None,
             last_error: None,
             busy: false,
-            expanded: false,
             creds: Default::default(),
             host: Host::new(),
             missing_slot: None,
@@ -459,7 +458,7 @@ pub(super) fn render(
         t.format("cloudSync.pluginConfig.title", &[("name", &item.title)]),
         &ui,
     )
-    .width(512.)
+    .width(480.)
     .shadcn_layout()
     .on_close(cx.listener(|v, _, _, cx| {
         v.cancel_sync_plugin(cx);

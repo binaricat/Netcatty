@@ -64,6 +64,7 @@ impl SettingsWindowView {
             || self.plugin_preferences.is_some()
             || self.state.app_lock_dialog_mode.is_some()
             || self.state.pending_restore.is_some()
+            || self.state.sync_provider_dialog.is_some()
             || self.state.sync_backup_history_open
             || self.state.sync_unlock_dialog.is_some()
             || self.state.sync_backup_retention_open

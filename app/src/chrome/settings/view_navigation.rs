@@ -293,6 +293,13 @@ impl SettingsWindowView {
         if self.shell_ui.editor.is_some() || self.state.keyword_editor.is_some() { return; }
         let input_owner = window.window_handle().window_id();
         let key_lower = event.keystroke.key.to_ascii_lowercase();
+        if self.state.sync_provider_dialog.is_some() && self.open_select_id.is_none() {
+            if key_lower == "escape" {
+                self.dismiss_provider_dialog(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.plugin_preferences.is_some() && self.open_select_id.is_none() {
             if key_lower == "escape" {
                 self.dismiss_plugin_preferences(window,cx);
