@@ -9,16 +9,42 @@ pub(super) fn install(cx: &mut Context<NetcattyShell>) {
     let owner = Owner(cx.weak_entity());
     cx.set_global(owner);
 }
+/// Derive the chat/workspace key for one external MCP client.
+/// Empty `mcp_session_id` keeps the legacy shared scope.
+pub(super) fn chat_id(mcp_session_id: &str) -> String {
+    if mcp_session_id.is_empty() {
+        EXTERNAL.to_owned()
+    } else {
+        format!("{EXTERNAL}:{mcp_session_id}")
+    }
+}
+pub(super) fn is_external_chat(chat: &str) -> bool {
+    chat == EXTERNAL
+        || chat
+            .strip_prefix(EXTERNAL)
+            .is_some_and(|rest| rest.starts_with(':') && rest.len() > 1)
+}
 pub(crate) fn count(cx: &App) -> usize {
     cx.try_global::<Owner>()
         .and_then(|o| o.0.upgrade())
-        .map_or(0, |s| s.read(cx).external_ids(cx).len())
+        .map_or(0, |s| s.read(cx).all_external_ids(cx).len())
 }
 pub(super) fn live(workspace: &str) -> bool {
-    workspace == EXTERNAL && shared().is_running()
+    is_external_chat(workspace) && shared().is_running()
 }
 impl NetcattyShell {
-    pub(super) fn external_ids(&self, cx: &App) -> Vec<String> {
+    pub(super) fn external_ids(&self, workspace: &str, cx: &App) -> Vec<String> {
+        if self.app_locked || !shared().is_running() || !is_external_chat(workspace) {
+            return Vec::new();
+        }
+        self.tabs
+            .iter()
+            .filter_map(|tab| self.workspace_controller.get_workspace(&tab.id))
+            .flat_map(|w| w.read(cx).root.collect_session_ids())
+            .filter(|id| self.catty_opened_sessions.validate(workspace, id).is_ok())
+            .collect()
+    }
+    pub(super) fn all_external_ids(&self, cx: &App) -> Vec<String> {
         if self.app_locked || !shared().is_running() {
             return Vec::new();
         }
@@ -26,7 +52,7 @@ impl NetcattyShell {
             .iter()
             .filter_map(|tab| self.workspace_controller.get_workspace(&tab.id))
             .flat_map(|w| w.read(cx).root.collect_session_ids())
-            .filter(|id| self.catty_opened_sessions.validate(EXTERNAL, id).is_ok())
+            .filter(|id| self.catty_opened_sessions.is_external_owned(id))
             .collect()
     }
     pub(super) fn session_tab(&self, session: &str, cx: &App) -> Option<String> {
@@ -88,5 +114,21 @@ impl NetcattyShell {
                 .into(),
             actions: Vec::new(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn chat_id_isolates_non_empty_mcp_sessions_and_falls_back_when_empty() {
+        assert_eq!(chat_id(""), EXTERNAL);
+        assert_eq!(chat_id("client-a"), format!("{EXTERNAL}:client-a"));
+        assert_ne!(chat_id("client-a"), chat_id("client-b"));
+        assert!(is_external_chat(EXTERNAL));
+        assert!(is_external_chat(&chat_id("client-a")));
+        assert!(!is_external_chat("vault"));
+        assert!(!is_external_chat(&format!("{EXTERNAL}:")));
     }
 }

@@ -152,7 +152,7 @@ impl ReadToolBridge {
         let generations: HashMap<String, u64> = self.3.as_ref()?.upgrade()?.update(cx, |shell, cx| {
             let controller = &shell.workspace_controller;
             let ids = if external_scope::live(workspace) {
-                shell.external_ids(cx)
+                shell.external_ids(workspace, cx)
             } else {
                 controller.get_workspace(workspace)?.read(cx).root.collect_session_ids()
             };

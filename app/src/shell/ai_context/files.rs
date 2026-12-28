@@ -50,7 +50,7 @@ impl super::ReadToolBridge {
         let entity = weak.upgrade()?;
         let shell = entity.read(cx);
         let controller = &shell.workspace_controller;
-        let ids = if super::external_scope::live(workspace) {shell.external_ids(cx)} else {controller.get_workspace(workspace)?.read(cx).root.collect_session_ids()};
+        let ids = if super::external_scope::live(workspace) {shell.external_ids(workspace, cx)} else {controller.get_workspace(workspace)?.read(cx).root.collect_session_ids()};
         let targets = ids.into_iter().filter_map(|id| {
             let target = shell.sftp_target(&id, cx)?;
             Some((id, target))
@@ -736,6 +736,12 @@ impl OpenedSessionOwnership {
         } else {
             Err(format!("Session \"{session_id}\" was not opened by the current AI scope."))
         }
+    }
+
+    pub(super) fn is_external_owned(&self, session_id: &str) -> bool {
+        self.owned.iter().any(|(chat, owned)| {
+            super::external_scope::is_external_chat(chat) && owned.contains(session_id)
+        })
     }
 
     pub(crate) fn forget_session(&mut self, session_id: &str) {

@@ -15,9 +15,7 @@ impl ReadToolBridge {
                 }
                 if request.name == "tool_output_read" {
                     let read = shell.update(cx, |shell, cx| {
-                        let is_ext_mcp = request.workspace
-                            == netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID
-                            && netcatty_transport::external_mcp_loopback::shared().is_running();
+                        let is_ext_mcp = external_scope::live(&request.workspace);
                         let exists = is_ext_mcp
                             || matches!(request.workspace.as_str(), VAULT_TAB_ID | SFTP_TAB_ID)
                             || shell.tabs.iter().any(|tab| tab.id == request.workspace);
@@ -64,7 +62,17 @@ impl ReadToolBridge {
                         if !external && !matches!(request.workspace.as_str(),VAULT_TAB_ID|SFTP_TAB_ID) && !shell.tabs.iter().any(|t|t.id == request.workspace) {
                             return json!({"ok":false,"error":"The originating workspace is closed."});
                         }
-                        let result = shell.open_host_for_chat(&request.arguments, external, cx);
+                        let result = if external {
+                            shell.open_host_in_scope(
+                                &request.arguments,
+                                true,
+                                None,
+                                Some(request.chat_id.as_str()),
+                                cx,
+                            )
+                        } else {
+                            shell.open_host_for_chat(&request.arguments, false, cx)
+                        };
                         if result["reused"] == false {
                             if let Some(id) = result["sessionId"].as_str() {
                                 shell.catty_opened_sessions.register(&request.chat_id,id);
@@ -84,9 +92,7 @@ impl ReadToolBridge {
                 }
                 if request.name=="web_search" {
                     let prepared=shell.update(cx,|shell,cx|{
-                        let is_ext_mcp = request.workspace
-                            == netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID
-                            && netcatty_transport::external_mcp_loopback::shared().is_running();
+                        let is_ext_mcp = external_scope::live(&request.workspace);
                         let exists=is_ext_mcp || matches!(request.workspace.as_str(),VAULT_TAB_ID|SFTP_TAB_ID) || shell.tabs.iter().any(|t|t.id==request.workspace);
                         if !exists||shell.app_locked{return Err("The originating chat is unavailable.".to_string());}
                         let dir=shell.settings_runtime.as_ref().ok_or("Search settings are unavailable")?.root_dir();

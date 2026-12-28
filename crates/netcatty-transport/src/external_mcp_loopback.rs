@@ -163,6 +163,10 @@ impl ExternalMcpLoopback {
         *self.dispatcher.write() = dispatcher;
     }
 
+    pub fn dispatcher(&self) -> Option<Arc<dyn ExternalMcpToolDispatcher>> {
+        self.dispatcher.read().clone()
+    }
+
     pub fn set_on_idle_shutdown(&self, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self.on_idle_shutdown.write() = cb;
     }

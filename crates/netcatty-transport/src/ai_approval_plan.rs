@@ -69,7 +69,9 @@ pub fn select_standalone_mcp_approvals(
             if req.interaction_kind == Some(ApprovalInteractionKind::PlanReview) {
                 return false;
             }
-            if req.chat_session_id.as_deref() == Some("__external_mcp__") {
+            if req.chat_session_id.as_deref().is_some_and(|id| {
+                id == "__external_mcp__" || id.starts_with("__external_mcp__:")
+            }) {
                 return false;
             }
             active_session_id.is_none() || req.chat_session_id.as_deref() == active_session_id
@@ -158,6 +160,7 @@ mod tests {
             matching,
             plan_review,
             req("mcp_approval_ext", "terminal_execute", Some(ApprovalSource::Mcp), Some("__external_mcp__"), None),
+            req("mcp_approval_ext_client", "terminal_execute", Some(ApprovalSource::Mcp), Some("__external_mcp__:client-a"), None),
             req("mcp_approval_other", "terminal_execute", Some(ApprovalSource::Mcp), Some("chat-b"), None),
             req("tc-normal", "terminal_execute", Some(ApprovalSource::Catty), Some("chat-a"), None),
         ];
