@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+from contextlib import nullcontext
 from datetime import datetime
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ def install(folder):
 
 BUCKET = "netcatty-sccache"
 USAGE = Path("target/sccache-usage.json")
+ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 OBJECT = re.compile(r"([a-f0-9])/([a-f0-9])/([a-f0-9])/\1\2\3[a-f0-9]{61}")
 
 
@@ -49,6 +51,7 @@ def observations(lines, stats):
     used = {}
     reads = writes = 0
     for line in lines:
+        line = ANSI_COLOR.sub("", line)  # Windows emits colors even in the log file.
         if f"opendal::services] service=s3 name={BUCKET} path=" not in line:
             continue
         reads += line.rstrip().endswith(": read started")
@@ -68,8 +71,8 @@ def observations(lines, stats):
 def summary(data):
     hits, misses = data["hits"], data["misses"]
     rate = f"{hits / (hits + misses):.1%}" if hits + misses else "n/a"
-    return (f"**sccache** · hit rate {rate} · {hits} hits · {data['compiled']} compilations"
-            f" · ~{data['reads']} R2 reads / {data['writes']} writes")
+    return (f"**sccache** | hit rate {rate} | {hits} hits | {data['compiled']} compilations"
+            f" | ~{data['reads']} R2 reads / {data['writes']} writes")
 
 
 def report(log, stats):
@@ -78,6 +81,14 @@ def report(log, stats):
     USAGE.parent.mkdir(exist_ok=True)
     USAGE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     print(summary(data))
+
+
+def cache_directory():
+    # Windows can still hold sccache.exe open after --stop-server returns.
+    # The Actions runner owns RUNNER_TEMP and removes it after the job.
+    if platform.system() == "Windows" and os.environ.get("RUNNER_TEMP"):
+        return nullcontext(tempfile.mkdtemp(prefix="netcatty-sccache-", dir=os.environ["RUNNER_TEMP"]))
+    return tempfile.TemporaryDirectory()
 
 
 def run(command):
@@ -95,7 +106,7 @@ def run(command):
                   SCCACHE_REGION="auto", SCCACHE_S3_RW_MODE=mode,
                   AWS_ACCESS_KEY_ID=access, AWS_SECRET_ACCESS_KEY=secret,
                   SCCACHE_IDLE_TIMEOUT="0", SCCACHE_BASEDIRS=str(Path.cwd().resolve()))
-    with tempfile.TemporaryDirectory() as folder:
+    with cache_directory() as folder:
         try:
             log = Path(folder) / "operations.log"
             server.update(SCCACHE_ERROR_LOG=str(log), SCCACHE_LOG="opendal::services=debug")
@@ -122,7 +133,7 @@ def run(command):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--summary"]:
         message = (summary(json.loads(USAGE.read_text(encoding="utf-8"))) if USAGE.exists()
-                   else "**sccache** · no remote cache statistics available")
+                   else "**sccache** | no remote cache statistics available")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             print(message, file=out)
     else:

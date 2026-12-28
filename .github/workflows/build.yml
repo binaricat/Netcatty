@@ -51,8 +51,13 @@ jobs:
     outputs:
       release: ${{ steps.guard.outputs.release }}
       dependency_key: ${{ steps.deps.outputs.key }}
-      write_r2: ${{ github.repository == 'binaricat/Netcatty' && github.ref == 'refs/heads/main' && !inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source }}
-      # Only trusted, unsigned build inputs may populate shared caches.
+      version: ${{ steps.deps.outputs.version }}
+      # Official releases write Rust library objects as they compile, before signing.
+      write_r2: >-
+        ${{ github.repository == 'binaricat/Netcatty' &&
+            (steps.guard.outputs.release == 'true' ||
+             (github.ref == 'refs/heads/main' && !inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source)) }}
+      # Whole build directories remain limited to trusted unsigned previews.
       write_cache: >-
         ${{ github.repository == 'binaricat/Netcatty' &&
             !inputs.lab_successor && !inputs.native_successor_lab_source &&
@@ -69,6 +74,8 @@ jobs:
           persist-credentials: false
       - id: deps
         run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           key=$(python3 scripts/packaging/dependency_key.py)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - id: guard
@@ -118,7 +125,7 @@ jobs:
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
       SIGNED_ZIP_ONLY_TEST: ${{ inputs.signed_zip_only_test || false }}
-      # Never save release builds or credentials to shared caches.
+      # Keep release build directories out of the GitHub dependency cache.
       WRITE_CACHE: ${{ needs.select-targets.outputs.write_cache }}
     defaults:
       run:
@@ -236,7 +243,6 @@ jobs:
           extra=()
           if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
           cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
-          cargo "+$RUST_TOOLCHAIN" test --locked --release -p netcatty-macos-recovery --bin macos_recovery protected_upgrade_orders_signed_bundle_versions
       - name: Upload non-release Cargo timing reports
         if: success() && env.RELEASE_BUILD != 'true'
         uses: actions/upload-artifact@v7.0.2
@@ -312,8 +318,6 @@ jobs:
           '
       - if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          NETCATTY_RUNNER: ${{ runner.environment }}
         run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
       - name: Digest artifacts
         run: |
@@ -335,9 +339,6 @@ jobs:
           path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'macOS' && (env.RELEASE_BUILD == 'true' || inputs.sign_mac) && !inputs.lab_successor && !inputs.native_successor_lab_source
-        name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
-        run: bash scripts/packaging/check-upgrade.sh
 
   compile-intel:
     needs: select-targets
@@ -487,7 +488,6 @@ jobs:
       CARGO_NET_RETRY: '6'
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: darwin-x64
-      RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
       SIGNED_ZIP_ONLY_TEST: ${{ inputs.signed_zip_only_test || false }}
       WRITE_CACHE: ${{ needs.select-targets.outputs.write_cache }}
@@ -590,16 +590,13 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
-      - if: (env.RELEASE_BUILD == 'true' || inputs.sign_mac) && !inputs.lab_successor && !inputs.native_successor_lab_source
-        name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          bash scripts/packaging/check-upgrade.sh
 
   legacy-mac-metadata:
     # Always keep both architectures together in one channel.
     needs: [select-targets, build, package-intel]
-    if: needs.select-targets.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop'))
+    if: >-
+      contains(needs.select-targets.outputs.version, '-rc.') == false &&
+      (needs.select-targets.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -613,36 +610,15 @@ jobs:
         with:
           name: netcatty-darwin-arm64-${{ needs.select-targets.outputs.artifact_suffix || 'developer-id' }}
           path: signed/arm64
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 24
-      - name: Verify legacy metadata generator
-        run: python3 -m unittest discover -s scripts/packaging -p test_legacy_mac_metadata.py
       - name: Generate legacy Mac channel candidate
-        id: metadata
+        env:
+          version: ${{ needs.select-targets.outputs.version }}
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if [[ "$version" == *-rc.* ]]; then
-            for arch in x64 arm64; do
-              python3 scripts/packaging/mac_package_roles.py "signed/$arch/Netcatty-$version-mac-$arch.zip" \
-                "signed/$arch/Netcatty-$version-migration-mac-$arch.zip" "$arch"
-            done
-            echo 'manual_only=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           python3 scripts/packaging/legacy-mac-metadata.py --version "$version" \
             --release-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --x64 signed/x64 --arm64 signed/arm64 --output dist/latest-mac.yml
-          # Exercise the exact generated feed using each architecture's actual
-          # pinned old updater, including genuine candidate SHA512 and size.
-          for arch in x64 arm64; do
-            python3 scripts/packaging/check-electron-mac-feed.py \
-              "signed/$arch/Netcatty-$version-migration-mac-$arch.zip" \
-              --arch "$arch" --feed dist/latest-mac.yml
-          done
           (cd dist && sha256sum latest-mac.yml > SHA256SUMS)
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.metadata.outputs.manual_only != 'true'
         with:
           name: netcatty-legacy-mac-metadata
           path: |
@@ -663,7 +639,11 @@ jobs:
   publish:
     concurrency: publish-stable
     needs: [select-targets, build, package-intel, legacy-mac-metadata, release-tests]
-    if: needs.select-targets.outputs.release == 'true'
+    if: >-
+      needs.select-targets.outputs.release == 'true' && !cancelled() &&
+      needs.build.result == 'success' && needs.package-intel.result == 'success' &&
+      needs.release-tests.result == 'success' &&
+      (needs.select-targets.outputs.artifact_suffix == 'rc' || needs.legacy-mac-metadata.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       contents: write

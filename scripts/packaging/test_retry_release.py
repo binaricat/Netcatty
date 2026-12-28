@@ -19,6 +19,9 @@ class RetryTest(unittest.TestCase):
     def test_verified_run(self):
         with patch.object(retry, "api", self.api.__getitem__):
             self.assertEqual(retry.validate("123"), ("v2.0.0", self.sha))
+            next(job for job in self.jobs if job["name"] == "legacy-mac-metadata")["conclusion"] = "skipped"
+            with self.assertRaises(ValueError):
+                retry.validate("123")
             self.run["head_branch"] = "v2.0.1-rc.1"
             self.api["git/ref/tags/v2.0.1-rc.1"] = {"object": {"sha": self.sha}}
             self.assertEqual(retry.validate("123"), ("v2.0.1-rc.1", self.sha))

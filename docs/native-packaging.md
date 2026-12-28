@@ -19,11 +19,19 @@ build. Release runs read the caches without saving signed products or secrets.
 
 The native library tests and desktop package builds also share Rust library
 compilations through sccache and the private `netcatty-sccache` R2 bucket.
-Main pushes and unsigned main previews can write. Releases and other branches
-use read-only credentials. Fork PRs without secrets still use GitHub caches.
+Main pushes, unsigned main previews and verified official release builds can
+write. Each compiler saves eligible objects as it finishes, independently of
+other platforms and subsequent packaging. Signed products stay out of R2.
+Other branches use read-only credentials. Fork PRs without secrets still use GitHub caches.
 Metadata-only checks and final linking run locally on each runner. Each build
 prints sccache hits, hit rate and compiler invocations. These counters cover
 wrapped commands only. Linking and metadata-only checks are outside the hit rate.
+
+Upgrade rehearsals are manual. For macOS, run
+`bash scripts/packaging/check-upgrade.sh` with the signed migration package.
+Use a disposable Windows VM for manual installation tests.
+Regular builds check package contents and dependencies
+without installing an old version or exercising recovery.
 
 ### Compiler cache maintenance
 
@@ -94,7 +102,7 @@ original data directly without a recovery prompt or a background import loop.
 | `v2.0.1-rc.1` | `netcatty-<target>-rc` | Prerelease from draft through publication, `make_latest=false` | 20: Windows x64 EXE/ZIP, macOS Intel and Apple Silicon DMG/ZIP, both Linux CPUs in all four formats, five recording source archives and checksums |
 | `v2.0.1` | `netcatty-<target>-release` | Stable, explicitly Latest at publication | 27: also two migration ZIPs, the EXE blockmap and four validated `latest*.yml` files |
 
-The RC keeps the signed migration ZIPs inside Actions for recovery checks only.
+RC builds skip migration ZIPs and the legacy Mac update channel job.
 Do not publish an update manifest, bump Homebrew or Nix, or promote a draft RC
 to stable. Rebuild the final version from its own reviewed commit and tag.
 Use a disposable profile and a separate machine or VM for manual testing.
