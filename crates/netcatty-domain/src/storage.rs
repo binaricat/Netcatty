@@ -578,6 +578,11 @@ pub struct KeyringSecretStore {
     service: String,
 }
 
+// SecKeychain's interaction policy is process-wide. Never let a background
+// lookup suppress an interactive operation or wait for an open prompt.
+#[cfg(target_os = "macos")]
+static KEYCHAIN_UI: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 impl Default for KeyringSecretStore {
     fn default() -> Self {
         Self {
@@ -598,6 +603,8 @@ impl KeyringSecretStore {
         key: &str,
         action: impl FnOnce(&keyring::Entry) -> Result<T, keyring::Error> + Send,
     ) -> Result<T, DomainError> {
+        #[cfg(target_os = "macos")]
+        let _interactive = KEYCHAIN_UI.read().map_err(|_| DomainError::SecretStore("Keychain unavailable".into()))?;
         let run = || {
             keyring::Entry::new(&self.service, key)
                 .and_then(|entry| action(&entry))
@@ -622,6 +629,14 @@ impl SecretStore for KeyringSecretStore {
     #[cfg(target_os = "macos")]
     fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
         use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+        use security_framework::os::macos::keychain::SecKeychain;
+        let Ok(_exclusive) = KEYCHAIN_UI.try_write() else { return Ok(None) };
+        // skip_authenticated_items alone still prompts for legacy login-keychain ACLs.
+        let _no_ui = match SecKeychain::user_interaction_allowed() {
+            Ok(true) => Some(SecKeychain::disable_user_interaction().map_err(|e| DomainError::SecretStore(e.to_string()))?),
+            Ok(false) => None,
+            Err(_) => return Ok(None),
+        };
         let mut items = ItemSearchOptions::new()
             .class(ItemClass::generic_password())
             .service(&self.service)
