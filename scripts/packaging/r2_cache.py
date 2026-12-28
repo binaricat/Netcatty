@@ -91,10 +91,10 @@ def run(command):
     if not (endpoint and access and secret):
         return subprocess.call(command, env=cargo)
     server = {k: v for k, v in cargo.items() if not k.startswith("VITE_SYNC_")}
-    server.update(SCCACHE_ENDPOINT=endpoint, SCCACHE_BUCKET="netcatty-sccache",
+    server.update(SCCACHE_ENDPOINT=endpoint, SCCACHE_BUCKET=BUCKET,
                   SCCACHE_REGION="auto", SCCACHE_S3_RW_MODE=mode,
                   AWS_ACCESS_KEY_ID=access, AWS_SECRET_ACCESS_KEY=secret,
-                  SCCACHE_IDLE_TIMEOUT="0")
+                  SCCACHE_IDLE_TIMEOUT="0", SCCACHE_BASEDIRS=str(Path.cwd().resolve()))
     with tempfile.TemporaryDirectory() as folder:
         try:
             log = Path(folder) / "operations.log"
@@ -106,7 +106,10 @@ def run(command):
             print("R2 cache unavailable. Compiling locally.", flush=True)
             return subprocess.call(command, env=cargo)
         try:
-            return subprocess.call(command, env=dict(cargo, RUSTC_WRAPPER=exe))
+            # Preserve absolute paths deliberately embedded by Rust env!().
+            return subprocess.call(command, env=dict(
+                cargo, RUSTC_WRAPPER=exe,
+                SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,OUT_DIR"))
         finally:
             try:
                 result = subprocess.run([exe, "--stop-server"], env=cargo,

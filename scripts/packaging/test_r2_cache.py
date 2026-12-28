@@ -28,10 +28,12 @@ class R2CacheTests(unittest.TestCase):
                 start, stop = cache.call_args_list
                 self.assertEqual(start.kwargs["env"]["SCCACHE_S3_RW_MODE"], mode)
                 self.assertEqual(start.kwargs["env"]["AWS_SECRET_ACCESS_KEY"], "example")
+                self.assertEqual(start.kwargs["env"]["SCCACHE_BASEDIRS"], str(Path.cwd().resolve()))
                 self.assertNotIn("VITE_SYNC_GOOGLE_CLIENT_SECRET", start.kwargs["env"])
                 self.assertEqual(stop.args[0], ["sccache", "--stop-server"])
                 cargo.assert_called_once_with(["cargo", "build"], env={
-                    "VITE_SYNC_GOOGLE_CLIENT_SECRET": "app", "RUSTC_WRAPPER": "sccache"})
+                    "VITE_SYNC_GOOGLE_CLIENT_SECRET": "app", "RUSTC_WRAPPER": "sccache",
+                    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS": "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,OUT_DIR"})
 
     def test_unavailable_cache_runs_build_once(self):
         env = dict(SCCACHE_ENDPOINT="offline", SCCACHE_R2_ID="id", SCCACHE_R2_SECRET="example")
