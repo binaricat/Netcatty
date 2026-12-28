@@ -904,6 +904,8 @@ impl SettingsWindowView {
                             p.last_error = None;
                             view.state.sync_last_status =
                                 crate::chrome::i18n::Messages::current(cx).format("cloudSync.task.empty", &[("name",&p.name)]);
+                            // The provider card and sync status are on separate tabs.
+                            crate::chrome::overlays::toast_info(view.state.sync_last_status.clone(), None);
                         }
                         Ok(Err(err)) => {
                             p.last_error = Some(err.to_string());
