@@ -795,6 +795,14 @@ impl SettingsWindowView {
                             }
                             view.state.sync_last_status = status;
                         }
+                        Ok(Ok((Err(netcatty_domain::DomainError::SyncBlocked(reason)), _, _, _)))
+                            if reason == SyncRuntime::WEBDAV_TARGET_APPEARED =>
+                        {
+                            let message = crate::chrome::i18n::Messages::current(cx)
+                                .text("cloudSync.webdav.targetAppeared");
+                            p.last_error = Some(message.into());
+                            view.state.sync_last_status = message.into();
+                        }
                         Ok(Ok((Err(err), blocked, _, snapshot))) => {
                             if let Some(finding) = blocked {
                                 view.state.sync_manual_review = None;

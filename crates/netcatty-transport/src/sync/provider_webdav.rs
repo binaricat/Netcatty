@@ -24,6 +24,11 @@ pub struct WebDavCondition {
 }
 
 impl WebDavCondition {
+    /// Only a missing target permits an If-None-Match: * create.
+    pub fn is_create(&self) -> bool {
+        self.existing.is_none() && !self.no_etag_fallback && self.gist_revision.is_none()
+    }
+
     pub(super) fn http(target: String, existing: Option<(String, usize)>) -> Self {
         Self { target, existing, gist_revision: None, no_etag_fallback: false }
     }
@@ -182,11 +187,13 @@ impl WebDavSyncProvider {
         Ok((Some(file), condition))
     }
 
+    pub const PROBE_FAILED: &'static str =
+        "WebDAV conditional PUT could not be verified. Upload stopped; check server support.";
+
     // A server may silently ignore conditional headers. Test a deliberately false
     // condition on a disposable sibling, never on the user's backup.
     pub(super) async fn check_conditional_put(&self, target: &str, replacing: bool) -> Result<(), TransportError> {
-        let unsupported = || TransportError::Unsupported(
-            "WebDAV conditional PUT could not be verified. Upload stopped; check server support.".into());
+        let unsupported = || TransportError::Unsupported(Self::PROBE_FAILED.into());
         let mut probe = url::Url::parse(target).map_err(|_| unsupported())?;
         if probe.query().is_some() || probe.fragment().is_some() || probe.path().ends_with('/') {
             return Err(unsupported());
@@ -699,4 +706,3 @@ impl CloudSyncService for WebDavSyncProvider {
 // ---------------------------------------------------------------------------
 // 3. S3 / S3-Compatible Sync Provider (AWS SigV4)
 // ---------------------------------------------------------------------------
-

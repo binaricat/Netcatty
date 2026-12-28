@@ -24,6 +24,14 @@ pub(super) struct WebDavReview {
 }
 
 impl WebDavReview {
+    // Older, ambiguous and in-flight reservations stay paused. Only tag a
+    // failed sibling probe after we know the target PUT was never sent.
+    const CREATE_PROBE: &[u8] = b"create-probe:";
+
+    pub(super) fn failed_create_probe(&self) -> bool {
+        self.generation.strip_prefix(Self::CREATE_PROBE).is_some_and(|id| id.len() == 16)
+    }
+
     fn read(path: PathBuf) -> Result<Option<Self>, DomainError> {
         match fs::read(&path) {
             Ok(generation) => Ok(Some(Self { path, generation })),
@@ -65,12 +73,15 @@ impl SyncRuntime {
         let io = |e: DomainError| TransportError::Io(e.to_string());
         let _publication = self.publication_guard().map_err(io)?;
         let mut reservation = None;
+        let creating = condition.is_some_and(WebDavCondition::is_create);
+        let retry = creating && reviewed.is_some_and(WebDavReview::failed_create_probe);
         if let Some(path) = self.review_path(provider) {
             let _lock = self.state_lock().map_err(io)?;
             if WebDavReview::read(path.clone()).map_err(io)?.as_ref() != reviewed {
                 return Err(TransportError::Protocol("Review the WebDAV conflict in Sync settings.".into()));
             }
-            if reviewed.is_none() {
+            // Consume a manual retry before sending, so a crash cannot replay it.
+            if reviewed.is_none() || retry {
                 let generation = uuid::Uuid::new_v4().as_bytes().to_vec();
                 key_rotation::atomic_file(&path, &generation).map_err(io)?;
                 reservation = Some(WebDavReview { path, generation });
@@ -85,10 +96,17 @@ impl SyncRuntime {
                     Err(TransportError::Protocol(_) | TransportError::Unsupported(_))
                 ));
         if webdav_review_pause {
-            if let Some(previous) = reviewed {
+            let failed_probe = creating && matches!(&result, Err(TransportError::Unsupported(reason))
+                if reason == WebDavSyncProvider::PROBE_FAILED);
+            if let Some(previous) = reservation.as_ref().filter(|_| failed_probe).or(reviewed) {
                 let _lock = self.state_lock().map_err(io)?;
-                if WebDavReview::read(previous.path.clone()).map_err(io)?.as_ref() == reviewed {
-                    key_rotation::atomic_file(&previous.path, uuid::Uuid::new_v4().as_bytes()).map_err(io)?;
+                if WebDavReview::read(previous.path.clone()).map_err(io)?.as_ref() == Some(previous) {
+                    let generation = if reservation.is_some() && failed_probe {
+                        [WebDavReview::CREATE_PROBE, &previous.generation].concat()
+                    } else {
+                        uuid::Uuid::new_v4().as_bytes().to_vec()
+                    };
+                    key_rotation::atomic_file(&previous.path, &generation).map_err(io)?;
                 }
             }
             if is_webdav {
@@ -99,6 +117,9 @@ impl SyncRuntime {
         }
         if let Some(reservation) = reservation {
             reservation.complete(self).map_err(io)?;
+            if retry && result.is_ok() {
+                self.schedule.webdav_review_required = false;
+            }
         }
         result
     }

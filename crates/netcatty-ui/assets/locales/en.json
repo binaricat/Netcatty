@@ -1163,6 +1163,7 @@
   "cloudSync.provider.pluginUnavailable": "Sync provider unavailable. Enable the original plugin and check its permissions.",
   "cloudSync.provider.preview": "Preview",
   "cloudSync.provider.pull": "Pull and merge",
+  "cloudSync.webdav.targetAppeared": "A WebDAV snapshot now exists at this path. It was not overwritten. Select “Pull and merge” and check the data before uploading.",
   "cloudSync.provider.push": "Upload snapshot",
   "cloudSync.provider.saveFailed": "Could not save the sync connection.",
   "cloudSync.provider.snapshotFile": "Snapshot filename",

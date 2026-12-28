@@ -1163,6 +1163,7 @@
   "cloudSync.provider.pluginUnavailable": "同步服務無法使用，請啟用原外掛並檢查其權限。",
   "cloudSync.provider.preview": "預覽",
   "cloudSync.provider.pull": "拉取並合併",
+  "cloudSync.webdav.targetAppeared": "此路徑已有 WebDAV 快照，未覆寫。請先按「拉取並合併」，核對資料後再上傳。",
   "cloudSync.provider.push": "上傳快照",
   "cloudSync.provider.saveFailed": "無法儲存同步連線。",
   "cloudSync.provider.snapshotFile": "快照檔名",
