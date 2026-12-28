@@ -314,6 +314,11 @@ pub(super) async fn authenticate_session<'a>(
                 return Err(TransportError::Auth(AUTH_ALL_METHODS_FAILED.into()));
             }
             AuthStep::InteractivePasswordPrompt => loop {
+                // Forwarding and SFTP can only answer this prompt with a password.
+                // Recheck after each rejection. Terminal login can also switch key or user.
+                if !allow_login_retry && !factor.permits(&AuthStep::SavedPassword) {
+                    break;
+                }
                 emit_connection_progress(
                     events_tx,
                     hop_num,
