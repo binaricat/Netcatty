@@ -1,6 +1,7 @@
-//! Transfer saved rules only after resolving the hosts they will use.
-use super::{HashSet, SyncPayload, Value, routes};
+//! Resolve forwarding targets before considering any automatic starts.
+use super::{SyncPayload, Value, routes};
 use crate::models::{PortForwardRule, PortForwardType};
+use std::collections::HashMap;
 
 fn valid_address(value: &str) -> bool {
     !value.is_empty()
@@ -30,7 +31,7 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
             }
         }
     }
-    transfer(payload, rows, confirm_start)
+    transfer_checked(payload, rows, confirm_start, true)
 }
 
 pub(in crate::storage::desktop) fn transfer(
@@ -38,14 +39,22 @@ pub(in crate::storage::desktop) fn transfer(
     rows: Vec<Value>,
     confirm_start: impl FnOnce(usize) -> bool,
 ) -> usize {
+    transfer_checked(payload, rows, confirm_start, false)
+}
+
+fn transfer_checked(
+    payload: &mut SyncPayload,
+    rows: Vec<Value>,
+    confirm_start: impl FnOnce(usize) -> bool,
+    same_profile: bool,
+) -> usize {
     let total = rows.len();
     let duplicates = routes::duplicates(&rows);
     let targets = payload
         .hosts
         .iter()
-        .filter(|h| h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local"))
-        .map(|h| h.id.as_str())
-        .collect::<HashSet<_>>();
+        .map(|host| (host.id.as_str(), host))
+        .collect::<HashMap<_, _>>();
     let mut rules = rows
         .into_iter()
         .filter_map(|row| serde_json::from_value::<PortForwardRule>(row).ok())
@@ -55,12 +64,29 @@ pub(in crate::storage::desktop) fn transfer(
                 && r.extras.is_empty()
                 && r.local_port != 0
                 && valid_address(&r.bind_address)
-                && r.host_id.as_deref().is_some_and(|id| targets.contains(id))
                 && r.remote_host.as_deref().is_none_or(valid_address)
                 && (r.kind == PortForwardType::Dynamic
                     || (r.remote_host.is_some() && r.remote_port.is_some_and(|port| port > 0)))
         })
-        .map(|r| crate::credentials::to_persisted_port_forwarding_rule(&r))
+        .filter_map(|mut rule| {
+            let id = rule.host_id.as_deref()?;
+            match targets.get(id) {
+                Some(host)
+                    if host.serial_config.is_none()
+                        && host.protocol.as_ref().is_none_or(|p| p.as_str() != "local") => {}
+                // Electron can retain a rule after its host is deleted. Keep an
+                // explicitly disabled rule editable, without binding it to another host.
+                None if same_profile
+                    && !id.trim().is_empty()
+                    && rule.auto_start == Some(false)
+                    && rule.auto_reconnect == Some(false) =>
+                {
+                    rule.host_id = None;
+                }
+                _ => return None,
+            }
+            Some(crate::credentials::to_persisted_port_forwarding_rule(&rule))
+        })
         .collect::<Vec<_>>();
     // These can bind public interfaces and initiate SSH connections at launch.
     // Declining should still retain the editable rules and reconnect settings.
