@@ -899,6 +899,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_loopback_releases_listener_with_an_idle_browser_connection() {
+        use tokio::io::AsyncReadExt;
+        for explicit_cancel in [true, false] {
+            let server = OAuthLoopbackServer::with_preferred_port(0);
+            let prepared = server.prepare_callback().await.unwrap();
+            let addr = ("127.0.0.1", prepared.port);
+            let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+            tokio::task::yield_now().await;
+            if explicit_cancel {
+                server.cancel_callback(Some(&prepared.session_id));
+            } else {
+                drop(server);
+            }
+            let result = tokio::time::timeout(Duration::from_secs(2), browser.read_u8()).await;
+            assert!(result.expect("idle browser connection still open").is_err());
+            assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn oauth_loopback_server_handles_fallback_port_csrf_404_premature_and_cancel() {
         // 11a2-042 + 11a2-043 + 11a2-045: port of `electron/bridges/oauthBridge.test.cjs`
         let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -914,6 +934,8 @@ mod tests {
         );
         assert_eq!(server.active_port(), Some(prep.port));
 
+        // Reqwest initializes its TLS backend even for loopback HTTP.
+        crate::init_tls_crypto_provider();
         let http = Client::new();
         // 404 on non-/oauth/callback path
         let r404 = http
