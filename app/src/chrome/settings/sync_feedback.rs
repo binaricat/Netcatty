@@ -46,6 +46,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.provider.saveFailed",
         "cloudSync.task.changed",
         "cloudSync.task.unverifiedDrive",
+        "cloudSync.webdav.validation.conditionalPut",
         "cloudSync.task.connectionChanged",
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",
@@ -73,6 +74,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",
         _ if message.contains(SAVE_FAILED) => "cloudSync.provider.saveFailed",
         _ if message.contains(FAILED) => "cloudSync.provider.pluginFailed",
+        _ if has(&["webdav conditional put could not be verified"]) => {
+            "cloudSync.webdav.validation.conditionalPut"
+        }
         _ if has(&["webdav digest challenge", "supported digest challenge"]) => {
             "cloudSync.webdav.validation.digest"
         }

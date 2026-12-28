@@ -1284,6 +1284,7 @@
   "cloudSync.webdav.token": "Token",
   "cloudSync.webdav.username": "使用者名稱",
   "cloudSync.webdav.validation.credentials": "請輸入使用者名稱和密碼。",
+  "cloudSync.webdav.validation.conditionalPut": "無法確認 WebDAV 條件寫入是否生效，已停止上傳。請檢查資料夾是否允許建立及刪除檔案，以及伺服器是否支援條件式 PUT 請求。",
   "cloudSync.webdav.validation.digest": "WebDAV 伺服器未提供支援的 Digest 驗證要求，請檢查端點位址和驗證方式。",
   "cloudSync.webdav.validation.endpoint": "請輸入有效的 WebDAV 端點。",
   "cloudSync.webdav.validation.token": "請輸入 Token。",

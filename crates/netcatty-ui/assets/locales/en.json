@@ -1284,6 +1284,7 @@
   "cloudSync.webdav.token": "Token",
   "cloudSync.webdav.username": "Username",
   "cloudSync.webdav.validation.credentials": "Username and password are required.",
+  "cloudSync.webdav.validation.conditionalPut": "Upload stopped because Netcatty could not verify conditional writes. Check that the WebDAV folder allows file creation and deletion and the server supports conditional PUT requests.",
   "cloudSync.webdav.validation.digest": "This WebDAV server did not offer a supported Digest challenge. Check the endpoint and authentication method.",
   "cloudSync.webdav.validation.endpoint": "Enter a valid WebDAV endpoint.",
   "cloudSync.webdav.validation.token": "Token is required.",

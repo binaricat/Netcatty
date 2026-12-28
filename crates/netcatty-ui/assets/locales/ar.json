@@ -3264,6 +3264,7 @@
   "cloudSync.webdav.token": "الرمز المميز",
   "cloudSync.webdav.showSecret": "إظهار السر",
   "cloudSync.webdav.allowInsecure": "السماح باتصال غير آمن (تجاهل أخطاء الشهادات)",
+  "cloudSync.webdav.validation.conditionalPut": "توقف الرفع لتعذّر التحقق من الكتابة المشروطة. تأكد من أن مجلد WebDAV يسمح بإنشاء الملفات وحذفها وأن الخادم يدعم طلبات PUT المشروطة.",
   "cloudSync.webdav.validation.digest": "لم يقدّم خادم WebDAV طلب مصادقة Digest مدعومًا. تحقّق من العنوان وطريقة المصادقة.",
   "cloudSync.webdav.validation.endpoint": "أدخل نقطة نهاية WebDAV صالحة.",
   "cloudSync.webdav.validation.credentials": "اسم المستخدم وكلمة المرور مطلوبان.",
