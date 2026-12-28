@@ -56,6 +56,14 @@ fn preferences(db: &Db) -> Value {
     result
 }
 
+// Electron saves the row before resetting `syncing` to `connected`. Its
+// isProviderReadyForSync also keeps `error` with retained connection data.
+fn webdav_was_connected(row: &Value) -> bool {
+    row["provider"] == "webdav"
+        && row["config"].is_object()
+        && matches!(row["status"].as_str(), Some("connected" | "syncing" | "error"))
+}
+
 fn drafts(db: &Db) -> Value {
     let mut drafts = json!({});
     for (name, key, fields) in [
@@ -92,7 +100,7 @@ fn drafts(db: &Db) -> Value {
             }
             drafts[name][*field] = text.into();
         }
-        if name == "webdav" && row["status"] == "connected" {
+        if webdav_was_connected(&row) {
             drafts[name]["wasConnected"] = true.into();
         }
         if name == "s3" && row["config"]["forcePathStyle"] == true {
@@ -112,8 +120,7 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
     let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
     let secure = url.scheme() == "https"
         || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")));
-    if row["provider"] != "webdav"
-        || row["status"] != "connected"
+    if !webdav_was_connected(row)
         || row["resourceId"] != "/netcatty-vault.json"
         || row["account"]["id"] != host
         || row["account"]["name"] != format!("{user}@{host}")
@@ -298,9 +305,16 @@ mod tests {
             "config": draft
         });
         row["config"]["password"] = json!("enc:v1:YWJj");
-        assert!(webdav_field(&row, &draft).is_some());
+        for status in ["connected", "error", "syncing"] {
+            row["status"] = json!(status);
+            assert!(webdav_field(&row, &draft).is_some(), "{status}");
+        }
         for (path, value) in [
             ("/status", json!("disconnected")),
+            ("/status", json!("connecting")),
+            ("/status", json!("unknown")),
+            ("/status", Value::Null),
+            ("/config", Value::Null),
             ("/resourceId", json!("/other")),
             ("/account/name", json!("bob@example.invalid:8443")),
             ("/account/id", json!("example.invalid")),
@@ -336,7 +350,7 @@ mod tests {
                 ),
                 (
                     Keys::PROVIDER_WEBDAV,
-                    r#"{"provider":"webdav","status":"connected","config":{"endpoint":"https://example.invalid/dav","username":"alice","password":"never-copy","allowInsecure":true}}"#,
+                    r#"{"provider":"webdav","status":"syncing","config":{"endpoint":"https://example.invalid/dav","username":"alice","password":"never-copy","allowInsecure":true}}"#,
                 ),
                 (
                     Keys::PROVIDER_S3,
