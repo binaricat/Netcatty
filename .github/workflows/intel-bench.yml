@@ -16,7 +16,7 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
+      CARGO_BUILD_JOBS: '4'
       CARGO_NET_RETRY: '6'
       RELEASE_BUILD: 'false'
       RUST_TOOLCHAIN: '1.100.1'
@@ -38,6 +38,7 @@ jobs:
       # The native matrix no longer selects Intel. Let its native-v2-darwin-x64
       # entry expire without restoring or refreshing it. Never save release builds.
       - id: intel-key
+        continue-on-error: true
         if: >-
           github.repository == 'binaricat/Netcatty' &&
           (github.ref == 'refs/heads/perf/intel-cross-cache' || env.RELEASE_BUILD == 'true') &&
@@ -46,6 +47,7 @@ jobs:
           INPUTS_HASH: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         run: |
           set -euo pipefail
+          test -n "$INPUTS_HASH"
           sdk=$( { xcodebuild -version; xcrun --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)
           echo "key=bench-intel-v1-aarch64-apple-darwin-x86_64-apple-darwin-$RUST_TOOLCHAIN-$sdk-release-lto$CARGO_PROFILE_RELEASE_LTO-cgu$CARGO_PROFILE_RELEASE_CODEGEN_UNITS-default-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
       - id: intel-cache
@@ -58,7 +60,13 @@ jobs:
         if: steps.intel-cache.outputs.cache-hit == 'true'
         run: |
           set -euo pipefail
-          zstd -dc "$RUNNER_TEMP/intel-deps.tar.zst" | tar -xf -
+          staging=$(mktemp -d "$GITHUB_WORKSPACE/.intel-cache.XXXXXXXX")
+          if zstd -dc "$RUNNER_TEMP/intel-deps.tar.zst" | tar -xf - -C "$staging"; then
+            test ! -e target
+            mv "$staging/target" target
+          else
+            echo "::warning::Intel cache extraction failed, rebuilding cold"
+          fi
       - name: Compile Intel desktop on Apple Silicon
         run: |
           set -euo pipefail

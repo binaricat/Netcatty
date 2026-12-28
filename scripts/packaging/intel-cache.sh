@@ -1,32 +1,26 @@
 #!/usr/bin/env bash
-# Only run after the verified handoff, in a secret-free main branch job.
+# Cargo 1.100.1 groups fingerprints and intermediates by package under build/.
+# Stage only crates.io packages from the lockfile, never workspace binaries,
+# patched path dependencies, registry credentials, or the handoff.
 set -euo pipefail
-target=x86_64-apple-darwin
 archive="$RUNNER_TEMP/intel-deps.tar.zst"
-# Include patched path dependencies as well as the workspace. A fresh
-# checkout must rebuild every local crate, even with identical mtimes.
-packages=()
-while read -r package; do
-  packages+=(-p "$package")
-done < <(python3 -c 'import tomllib
-for p in tomllib.load(open("Cargo.lock", "rb"))["package"]:
-    if "source" not in p:
-        print(p["name"])')
-(( ${#packages[@]} > 0 ))
-cargo "+$RUST_TOOLCHAIN" clean --locked --release --target "$target" "${packages[@]}"
-# Never archive the top-level executables, Cargo home or timing reports.
-paths=()
-for profile in target/release "target/$target/release"; do
-  for sub in deps build .fingerprint; do
-    paths+=("$profile/$sub")
-  done
-done
-if find "${paths[@]}" \( -name 'netcatty*' -o -name 'libnetcatty*' -o -name 'macos_recovery*' \) -print | grep .; then
-  echo "::warning::Local Cargo outputs remain, skipping Intel cache"
-  exit 0
-fi
-tar -cf - "${paths[@]}" | zstd -T2 -3 -o "$archive"
-bytes=$(stat -f %z "$archive")
+list="$RUNNER_TEMP/intel-deps.list"
+python3 - > "$list" <<'PY'
+from pathlib import Path
+import tomllib
+
+packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+registry = "registry+https://github.com/rust-lang/crates.io-index"
+allowed = {p["name"] for p in packages if p.get("source") == registry}
+allowed -= {p["name"] for p in packages if p.get("source") != registry}
+for root in (Path("target/release/build"), Path("target/x86_64-apple-darwin/release/build")):
+    for path in sorted(root.iterdir()):
+        if path.name in allowed and path.is_dir() and not path.is_symlink():
+            print(path)
+PY
+test -s "$list"
+tar -cf - -T "$list" | zstd -T2 -3 -o "$archive"
+bytes=$(wc -c < "$archive")
 echo "Intel dependency snapshot: $bytes bytes"
 if (( bytes <= 1024 * 1024 * 1024 )); then
   echo 'ready=true' >> "$GITHUB_OUTPUT"
