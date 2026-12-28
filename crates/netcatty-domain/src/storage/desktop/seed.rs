@@ -1,6 +1,80 @@
 //! First-run decoding shared by the installed and read-only profile adapters.
 use super::*;
 
+// Strict callers use Db directly. Only the detached snapshot has already
+// completed all storage I/O and validated the LevelDB before reading keys.
+pub(super) trait Reader {
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError>;
+    fn malformed(&self) {}
+    fn recovering(&self) -> bool {
+        false
+    }
+
+    fn flag(&self, key: &str) -> Result<Option<bool>, DomainError> {
+        Ok(self
+            .read(key)?
+            .and_then(|v| v.parse().inspect_err(|_| self.malformed()).ok()))
+    }
+}
+
+impl dyn Reader + '_ {
+    pub(super) fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, DomainError> {
+        Ok(self.read(key)?.and_then(|raw| {
+            serde_json::from_str(&raw)
+                .inspect_err(|_| self.malformed())
+                .ok()
+        }))
+    }
+}
+
+impl Reader for Db {
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        Db::read(self, key)
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(super) struct Recovery<'a>(pub(super) &'a Db, pub(super) &'a std::cell::Cell<bool>);
+
+#[cfg(any(target_os = "linux", windows))]
+impl Reader for Recovery<'_> {
+    fn malformed(&self) {
+        self.1.set(true);
+    }
+    fn recovering(&self) -> bool {
+        true
+    }
+
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        // first_run::Db::read can fail only in Chromium string decoding.
+        match self.0.read(key) {
+            Ok(value) => Ok(value),
+            Err(_) => {
+                self.malformed();
+                // An unreadable marker must not resurrect old history or
+                // override a quarantine. Keep presence distinct from absence.
+                Ok(match key {
+                    completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
+                    "netcatty_restore_previous_session_v1"
+                    | "netcatty_ssh_deep_link_enabled_v1"
+                    | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
+                    "netcatty_connection_log_terminal_data_rev_v1"
+                    | "netcatty_ai_sessions_idb_recovery_v1"
+                    | "netcatty_ai_privacy_v1"
+                    | "netcatty_ai_external_mcp_redaction_v1"
+                    | "netcatty_ai_command_blocklist_v1"
+                    | "netcatty_term_settings_v1"
+                    | "netcatty_ai_active_session_map_v1" => Some(String::new()),
+                    _ => None,
+                })
+            }
+        }
+    }
+}
+
 /// Mirror Electron's getConnectionLogRecordingClips before typed decoding.
 /// A malformed or repeated reference must not discard the entire history row
 /// or prevent fallback to the legacy recordingId.
@@ -56,37 +130,106 @@ fn normalize_recording_refs(row: &mut Value) {
     });
 }
 
+// Do not guess required identifiers, protocol, or timestamps: replay and
+// recordings are joined by id. Only discard invalid optional metadata.
+fn repair_log(row: &mut Value) -> bool {
+    use crate::models::*;
+    let Some(fields) = row.as_object_mut() else {
+        return false;
+    };
+    fields.retain(|key, value| {
+        value.is_null()
+            || match key.as_str() {
+                "sessionId"
+                | "hostOs"
+                | "hostDistro"
+                | "hostIconColorCustom"
+                | "terminalData"
+                | "themeId" => value.is_string(),
+                "hostIconMode" => HostIconMode::deserialize(&*value).is_ok(),
+                "hostIconId" => HostIconId::deserialize(&*value).is_ok(),
+                "hostIconColorMode" => HostIconColorMode::deserialize(&*value).is_ok(),
+                "hostIconColor" => HostIconColorId::deserialize(&*value).is_ok(),
+                "endTime" => value.is_i64(),
+                "fontSize" => value.as_f64().is_some_and(|n| (n as f32).is_finite()),
+                "remoteDesktopMeta" => value.as_object_mut().is_some_and(|meta| {
+                    meta.retain(|k, v| {
+                        RemoteDesktopSessionMetadata::deserialize(json!({(k): v})).is_ok()
+                    });
+                    true
+                }),
+                "remoteDesktopEvents" => value.as_array_mut().is_some_and(|events| {
+                    events.retain_mut(|event| {
+                        if event.get("detail").is_some_and(|v| !v.is_string()) {
+                            event["detail"] = Value::Null;
+                        }
+                        RemoteDesktopSessionEvent::deserialize(&*event).is_ok()
+                    });
+                    true
+                }),
+                _ => true,
+            }
+    });
+    ConnectionLog::deserialize(&*row).is_ok()
+}
+
 impl Desktop {
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn recover_history(
+        &self,
+        doc: &mut Value,
+        partial: &mut bool,
+    ) -> Result<(), DomainError> {
+        let db = Recovery(&self.db, std::cell::Cell::from_mut(partial));
+        self.seed_history_from(&db, doc).map(|_| ())
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
+        self.seed_history_from(self, doc)
+    }
+
+    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
         // Only on first load without a sidecar. Never re-import cleared history
         // or mutate Electron's IndexedDB replay data and associated references.
         for &(name, field) in electron::HISTORY {
-            let Some(raw) = self.db.read(name)? else {
+            let Some(raw) = db.read(name)? else {
                 continue;
             };
             let Ok(mut rows) = serde_json::from_str::<Vec<Value>>(&raw) else {
+                db.malformed();
                 continue;
             };
-            rows.retain_mut(|row| match field {
-                "shellHistory" => crate::models::ShellHistoryEntry::deserialize(&*row).is_ok(),
-                "connectionLogs" => {
-                    normalize_recording_refs(row);
-                    crate::models::ConnectionLog::deserialize(&*row).is_ok()
+            let original_len = rows.len();
+            rows.retain_mut(|row| {
+                if db.recovering() && !row["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+                    return false;
                 }
-                _ => false,
+                match field {
+                    "shellHistory" => crate::models::ShellHistoryEntry::deserialize(&*row).is_ok(),
+                    "connectionLogs" => {
+                        normalize_recording_refs(row);
+                        if crate::models::ConnectionLog::deserialize(&*row).is_ok() {
+                            return true;
+                        }
+                        db.malformed();
+                        db.recovering() && repair_log(row)
+                    }
+                    _ => false,
+                }
             });
+            if rows.len() != original_len {
+                db.malformed();
+            }
             if field == "connectionLogs" {
                 // Older releases stored a separate id -> terminal output map in
                 // localStorage. Never apply a stale map after IndexedDB migration.
-                if self
-                    .db
+                if db
                     .read("netcatty_connection_log_terminal_data_rev_v1")?
                     .is_none()
                 {
-                    if let Some(replay) = self
-                        .db
-                        .read("netcatty_connection_log_terminal_data_v1")?
-                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    if let Some(replay) =
+                        db.json::<Value>("netcatty_connection_log_terminal_data_v1")?
                     {
                         for row in &mut rows {
                             if row["terminalData"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -105,8 +248,8 @@ impl Desktop {
             }
             doc[field] = Value::Array(rows);
         }
-        let completions = completions::seed(&self.db, doc)?;
-        let history = indexed_db::seed(self, doc)?;
+        let completions = completions::seed(db, doc)?;
+        let history = indexed_db::seed(self, db, doc)?;
         Ok(browser::seed(&self.root, doc) || history || completions)
     }
 }
@@ -144,13 +287,22 @@ impl FileVaultStore {
         }
     }
 
-    pub(super) fn standalone_preferences(
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn recover_preferences(
         db: &Db,
+        local: &Path,
+        partial: &mut bool,
+    ) -> Result<Box<SettingsDiskEnvelope>, DomainError> {
+        Self::standalone_preferences(&Recovery(db, std::cell::Cell::from_mut(partial)), local)
+    }
+
+    pub(super) fn standalone_preferences(
+        db: &dyn Reader,
         local: &Path,
     ) -> Result<Box<SettingsDiskEnvelope>, DomainError> {
         let mut initial = Box::<SettingsDiskEnvelope>::default();
         FileVaultStore::seed_from_db(db, &mut initial)?;
-        use crate::side_panel::{SIDE_PANEL_POSITION_KEY, preset};
+        use crate::side_panel::{preset, SIDE_PANEL_POSITION_KEY};
         if let Some(position) = db
             .read(SIDE_PANEL_POSITION_KEY)?
             .filter(|p| matches!(p.as_str(), "left" | "right" | "bottom"))
@@ -183,7 +335,7 @@ impl FileVaultStore {
         Ok(initial)
     }
     pub(super) fn seed_from_db(
-        db: &Db,
+        db: &dyn Reader,
         initial: &mut SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         preferences::seed_announcements(db, initial)?;
@@ -195,8 +347,6 @@ impl FileVaultStore {
         let settings = &mut initial.settings;
         preferences::seed(db, settings)?;
         shortcuts::seed(db, settings)?;
-        let read_flag =
-            |key| -> Result<bool, DomainError> { Ok(db.read(key)?.as_deref() == Some("true")) };
         let read_tab = |key| -> Result<Option<String>, DomainError> {
             Ok(db.read(key)?.filter(|value| {
                 matches!(
@@ -212,18 +362,20 @@ impl FileVaultStore {
                 )
             }))
         };
-        settings.terminal_side_panel_auto_open =
-            read_flag("netcatty_terminal_side_panel_auto_open_v1")?;
+        settings.terminal_side_panel_auto_open = db
+            .flag("netcatty_terminal_side_panel_auto_open_v1")?
+            .unwrap_or(false);
         settings.terminal_side_panel_auto_open_tab =
             read_tab("netcatty_terminal_side_panel_auto_open_tab_v1")?;
-        settings.local_shell_side_panel_auto_open =
-            read_flag("netcatty_local_shell_side_panel_auto_open_v1")?;
+        settings.local_shell_side_panel_auto_open = db
+            .flag("netcatty_local_shell_side_panel_auto_open_v1")?
+            .unwrap_or(false);
         settings.local_shell_side_panel_auto_open_tab =
             read_tab("netcatty_local_shell_side_panel_auto_open_tab_v1")?;
         terminal::seed(db, settings)
     }
 
-    pub(super) fn read_retention(db: &Db) -> Result<Option<usize>, DomainError> {
+    pub(super) fn read_retention(db: &dyn Reader) -> Result<Option<usize>, DomainError> {
         Ok(db
             .read(RETENTION)?
             .as_deref()

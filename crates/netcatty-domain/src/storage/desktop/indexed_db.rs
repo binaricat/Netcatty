@@ -502,24 +502,33 @@ pub(super) fn exists(root: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), DomainError> {
-    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    blocked(recovery.as_deref()).map_err(|_| invalid())?;
+    use seed::Reader;
+    let recovery = data.read("netcatty_ai_sessions_idb_recovery_v1")?;
+    if blocked(recovery.as_deref()).is_err() {
+        data.malformed();
+        return Ok(());
+    }
     let mut items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
         Imported::read(&data.root, recovery.as_deref()).map_err(|_| invalid())?
     } else {
         Imported::default()
     };
     if !items.migration_completed {
-        legacy::recover(data, &mut items, recovery.as_deref())?;
+        legacy::recover_from(data, data, &mut items, recovery.as_deref())?;
     }
-    if items.report.skipped_chats != 0 || items.report.skipped_replays != 0 {
-        return Err(invalid());
+    // The reader already isolates unreadable rows and their replay references.
+    // As in seed(), leave them in Electron; database/lock errors above still fail.
+    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
+        data.malformed();
     }
     Ok(())
 }
 
-pub(super) fn seed(data: &Desktop, doc: &mut Value) -> std::result::Result<bool, DomainError> {
-    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
+pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<bool, DomainError> {
+    let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
+    if db.recovering() && blocked(recovery.as_deref()).is_err() {
+        db.malformed();
+    }
     let read = if exists(&data.root) {
         #[cfg(target_os = "linux")]
         let result = Imported::read_until(&data.root, recovery.as_deref(), data.lock_deadline);
@@ -536,13 +545,16 @@ pub(super) fn seed(data: &Desktop, doc: &mut Value) -> std::result::Result<bool,
         #[cfg(any(target_os="linux",windows))]
         return Err(invalid());
         #[cfg(target_os="macos")]
-        return Ok(false);
+        {
+            db.malformed();
+            return Ok(false);
+        }
     };
     if !items.migration_completed {
-        legacy::recover(data, &mut items, recovery.as_deref())?;
+        legacy::recover_from(data, db, &mut items, recovery.as_deref())?;
     }
     if !items.report.selections.is_empty()
-        && data.db.read("netcatty_ai_active_session_map_v1")?.is_some()
+        && db.read("netcatty_ai_active_session_map_v1")?.is_some()
     {
         items.report.selections.clear();
     }
@@ -551,9 +563,13 @@ pub(super) fn seed(data: &Desktop, doc: &mut Value) -> std::result::Result<bool,
             "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
             items.report.skipped_chats, items.report.skipped_replays
         );
-        // Publishing even one native file prevents a corrected first-run retry.
+        // Only individual records from a validated database are recoverable.
+        // Never downgrade an error opening or reading the database above.
+        db.malformed();
         #[cfg(any(target_os = "linux", windows))]
-        return Err(invalid());
+        if !db.recovering() {
+            return Err(invalid());
+        }
     }
     let recognized =
         items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;

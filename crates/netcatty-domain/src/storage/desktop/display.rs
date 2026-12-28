@@ -1,14 +1,14 @@
 //! First launch only. Keep screen layout local to the device.
 mod snippets;
 mod panels;
-use super::{json, Db, DomainError, Value};
+use super::{json, seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
-pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     snippets::seed(db, initial)?;
     panels::seed(db, initial)?;
     let settings = &mut initial.settings;
-    let flag = |key| db.read(key).map(|raw| raw?.parse::<bool>().ok());
+    let flag = |key| db.flag(key);
     let number = |key| {
         db.read(key)
             .map(|raw| raw?.parse::<f32>().ok().filter(|n| n.is_finite()))
@@ -53,14 +53,12 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
     if let Some(css) = text("netcatty_custom_css_v1")? {
         settings.custom_css = Some(css);
     }
-    if let Some(themes) = db
-        .read("netcatty_custom_themes_v1")?
-        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
-    {
+    if let Some(themes) = db.json::<Vec<Value>>("netcatty_custom_themes_v1")? {
         settings.custom_terminal_themes = themes
             .into_iter()
             .filter(|theme| {
-                serde_json::from_value::<crate::appearance::TerminalTheme>(theme.clone()).is_ok()
+                serde_json::from_value::<crate::appearance::TerminalTheme>(theme.clone())
+                    .inspect_err(|_| db.malformed()).is_ok()
             })
             .collect();
     }

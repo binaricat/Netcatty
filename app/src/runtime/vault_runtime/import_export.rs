@@ -463,6 +463,8 @@ impl VaultRuntime {
     /// has data worth keeping. The version stamp advances only after that
     /// backup is on disk, so a failed write is retried on the next launch.
     pub fn ensure_app_version_backup(&mut self, version: &str) -> Result<bool, DomainError> {
+        // A shared Electron profile must not create or prompt for a native backup key.
+        if self.shares_desktop() { return Ok(false); }
         let version = version.trim();
         if version.is_empty() {
             return Ok(false);

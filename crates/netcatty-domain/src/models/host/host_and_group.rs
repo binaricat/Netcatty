@@ -225,6 +225,42 @@ pub struct Host {
 }
 
 impl Host {
+    /// Local draft fields only. Do not project arbitrary nested values, even
+    /// from an otherwise harmless-looking field such as an invalid port.
+    pub fn recovery_fields(row: &Value) -> Value {
+        let mut fields = serde_json::json!({});
+        for (parent, keys) in [
+            ("", &["port", "protocol", "proxyProfileId", "identityId", "identityFileId",
+                "localShell", "localShellArgs", "localStartDir"][..]),
+            ("proxyConfig", &["type", "host", "port", "command", "identityId"][..]),
+            ("hostChain", &["hostIds"][..]),
+        ] {
+            let source = if parent.is_empty() { row } else { &row[parent] };
+            for &key in keys {
+                let Some(value) = source.get(key) else { continue };
+                let valid = match key {
+                    "port" => value.is_number() || value.is_string(),
+                    "localShellArgs" | "hostIds" => value.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+                    _ => value.is_string(),
+                };
+                let target = if parent.is_empty() { &mut fields } else { &mut fields[parent] };
+                target[key] = if valid { value.clone() } else { Value::Null };
+            }
+        }
+        fields
+    }
+
+    pub fn valid_recovery_edit(original: &Value, edited: &Value) -> bool {
+        fn same_keys(a: &Value, b: &Value) -> bool {
+            match (a.as_object(), b.as_object()) {
+                (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|n| same_keys(v, n))),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        Self::recovery_fields(edited) == *edited && same_keys(original, edited)
+    }
+
     /// Effective `addKeysToAgent` directive (first-class field with legacy `extras` fallback).
     pub fn effective_add_keys_to_agent(&self) -> Option<&str> {
         self.add_keys_to_agent.as_deref().or_else(|| {

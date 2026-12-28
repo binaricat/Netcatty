@@ -72,7 +72,10 @@ pub struct SyncPayload {
 impl Serialize for SyncPayload {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("hosts", &self.hosts)?;
+        legacy_rows::write(&mut map, "hosts", &self.hosts, self.hosts.iter().any(|h| {
+            h.desktop_execution_error().is_some() || h.extras.contains_key(legacy_rows::STRING_PORT)
+                || h.proxy_config.as_ref().is_some_and(legacy_rows::special)
+        }))?;
         map.serialize_entry("keys", &self.keys)?;
         if !self
             .omitted_optional_fields
@@ -84,7 +87,7 @@ impl Serialize for SyncPayload {
             .omitted_optional_fields
             .contains(&CloudSyncPayloadEntityKey::ProxyProfiles)
         {
-            map.serialize_entry("proxyProfiles", &self.proxy_profiles)?;
+            legacy_rows::write(&mut map, "proxyProfiles", &self.proxy_profiles, self.proxy_profiles.iter().any(|p| legacy_rows::special(&p.config)))?;
         }
         map.serialize_entry("snippets", &self.snippets)?;
         map.serialize_entry("customGroups", &self.custom_groups)?;
@@ -113,13 +116,18 @@ impl Serialize for SyncPayload {
             .omitted_optional_fields
             .contains(&CloudSyncPayloadEntityKey::GroupConfigs)
         {
-            map.serialize_entry("groupConfigs", &self.group_configs)?;
+            legacy_rows::write(&mut map, "groupConfigs", &self.group_configs, self.group_configs.iter().any(|g| {
+                g.extras.contains_key(legacy_rows::STRING_PORT) || g.proxy_config.as_ref().is_some_and(legacy_rows::special)
+            }))?;
         }
         if !self
             .omitted_optional_fields
             .contains(&CloudSyncPayloadEntityKey::PortForwardingRules)
         {
-            map.serialize_entry("portForwardingRules", &self.port_forwarding_rules)?;
+            legacy_rows::write(&mut map, "portForwardingRules", &self.port_forwarding_rules, self.port_forwarding_rules.iter().any(|r| {
+                r.extras.contains_key("gpuiInvalidPort") || r.extras.contains_key(legacy_rows::STRING_PORT)
+                    || r.extras.contains_key(legacy_rows::STRING_REMOTE)
+            }))?;
         }
         if let Some(ref ai_sessions) = self.ai_sessions {
             map.serialize_entry("aiSessions", ai_sessions)?;
@@ -159,6 +167,18 @@ impl<'de> Deserialize<'de> for SyncPayload {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut raw = serde_json::Map::<String, Value>::deserialize(deserializer)?;
 
+        for profile in raw.get_mut("proxyProfiles").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(config) = profile.get_mut("config") { legacy_rows::proxy(config); }
+        }
+        for rule in raw.get_mut("portForwardingRules").and_then(Value::as_array_mut).into_iter().flatten() {
+            legacy_rows::port(rule, "localPort");
+            legacy_rows::numeric_port(rule, "remotePort");
+        }
+        for group in raw.get_mut("groupConfigs").and_then(Value::as_array_mut).into_iter().flatten() {
+            legacy_rows::numeric_port(group, "port");
+            if let Some(config) = group.get_mut("proxyConfig") { legacy_rows::proxy(config); }
+        }
+
         let mut omitted = BTreeSet::new();
 
         let take_vec = |map: &mut serde_json::Map<String, Value>,
@@ -182,6 +202,7 @@ impl<'de> Deserialize<'de> for SyncPayload {
                 if let Some(hosts) = v.as_array_mut() {
                     for host in hosts {
                         normalize_serial_port(host);
+                        legacy_rows::host(host);
                         if !raw.contains_key("convergentSync") {
                             crate::models::discard_invalid_icon_values(host);
                         }
@@ -336,7 +357,7 @@ impl<'de> Deserialize<'de> for SyncPayload {
 
         let extras: BTreeMap<String, Value> = raw.into_iter().collect();
 
-        Ok(Self {
+        let mut payload = Self {
             hosts,
             keys,
             identities,
@@ -361,7 +382,9 @@ impl<'de> Deserialize<'de> for SyncPayload {
             omitted_optional_fields: omitted,
             raw_settings_json,
             extras,
-        })
+        };
+        payload.refresh_desktop_routes();
+        Ok(payload)
     }
 }
 
@@ -646,6 +669,15 @@ pub struct DesktopHistoryImport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshot {
+    /// Editable local projections, never connection targets or sync entities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_hosts: Vec<Host>,
+    /// A verified repair authorizes manual use only, never session replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_recovery_ids: Vec<String>,
+    /// A synced autoStart flag is not permission to bind a listener on this device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_forward_ids: Vec<String>,
     /// Local-only signal. Reapplying the same backup must override later edits
     /// once, without changing how ordinary cloud updates are reconciled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -673,6 +705,9 @@ pub struct VaultSnapshot {
 impl Default for VaultSnapshot {
     fn default() -> Self {
         Self {
+            recovery_hosts: Vec::new(),
+            manual_recovery_ids: Vec::new(),
+            manual_forward_ids: Vec::new(),
             local_restore_id: None,
             desktop_history_import: None,
             schema_version: default_schema_version(),

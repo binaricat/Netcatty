@@ -59,7 +59,7 @@ fn official_serial_ports_preserve_baud_rates_when_the_vault_is_reopened() {
 }
 
 #[test]
-fn an_out_of_range_network_port_is_still_invalid() {
+fn an_out_of_range_network_port_round_trips_but_cannot_connect() {
     let fixture = VaultFixture::new();
     let store = &fixture.0;
     std::fs::write(store.vault_file_path(), json!({
@@ -68,5 +68,10 @@ fn an_out_of_range_network_port_is_still_invalid() {
             {"id":"ssh","label":"SSH","hostname":"localhost","protocol":"ssh","port":65536}
         ]}
     }).to_string()).unwrap();
-    assert!(store.load_snapshot().is_err());
+    let snapshot = store.load_snapshot().unwrap();
+    assert!(snapshot.payload.hosts[0].desktop_execution_error().is_some());
+    store.save_snapshot(&snapshot).unwrap();
+    let reopened = store.load_snapshot().unwrap();
+    assert!(reopened.payload.hosts[0].desktop_execution_error().is_some());
+    assert_eq!(serde_json::to_value(reopened.payload).unwrap()["hosts"][0]["port"], 65536);
 }

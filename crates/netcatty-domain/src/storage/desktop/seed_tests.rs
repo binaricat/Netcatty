@@ -27,6 +27,112 @@ impl Drop for SeedFixture {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn recovery_keeps_valid_settings_but_never_rebinds_an_orphaned_command() {
+    let fixture = SeedFixture::new(&[
+        ("netcatty_theme_v1", "light"),
+        ("netcatty_term_font_size_v1", "17|123|device"),
+        ("netcatty_startup_landing_v1", "local-terminal"),
+        ("netcatty_ai_permission_mode_v1", "auto"),
+        ("netcatty_ai_command_blocklist_v1", r#"["blocked",false]"#),
+        ("netcatty_term_settings_v1", r#"{
+            "copyOnSelect":true,"verifyHostKeys":"false","osc52Clipboard":true,
+            "localShellArgs":["-c","not-a-command"],"sshAutoReconnectEnabled":1,
+            "keywordHighlightRules":[null,{"id":"example","label":"ok","patterns":["ok"],"color":"red","enabled":true}]
+        }"#),
+    ]);
+    let mut partial = false;
+    let db = fixture.db();
+    let initial = FileVaultStore::recover_preferences(&db, &fixture.0, &mut partial).unwrap();
+    assert!(partial);
+    let settings = &initial.settings;
+    assert_eq!(settings.theme, "light");
+    assert_eq!(settings.terminal_font_size, 17.);
+    assert_eq!(settings.ai.global_permission_mode, "observer");
+    assert_eq!(settings.ai.command_blocklist, ["blocked"]);
+    assert_eq!(settings.extras["systemPrefs"]["startupLanding"], "vault");
+    let terminal = &settings.terminal_settings;
+    assert!(terminal.copy_on_select && terminal.verify_host_keys);
+    assert!(!terminal.ssh_auto_reconnect_enabled);
+    assert_eq!(terminal.osc52_clipboard, "off");
+    assert!(terminal.local_shell_args.is_empty());
+    assert_eq!(terminal.keyword_highlight_rules.len(), 1);
+    assert_eq!(terminal.keyword_highlight_rules[0].id, "example");
+    // A filesystem error probing retention must still reach the caller.
+    let invalid_path = fixture.0.join("invalid\0path");
+    assert!(FileVaultStore::recover_preferences(&db, &invalid_path, &mut partial).is_err());
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn undecodable_chromium_value_is_isolated_only_for_snapshot_recovery() {
+    let privacy = "netcatty_ai_privacy_v1";
+    let encoding = "netcatty_terminal_encoding_by_host_v1:lab";
+    let tip = "netcatty_network_device_suggest_handled_v1:lab";
+    let fixture = SeedFixture::new(&[
+        (privacy, "broken-policy"), (encoding, "broken-encoding"), (tip, "true"),
+        (hosts::PROXY, "broken-proxy"), ("netcatty_theme_v1", "dark"),
+        ("netcatty_ai_external_mcp_redaction_v1", r#"{"enabled":false}"#),
+    ]);
+    // Corrupt only the Chromium string tag, not the LevelDB record's CRC.
+    let log = fixture.0.join("Local Storage/leveldb/000002.log");
+    let mut bytes = fs::read(&log).unwrap();
+    for marker in ["broken-policy", "broken-encoding", "broken-proxy"] {
+        let pos = bytes.windows(marker.len()).position(|w| w == marker.as_bytes()).unwrap();
+        bytes[pos - 1] = 3;
+    }
+    db::write_private_file(&log, &db::fragment(&bytes[7..]));
+    let db = fixture.db();
+    assert!(FileVaultStore::standalone_preferences(&db, &fixture.0).is_err());
+    let mut partial = false;
+    let mut initial = FileVaultStore::recover_preferences(&db, &fixture.0, &mut partial).unwrap();
+    assert!(partial && db.read(hosts::PROXY).is_err());
+    assert!(!initial.local_ui.contains_key("explicitCloudPreferences"));
+    assert_eq!(initial.settings.theme, "dark");
+    assert!(crate::ai_privacy::AiPrivacyConfig::parse(initial.local_ui[privacy].clone()).is_err());
+    partial = false;
+    let host = crate::models::Host { id: "lab".into(), ..Default::default() };
+    terminal::recover_host_preferences(&db, &[host], &mut initial, &mut partial).unwrap();
+    assert!(partial);
+    assert_eq!(initial.local_ui[tip], true);
+    assert!(!initial.local_ui.contains_key("netcatty_terminal_encoding_by_host_v1"));
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn recovery_preserves_replay_and_valid_history_siblings() {
+    let fixture = SeedFixture::new(&[
+        ("netcatty_connection_logs_v1", r#"[false,{
+            "id":"log","hostId":"h","hostLabel":"host","hostname":"host.invalid",
+            "username":"u","protocol":"ssh","startTime":1,"saved":true,
+            "localUsername":"x","localHostname":"y","terminalData":42,"endTime":[],
+            "remoteDesktopMeta":{"monitorCount":999,"securityLabel":"TLS"},
+            "remoteDesktopEvents":[null,{"id":"e","kind":"connected","timestamp":1,"summary":"ok","detail":42}]
+        }]"#),
+        ("netcatty_connection_log_terminal_data_v1", r#"{"log":"replay"}"#),
+        ("netcatty_shell_history_v1", r#"[{}, {"id":"s","command":"ls","hostId":"h","hostLabel":"host","sessionId":"t","timestamp":1}]"#),
+        ("netcatty_ai_sessions_v1", r#"[null,{"id":"chat","title":"kept","scope":{"type":"global"},"agentId":"agent","updatedAt":1,"messages":[]}]"#),
+    ]);
+    let data = Desktop {
+        db: fixture.db(), root: fixture.0.clone(),
+        #[cfg(target_os = "linux")]
+        lock_deadline: None,
+    };
+    let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
+    let mut partial = false;
+    data.recover_history(&mut doc, &mut partial).unwrap();
+    assert!(partial);
+    assert_eq!(doc["payload"]["aiSessions"][0]["id"], "chat");
+    let snapshot: VaultSnapshot = serde_json::from_value(doc).unwrap();
+    assert_eq!(snapshot.shell_history.len(), 1);
+    assert_eq!(snapshot.connection_logs.len(), 1);
+    let log = &snapshot.connection_logs[0];
+    assert_eq!(log.terminal_data.as_deref(), Some("replay"));
+    assert_eq!(log.remote_desktop_meta.as_ref().unwrap().security_label.as_deref(), Some("TLS"));
+    assert_eq!(log.remote_desktop_events.as_ref().unwrap().len(), 1);
+}
+
 #[test]
 fn apply_marker_matches_electron_timestamp_rules() {
     for raw in [

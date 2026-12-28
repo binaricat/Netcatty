@@ -22,6 +22,43 @@ fn ssh(s: &NetcattyShell, id: &str) -> Option<SshConnectConfig> {
 }
 
 #[test]
+fn blocked_desktop_profiles_never_launch_or_reuse_a_pinned_jump() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = offline_window(root.path());
+    ui.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let vault = s.vault_runtime.as_mut().unwrap();
+            let mut data = vault.payload().clone();
+            data.hosts = ["bad", "via", "good"].map(host).to_vec();
+            data.hosts[0].hostname = "localhost".into();
+            data.hosts[0].extras.insert("gpuiUnverifiedHost".into(), json!(true));
+            data.hosts[1].host_chain = Some(serde_json::from_value(json!({"hostIds":["bad"]})).unwrap());
+            let reason = data.hosts[0].desktop_execution_error().unwrap();
+            vault.replace_payload(data).unwrap();
+            s.refresh_named_rows();
+            s.transient_hosts.insert("override".into(), host("bad"));
+            assert_eq!(s.host_execution_error("override", "bad"), Some(reason));
+            for id in ["bad", "via"] {
+                let entry = s.host_by_id(id).unwrap();
+                assert!(launch(s, id).is_none());
+                assert!(s.sftp_ssh_config(entry, "").is_none());
+                assert_eq!(s.sftp_resume_config(&s.sftp_endpoint_key(entry)).err(), s.host_execution_error("", id));
+                assert!(s.forward_host_config(entry).is_none());
+                assert!(s.direct_desktop_proxy("", id).is_err());
+                assert!(s.sftp_ssh_source_for_exact_session(entry, "", "stale", true, true, cx)
+                    .is_err_and(|message| message == s.host_execution_error("", id).unwrap()));
+            }
+            let mut config = ssh(s, "good").unwrap();
+            assert_eq!(s.ssh_execution_error(&config), None);
+            config.jump_chain.push(SshConnectConfig {
+                vault_host_id: Some("bad".into()), ..Default::default()
+            });
+            assert_eq!(s.ssh_execution_error(&config), Some(reason));
+        });
+    });
+}
+
+#[test]
 fn explicit_key_ids_exclude_unrelated_files_on_target_and_jump() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = offline_window(root.path());

@@ -1,5 +1,35 @@
 use super::*;
 
+#[cfg(feature = "ui-tests")]
+#[::core::prelude::v1::test]
+fn blocked_restore_never_uses_a_recorded_address_or_local_shell() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    ui.update(|_, cx| {
+        shell.update(cx, |s, _| {
+            let vault = s.vault_runtime.as_mut().unwrap();
+            let mut data = vault.payload().clone();
+            let mut host = netcatty_domain::models::Host {
+                id: "blocked".into(), label: "Blocked".into(), hostname: "localhost".into(),
+                ..Default::default()
+            };
+            host.extras.insert("gpuiUnverifiedHost".into(), true.into());
+            data.hosts.push(host);
+            vault.replace_payload(data).unwrap();
+            let mut pane: SessionRestoreTab = serde_json::from_value(serde_json::json!({
+                "tabId":"pane", "title":"snapshot", "protocol":"ssh", "hostId":"blocked",
+                "address":"ops@recorded.invalid", "selectedPort":22
+            })).unwrap();
+            assert!(s.pane_launch_from_restore("workspace", &pane).is_none());
+            pane.protocol = "local".into();
+            assert!(s.pane_launch_from_restore("workspace", &pane).is_none());
+            pane.protocol = "ssh".into();
+            pane.host_id = Some("deleted".into());
+            assert!(matches!(s.pane_launch_from_restore("workspace", &pane), Some(TerminalLaunchSpec::Ssh(_))));
+        });
+    });
+}
+
 #[::core::prelude::v1::test]
 fn local_copy_prefers_live_shell_over_pty_leader_and_saved_hint() {
     use snapshot::local_copy_directory;

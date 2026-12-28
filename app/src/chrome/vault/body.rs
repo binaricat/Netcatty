@@ -147,7 +147,14 @@ pub fn render_vault_view<V: 'static>(
 
     let tokens = props.tokens;
     let ui = to_ui_tokens(tokens);
-    let rtl = netcatty_ui::i18n::Messages::current(cx).is_rtl();
+    let messages = netcatty_ui::i18n::Messages::current(cx);
+    let rtl = messages.is_rtl();
+    let loading = netcatty_domain::profile_directory::profile_detached();
+    let loading_view = || div()
+        .id("vault-loading")
+        .flex_1().flex().items_center().justify_center()
+        .text_sm().text_color(tokens.muted_foreground)
+        .child(messages.text("profile.loading"));
     let resize_state = ResizeLayoutGlobal::snapshot(input_owner, cx);
     let is_host_aside_open = props.active_aside.is_some();
     let sidebar_w = resize_state.dims.vault_sidebar_width;
@@ -266,7 +273,8 @@ pub fn render_vault_view<V: 'static>(
                                             on_action.clone(),
                                             cx,
                                         ))
-                                        .children(render_vault_host_collection(input_owner,
+                                        .when(loading, |column| column.child(loading_view()))
+                                        .when(!loading, |column| column.children(render_vault_host_collection(input_owner,
                                             tokens,
                                             props.groups,
                                             props.custom_groups,
@@ -291,8 +299,9 @@ pub fn render_vault_view<V: 'static>(
                                             on_action.clone(),
                                             window,
                                             cx,
-                                        ))
+                                        )))
                                         .into_any_element(),
+                                    _ if loading => loading_view().into_any_element(),
                                     VaultNavSection::Keychain => {
                                         let cb = on_action.clone();
                                         render_keychain_view(input_owner,
@@ -663,4 +672,3 @@ mod vault_plugin_frame_tests {
         });
     }
 }
-

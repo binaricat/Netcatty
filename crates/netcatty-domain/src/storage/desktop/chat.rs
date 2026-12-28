@@ -1,6 +1,6 @@
 //! Preferences only. Provider secrets use the sealed desktop view. Launch
 //! commands and network listeners are not enabled by importing chat history.
-use super::{Db, DomainError, Value};
+use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
@@ -80,12 +80,9 @@ fn manual_draft(row: &Value) -> Option<(String, Value)> {
     Some((validated["sdkBackend"].as_str()?.to_owned(), path.into()))
 }
 
-pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     let ai = &mut initial.settings.ai;
-    if let Some(rows) = db
-        .read("netcatty_ai_external_agents_v1")?
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-    {
+    if let Some(rows) = db.json::<Vec<Value>>("netcatty_ai_external_agents_v1")? {
         let mut drafts = serde_json::Map::new();
         for (key,path) in rows.iter().filter_map(manual_draft) {
             drafts.entry(key).or_insert(path);
@@ -122,17 +119,23 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
     {
         ai.tool_integration_mode = mode;
     }
-    if let Some(value) = db
-        .read("netcatty_ai_show_terminal_selection_action_v1")?
-        .and_then(|v| v.parse().ok())
-    {
+    if let Some(value) = db.flag("netcatty_ai_show_terminal_selection_action_v1")? {
         ai.show_terminal_selection_action = value;
     }
-    if let Some(rules) = db
-        .read("netcatty_ai_command_blocklist_v1")?
-        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-    {
-        ai.command_blocklist = rules;
+    if let Some(raw) = db.read("netcatty_ai_command_blocklist_v1")? {
+        if let Ok(rules) = serde_json::from_str::<Vec<String>>(&raw) {
+            ai.command_blocklist = rules;
+        } else if db.recovering() {
+            // Do not grant automatic execution against a truncated deny list.
+            db.malformed();
+            ai.global_permission_mode = "observer".into();
+            if let Ok(rules) = serde_json::from_str::<Vec<Value>>(&raw) {
+                ai.command_blocklist = rules.into_iter().filter_map(|rule| match rule {
+                    Value::String(s) => Some(s),
+                    _ => None,
+                }).collect();
+            }
+        }
     }
     let limit = |key| {
         db.read(key).map(|raw| {
@@ -185,7 +188,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
         "netcatty_ai_external_mcp_silent_sessions_v1",
         "netcatty_ai_external_mcp_focus_on_host_open_v1",
     ] {
-        if let Some(value) = db.read(key)?.and_then(|s| s.parse::<bool>().ok()) {
+        if let Some(value) = db.flag(key)? {
             initial.local_ui.insert(key.into(), value.into());
         }
     }

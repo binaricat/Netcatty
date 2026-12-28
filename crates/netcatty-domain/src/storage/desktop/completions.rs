@@ -1,6 +1,6 @@
 //! Import only the device-local autocomplete store once, independently of
 //! shell history. In particular, a global clear forbids future histfile seeding.
-use super::{Db, DomainError};
+use super::{seed::Reader, DomainError};
 use crate::completion_history::Entry;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -19,7 +19,7 @@ fn host_key(id: &str) -> &str {
     }
 }
 
-pub(super) fn seed(db: &Db, doc: &mut Value) -> Result<bool, DomainError> {
+pub(super) fn seed(db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
     let cleared = db.read(CLEARED)?.as_deref() == Some("true");
     let local_seeded = db.read(LOCAL_SEEDED)?.as_deref() == Some("true");
     let raw = db.read(HISTORY)?;
@@ -31,6 +31,7 @@ pub(super) fn seed(db: &Db, doc: &mut Value) -> Result<bool, DomainError> {
     let mut hosts = BTreeMap::<String, usize>::new();
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
+    let present = raw.is_some();
     let mut store = raw
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(|store| store["version"] == 1);
@@ -41,6 +42,7 @@ pub(super) fn seed(db: &Db, doc: &mut Value) -> Result<bool, DomainError> {
     {
         for value in entries.drain(..) {
             let Ok(mut row) = serde_json::from_value::<Entry>(value) else {
+                db.malformed();
                 continue;
             };
             if row.host_id.is_empty()
@@ -49,6 +51,7 @@ pub(super) fn seed(db: &Db, doc: &mut Value) -> Result<bool, DomainError> {
                 || row.frequency == 0
                 || !matches!(row.os.as_str(), "linux" | "windows" | "macos")
             {
+                db.malformed();
                 continue;
             }
             let count = hosts.entry(row.host_id.clone()).or_default();
@@ -62,6 +65,8 @@ pub(super) fn seed(db: &Db, doc: &mut Value) -> Result<bool, DomainError> {
                 break;
             }
         }
+    } else if present {
+        db.malformed();
     }
     let mut seeded = Vec::new();
     if local_seeded {

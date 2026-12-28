@@ -2,6 +2,13 @@ use super::*;
 use crate::runtime::terminal_runtime::SshAttemptEvent;
 
 impl NetcattyShell {
+    pub(super) fn session_execution_error(&self, id: &str, cx: &App) -> Option<&'static str> {
+        let sessions = &self.workspace_controller.sessions;
+        let session = sessions.get_session(id)?;
+        session.read(cx).host_id.as_deref().and_then(|id| self.host_execution_error("", id))
+            .or_else(|| self.ssh_execution_error(sessions.session_launch_spec(id)?.ssh_config()?))
+    }
+
     pub(super) fn saved_ssh_input_compatibility(&self, session_id: &str, cx: &App) -> Option<bool> {
         let session = self.workspace_controller.sessions.get_session(session_id)?;
         let host_id = session.read(cx).host_id.as_deref()?;
@@ -77,6 +84,19 @@ impl NetcattyShell {
             let _ = this.update(cx, |s, cx| {
                 if s.ssh_retry_delay().is_none() {
                     s.workspace_controller.sessions.stop_automatic_reconnect(cx);
+                    return;
+                }
+                if let Some(reason) = s.session_execution_error(&event.id, cx) {
+                    if s.workspace_controller.sessions.is_current_attempt(&event.id, &event.adapter) {
+                        if let Some(session) = s.workspace_controller.sessions.get_session(&event.id) {
+                            session.update(cx, |session, cx| {
+                                session.auto_reconnect_notice = None;
+                                session.last_error = Some(reason.into());
+                                session.push_connection_log(reason);
+                                cx.notify();
+                            });
+                        }
+                    }
                     return;
                 }
                 let input_compatibility = s.saved_ssh_input_compatibility(&event.id, cx);

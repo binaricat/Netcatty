@@ -98,7 +98,7 @@ fn connected_picker_preserves_live_ssh_after_saved_endpoint_changes() {
                 "live picker must not use the edited vault endpoint"
             );
             assert_ne!(tab.fs_key, s.sftp_endpoint_key(&saved));
-            assert!(s.sftp_resume_config(&tab.fs_key).is_none());
+            assert!(matches!(s.sftp_resume_config(&tab.fs_key), Err(crate::runtime::sftp_runtime::RECONNECT_ENDPOINTS)));
         })
     });
     until(&mut ui, "SFTP", |ui| {

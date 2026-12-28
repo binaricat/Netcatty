@@ -1,185 +1,117 @@
-//! A genuine first-run import failure is recoverable without entering the
-//! normal shell. In particular, do not instantiate a new settings or vault
-//! runtime here: an empty settings file alone would suppress a later import.
-use gpui_kit::prelude::FluentBuilder;
+//! Keep storage out of the shell until the old lock and import journal are known.
+use crate::runtime::{settings_runtime::SettingsRuntime, vault_runtime::VaultRuntime};
 use gpui_kit::*;
-use netcatty_domain::{DomainError, FileVaultStore};
+use netcatty_domain::{FileVaultStore, profile_directory::{probe_profile, set_profile_detached}};
+use std::time::Duration;
+use zeroize::Zeroizing;
 
-mod flow;
-
-const GENERAL: &str = "Netcatty could not safely finish importing the previous profile. It may be locked, in use, unreadable or contain unsupported data. Close the previous app and retry. Your original profile is unchanged.\nNetcatty 暂时无法安全完成资料导入。原资料可能已锁定、正在使用、无法读取或包含暂不支持的数据。请关闭原版本后重试。原资料未修改。";
-const KEEP_FILES: &str = "Keep the original and native profile folders, including hidden recovery files. No empty vault will be created. If retry still fails, open the previous version with its original profile and recover any new data separately.\n请保留原资料及新版本资料目录，包括隐藏的恢复文件。本页面不会创建空资料库。如仍无法导入，请使用原版本打开原资料，并单独恢复新版本中新增的数据。";
-const RECEIPT: &str = "Netcatty could not verify the pending import. Keep both profile folders and all hidden recovery files. Do not delete the recovery receipt. Close the previous app and retry.\nNetcatty 暂时无法验证未完成的导入。请保留两个资料目录及隐藏恢复文件，不要删除恢复标记。关闭原版本后重试。";
-#[cfg(target_os = "linux")]
-const LOCK: &str = "Cannot verify the original lock. System unlock and unknown lock formats are unsupported. Keep both profiles and reopen the previous version.\n无法验证原版本应用锁。暂不支持系统解锁或未知锁格式。请保留两个资料目录，并用原版本打开资料。";
-#[cfg(target_os = "linux")]
-const SECRET: &str = "Netcatty could not access the original system keyring credentials. Your original profile is unchanged. Quit the previous app, unlock the original keyring or KWallet, allow access, and retry.\n\nNetcatty 暂时无法读取系统密钥环中的原凭据，原资料未修改。请退出原版本，解锁原密钥环或 KWallet 并允许访问后重试。";
+pub(super) type Boot = Box<dyn FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App)>;
+pub(crate) struct Prepared(pub Option<(VaultRuntime, SettingsRuntime)>);
+impl Global for Prepared {}
 
 enum Route {
-    Ready,
-    #[cfg(target_os = "linux")]
+    Ready(Prepared),
+    #[cfg(any(windows, target_os = "linux"))]
     Locked,
+    #[cfg(target_os = "macos")]
+    Untrusted(crate::upgrade_macos::LaunchFailure),
 }
 
-type Boot = Box<dyn FnOnce(bool, &mut App)>;
-
-fn check() -> Result<Route, &'static str> {
-    #[cfg(target_os = "linux")]
-    match FileVaultStore::default_isolated().and_then(|store| store.locked_import_required()) {
-        Ok(true) => return Ok(Route::Locked),
-        Err(_) => return Err(LOCK),
-        Ok(false) => (),
-    }
-
-    crate::runtime::vault_runtime::VaultRuntime::import_desktop_snapshot(
-        crate::confirm_forward_start,
-    )
-    .map_err(|error| match error {
-        DomainError::UnsupportedTotpPrompt => crate::UNSUPPORTED_TOTP_MESSAGE,
-        DomainError::InterruptedVaultApply => crate::INTERRUPTED_RESTORE,
-        #[cfg(target_os = "linux")]
-        DomainError::SecretStore(_) => SECRET,
-        _ => GENERAL,
-    })?;
-
-    crate::upgrade_startup::begin(
-        || Ok(()),
-        || {
-            FileVaultStore::default_isolated()
-                .and_then(|store| store.desktop_import_pending())
-                .map_err(|error| error.to_string())
-        },
-    )
-    .map_err(|_| RECEIPT)?;
-    Ok(Route::Ready)
-}
-
-fn resume(route: Route, boot: Boot, from_recovery: bool, cx: &mut App) {
-    match route {
-        Route::Ready => boot(from_recovery, cx),
-        #[cfg(target_os = "linux")]
-        Route::Locked => crate::locked_import::show(cx),
-    }
-}
-
-pub(super) fn start(boot: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
-    let mut pending: Option<Boot> = Some(Box::new(boot));
-    match flow::advance(&mut pending, check) {
-        Ok(Some((boot, route))) => resume(route, boot, false, cx),
-        Ok(None) => (),
-        Err(message) => show(message, pending, cx),
-    }
-}
-
-struct Recovery {
-    message: &'static str,
-    pending: Option<Boot>,
-    focus: FocusHandle,
-}
-
-fn show(message: &'static str, pending: Option<Boot>, cx: &mut App) {
-    let dimensions = size(px(740.), px(590.));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None, dimensions, cx,
-        ))),
-        window_min_size: Some(size(px(560.), px(440.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Netcatty".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    // This is the only window on genuine failure. No normal shell, theme
-    // persistence, vault/settings, tray, plugin, forwarding or startup
-    // session services are constructed until the import gate succeeds.
-    if gpui_kit::open_window(options, cx, |window, cx| {
-        let focus = cx.focus_handle().tab_stop(true);
-        window.focus(&focus, cx);
-        cx.new(|_| Recovery {
-            message,
-            pending,
-            focus,
-        })
-    })
-    .is_err()
+fn check() -> Option<Route> {
+    #[cfg(any(windows, target_os = "linux"))]
     {
-        eprintln!("Netcatty could not open its recovery window. Keep both profiles and retry.");
+        let store = FileVaultStore::default_isolated().ok()?;
+        if store.locked_import_required().ok()? { return Some(Route::Locked); }
+        // Import is not consent to open network listeners.
+        VaultRuntime::import_desktop_snapshot(|_| false).ok()?;
+        crate::upgrade_startup::begin(|| Ok(()), || {
+            store.desktop_import_pending().map_err(|e| e.to_string())
+        }).ok()?;
     }
-}
-
-impl Recovery {
-    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match flow::advance(&mut self.pending, check) {
-            Ok(Some((boot, route))) => {
-                let recovery = window.window_handle();
-                cx.defer(move |cx| {
-                    // Open the next window before removing this one, so no
-                    // transient last-window close can quit the application.
-                    resume(route, boot, true, cx);
-                    let _ = recovery.update(cx, |_, window, _| window.remove_window());
-                });
-            }
-            Ok(None) => (),
-            Err(message) => self.message = message,
+    #[cfg(target_os = "macos")]
+    {
+        use crate::upgrade_macos::{self, LaunchFailure};
+        match upgrade_macos::recover_before_open() {
+            Ok(()) => (),
+            Err(LaunchFailure::Startup | LaunchFailure::Update | LaunchFailure::ExistingProfiles) => return None,
+            Err(reason) => return Some(Route::Untrusted(reason)),
         }
-        cx.notify();
+        crate::upgrade_startup::begin(|| Ok(()), upgrade_macos::is_pending).ok()?;
+        FileVaultStore::connect_installed_desktop(|| false).ok()?;
+        if crate::upgrade_pending() {
+            FileVaultStore::validate_desktop_upgrade(upgrade_macos::native_successor().ok()?).ok()?;
+        }
     }
+    let mut settings = SettingsRuntime::open_default().ok()?;
+    let mut vault = VaultRuntime::open_default().ok()?;
+    if crate::upgrade_pending() {
+        settings.adopt_history_selections(vault.snapshot()).ok()?;
+        #[cfg(target_os = "macos")]
+        if !vault.shares_desktop() {
+            if !crate::upgrade_macos::native_successor().ok()? { return None; }
+            vault.cloud_payload().ok()?;
+        }
+    }
+    if !FileVaultStore::desktop_import_incomplete(vault.root_dir()) {
+        let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
+    }
+    Some(Route::Ready(Prepared(Some((vault, settings)))))
 }
 
-impl Render for Recovery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = &gpui_kit::component::Theme::global(cx).colors;
-        div()
-            .id("desktop-migration-recovery")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(colors.background)
-            .text_color(colors.foreground)
-            .p_6()
-            .gap_4()
-            .track_focus(&self.focus)
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Profile recovery · 资料恢复"),
-            )
-            .child(
-                div()
-                    .id("recovery-details")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(div().text_sm().child(self.message))
-                    .child(div().text_sm().child(KEEP_FILES)),
-            )
-            .child(
-                div().flex().justify_end().gap_3().child(
-                    div()
-                        .id("retry-import")
-                        .role(Role::Button)
-                        .aria_label("Retry migration")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .bg(colors.primary)
-                        .text_color(colors.primary_foreground)
-                        .cursor_pointer()
-                        .child("Retry · 重试")
-                        .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
-                ),
-            )
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key.as_str() == "enter" {
-                    this.retry(window, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
+pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, cx: &mut App) {
+    set_profile_detached(true);
+    retry(Box::new(boot), None, None, None, cx);
+}
+
+pub(super) fn retry(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut lock = previous;
+        loop {
+            let task = cx.background_executor().spawn(async { probe_profile(check) });
+            let result = if fallback.is_some() { task.await } else {
+                use futures::future::{select, Either};
+                let timer = cx.background_executor().timer(Duration::from_millis(450));
+                match select(task, timer).await {
+                    Either::Left((route, _)) => route,
+                    Either::Right((_, task)) => {
+                        fallback = cx.update(|cx| replace_lock(lock.take(), cx));
+                        task.await
+                    }
                 }
-            }))
+            };
+            if let Some(route) = result {
+                cx.update(move |cx| {
+                    match route {
+                        Route::Ready(prepared) => {
+                            set_profile_detached(false);
+                            cx.set_global(prepared);
+                            boot(fallback, pass, cx);
+                        }
+                        #[cfg(any(windows, target_os = "linux"))]
+                        Route::Locked => crate::locked_import::show(boot, fallback, cx),
+                        #[cfg(target_os = "macos")]
+                        Route::Untrusted(reason) => crate::launch_failed(reason),
+                    }
+                    if let Some(main) = lock {
+                        let _ = main.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                break;
+            }
+            if fallback.is_none() { fallback = cx.update(|cx| replace_lock(lock.take(), cx)); }
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+        }
+    }).detach();
+}
+
+fn replace_lock(lock: Option<AnyWindowHandle>, cx: &mut App) -> Option<crate::MainWindow> {
+    let (main, shell) = crate::open_main_window(crate::init_appearance(cx), false, cx).ok()?;
+    // There is no tray owner yet. Closing this window must stop the retry too.
+    let _ = main.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, |_, cx| { cx.quit(); true });
+    });
+    if let Some(lock) = lock {
+        let _ = lock.update(cx, |_, window, _| window.remove_window());
     }
+    Some((main, shell))
 }

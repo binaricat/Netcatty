@@ -561,6 +561,8 @@ pub trait CredentialFields: Send + Sync {
 }
 
 pub trait SecretStore: Send + Sync {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, _key: &str) -> Result<Option<String>, DomainError> { Ok(None) }
     /// A passive status check must never prompt the OS. Only an explicit
     /// refresh can recheck existing protection, without creating a key.
     fn protection_available(&self, _refresh: bool) -> Option<bool> { None }
@@ -617,6 +619,23 @@ impl KeyringSecretStore {
 }
 
 impl SecretStore for KeyringSecretStore {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
+        use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+        let mut items = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(&self.service)
+            .account(key)
+            .skip_authenticated_items(true)
+            .load_data(true)
+            .search()
+            .map_err(|e| DomainError::SecretStore(e.to_string()))?;
+        match items.pop() {
+            Some(SearchResult::Data(data)) if items.is_empty() => Ok(String::from_utf8(data).ok()),
+            _ => Ok(None),
+        }
+    }
+
     fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> {
         self.with_entry(key, |entry| entry.set_password(value))
     }
@@ -644,6 +663,11 @@ pub struct MemorySecretStore {
 }
 
 impl SecretStore for MemorySecretStore {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
+        self.get_secret(key)
+    }
+
     fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> {
         self.entries
             .lock()

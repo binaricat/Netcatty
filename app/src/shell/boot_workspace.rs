@@ -65,8 +65,6 @@ impl NetcattyShell {
             if settings.root_dir() == vault.root_dir()
                 && settings.adopt_history_selections(vault.snapshot()).is_err()
             {
-                #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
-                if crate::upgrade_pending() { crate::upgrade_failed(); }
                 eprintln!("Could not restore the chat selection from saved history.");
             }
         }
@@ -88,7 +86,7 @@ impl NetcattyShell {
         let offline_home = cx.try_global::<ui_test_support::OfflineHome>().map(|home| home.0.clone());
         #[cfg(not(all(test, feature = "ui-tests")))]
         let offline_home: Option<std::path::PathBuf> = None;
-        let offline = offline_home.is_some();
+        let offline = offline_home.is_some() || netcatty_domain::profile_directory::profile_detached();
         let sftp_controller = Arc::new(offline_home.map(LiveSftpController::with_local_home)
             .unwrap_or_else(|| LiveSftpController::new(host_key_store.clone()))
             .with_transfer_history(settings_runtime.as_ref().map(|s| s.root_dir())));
@@ -96,7 +94,7 @@ impl NetcattyShell {
             sftp_controller.set_transfer_concurrency(usize::from(runtime.settings().folder_transfer_concurrency()));
         }
         {
-            let (requests, pending) = async_channel::bounded::<(String, tokio::sync::oneshot::Sender<Option<sftp_dual_pane::ResumeConfig>>)>(16);
+            let (requests, pending) = async_channel::bounded::<(String, tokio::sync::oneshot::Sender<Result<sftp_dual_pane::ResumeConfig, &'static str>>)>(16);
             cx.spawn(async move |this, cx| {
                 while let Ok((key, reply)) = pending.recv().await {
                     let Ok(config) = this.update(cx, |shell, _| shell.sftp_resume_config(&key)) else { break };
@@ -111,9 +109,8 @@ impl NetcattyShell {
                 Box::pin(async move {
                     let (reply, response) = tokio::sync::oneshot::channel();
                     requests.send((key, reply)).await.map_err(|_| netcatty_transport::TransportError::Cancelled)?;
-                    let (cfg, opts) = response.await.ok().flatten().ok_or_else(||
-                        netcatty_transport::TransportError::Io(crate::runtime::sftp_runtime::RECONNECT_ENDPOINTS.into())
-                    )?;
+                    let (cfg, opts) = response.await.unwrap_or(Err(crate::runtime::sftp_runtime::RECONNECT_ENDPOINTS))
+                        .map_err(|reason| netcatty_transport::TransportError::Io(reason.into()))?;
                     let (ev_tx, ev_rx) = async_channel::bounded(16);
                     tokio::spawn(async move { while ev_rx.recv().await.is_ok() {} });
                     let conn = Arc::new(
@@ -438,6 +435,7 @@ impl NetcattyShell {
         #[cfg(target_os = "linux")]
         let mut watch = (!offline && window_role == ShellWindowRole::Primary)
             .then(|| online::OnlineWatch::start(cx));
+        if !netcatty_domain::profile_directory::profile_detached() {
         cx.spawn(async move |this, cx| {
             #[cfg(any(windows, target_os = "macos"))]
             let mut watch = std::cell::LazyCell::new(online::OnlineWatch::start);
@@ -481,11 +479,13 @@ impl NetcattyShell {
             }
         })
         .detach();
+        }
+        let mut input_subscriptions = Vec::new();
         let quick_switcher_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(crate::chrome::i18n::Messages::current(cx).text("qs.search.placeholder").to_owned())
         });
-        subscriptions.push(cx.subscribe_in(
+        input_subscriptions.push(cx.subscribe_in(
             &quick_switcher_input,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
@@ -519,7 +519,7 @@ impl NetcattyShell {
         let mut quick_connect_ports = Vec::new();
         for &(protocol, _, _, port) in crate::chrome::overlays::QUICK_CONNECT_PROTOCOLS {
             let port_input = cx.new(|cx| InputState::new(window,cx).default_value(port.to_string()));
-            subscriptions.push(cx.subscribe_in(&port_input,window,move |this, input, event: &InputEvent,window,cx|{
+            input_subscriptions.push(cx.subscribe_in(&port_input,window,move |this, input, event: &InputEvent,window,cx|{
                 if !this.quick_connect.open {return;}
                 if matches!(event, InputEvent::Change) && input.read(cx).focus_handle(cx).is_focused(window) {
                     this.select_quick_protocol(protocol, true, window, cx);
@@ -546,7 +546,7 @@ impl NetcattyShell {
             &quick_connect_password_input,
             &quick_connect_domain_input,
         ] {
-            subscriptions.push(cx.subscribe_in(
+            input_subscriptions.push(cx.subscribe_in(
                 qc_input,
                 window,
                 |this, input, event: &InputEvent, window, cx| {
@@ -641,7 +641,7 @@ impl NetcattyShell {
             },
         ));
 
-        subscriptions.push(cx.subscribe_in(&new_group_input, window, |this, _, event: &InputEvent, window, cx| {
+        input_subscriptions.push(cx.subscribe_in(&new_group_input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && this.vault_modal == Some(VaultModal::NewGroup) {
                 this.handle_vault_action(VaultAction::CreateNewGroup, window, cx);
             }
@@ -649,7 +649,7 @@ impl NetcattyShell {
 
         // Re-render live as user types in search or hostname/new-group fields
         for username in [&aside_username_input, &parked_host_editor.aside_username_input] {
-        subscriptions.push(cx.subscribe_in(username,window,|this,input,event:&InputEvent,w,cx|{
+        input_subscriptions.push(cx.subscribe_in(username,window,|this,input,event:&InputEvent,w,cx|{
             if this.vault_aside.is_some() && input.read(cx).focus_handle(cx).is_focused(w) &&
                 matches!(event,InputEvent::Focus|InputEvent::Change) {
                 let state=HostAsideInteractiveState::snapshot(w.window_handle().window_id(), cx);
@@ -680,7 +680,7 @@ impl NetcattyShell {
             &import_destination.existing,
             &import_destination.new_group,
         ] {
-            subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+            input_subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
@@ -944,6 +944,7 @@ impl NetcattyShell {
             #[cfg(target_os = "linux")]
             x11_window_id: crate::main_window::window_x11_xid(window),
             _subscriptions: subscriptions,
+            input_subscriptions,
         };
         if !offline && !pending {
             shell.start_window_services(window, cx);

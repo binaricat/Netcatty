@@ -10,6 +10,60 @@ fn host(id: &str, fields: Value) -> Value {
 }
 
 #[test]
+fn decimal_port_strings_remain_usable_and_round_trip_until_edited() {
+    let mut data = SyncPayload::default();
+    let proxy = json!({"type":"http","host":"gateway","port":"3128"});
+    let report = transfer_same_profile(&mut data, vec![
+        host("a", json!({"port":"02222", "proxyConfig":proxy})),
+        host("b", json!({"group":"Fleet", "proxyProfileId":"proxy"})),
+    ], vec![json!({"path":"Fleet","port":"2223"})], vec![],
+    vec![json!({"id":"proxy","label":"Gateway","createdAt":1,"config":proxy})], None);
+    assert_eq!(report.skipped_hosts, 0);
+    let rule = json!({"id":"f","label":"DB","type":"local","hostId":"a","createdAt":1,
+        "localPort":"1234","bindAddress":"localhost","remoteHost":"db","remotePort":"5432"});
+    assert_eq!(forwards::transfer_same_profile(&mut data, vec![rule], |_| panic!()), 0);
+    let wire = serde_json::to_value(&data).unwrap();
+    assert_eq!(wire["hosts"][0]["port"], "02222");
+    assert_eq!(wire["hosts"][0]["proxyConfig"], proxy);
+    assert_eq!(wire["proxyProfiles"][0]["config"], proxy);
+    assert_eq!(wire["groupConfigs"][0]["port"], "2223");
+    assert_eq!(wire["portForwardingRules"][0]["localPort"], "1234");
+    assert_eq!(wire["portForwardingRules"][0]["remotePort"], "5432");
+    let mut loaded: SyncPayload = serde_json::from_value(wire).unwrap();
+    assert!(loaded.hosts.iter().all(|h| h.desktop_execution_error().is_none()));
+    assert_eq!(loaded.hosts[0].port, Some(2222));
+    assert_eq!(loaded.proxy_profiles[0].config.port, 3128);
+    loaded.hosts[0].port = Some(2224);
+    assert_eq!(serde_json::to_value(loaded).unwrap()["hosts"][0]["port"], 2224);
+}
+
+#[test]
+fn unknown_proxy_never_becomes_a_working_http_or_direct_route() {
+    let unknown = json!({"type":"future","host":"gateway","port":"8080"});
+    let rows = vec![
+        host("inline", json!({"proxyConfig":unknown})),
+        host("via", json!({"proxyProfileId":"bad"})),
+        host("group", json!({"group":"Fleet/Sub"})),
+        host("chain", json!({"hostChain":{"hostIds":["group"]}})),
+        host("default", json!({})),
+        host("direct", json!({"directProxy":true})),
+    ];
+    let mut data = SyncPayload::default();
+    transfer_same_profile(&mut data, rows.clone(), vec![json!({"path":"Fleet","proxyProfileId":"bad"})],
+        vec![], vec![json!({"id":"bad","label":"Bad","createdAt":1,"config":unknown})], Some("bad"));
+    project_unresolved(&mut data, &rows);
+    let wire = serde_json::to_value(&data).unwrap();
+    assert_eq!(wire["hosts"][0]["proxyConfig"], unknown);
+    assert_eq!(wire["proxyProfiles"][0]["config"], unknown);
+    let loaded: SyncPayload = serde_json::from_value(wire).unwrap();
+    assert_eq!(loaded.proxy_profiles[0].config.port, 0);
+    assert_eq!(loaded.hosts.len(), rows.len());
+    for h in &loaded.hosts {
+        assert_eq!(h.desktop_execution_error().is_none(), h.id == "direct", "{}", h.id);
+    }
+}
+
+#[test]
 fn missing_global_accepts_explicit_direct_and_inherited_inline_only() {
     let mut data = SyncPayload::default();
     let report = transfer(
@@ -313,8 +367,12 @@ fn keyword_highlight_fields_require_boolean_and_array_types() {
         } else {
             transfer(&mut data, rows, vec![], vec![], vec![], None)
         };
-        assert_eq!(report.imported_hosts, 1);
+        assert_eq!(report.imported_hosts, if same_profile { 3 } else { 1 });
         assert_eq!(report.skipped_hosts, 2);
+        if same_profile {
+            assert_eq!(data.hosts[1].extras["keywordHighlightEnabled"], "true");
+            assert!(!data.hosts[2].extras.contains_key("keywordHighlightRules"));
+        }
         assert_eq!(data.hosts[0].id, "valid");
         assert_eq!(
             data.hosts[0].extras.get("keywordHighlightEnabled"),
@@ -646,6 +704,110 @@ fn same_profile_imports_command_proxy_hosts_groups_and_profiles() {
         Some("/opt/homebrew/bin/cloudflared access ssh --hostname %h")
     );
     assert!(data.proxy_profiles[0].config.extras.is_empty());
+}
+
+#[test]
+fn issue_5063_inline_commands_survive_vault_roundtrip_and_connection_resolution() {
+    let commands = [
+        "C:/cloudflared/cloudflared.exe access ssh --hostname %h",
+        "/opt/homebrew/bin/cloudflared access ssh --hostname %h",
+    ];
+    let mut data = SyncPayload::default();
+    let rows = (0..14).map(|i| {
+        let options = match i {
+            0..5 => json!({"proxyConfig":command_proxy(commands[i % 2])}),
+            5 => json!({"keywordHighlightEnabled":false}),
+            _ => json!({}),
+        };
+        host(&i.to_string(), options)
+    }).collect();
+    let report = transfer_same_profile(&mut data, rows, vec![], vec![], vec![], None);
+    assert_eq!((report.imported_hosts, report.skipped_hosts), (14, 0));
+    let mut data: SyncPayload = serde_json::from_value(serde_json::to_value(data).unwrap()).unwrap();
+    retain_resolved(&mut data, None);
+    assert_eq!(data.hosts.len(), 14);
+    for (i, h) in data.hosts[..5].iter().enumerate() {
+        let resolved = crate::host_tree::resolve_connection_host(h, &data.group_configs, None, &data.proxy_profiles);
+        let config = resolved.proxy_config.unwrap();
+        assert_ne!(resolved.direct_proxy, Some(true));
+        assert_eq!(config.kind, crate::models::ProxyType::Command);
+        assert_eq!((config.host.as_str(), config.port), ("", 0));
+        assert_eq!(config.command.as_deref(), Some(commands[i % 2]));
+        assert!(!crate::credentials::is_empty_proxy_config_draft(Some(&config)));
+    }
+}
+
+#[test]
+fn repairs_only_metadata_and_keeps_inert_extensions_and_proxy_identity() {
+    let mut data = SyncPayload::default();
+    let proxy = json!({"type":"http","host":"proxy","port":3128,"identityId":"id","futureColor":"red"});
+    let report = transfer_same_profile(&mut data, vec![
+        host("good", json!({"group":"A","tags":[1,"keep"],"fontWeight":"bad","futureUi":{"color":"blue"},
+            "sftpBookmarks":[false,{"id":"a","label":"a","path":"/tmp"}]})),
+        host("jump", json!({"hostChain":{"hostIds":["good"]}})),
+        host("bad", json!({"port":0})),
+    ], vec![json!({"path":"A","proxyProfileId":"p","fontSize":{},"futureUi":true})], vec![],
+    vec![json!({"id":"p","label":"Proxy","createdAt":1,"order":"bad","futureUi":true,"config":proxy})], None);
+    assert_eq!((report.imported_hosts, report.skipped_hosts), (2, 2));
+    assert_eq!((report.skipped_group_configs, report.skipped_proxies), (1, 1));
+    assert_eq!(data.hosts[0].tags, ["keep"]);
+    assert_eq!(data.hosts[0].sftp_bookmarks.as_ref().unwrap().len(), 1);
+    assert_eq!(data.hosts[0].extras["futureUi"]["color"], "blue");
+    assert_eq!(data.group_configs[0].extras["futureUi"], true);
+    assert_eq!(data.proxy_profiles[0].extras["futureUi"], true);
+    assert_eq!(serde_json::to_value(&data.proxy_profiles[0].config).unwrap(), proxy);
+    retain_resolved(&mut data, None);
+    assert!(data.proxy_profiles.is_empty() && data.hosts.is_empty() && data.group_configs.is_empty());
+}
+
+#[test]
+fn absent_after_recovery_prunes_only_dependent_routes() {
+    let mut data = SyncPayload::default();
+    transfer_same_profile(&mut data, vec![
+        host("default", json!({})),
+        host("blocked", json!({"group":"Jump/Sub"})),
+        host("override", json!({"group":"Direct"})),
+        host("not-direct", json!({"group":"Direct","directProxy":false})),
+        host("inline", json!({"proxyConfig":command_proxy("fixture %h")})),
+        host("explicit", json!({"directProxy":true})),
+    ], vec![json!({"path":"Jump","hostChain":{"hostIds":["default"]}}),
+        json!({"path":"Jump/Sub","directProxy":true}),json!({"path":"Direct","directProxy":true})],
+    vec!["Jump/Sub".into()], vec![json!({"id":"p","label":"Proxy","createdAt":1,"config":command_proxy("other %h")})], Some("p"));
+    assert_eq!(data.hosts.len(), 6);
+    data.proxy_profiles.clear();
+    retain_resolved(&mut data, Some("p"));
+    assert_eq!(data.hosts.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["override","inline","explicit"]);
+    assert_eq!(data.group_configs.len(), 1);
+    assert!(data.custom_groups.is_empty());
+}
+
+#[test]
+fn unreadable_collection_and_default_never_silently_mean_direct() {
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(&mut data, vec![
+        host("grouped", json!({"group":"A","directProxy":true})),
+        host("default", json!({})),
+        host("direct", json!({"directProxy":true})),
+    ], vec![Value::Null], vec![], vec![], Some(""));
+    assert_eq!(report.skipped_group_configs, 1);
+    assert_eq!(report.skipped_proxies, 1);
+    assert_eq!(report.skipped_hosts, 2);
+    assert_eq!(data.hosts[0].id, "direct");
+}
+
+#[test]
+fn repaired_forwards_are_editable_without_authorizing_startup() {
+    let mut data = SyncPayload::default();
+    transfer_same_profile(&mut data, vec![host("ssh", json!({}))], vec![], vec![], vec![], None);
+    let rule = json!({"id":"a","label":"A","type":"dynamic","hostId":"ssh","createdAt":1,
+        "localPort":1080,"bindAddress":"127.0.0.1","autoStart":true,"futureUi":true});
+    let mut bad = rule.clone();
+    bad["id"] = json!("b");
+    bad["lastUsedAt"] = json!(false);
+    bad["autoReconnect"] = json!("yes");
+    assert_eq!(forwards::transfer_same_profile(&mut data, vec![rule,bad], |_| panic!()), 1);
+    assert_eq!(data.port_forwarding_rules.len(), 2);
+    assert!(data.port_forwarding_rules.iter().all(|rule| rule.auto_start == Some(false) && rule.extras["futureUi"] == true));
 }
 
 #[test]

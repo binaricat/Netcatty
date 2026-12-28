@@ -3,6 +3,21 @@ use super::*;
 impl NetcattyShell {
     pub(in crate::shell) fn connection_test_host(&self, cx: &App) -> Result<Host, String> {
         let mut host = self.host_form_value(cx)?;
+        if self.vault_runtime.as_ref().is_some_and(|v| v.shares_desktop())
+            && self.aside_password_input.read(cx).value().is_empty()
+            && host.extras.get("gpuiHostPassword").is_some_and(|v| v == true)
+            && host.save_password != Some(false)
+        {
+            let saved = self.vault_runtime.as_ref().and_then(|v| v.find_domain_host(&host.id));
+            if saved.is_none_or(|old| old.hostname != host.hostname || old.port != host.port
+                || old.username != host.username || old.group != host.group
+                || old.host_chain != host.host_chain || old.proxy_config != host.proxy_config
+                || old.proxy_profile_id != host.proxy_profile_id || old.direct_proxy != host.direct_proxy)
+            {
+                return Err("Enter a password to test a different destination.".into());
+            }
+            return Ok(host);
+        }
         // The editor hydrates local secrets into the input. A test (including
         // a retry) must not re-read an older secret by the saved host ID.
         host.extras.remove("gpuiHostPassword");
@@ -77,7 +92,13 @@ impl NetcattyShell {
         };
         let group_defaults = self.host_protocol_group();
         let inherited_vnc_port = group_defaults.vnc_config.as_ref().and_then(|v| v.port);
-        let mut port = protocol_config::parse_port(&port_text, self.aside_protocol, inherited_vnc_port)?;
+        // Editing unrelated fields must not replace an unreadable saved port
+        // with a protocol default, even when the old number is out of range.
+        let mut port = if h.port == Some(0) && (port_text.trim().is_empty() || port_text == baseline.ssh_port_on_open) {
+            Some(0)
+        } else {
+            protocol_config::parse_port(&port_text, self.aside_protocol, inherited_vnc_port)?
+        };
         // A cleared primary port follows the group when possible. Only primary
         // connections materialize a protocol default when there is no group port.
         let use_default = match self.aside_protocol {
@@ -527,6 +548,10 @@ impl NetcattyShell {
                         .map(|cfg| cfg.extras.clone())
                         .unwrap_or_default();
                     extras.remove("gpuiHostProxyPassword");
+                    extras.remove("gpuiInvalidPort");
+                    if draft.proxy_kind != initial.proxy_kind {
+                        extras.remove("gpuiInvalidProxyType");
+                    }
                     Some(ProxyConfig {
                         host: read(KEY_SUB_PROXY_HOST).trim().to_owned(),
                         kind,
@@ -634,6 +659,28 @@ impl NetcattyShell {
             && self.host_form_initial.as_ref().is_some_and(|start| {
                 start.password == password && start.draft.save_password == save
             });
+        // A legacy method and its version are a pair. Keep their wire values
+        // only if resolving them on the edited host gives the same login.
+        if untouched && !plugin_active && draft.agent_login_edit == AgentLoginEdit::Unchanged
+            && draft.credential_picker.pending_reference.is_none()
+            && self.host_form_initial.as_ref().is_some_and(|start| start.draft.login_method == draft.login_method)
+        {
+            if let Some(old) = vault.find_domain_host(&host.id).filter(|old| {
+                old.auth_policy_version != Some(1) && old.identity_id == host.identity_id
+                    && old.identity_file_id == host.identity_file_id && old.identity_file_paths == host.identity_file_paths
+                    && old.use_ssh_agent == host.use_ssh_agent && old.identity_agent == host.identity_agent
+                    && old.requires_mfa == host.requires_mfa
+            }) {
+                let mut legacy = host.clone();
+                legacy.auth_method = old.auth_method;
+                legacy.auth_policy_version = old.auth_policy_version;
+                netcatty_domain::ssh_auth::migrate_saved_method(&mut legacy);
+                if legacy.auth_method == host.auth_method {
+                    host.auth_method = old.auth_method;
+                    host.auth_policy_version = old.auth_policy_version;
+                }
+            }
+        }
         let password_edit =
             if plugin_active { Some(None) } else { (!untouched).then_some((save && !password.is_empty()).then_some(password)) };
         let effective = netcatty_domain::host_tree::resolve_effective_host(
@@ -758,4 +805,3 @@ impl NetcattyShell {
         Ok(())
     }
 }
-

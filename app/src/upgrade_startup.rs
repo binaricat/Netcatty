@@ -19,8 +19,7 @@ pub(crate) fn begin_or_exit(
     begin(recover, is_pending).unwrap_or_else(|_| failed());
 }
 
-// First-run desktop import may keep its recovery window open and retry this
-// exact gate. The signed macOS/update health callers retain begin_or_exit.
+// Failed checks leave the prior health gate intact for a later retry.
 pub(crate) fn begin(
     recover: impl FnOnce() -> Result<(), String>,
     is_pending: impl FnOnce() -> Result<bool, String>,
@@ -30,11 +29,16 @@ pub(crate) fn begin(
     Ok(())
 }
 
-pub(crate) fn commit_or_exit(commit: fn() -> Result<(), String>, failed: fn() -> !) {
-    if !pending() || commit().is_err() {
-        failed();
-    }
+pub(crate) fn commit(write: fn() -> Result<(), String>) -> Result<(), String> {
+    if !pending() { return Err("No pending upgrade".into()); }
+    write()?;
     PENDING.store(false, Ordering::Release);
+    Ok(())
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "ui-tests")))]
+pub(crate) fn commit_or_exit(write: fn() -> Result<(), String>, failed: fn() -> !) {
+    commit(write).unwrap_or_else(|_| failed());
 }
 
 // The health gate and MCP privacy state are process-wide. Never flip them in the suite.

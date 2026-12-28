@@ -104,6 +104,10 @@ impl NetcattyShell {
         if state.protocol != "ssh" || state.status != netcatty_terminal::SessionStatus::Connected {
             return;
         }
+        if let Some(reason) = self.session_execution_error(id, cx) {
+            toast_error(reason, None);
+            return;
+        }
         let cwd = state.cwd.clone();
         let mut options = SftpOpenOptions::default();
         if let Some(config) = sessions.session_launch_spec(id).and_then(TerminalLaunchSpec::ssh_config) {

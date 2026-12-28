@@ -65,6 +65,9 @@ pub fn build_test_lab_snapshot() -> VaultSnapshot {
     });
 
     VaultSnapshot {
+        recovery_hosts: Vec::new(),
+        manual_recovery_ids: Vec::new(),
+        manual_forward_ids: Vec::new(),
         local_restore_id: None,
         desktop_history_import: None,
         schema_version: 1,
@@ -418,4 +421,3 @@ pub struct AgentHostImport {
     /// Hosts that were added to the vault (empty for a dry run).
     pub added_hosts: Vec<Host>,
 }
-

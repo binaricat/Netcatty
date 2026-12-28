@@ -1,5 +1,11 @@
 {
   "profile.openError": "无法打开本机数据，请检查系统授权后重启 Netcatty。",
+  "profile.loading": "正在读取资料库…",
+  "profile.invalidPort": "请先将主机端口设为 1 至 65535 之间的整数，再连接。",
+  "profile.invalidProxy": "已保存的代理类型或端口无效。请先修正代理设置，再连接。",
+  "profile.invalidRoute": "请先修正此连接使用的代理或跳板机设置，再连接。",
+  "profile.unavailable": "资料库暂时不可用。",
+  "profile.partialImport": "上传失败。部分本机记录无法验证，未覆盖云端副本。",
   "action.convertToHost": "转换为主机",
   "action.copy": "复制",
   "action.copyPublicKey": "复制公钥",

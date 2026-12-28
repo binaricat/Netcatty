@@ -25,6 +25,11 @@ impl NetcattyShell {
         &'static str,
     > {
         const UNAVAILABLE: &str = "The requested terminal connection is no longer available";
+        if let Some(reason) = self.host_execution_error(terminal_tab, &host.id)
+            .or_else(|| self.session_execution_error(source_session_id, cx))
+        {
+            return Err(reason);
+        }
         let Some((cfg, conn, dedicated)) =
             self.sftp_ssh_source_for_session(host, terminal_tab, Some(source_session_id), cx)
         else {

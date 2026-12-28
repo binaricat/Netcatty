@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 export async function exercise({pass,wrong,source,native,readNative,verify}) {
   assert(process.getuid()===65534 && process.cwd()==='/home/lab')
   const xdo=(...args)=>execFileSync('xdotool',args,{encoding:'utf8'}).trim()
+  const close=id=>execFileSync('python3',['-B','-c',`import sys; sys.path.insert(0,'/tmp/lab'); from native_x11 import X11Window; X11Window.request_close(type('Window',(),{'window':sys.argv[1]})())`,id])
   const absent=()=>{
     verify()
     assert(!fs.existsSync(native)||fs.readdirSync(native).every(n=>n==='vault.lock'))
@@ -37,7 +38,7 @@ export async function exercise({pass,wrong,source,native,readNative,verify}) {
       execFileSync('xdotool',['type','--delay','12','--file','-'],{input:value})
       xdo('key','Return')
     }
-    await expect('locked electron')
+    await expect('is locked')
     absent()
     if(stage!=='cancel') {
       submit(wrong)
@@ -55,11 +56,20 @@ export async function exercise({pass,wrong,source,native,readNative,verify}) {
     }
     if(stage==='retry') {
       submit(pass)
-      await expect('imported with')
-      xdo('mousemove','--window',id,'470','161','sleep','0.3','click','1')
+      const main=execFileSync('timeout',['45','xdotool','search','--sync','--onlyvisible','--name','Vaults'],{encoding:'utf8'}).trim().split('\n')[0]
+      assert.notEqual(main,id)
+      let ready=false
+      for(let i=0;i<30&&!ready;i++) {
+        await delay(400)
+        const image=execFileSync('import',['-window',main,'png:-'])
+        const text=execFileSync('tesseract',['stdin','stdout','--psm','11'],{input:image,encoding:'utf8',stdio:['pipe','pipe','ignore']})
+        ready=/jump/i.test(text) && !/is locked/i.test(text)
+      }
+      assert(ready,'single authorization must expose the normal host list')
+      close(main)
       await Promise.race([exit,delay(10000).then(()=>{throw Error('Close timed out')})])
-    } else xdo('key','Escape')
-    assert.equal((await exit)[0],stage==='retry'?0:1)
+    } else close(id)
+    assert.equal((await exit)[0],0)
     verify()
     console.log(stage,'no source changes, preauthorization network calls or visible host markers')
   }

@@ -51,6 +51,7 @@ rusty-leveldb = { version = "4.0.2", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 leveldb = "0.8.6"
 leveldb-sys = "2.0.9"
 db-key = "0.0.5"

@@ -550,6 +550,18 @@ impl NetcattyShell {
     pub(super) fn start_tab_session(&mut self, tab: &WorkTabItem, _negotiate_drives: bool, cx: &mut Context<Self>) {
         #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
         if crate::upgrade_startup::probe::event("session") { return; }
+        // Mixed workspaces validate each pane independently during restore.
+        if !self.restored_workspaces.contains_key(&tab.id) && tab.kind != WorkTabKind::Log {
+            let id = tab.host_id.as_deref().or_else(|| self.transient_hosts.get(&tab.id).map(|h| h.id.as_str()));
+            if let Some(reason) = id.and_then(|id| self.host_execution_error(&tab.id, id)) {
+                if let Some(item) = self.tabs.iter_mut().find(|item| item.id == tab.id) {
+                    item.status = SessionStatus::Disconnected;
+                }
+                toast_error(reason, None);
+                cx.notify();
+                return;
+            }
+        }
         match tab.kind {
             WorkTabKind::Log => {}
             WorkTabKind::Local | WorkTabKind::Ssh => {

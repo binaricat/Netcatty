@@ -475,6 +475,9 @@ impl NetcattyShell {
         let Some(saved) = self.restored_workspaces.remove(&tab.id) else {
             return false;
         };
+        // Do not retry a rejected single pane as a default tab (notably local/serial).
+        let blocked = saved.panes.values().any(|pane| pane.host_id.as_deref()
+            .and_then(|id| self.host_execution_error(&tab.id, id)).is_some());
         let specs = saved
             .panes
             .iter()
@@ -501,10 +504,10 @@ impl NetcattyShell {
                     .and_then(|id| self.vault_runtime.as_ref()?.find_domain_host(id))
                     .is_some_and(|host| host.protocol.as_ref().is_some_and(|p| p.built_in().is_none()))
             });
-            if saved.explicit_workspace || saved.root.pane_count() > 1 || provider {
+            if saved.explicit_workspace || saved.root.pane_count() > 1 || provider || blocked {
                 self.close_tab(&tab.id, cx);
             }
-            return provider;
+            return provider || blocked;
         };
         for id in desktops {
             self.connect_workspace_desktop(&saved.panes[&id],cx);
@@ -596,4 +599,3 @@ impl NetcattyShell {
         true
     }
 }
-

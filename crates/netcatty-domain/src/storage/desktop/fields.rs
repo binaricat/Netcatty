@@ -27,13 +27,19 @@ impl Fields {
         Some(Self::new(self.store.clone()).key().is_ok())
     }
     fn key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
+        self.load_key(true)
+    }
+    fn load_key(&self, interactive: bool) -> Result<Zeroizing<[u8; 16]>, DomainError> {
         let mut cached = self.key.lock().map_err(|_| denied())?;
         if let Some(key) = cached.as_ref() {
             return Ok(key.clone());
         }
         let password = Zeroizing::new(
-            self.store
-                .get_secret(ELECTRON_KEYCHAIN_ACCOUNT)?
+            (if interactive {
+                self.store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT)
+            } else {
+                self.store.get_without_prompt(ELECTRON_KEYCHAIN_ACCOUNT)
+            })?
                 .filter(|s| !s.is_empty())
                 .ok_or_else(denied)?,
         );
@@ -42,6 +48,22 @@ impl Fields {
         pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", 1003, &mut *key);
         *cached = Some(key.clone());
         Ok(key)
+    }
+    pub(super) fn sealed(text: &str) -> bool {
+        text.strip_prefix("enc:v1:").and_then(|s| BASE64.decode(s).ok())
+            .is_some_and(|bytes| bytes.starts_with(b"v10") && bytes.len() >= 19 && (bytes.len() - 3) % 16 == 0)
+    }
+    // Inline secrets are needed by the model. If macOS would ask for access,
+    // keep the original row sealed and exclude its dependent routes for now.
+    pub(super) fn readable(&self, text: &str) -> Result<bool, DomainError> {
+        if !text.starts_with("enc:") {
+            return Ok(true);
+        }
+        if !Self::sealed(text) {
+            return Ok(false);
+        }
+        if self.load_key(false).is_err() { return Ok(false); }
+        Ok(self.open(text).is_ok_and(|value| !value.is_empty()))
     }
     pub(super) fn open(&self, text: &str) -> Result<String, DomainError> {
         let Some(encoded) = text.strip_prefix("enc:v1:") else {

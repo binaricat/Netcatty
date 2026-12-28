@@ -1,6 +1,6 @@
 //! Import device display choices separately from preferences shared by SFTP surfaces.
 mod file_display;
-use super::{Db, DomainError, Value};
+use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 use serde_json::Map;
 use std::path::Path;
@@ -19,7 +19,7 @@ impl crate::FileVaultStore {
     }
 }
 
-fn directory(db: &Db, key: &str) -> Result<Option<String>, DomainError> {
+fn directory(db: &dyn Reader, key: &str) -> Result<Option<String>, DomainError> {
     Ok(db
         .read(key)?
         .map(|v| v.trim().to_owned())
@@ -42,14 +42,11 @@ fn opener(entry: &Value) -> Option<&str> {
 }
 
 fn associations(
-    db: &Db,
+    db: &dyn Reader,
     settings: &mut crate::models::AppSettings,
     extras: &mut Map<String, Value>,
 ) -> Result<(), DomainError> {
-    if let Some(default) = db
-        .read("netcatty_sftp_default_opener_v1")?
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    {
+    if let Some(default) = db.json::<Value>("netcatty_sftp_default_opener_v1")? {
         match opener(&default) {
             Some("builtin-editor") => {
                 extras.insert("defaultOpener".into(), "Built-in Editor".into());
@@ -61,10 +58,7 @@ fn associations(
             None => {}
         }
     }
-    if let Some(map) = db
-        .read("netcatty_sftp_file_associations_v1")?
-        .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok())
-    {
+    if let Some(map) = db.json::<Map<String, Value>>("netcatty_sftp_file_associations_v1")? {
         let rules: Vec<_> = map
             .iter()
             .filter_map(|(ext, entry)| {
@@ -86,13 +80,11 @@ fn associations(
     Ok(())
 }
 
-pub(super) fn seed(db: &Db, envelope: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, envelope: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     let settings = &mut envelope.settings;
     // Only the Electron device fields participate. In particular, do not
     // interpret unknown properties as legacy native launch commands.
-    if let Some(mut editor) = db.read("netcatty_external_editor_v1")?
-        .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok())
-    {
+    if let Some(mut editor) = db.json::<Map<String, Value>>("netcatty_external_editor_v1")? {
         editor.retain(|key, _| matches!(key.as_str(),
             "defaultEditor" | "editors" | "terminalRequestsEnabled" | "autoSetupShellIntegration"
             | "defaultTrustPolicy" | "trustedHosts" | "connectionMode"
@@ -127,7 +119,7 @@ pub(super) fn seed(db: &Db, envelope: &mut SettingsDiskEnvelope) -> Result<(), D
             &mut settings.sftp_follow_terminal_cwd,
         ),
     ] {
-        if let Some(value) = db.read(key)?.and_then(|v| v.parse::<bool>().ok()) {
+        if let Some(value) = db.flag(key)? {
             *dest = value;
         }
     }

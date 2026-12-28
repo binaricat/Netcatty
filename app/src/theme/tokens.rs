@@ -235,7 +235,7 @@ impl NetcattyTokens {
         Self::from_preset(resolved_mode, preset, accent_mode, custom_accent)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux", windows))]
     pub fn midnight() -> Self {
         Self::resolve(
             ResolvedThemeMode::Dark,
@@ -245,7 +245,7 @@ impl NetcattyTokens {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux", windows))]
     pub fn snow() -> Self {
         Self::resolve(
             ResolvedThemeMode::Light,
@@ -307,4 +307,3 @@ pub fn apply_theme(tokens: &NetcattyTokens, ui_font_family: &str, cx: &mut App) 
         theme.colors.list_active_border = tokens.border;
     });
 }
-

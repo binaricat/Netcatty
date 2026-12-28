@@ -1,5 +1,5 @@
 //! Resolve forwarding targets before considering any automatic starts.
-use super::{SyncPayload, Value, routes};
+use super::{routes, SyncPayload, Value};
 use crate::models::{PortForwardRule, PortForwardType};
 use std::collections::HashMap;
 
@@ -13,15 +13,38 @@ fn valid_address(value: &str) -> bool {
 // The Electron UI stores an empty destination on SOCKS rules. The native
 // representation has no fixed destination. Strip only these sentinels and
 // discard the previous process's live projection before decoding the rule.
-#[cfg(any(target_os = "linux", windows, test))]
 pub(in crate::storage::desktop) fn transfer_same_profile(
     payload: &mut SyncPayload,
     mut rows: Vec<Value>,
     confirm_start: impl FnOnce(usize) -> bool,
 ) -> usize {
-    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+    let mut repaired = std::collections::HashSet::new();
+    for value in &mut rows {
+        crate::models::sync::legacy_rows::port(value, "localPort");
+        crate::models::sync::legacy_rows::numeric_port(value, "remotePort");
+        if super::same_profile::repair_metadata(value, Some("lastUsedAt")) {
+            repaired.insert(value["id"].as_str().unwrap_or_default().to_owned());
+        }
+        let Some(row) = value.as_object_mut() else {
+            continue;
+        };
         row.remove("status");
         row.remove("error");
+        // An incompatible flag cannot authorize unattended network activity.
+        for field in ["autoStart", "autoReconnect"] {
+            if row
+                .get(field)
+                .is_some_and(|v| !v.is_null() && !v.is_boolean())
+            {
+                row.remove(field);
+                repaired.insert(
+                    row.get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+            }
+        }
         if row.get("type").is_some_and(|kind| kind == "dynamic") {
             if row.get("remoteHost").is_some_and(|host| host == "") {
                 row.remove("remoteHost");
@@ -31,7 +54,18 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
             }
         }
     }
-    transfer_checked(payload, rows, confirm_start, true)
+    let skipped = transfer_checked(
+        payload,
+        rows,
+        |n| repaired.is_empty() && confirm_start(n),
+        true,
+    );
+    skipped
+        + payload
+            .port_forwarding_rules
+            .iter()
+            .filter(|r| repaired.contains(&r.id))
+            .count()
 }
 
 pub(in crate::storage::desktop) fn transfer(
@@ -61,8 +95,12 @@ fn transfer_checked(
         .filter(|r| {
             !r.id.trim().is_empty()
                 && !duplicates.contains(&r.id)
-                && r.extras.is_empty()
-                && r.local_port != 0
+                && (r.extras.is_empty()
+                    || (same_profile
+                        && r.extras
+                            .iter()
+                            .all(|(k, v)| k == "gpuiInvalidPort" || super::same_profile::metadata(k, v))))
+                && (r.local_port != 0 || (same_profile && r.extras.contains_key("gpuiInvalidPort")))
                 && valid_address(&r.bind_address)
                 && r.remote_host.as_deref().is_none_or(valid_address)
                 && (r.kind == PortForwardType::Dynamic
@@ -70,6 +108,10 @@ fn transfer_checked(
         })
         .filter_map(|mut rule| {
             let id = rule.host_id.as_deref()?;
+            if rule.local_port == 0 || targets.get(id).is_some_and(|h| h.desktop_execution_error().is_some()) {
+                rule.auto_start = Some(false);
+                rule.auto_reconnect = Some(false);
+            }
             match targets.get(id) {
                 Some(host)
                     if host.serial_config.is_none()
@@ -80,9 +122,7 @@ fn transfer_checked(
                     && !id.trim().is_empty()
                     && rule.auto_start == Some(false)
                     && rule.auto_reconnect == Some(false) =>
-                {
-                    rule.host_id = None;
-                }
+                {}
                 _ => return None,
             }
             Some(crate::credentials::to_persisted_port_forwarding_rule(&rule))

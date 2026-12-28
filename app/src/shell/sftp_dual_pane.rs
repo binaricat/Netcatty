@@ -29,14 +29,19 @@ fn endpoint_key_for(host: &Host, hostname: &str, username: &str, port: u16) -> S
 }
 
 impl NetcattyShell {
-    pub(super) fn sftp_resume_config(&self, key: &str) -> Option<ResumeConfig> {
-        let (id, _) = key.strip_prefix("host:")?.rsplit_once("#sftp=")?;
-        let entry = self.host_by_id(id)?;
-        let host = self.resolved_session_host("", id)?;
-        if endpoint_key(&host) != key {
-            return None;
+    pub(super) fn sftp_resume_config(&self, key: &str) -> Result<ResumeConfig, &'static str> {
+        use crate::runtime::sftp_runtime::RECONNECT_ENDPOINTS;
+        let (id, _) = key.strip_prefix("host:").and_then(|key| key.rsplit_once("#sftp="))
+            .ok_or(RECONNECT_ENDPOINTS)?;
+        if let Some(reason) = self.host_execution_error("", id) {
+            return Err(reason);
         }
-        let mut config = self.sftp_ssh_config(entry, "")?;
+        let entry = self.host_by_id(id).ok_or(RECONNECT_ENDPOINTS)?;
+        let host = self.resolved_session_host("", id).ok_or(RECONNECT_ENDPOINTS)?;
+        if endpoint_key(&host) != key {
+            return Err(RECONNECT_ENDPOINTS);
+        }
+        let mut config = self.sftp_ssh_config(entry, "").ok_or(RECONNECT_ENDPOINTS)?;
         fn require_trusted_keys(config: &mut netcatty_transport::SshConnectConfig) {
             config.host_key_policy = netcatty_transport::types::HostKeyPolicy::Strict;
             for jump in &mut config.jump_chain {
@@ -47,7 +52,7 @@ impl NetcattyShell {
         let options = Self::sftp_open_options(
             Some(&host), netcatty_transport::types::SftpFilenameEncoding::Utf8, &config,
         );
-        Some((config, options))
+        Ok((config, options))
     }
 
     pub(super) fn apply_sftp_reconnect_verification(&self, config: &mut netcatty_transport::SshConnectConfig) {
@@ -121,6 +126,9 @@ impl NetcattyShell {
         // A Connected row represents a specific terminal. Its vault record can
         // now point somewhere else, including a different jump chain or login.
         let config = if let Some(id) = preferred_session_id {
+            if self.host_execution_error(terminal_tab, &host.id).is_some() || self.session_execution_error(id, cx).is_some() {
+                return None;
+            }
             let sessions = &self.workspace_controller.sessions;
             let session = sessions.get_session(id)?;
             let session = session.read(cx);
@@ -345,6 +353,10 @@ impl NetcattyShell {
         cx: &mut Context<Self>,
     ) {
         if !self.show_sftp_tab { return; }
+        if let Some(reason) = self.host_execution_error("", id) {
+            toast_error(reason, None);
+            return;
+        }
         let Some((host, _)) = self.find_host_with_group(id) else {
             return;
         };
@@ -421,10 +433,10 @@ mod tests {
                 let key = s.sftp_endpoint_key(&entry);
                 let (config, _) = s.sftp_resume_config(&key).unwrap();
                 assert_eq!(config.host_key_policy, netcatty_transport::types::HostKeyPolicy::Strict);
-                assert!(s.sftp_resume_config("host:resume").is_none());
+                assert!(s.sftp_resume_config("host:resume").is_err());
                 let mut changed = s.resolved_session_host("", "resume").unwrap();
                 changed.port = Some(22448);
-                assert!(s.sftp_resume_config(&endpoint_key(&changed)).is_none());
+                assert!(s.sftp_resume_config(&endpoint_key(&changed)).is_err());
             });
         });
         app.quit();

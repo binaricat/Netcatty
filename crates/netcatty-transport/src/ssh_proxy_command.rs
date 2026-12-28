@@ -14,15 +14,18 @@ use crate::{ssh::BoxedStream, TransportError};
 fn substitute(template: &str, host: &str, port: u16) -> Result<String, TransportError> {
     fn quote(value: &str) -> Result<String, TransportError> {
         if cfg!(windows) {
-            if value
-                .chars()
-                .any(|c| matches!(c, '\0' | '\r' | '\n' | '"' | '%' | '!'))
+            // The template may already quote %h or %p. Substitute only a
+            // single host/port token, never cmd syntax or another argument.
+            if value.is_empty()
+                || !value
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || ".-_:[]".contains(c))
             {
                 return Err(TransportError::Connect(
                     "Invalid Windows proxy target".into(),
                 ));
             }
-            Ok(format!("\"{value}\""))
+            Ok(value.to_owned())
         } else {
             Ok(format!("'{}'", value.replace('\'', "'\\''")))
         }
@@ -69,16 +72,18 @@ pub(super) fn open(
     #[cfg(unix)]
     let mut shell = Command::new("/bin/sh");
     #[cfg(unix)]
-    shell.arg("-c");
+    shell.arg("-c").arg(command);
     #[cfg(windows)]
     let mut shell = Command::new("cmd.exe");
     #[cfg(windows)]
     {
         shell.args(["/d", "/s", "/c"]);
+        // /s strips the outer pair. CRT argument escaping would instead
+        // pass backslash-escaped quotes through cmd to the proxy's argv.
+        shell.raw_arg(format!("\"{command}\""));
         shell.creation_flags(0x08000000);
     }
     let mut child = shell
-        .arg(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -147,6 +152,36 @@ pub(super) fn open(
         },
     );
     Ok(Box::new(join(StreamReader::new(Box::pin(source)), stdin)))
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn windows_proxy_receives_literal_arguments_without_shell_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("proxy args.js");
+    std::fs::write(
+        &script,
+        "for(var i=0;i<WScript.Arguments.length;i++) WScript.StdOut.Write(WScript.Arguments(i)+'|');",
+    )
+    .unwrap();
+    let template = format!(
+        r#"cscript.exe //nologo //E:JScript "{}" %h %p "%h:%p" "user option""#,
+        script.display()
+    );
+    let mut stream = open(
+        &template,
+        "127.0.0.1",
+        18652,
+        std::time::Duration::from_secs(5),
+        || {},
+    )
+    .unwrap();
+    let mut argv = String::new();
+    stream.read_to_string(&mut argv).await.unwrap();
+    assert_eq!(argv, "127.0.0.1|18652|127.0.0.1:18652|user option|");
+    for host in ["a&b", "a|b", "a b", "a\"b", "%PATH%", "!VAR!", "a\nb"] {
+        assert!(substitute(&template, host, 22).is_err());
+    }
 }
 
 #[cfg(all(test, unix))]

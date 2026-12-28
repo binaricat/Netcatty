@@ -60,6 +60,9 @@ impl NetcattyShell {
             .iter()
             .filter(|h| selected.contains(h.id.as_str()))
         {
+            if let Some(reason) = self.host_execution_error("", &saved.id) {
+                return Err(reason.into());
+            }
             // Each selection opens the primary saved profile. A different pane in the
             // destination workspace may be using a temporary protocol or port override.
             let effective = self.resolved_session_host("", &saved.id).ok_or_else(|| {

@@ -1,23 +1,30 @@
-//! Authorize a single snapshot before constructing the shell or starting its services.
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::prelude::FluentBuilder;
+//! Use the normal password screen before any shell services can start.
+use crate::chrome::i18n::Messages;
+use crate::chrome::overlays::{
+    AppLockFocusHandles, AppLockOverlayState, AppLockUnlockError, OverlayAction,
+    render_app_lock_overlay,
+};
+use crate::migration_recovery::Boot;
+use crate::theme::NetcattyTokens;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use netcatty_domain::FileVaultStore;
 use zeroize::Zeroizing;
 
 struct Import {
     field: Entity<InputState>,
-    busy: bool,
+    focus: AppLockFocusHandles,
+    state: AppLockOverlayState,
     failures: u32,
-    finished: bool,
-    message: &'static str,
+    boot: Option<Boot>,
+    fallback: Option<crate::MainWindow>,
 }
 
-pub fn show(cx: &mut App) {
+pub(super) fn show(boot: Boot, fallback: Option<crate::MainWindow>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(540.), px(380.)),
+            size(px(920.), px(640.)),
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
@@ -26,152 +33,122 @@ pub fn show(cx: &mut App) {
         }),
         ..Default::default()
     };
-    if gpui_kit::open_window(options, cx, |window, cx| {
-        window.on_window_should_close(cx, |_, _| std::process::exit(1));
+    cx.set_global(Messages::for_locale(
+        netcatty_domain::locale::preferred_system_language(),
+    ));
+    let result = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.on_window_should_close(cx, |_, cx| { cx.quit(); true });
+        let placeholder = Messages::current(cx).text("appLock.passwordPlaceholder");
         let field = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("App lock password")
+                .placeholder(placeholder)
         });
         field.read(cx).focus_handle(cx).focus(window, cx);
-        cx.new(|_| Import {
-            field,
-            busy: false,
-            failures: 0,
-            finished: false,
-            message: "",
+        cx.new(|cx: &mut Context<Import>| {
+            cx.subscribe_in(
+                &field,
+                window,
+                |view, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.submit(window, cx),
+                    InputEvent::Change if view.state.error.take().is_some() => cx.notify(),
+                    _ => (),
+                },
+            )
+            .detach();
+            Import {
+                field,
+                focus: AppLockFocusHandles::new(cx),
+                state: AppLockOverlayState::new(true, 0),
+                failures: 0,
+                boot: None,
+                fallback: None,
+            }
         })
-    })
-    .is_err()
-    {
-        std::process::exit(1);
+    });
+    match result {
+        Ok((_, view)) => view.update(cx, |view, _| {
+            view.boot = Some(boot);
+            view.fallback = fallback;
+        }),
+        Err(_) => {
+            // Keep the protected profile detached if the display cannot open the lock.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                cx.update(|cx| crate::migration_recovery::retry(boot, None, None, fallback, cx));
+            }).detach();
+        }
     }
 }
 
 impl Import {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finished {
-            std::process::exit(0);
-        }
-        if self.busy {
+        if self.state.is_submitting {
             return;
         }
         let pass = Zeroizing::new(self.field.read(cx).value().to_string());
         if pass.is_empty() {
+            self.state.error = Some(AppLockUnlockError::Empty);
+            cx.notify();
             return;
         }
         self.field
             .update(cx, |field, cx| field.set_value("", window, cx));
-        self.busy = true;
-        self.message = "Verifying and importing…";
+        self.state.error = None;
+        self.state.is_submitting = true;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            FileVaultStore::default_isolated()?
+            netcatty_domain::profile_directory::probe_profile(|| FileVaultStore::default_isolated()?
                 .import_locked_desktop(&pass, crate::runtime::vault_runtime::initial_snapshot)
+                .map(|accepted| accepted.then_some(pass)))
         });
         let backoff = std::time::Duration::from_millis(250 << self.failures.min(3));
+        let previous = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            if matches!(result, Ok(false)) { cx.background_executor().timer(backoff).await; }
-            let _ = this.update(cx, |view, cx| {
-                view.busy = false;
-                view.message = match result {
-                    Ok(true) => {
-                        view.finished = true;
-                        "Imported with the lock enabled. Close and reopen Netcatty to unlock your copy."
-                    }
-                    Ok(false) => {
+            let result = match task.await {
+                Ok(None) => {
+                    cx.background_executor().timer(backoff).await;
+                    let _ = this.update(cx, |view, cx| {
                         view.failures += 1;
-                        "Incorrect password. Try again."
-                    }
-                    Err(netcatty_domain::DomainError::UnsupportedTotpPrompt) => crate::linux_prompt::UNSUPPORTED_TOTP,
-                    Err(_) => "Import stopped. System unlock and unknown lock formats are unsupported. Keep both profiles and retry after closing the previous app.",
-                };
-                cx.notify();
+                        view.state.is_submitting = false;
+                        view.state.error = Some(AppLockUnlockError::Incorrect);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Some(pass)) => Ok(pass),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |view, cx| {
+                if let Some(boot) = view.boot.take() {
+                    let fallback = view.fallback.take();
+                    cx.defer(move |cx| {
+                        crate::migration_recovery::retry(boot, result.ok(), Some(previous), fallback, cx);
+                    });
+                }
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 
 impl Render for Import {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = &gpui_kit::component::Theme::global(cx).colors;
-        let mut panel = div()
-            .id("locked-import")
-            .size_full()
-            .p_8()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .bg(colors.background)
-            .text_color(colors.foreground)
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.finished {
-                        "Import complete"
-                    } else {
-                        "Import locked vault"
-                    }),
-            );
-        if !self.finished {
-            panel = panel.child("Close the previous app. Enter its app password to create a separate locked copy. Automatic forwarding will stay off. System unlock is not supported.")
-                .child(Input::new(&self.field).disabled(self.busy));
-        }
-        panel
-            .child(div().text_sm().child(self.message))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_3()
-                    .when(!self.finished && !self.busy, |row| {
-                        row.child(
-                            div()
-                                .id("cancel")
-                                .role(Role::Button)
-                                .aria_label("Cancel")
-                                .px_4()
-                                .py_2()
-                                .cursor_pointer()
-                                .child("Cancel")
-                                .on_click(|_, _, _| std::process::exit(1)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("authorize")
-                            .role(Role::Button)
-                            .aria_label(if self.finished {
-                                "Close"
-                            } else {
-                                "Authorize import"
-                            })
-                            .px_4()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(colors.primary)
-                            .text_color(colors.primary_foreground)
-                            .child(if self.finished {
-                                "Close"
-                            } else if self.busy {
-                                "Please wait"
-                            } else {
-                                "Authorize import"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
-            )
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => std::process::exit(1),
-                    "enter" => this.submit(window, cx),
-                    _ => return,
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = match window.appearance() {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => NetcattyTokens::snow(),
+            _ => NetcattyTokens::midnight(),
+        };
+        div().size_full().relative().child(render_app_lock_overlay(
+            &tokens,
+            &self.field,
+            &self.focus,
+            &self.state,
+            |view, action, window, cx| {
+                if matches!(action, OverlayAction::UnlockApp) {
+                    view.submit(window, cx);
                 }
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
+            },
+            cx,
+        ))
     }
 }

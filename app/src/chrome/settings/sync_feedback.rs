@@ -32,6 +32,9 @@ fn http_code(message: &str) -> Option<u16> {
 
 pub(crate) fn failure(message: &str, m: Messages) -> String {
     use crate::runtime::cloud_connections::plugin::{FAILED, SAVE_FAILED, UNAVAILABLE};
+    if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
+        return m.text("profile.partialImport").into();
+    }
     // Locally generated messages may have already gone through i18n.
     for key in [
         "cloudSync.conflict.decryptFailed",

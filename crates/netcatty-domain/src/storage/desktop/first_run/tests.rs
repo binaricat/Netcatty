@@ -175,16 +175,18 @@ fn interrupted_restore_never_publishes_partial_collections() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "Requires an isolated Electron --first-run-profile --mixed-address-book fixture"]
-fn mixed_address_book_never_commits_a_subset() {
+fn mixed_address_book_keeps_safe_hosts_without_starting_forwards() {
     let source = dirs::config_dir().unwrap().join("mixed");
     assert!(source.join("expected.json").is_file());
     let temp = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let store = FileVaultStore::with_dir(temp.clone());
-    for _ in 0..2 {
-        assert!(store.import_from(&source, VaultSnapshot::default, |_| panic!("unresolved route")).is_err());
-        assert!(!store.vault_file_path().exists());
-        assert!(!temp.join(SETTINGS_FILE_NAME).exists());
-    }
+    let import = || store.import_from(&source, VaultSnapshot::default, |_| panic!("unresolved route")).unwrap();
+    let report = import().unwrap();
+    assert!(report.imported_hosts > 0 && report.skipped_hosts > 0);
+    store.confirm_desktop_import().unwrap();
+    assert!(FileVaultStore::desktop_import_incomplete(&temp));
+    assert!(import().is_none());
+    assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), report.imported_hosts);
     fs::remove_dir_all(temp).unwrap();
 }
 
@@ -311,7 +313,8 @@ fn verify_import(store: &FileVaultStore, root: &Path, autostart: bool) {
         ["socks", "local", "remote"]
     );
     assert_eq!(rules[0].host_id.as_deref(), Some("via"));
-    assert_eq!(rules[0].auto_start, Some(autostart));
+    assert_eq!(rules[0].auto_start, Some(true));
+    assert_eq!(snapshot.manual_forward_ids.contains(&rules[0].id), !autostart);
     assert_eq!(rules[0].auto_reconnect, Some(true));
     assert_eq!(rules[0].last_used_at, Some(9));
     assert_eq!(rules[1].remote_port, Some(5432));

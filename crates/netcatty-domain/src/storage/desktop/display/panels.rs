@@ -1,7 +1,7 @@
 //! Device-local terminal layout. Never restore commands or broadcast authorization.
-use super::{json, Db, DomainError, SettingsDiskEnvelope, Value};
+use super::{json, Reader, DomainError, SettingsDiskEnvelope, Value};
 
-pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     for (key, min, max) in [
         ("netcatty_port_forwarding_panel_width_v1", 320., 720.),
         ("netcatty_vault_host_panel_width_v1", 320., 720.),
@@ -65,7 +65,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
     Ok(())
 }
 
-fn number(db: &Db, key: &str) -> Result<Option<f32>, DomainError> {
+fn number(db: &dyn Reader, key: &str) -> Result<Option<f32>, DomainError> {
     Ok(db
         .read(key)?
         .and_then(|s| s.trim().parse::<f32>().ok())

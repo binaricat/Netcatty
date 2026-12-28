@@ -366,6 +366,10 @@ impl NetcattyShell {
         let Some(item) = state.rules.iter().find(|r| r.id == id) else {
             return ForwardStart::Skipped;
         };
+        if let Some(reason) = item.host_id.as_deref().and_then(|id| self.host_execution_error("", id)) {
+            self.set_forward_phase(id, PortForwardStatus::Error, Some(reason.into()), cx);
+            return ForwardStart::Failed;
+        }
         if automatic {
             let check = forward_autostart::check(item.host_id.as_deref(), self.vault_runtime.as_ref().map(|v| v.payload()));
             if let Err(reason) = check {

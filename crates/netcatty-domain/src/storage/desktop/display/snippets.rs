@@ -1,6 +1,6 @@
-use super::{Db, DomainError, SettingsDiskEnvelope};
+use super::{Reader, DomainError, SettingsDiskEnvelope};
 
-pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     for (key, min, max) in [
         ("netcatty_snippets_panel_width_v1", 320., 720.),
         ("netcatty_script_editor_height_v1", 120., 480.),

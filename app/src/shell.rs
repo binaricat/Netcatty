@@ -662,6 +662,7 @@ pub struct NetcattyShell {
     x11_window_id: Option<u32>,
 
     _subscriptions: Vec<Subscription>,
+    input_subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, Debug)]

@@ -38,7 +38,7 @@ pub(super) fn move_new(from: &Path, to: &Path) -> Result<(), DomainError> {
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|_| invalid())
 }
 
-fn validate_credentials_directory(path: &Path, create: bool) -> Result<(), DomainError> {
+pub(super) fn validate_credentials_directory(path: &Path, create: bool) -> Result<(), DomainError> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
