@@ -7,13 +7,14 @@ import re
 import shutil
 import sys
 import tomllib
+import mac_package_roles
 
 # Match the exact names used by the legacy clients and by the native packaging tools.
 def packages(version):
     prefix = f"Netcatty-{version}-"
     return {
-        "darwin-x64": [prefix + "mac-x64." + ext for ext in ("zip", "dmg")],
-        "darwin-arm64": [prefix + "mac-arm64." + ext for ext in ("zip", "dmg")],
+        "darwin-x64": [prefix + "mac-x64." + ext for ext in ("zip", "dmg")] + [prefix + "migration-mac-x64.zip"],
+        "darwin-arm64": [prefix + "mac-arm64." + ext for ext in ("zip", "dmg")] + [prefix + "migration-mac-arm64.zip"],
         "win32-x64": [prefix + "win-x64." + ext for ext in ("exe", "exe.blockmap", "zip")],
         "linux-x64": [prefix + "linux-" + ext for ext in
                       ("x86_64.AppImage", "amd64.deb", "x86_64.rpm", "x64.pacman")],
@@ -62,9 +63,12 @@ def stage(root, out, version, notes):
         for name in names:
             copy(folder, name)
         copy(folder, "recording-tools-source.tar", f"recording-tools-source-{platform}.tar")
-    mac = assets["darwin-x64"] + assets["darwin-arm64"]
+    for arch in ("x64", "arm64"):
+        names = assets["darwin-" + arch]
+        mac_package_roles.verify(out / names[0], out / names[2], arch)
+    mac = [assets["darwin-" + arch][2] for arch in ("x64", "arm64")]
     for platform, channel, names in (
-        ("legacy-mac-metadata", "latest-mac.yml", mac[::2] + mac[1::2]),
+        ("legacy-mac-metadata", "latest-mac.yml", mac),
         ("linux-x64-release", "latest-linux.yml", assets["linux-x64"]),
         ("linux-arm64-release", "latest-linux-arm64.yml", assets["linux-arm64"]),
         ("win32-x64-release", "latest.yml", assets["win32-x64"][:1]),

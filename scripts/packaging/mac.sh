@@ -49,44 +49,72 @@ sign "$fw"
 sign "$app/Contents/Frameworks/libcrypto.dylib"
 sign "$app/Contents/Frameworks/libssl.dylib"
 res="$app/Contents/Resources"
-# Direct legacy Squirrel updates replace the old app before launching GPUI.
-# Only a production Developer ID package carries the exact, immutable, signed
-# official Electron 1.2.4 compatibility rescue. Never fetch at upgrade time.
-if [[ "$identity" != - ]]; then
-  arch=${TARGET_ID#darwin-}
-  case "$arch" in
-    arm64) rollback_digest=930682774eb9fd86f3d38b8023ecb490fc33b4b9fbe382fe5b8e462e353fc9a7 ;;
-    x64) rollback_digest=5f1d96c1afd0e18e59db4166e1b49f92b141444d4225bd943d3ff2867b18c0de ;;
-    *) exit 1 ;;
-  esac
-  curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$res/rollback.zip"
-  echo "$rollback_digest  $res/rollback.zip" | shasum -a 256 -c -
-  ditto -xk "$res/rollback.zip" "$work/verified-rollback"
-  python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
-  spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
-fi
 for file in "$res"/media/"$TARGET_ID"/ff{mpeg,probe,play} "$res"/et/darwin-universal/et "$res"/mosh/darwin-universal/mosh-client; do
   sign "$file"
 done
-sign "$app"
-codesign --verify --deep --strict "$app"
 notarize() {
   python3 scripts/packaging/notary-submit.py "$1"
   xcrun stapler staple "$2"
   xcrun stapler validate "$2"
 }
-if [[ "$identity" != - ]]; then
-  ditto -c -k --keepParent "$app" "$work/upload.zip"
-  notarize "$work/upload.zip" "$app"
-  spctl -a -t exec -vv "$app"
-fi
-ditto -c -k --keepParent "$app" "$base.zip"
+complete_bundle() {
+  local bundle="$1" role="$2"
+  sign "$bundle"
+  codesign --verify --deep --strict "$bundle"
+  if [[ "$identity" != - ]]; then
+    ditto -c -k --keepParent "$bundle" "$work/upload-$role.zip"
+    notarize "$work/upload-$role.zip" "$bundle"
+    spctl -a -t exec -vv "$bundle"
+  fi
+}
+arch=${TARGET_ID#darwin-}
+case "$arch" in
+  arm64) rollback_digest=930682774eb9fd86f3d38b8023ecb490fc33b4b9fbe382fe5b8e462e353fc9a7 ;;
+  x64) rollback_digest=5f1d96c1afd0e18e59db4166e1b49f92b141444d4225bd943d3ff2867b18c0de ;;
+  *) exit 1 ;;
+esac
+# The canonical native bundle has no legacy payload. Clone the nested signed
+# components BEFORE sealing the outer envelope; never modify a sealed app.
+migration="$work/migration/Netcatty.app"
+[[ ! -e "$res/rollback.zip" && ! -L "$res/rollback.zip" ]]
+mkdir -p "$work/migration"
+ditto "$app" "$migration"
+# Even ad-hoc CI tests carry the authentic offline rescue bytes, but their
+# outer signature is never eligible for a production Electron update.
+rollback="$migration/Contents/Resources/rollback.zip"
+curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$rollback"
+echo "$rollback_digest  $rollback" | shasum -a 256 -c -
+ditto -xk "$rollback" "$work/verified-rollback"
+python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
+spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
+python3 scripts/packaging/check-electron-mac-feed.py "$work/verified-rollback/Netcatty.app/Contents/Resources/app.asar"
+migration_zip="dist/Netcatty-$version-migration-mac-$arch.zip"
 if [[ ${2:-} == --zip-only ]]; then
-  [[ "$identity" != - ]]  # Explicit signed update-lab ZIP only, not a release.
+  # Preserve the existing private signed Electron handoff lab: exactly one
+  # full migration ZIP, with the real offline rescue and all recovery tests.
+  [[ "$identity" != - ]]
+  complete_bundle "$migration" migration
+  ditto -c -k --keepParent "$migration" "$migration_zip"
   exit 0
 fi
+complete_bundle "$app" native
+ditto -c -k --keepParent "$app" "$base.zip"
+complete_bundle "$migration" migration
+ditto -c -k --keepParent "$migration" "$migration_zip"
 python3 scripts/package-macos-dmg.py --app "$app" --output "$base.dmg"
 if [[ "$identity" != - ]]; then
   codesign --timestamp -s "$identity" "$base.dmg"
   notarize "$base.dmg" "$base.dmg"
 fi
+python3 scripts/packaging/mac_package_roles.py "$base.zip" "$migration_zip" "$arch"
+# Inspect the actual mounted DMG as well, not merely the input stage.
+mkdir "$work/mount"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$base.dmg"
+trap 'hdiutil detach "$work/mount" || true; cleanup' EXIT
+mounted="$work/mount/Netcatty.app"
+[[ ! -e "$mounted/Contents/Resources/rollback.zip" && ! -L "$mounted/Contents/Resources/rollback.zip" ]]
+codesign --verify --deep --strict "$mounted"
+cmp "$app/Contents/MacOS/Netcatty" "$mounted/Contents/MacOS/Netcatty"
+cmp "$app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt" "$mounted/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
+hdiutil detach "$work/mount"
+trap cleanup EXIT
