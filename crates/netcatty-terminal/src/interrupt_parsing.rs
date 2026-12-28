@@ -614,6 +614,7 @@ pub struct InterruptDisplayGate {
     last_chunk_at: Option<std::time::Instant>,
     pending_display_control: String,
     dropped_bytes: usize,
+    saw_dropped_newline: bool,
     echo_state: EchoState,
 }
 
@@ -631,6 +632,7 @@ impl InterruptDisplayGate {
         self.last_chunk_at = None;
         self.pending_display_control.clear();
         self.dropped_bytes = 0;
+        self.saw_dropped_newline = false;
         self.echo_state = EchoState::Ground;
     }
 
@@ -704,15 +706,19 @@ impl InterruptDisplayGate {
             let before_prompt = &combined[..combined.len().saturating_sub(prompt_suffix.len())];
             let restore = extract_terminal_state_restore_controls(before_prompt, false, None);
             self.dropped_bytes = self.dropped_bytes.saturating_add(restore.dropped_bytes);
-            let newline = if before_prompt.contains(['\r', '\n']) {
+            let newline = if self.saw_dropped_newline || before_prompt.contains(['\r', '\n']) {
                 "\r\n"
             } else {
                 ""
             };
+            self.saw_dropped_newline = false;
             return Some(format!("{}{}{}", restore.preserved, newline, prompt_suffix));
         }
 
         let hold = extract_drain_hold(&combined, true, None);
+        if combined.contains(['\r', '\n']) {
+            self.saw_dropped_newline = true;
+        }
         self.pending_display_control = hold.pending;
         self.dropped_bytes = self.dropped_bytes.saturating_add(hold.dropped_bytes);
         (!hold.preserved.is_empty()).then_some(hold.preserved)
@@ -805,6 +811,38 @@ mod tests {
             Some("user@host:~$ ")
         );
         assert_eq!(get_prompt_candidate_suffix("plain log line"), None);
+    }
+
+    #[test]
+    fn interrupt_gate_preserves_dropped_newline_before_split_prompt() {
+        for dropped in ["\r\n", "stale flood\r\n"] {
+            let mut gate = InterruptDisplayGate::default();
+            gate.arm();
+            assert_eq!(gate.filter_chunk(dropped), None);
+            assert_eq!(
+                gate.filter_chunk("user@host:~$ ").as_deref(),
+                Some("\r\nuser@host:~$ ")
+            );
+            assert!(!gate.is_armed());
+            assert!(!gate.saw_dropped_newline);
+        }
+    }
+
+    #[test]
+    fn interrupt_gate_separates_repeated_idle_prompts_after_split_caret_echo() {
+        let mut gate = InterruptDisplayGate::default();
+        let mut displayed = String::from("user@host:~$ ");
+        for _ in 0..3 {
+            gate.arm();
+            displayed.push_str(&gate.filter_chunk("^C\r\n").unwrap());
+            assert!(!gate.is_armed());
+            // Once disarmed, the engine passes subsequent chunks through.
+            displayed.push_str("user@host:~$ ");
+        }
+        assert_eq!(
+            displayed,
+            "user@host:~$ ^C\r\nuser@host:~$ ^C\r\nuser@host:~$ ^C\r\nuser@host:~$ "
+        );
     }
 
     #[test]

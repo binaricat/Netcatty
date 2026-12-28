@@ -439,6 +439,30 @@ fn engine_prompt_security_interrupt_gate_and_workspace_broadcast_isolation() {
 }
 
 #[test]
+fn engine_interrupt_gate_keeps_repeated_split_prompts_on_separate_rows() {
+    for first_chunk in ["\r\n", "stale flood\r\n", "^C\r\n"] {
+        let engine = TerminalEngine::new(80, 24, 100);
+        engine.feed_bytes(b"user@host:~$ ");
+        for _ in 0..3 {
+            engine.arm_interrupt_display_gate("ssh");
+            engine.feed_bytes(first_chunk.as_bytes());
+            engine.feed_bytes(b"user@host:~$ ");
+            assert_eq!(engine.current_cursor_line_text(), "user@host:~$");
+        }
+        let snapshot = engine.snapshot(false);
+        for (index, row) in snapshot.visible_rows.iter().take(4).enumerate() {
+            let text: String = row.cells.iter().map(|cell| cell.c).collect();
+            let expected = if first_chunk == "^C\r\n" && index < 3 {
+                "user@host:~$ ^C"
+            } else {
+                "user@host:~$"
+            };
+            assert_eq!(text.trim_end(), expected);
+        }
+    }
+}
+
+#[test]
 fn engine_interrupt_gate_shows_prompt_after_caret_echo_without_prompt_match() {
     let engine = TerminalEngine::new(80, 24, 100);
     engine.feed_bytes(b"running command...\r\n");
