@@ -591,16 +591,30 @@ pub(super) async fn try_auth_key_material(
                 }
             };
         decode_secret_key(&normalized_pem, effective_pass.as_deref()).map_err(|e| {
+            use russh::keys::Error as KeyError;
+            let retry = match &e {
+                KeyError::KeyIsEncrypted
+                | KeyError::Pkcs8(pkcs8::Error::EncryptedPrivateKey(
+                    pkcs8::pkcs5::Error::DecryptFailed,
+                )) => true,
+                // Crypto alone is ambiguous. Confirm that the OpenSSH container
+                // actually needs a password before purging a saved credential.
+                KeyError::SshKey(ssh_key::Error::Crypto) if effective_pass.is_some() => {
+                    matches!(decode_secret_key(&normalized_pem, None), Err(KeyError::KeyIsEncrypted))
+                }
+                _ => false,
+            };
+            if retry {
+                return TransportError::Auth(format!("ERR_PRIVATE_KEY_PASSPHRASE: {e}"));
+            }
             TransportError::Auth(format!("failed to decode private key '{}': {e}", key_mat.label))
         })
     };
 
+    // Key labels and paths are user input and can contain words like "encrypted".
     let is_passphrase_error = |err: &TransportError| {
-        let msg = err.to_string().to_ascii_lowercase();
-        msg.contains("err_ppk_passphrase")
-            || msg.contains("encrypt")
-            || msg.contains("passphrase")
-            || msg.contains("decrypt")
+        matches!(err, TransportError::Auth(msg)
+            if msg.starts_with("ERR_PPK_PASSPHRASE:") || msg.starts_with("ERR_PRIVATE_KEY_PASSPHRASE:"))
     };
 
     let key = match decode_with_ppk_support(&pem_text, key_mat.passphrase.as_deref()) {

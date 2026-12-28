@@ -6442,6 +6442,7 @@ dependencies = [
  "notify 8.2.2",
  "num-bigint 0.4.8",
  "parking_lot",
+ "pkcs8 0.11.0",
  "portable-pty",
  "regex",
  "reqwest",

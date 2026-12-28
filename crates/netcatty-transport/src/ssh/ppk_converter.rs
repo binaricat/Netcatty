@@ -709,14 +709,29 @@ pub fn normalize_private_key_for_ssh(
         return legacy_rsa_pem::unlock(trimmed, passphrase).map(|pem| (pem, None));
     }
 
+    let mut normalized_pem = Zeroizing::new(trimmed.to_string());
+    normalized_pem.push('\n');
     if russh::keys::decode_secret_key(trimmed, passphrase).is_err() {
         if let Some(repaired) = repair_malformed_pem(trimmed) {
-            return Ok((repaired, passphrase.map(str::to_string)));
+            normalized_pem = repaired;
         }
     }
 
-    let mut normalized_pem = Zeroizing::new(trimmed.to_string());
-    normalized_pem.push('\n');
+    // russh chooses the PKCS#8 decoder by password presence, ignoring the PEM label.
+    // A referenced file can become unencrypted while its old passphrase is cached.
+    if normalized_pem.starts_with("-----BEGIN PRIVATE KEY-----\n") {
+        return Ok((normalized_pem, None));
+    }
+    if passphrase.is_none()
+        && normalized_pem.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----\n")
+        && pkcs8::SecretDocument::from_pem(&normalized_pem).is_ok_and(|(_, doc)| {
+            doc.decode_msg::<pkcs8::EncryptedPrivateKeyInfoRef<'_>>().is_ok()
+        })
+    {
+        return Err(PrivateKeyNormalizeError::Passphrase(
+            "Encrypted PKCS#8 private key requires a passphrase".into(),
+        ));
+    }
     Ok((normalized_pem, passphrase.map(str::to_string)))
 }
 
