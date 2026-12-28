@@ -270,7 +270,7 @@ fn load(_: &Path) -> Result<Source, DomainError> {
     // The blocking D-Bus clients own their runtime. Never unlock or create a key here.
     let passwords = std::thread::spawn(|| {
         let mut passwords = secret_service_passwords(&[ELECTRON_NAME, "chromium"])?;
-        passwords.extend(kwallet_passwords());
+        passwords.extend(kwallet_passwords()?);
         Ok::<_, DomainError>(passwords)
     })
     .join()
@@ -326,62 +326,60 @@ fn secret_service_passwords(applications: &[&str]) -> Result<Vec<Zeroizing<Vec<u
 }
 
 #[cfg(target_os = "linux")]
-fn kwallet_passwords() -> Vec<Zeroizing<Vec<u8>>> {
+fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
     use zbus::blocking::{Connection, Proxy, fdo::DBusProxy};
     const APP: &str = ELECTRON_NAME;
     const ENTRIES: [(&str, &str); 2] = [
         ("netcatty Keys", "netcatty Safe Storage"),
         ("Chromium Keys", "Chromium Safe Storage"),
     ];
-    let Ok(connection) = Connection::session() else {
-        return Vec::new();
-    };
-    let Ok(bus) = DBusProxy::new(&connection) else {
-        return Vec::new();
-    };
+    let connection = Connection::session().map_err(|_| unavailable())?;
+    let bus = DBusProxy::new(&connection).map_err(|_| unavailable())?;
     let mut passwords = Vec::new();
     for (service, path) in [
         ("org.kde.kwalletd6", "/modules/kwalletd6"),
         ("org.kde.kwalletd5", "/modules/kwalletd5"),
     ] {
         // Do not activate a second desktop's wallet daemon during migration.
-        let Ok(name) = service.try_into() else { continue };
-        if !bus.name_has_owner(name).unwrap_or(false) {
+        let name = service.try_into().map_err(|_| unavailable())?;
+        if !bus.name_has_owner(name).map_err(|_| unavailable())? {
             continue;
         }
-        let Ok(proxy) = Proxy::new(&connection, service, path, "org.kde.KWallet") else {
-            continue;
-        };
+        let proxy = Proxy::new(&connection, service, path, "org.kde.KWallet")
+            .map_err(|_| unavailable())?;
         let mut seen = HashSet::new();
         for method in ["networkWallet", "localWallet"] {
-            let Ok(wallet) = proxy.call::<_, _, String>(method, &()) else { continue };
+            let wallet: String = proxy.call(method, &()).map_err(|_| unavailable())?;
             if wallet.is_empty() || !seen.insert(wallet.clone())
-                || !proxy.call("isOpen", &(wallet.as_str(),)).unwrap_or(false)
+                || !proxy.call::<_, _, bool>("isOpen", &(wallet.as_str(),)).map_err(|_| unavailable())?
             {
                 continue;
             }
-            let Ok(handle) = proxy.call::<_, _, i32>("open", &(wallet.as_str(), 0i64, APP)) else {
-                continue;
-            };
-            if handle < 0 { continue; }
-            for (folder, entry) in ENTRIES {
+            let handle: i32 = proxy.call("open", &(wallet.as_str(), 0i64, APP))
+                .map_err(|_| unavailable())?;
+            if handle < 0 { return Err(unavailable()); }
+            // Close the handle even if a known entry is unreadable. Never select
+            // a fallback from an incomplete set of entries in an open wallet.
+            let result = ENTRIES.into_iter().try_for_each(|(folder, entry)| {
                 let args = (handle, folder, entry, APP);
                 // Electron writes a Password, whose raw entry is a serialized QString.
                 let value = match proxy.call::<_, _, i32>("entryType", &args) {
+                    Ok(0) => return Ok(()), // Unknown: no entry at this path.
                     Ok(1) => proxy.call::<_, _, String>("readPassword", &args).map(String::into_bytes),
                     Ok(2) => proxy.call::<_, _, Vec<u8>>("readEntry", &args),
-                    _ => continue,
-                };
-                if let Ok(value) = value {
-                    if !value.is_empty() {
-                        passwords.push(Zeroizing::new(value));
-                    }
+                    _ => return Err(unavailable()),
+                }.map_err(|_| unavailable())?;
+                if value.is_empty() {
+                    return Err(unavailable());
                 }
-            }
+                passwords.push(Zeroizing::new(value));
+                Ok(())
+            });
             let _ = proxy.call::<_, _, i32>("close", &(handle, false, APP));
+            result?;
         }
     }
-    passwords
+    Ok(passwords)
 }
 
 #[cfg(target_os = "linux")]
