@@ -12,6 +12,7 @@ impl CodeEditorState {
     /// - Detects language from full `path` so path-contextual Nginx rules work (`sftp-026`, `sftp-744`).
     /// - If the tab already exists and is clean (`!dirty`) and `content` differs (e.g. async read resolved),
     ///   updates its content instead of silently dropping real file content (`sftp-016`).
+    #[cfg(test)]
     pub fn open_file(&mut self, title: String, path: String, host_label: String, content: String) {
         self.open_file_scoped(
             host_label.clone(),
@@ -109,6 +110,7 @@ impl CodeEditorState {
 
     /// Open a tab in `loading = true` state with NO fake placeholder content (`sftp-016`, `sftp-090`).
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn open_tab_loading(
         &mut self,
         session_id: String,
@@ -212,6 +214,7 @@ impl CodeEditorState {
     /// Open `TextEditorModal` with real loaded content (checks 10 MB limit, resets coordinator,
     /// infers language from `file_path`, `sftp-015..sftp-018`).
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn open_modal(
         &mut self,
         session_id: impl Into<String>,

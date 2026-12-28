@@ -29,6 +29,7 @@ impl Matches {
     pub(super) fn current(&self) -> Option<&Range<usize>> {
         self.ranges.get(self.selected).or(self.beyond_limit.as_ref())
     }
+    #[cfg(test)]
     fn lines(&self, text: &str) -> Vec<usize> {
         let mut line = 1;
         let mut from = 0;
@@ -255,6 +256,7 @@ impl CodeEditorState {
         self.active_tab()
             .map(|tab| (&tab.find, tab.content.as_str(), tab.find_scope.as_deref()))
     }
+    #[cfg(test)]
     pub fn find_matching_lines(&self) -> Vec<usize> {
         self.searched_document()
             .filter(|(find, _, _)| find.find_open)
