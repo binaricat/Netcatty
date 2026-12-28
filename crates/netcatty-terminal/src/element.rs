@@ -13,6 +13,7 @@
 //!   underlines, strikethrough, and IME preedit overlay
 //! - Cursor (`Block` / `Bar` with `cursor_bar_width` / `Underline`)
 
+mod ascii_metrics;
 mod grid_text;
 mod search_paint;
 mod ime;
@@ -328,8 +329,27 @@ impl Element for TerminalElement {
     ) -> Self::PrepaintState {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let font_size = px(self.config.font_size.clamp(8.0, 48.0));
-        let font = self.base_font(false, false);
         let text_system = window.text_system();
+        let mut font = self.base_font(false, false);
+        if cfg!(target_os = "windows") {
+            let fallback = ascii_metrics::windows_fallback(&self.config.font_family, |family| {
+                let mut probe = font.clone();
+                if family != self.config.font_family {
+                    probe.family = SharedString::from(family.to_owned());
+                }
+                let id = text_system.resolve_font(&probe);
+                ['M', 'i', '0'].map(|ch| {
+                    text_system.advance(id, font_size, ch).ok().map(|a| a.width.as_f32())
+                })
+            });
+            // Only change this render element. Measurement, styled text and
+            // IME must all use the same family without rewriting preferences.
+            if let Some(family) = fallback {
+                self.config.font_family = family.to_owned();
+                self.fallbacks = crate::themes::typography::fallback_stack(&self.config);
+                font = self.base_font(false, false);
+            }
+        }
         let font_id = text_system.resolve_font(&font);
         let cell_width = text_system
             .advance(font_id, font_size, 'M')
