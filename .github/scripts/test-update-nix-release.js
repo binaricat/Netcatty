@@ -8,10 +8,10 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 const script = fileURLToPath(new URL('./update-nix-release.js', import.meta.url));
-const version = '2.0.0';
+const stable = '2.0.0';
 const sri = bytes => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
 
-function run(arches, verify) {
+function run(arches, verify, version = stable) {
   const dir = mkdtempSync(join(tmpdir(), 'netcatty-nix-release-'));
   try {
     mkdirSync(join(dir, 'nix'));
@@ -28,12 +28,20 @@ function run(arches, verify) {
   }
 }
 
+test('rejects manual RC packages without changing stable metadata', () => {
+  run(['aarch64'], (result, text) => {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Expected stable version/);
+    assert.equal(text, 'unchanged');
+  }, '2.0.1-rc.1');
+});
+
 for (const arch of ['aarch64', 'arm64']) {
   test(`uses exact ${arch} AppImage filename and digest`, () => {
     run([arch], (result, text) => {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(text, `{
-  version = "${version}";
+  version = "${stable}";
 
   sources = {
     x86_64-linux = {

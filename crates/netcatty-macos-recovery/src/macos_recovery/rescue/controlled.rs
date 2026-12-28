@@ -20,8 +20,7 @@ fn check_pair(base: &Path, app: &Path, next: &Path) -> io::Result<()> {
         || fingerprint(app)? != old
         || fingerprint(&saved)? != old
         || fingerprint(next)? != new
-        || install::version(&install::field(app, "CFBundleShortVersionString")?)?
-            >= install::version(&install::field(next, "CFBundleShortVersionString")?)?
+        || !install::newer(next, app)?
     {
         return Err(Error::other(
             "Installation changed since protection; no automatic replacement",
@@ -250,11 +249,7 @@ pub(in crate::macos_recovery) fn run(
     {
         return Err(Error::other("Cannot stage candidate"));
     }
-    install::validate_candidate(
-        app,
-        &next,
-        &install::field(input, "CFBundleShortVersionString")?,
-    )?;
+    install::validate_candidate(app, &next, &install::bundle_version(input)?)?;
     install_locked(
         &base,
         app,

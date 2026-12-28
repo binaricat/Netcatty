@@ -77,7 +77,7 @@ class FontLicenseTests(unittest.TestCase):
         self.source = self.root / notice
         self.source.parent.mkdir(parents=True)
 
-    def stage_app(self, platform, result=b'Verified 2144 embedded interface assets\n', extra_args=()):
+    def stage_app(self, platform, result=b'Verified 2144 embedded interface assets\n', extra_args=(), version='1.0.0'):
         mac = platform == 'darwin'
         win = platform == 'win32'
         suffix = '.exe' if win else ''
@@ -88,7 +88,7 @@ class FontLicenseTests(unittest.TestCase):
             helper.touch()
         (self.root / 'resources/media' / target).mkdir(parents=True)
         if mac:
-            (self.root / 'Cargo.toml').write_text('[workspace.package]\nversion="1.0.0"')
+            (self.root / 'Cargo.toml').write_text(f'[workspace.package]\nversion="{version}"')
             (self.root / 'app/assets/brand').mkdir()
             (self.root / 'app/assets/brand/Netcatty.icns').touch()
             tls = self.root / 'opt/openssl@3'
@@ -169,6 +169,14 @@ class FontLicenseTests(unittest.TestCase):
         self.assertEqual(change[change.index('-change') + 2], '@loader_path/libcrypto.dylib')
         probe, = [c for c in calls if '--check-bundled-assets' in c.args[0]]
         self.assertEqual(probe.kwargs['env']['PATH'], '')
+
+    def test_mac_candidate_version(self):
+        self.source.write_bytes((stage.ROOT / notice).read_bytes())
+        self.stage_app('darwin', version='2.0.1-rc.10')
+        info = plistlib.loads((self.output / 'Contents/Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleShortVersionString'], '2.0.1')
+        self.assertEqual(info['CFBundleVersion'], '2.0.1fc10')
+        self.assertEqual(info['NetcattyVersion'], '2.0.1-rc.10')
 
     def test_mac_protocol_schemes(self):
         self.source.write_bytes((stage.ROOT / notice).read_bytes())

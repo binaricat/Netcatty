@@ -11,7 +11,7 @@ trap 'rm -rf "$root"' EXIT
 curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$root/reference.zip"
 echo "$digest  $root/reference.zip" | shasum -a 256 -c -
 ditto -xk "$root/reference.zip" "$root/old"
-version=$(plutil -extract CFBundleShortVersionString raw -o - stage/Netcatty.app/Contents/Info.plist)
+version=$(plutil -extract NetcattyVersion raw -o - stage/Netcatty.app/Contents/Info.plist)
 native="dist/Netcatty-$version-mac-$arch.zip"
 migration="dist/Netcatty-$version-migration-mac-$arch.zip"
 native_app=""

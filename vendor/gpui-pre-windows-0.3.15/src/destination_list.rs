@@ -5,7 +5,6 @@ use smallvec::SmallVec;
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
-        Globalization::u_strlen,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
         UI::{
             Controls::INFOTIPSIZE,
@@ -100,8 +99,8 @@ fn create_destination_list() -> anyhow::Result<(ICustomDestinationList, Vec<Smal
             // see https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getdescription
             let mut buffer = [0u16; INFOTIPSIZE as usize];
             unsafe { shell_link.GetDescription(&mut buffer)? };
-            let len = unsafe { u_strlen(buffer.as_ptr()) };
-            String::from_utf16_lossy(&buffer[..len as usize])
+            // Stay inside the shell buffer without linking the app to Windows ICU.
+            String::from_utf16_lossy(buffer.split(|&unit| unit == 0).next().unwrap_or_default())
         };
         let args = description.split('\n').map(PathBuf::from).collect();
 

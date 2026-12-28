@@ -25,6 +25,12 @@
 #include <time.h>
 #include <unistd.h>
 
+/* EL8 headers predate pidfd_open. Both supported Linux ABIs use syscall
+ * 434. A kernel without it must still fail closed before acknowledgement. */
+#if !defined(SYS_pidfd_open) && (defined(__x86_64__) || defined(__aarch64__))
+#define SYS_pidfd_open 434
+#endif
+
 #define OLD "/opt/Netcatty/netcatty"
 #define HELPER "/usr/lib/netcatty/netcatty-legacy-relauncher"
 #define NATIVE "/usr/lib/netcatty/netcatty"

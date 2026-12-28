@@ -40,9 +40,8 @@ pub(crate) struct DirectWriteTextSystem {
 
 struct DirectWriteComponents {
     locale: HSTRING,
-    factory: IDWriteFactory5,
-    in_memory_loader: IDWriteInMemoryFontFileLoader,
-    builder: IDWriteFontSetBuilder1,
+    factory: IDWriteFactory4,
+    custom_fonts: Option<(IDWriteInMemoryFontFileLoader, IDWriteFontSetBuilder1)>,
     text_renderer: TextRendererWrapper,
     system_ui_font_name: SharedString,
     system_subpixel_rendering: bool,
@@ -50,10 +49,8 @@ struct DirectWriteComponents {
 
 impl Drop for DirectWriteComponents {
     fn drop(&mut self) {
-        unsafe {
-            let _ = self
-                .factory
-                .UnregisterFontFileLoader(&self.in_memory_loader);
+        if let Some((loader, _)) = &self.custom_fonts {
+            let _ = unsafe { self.factory.UnregisterFontFileLoader(loader) };
         }
     }
 }
@@ -69,13 +66,19 @@ struct DirectWriteState {
 
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
-        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        // The `IDWriteInMemoryFontFileLoader` here is supported starting from
-        // Windows 10 Creators Update, which consequently requires the entire
-        // `DirectWriteTextSystem` to run on `win10 1703`+.
-        let in_memory_loader = unsafe { factory.CreateInMemoryFontFileLoader()? };
-        unsafe { factory.RegisterFontFileLoader(&in_memory_loader)? };
-        let builder = unsafe { factory.CreateFontSetBuilder()? };
+        let factory: IDWriteFactory4 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        // Windows 10 1607 can shape and render system fonts, but only 1703+
+        // supports loading embedded fonts from memory.
+        let custom_fonts = match factory.cast::<IDWriteFactory5>() {
+            Ok(newer) => unsafe {
+                let builder = newer.CreateFontSetBuilder()?;
+                let loader = newer.CreateInMemoryFontFileLoader()?;
+                factory.RegisterFontFileLoader(&loader)?;
+                Some((loader, builder))
+            },
+            Err(error) if error.code() == E_NOINTERFACE => None,
+            Err(error) => return Err(error.into()),
+        };
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         unsafe { GetUserDefaultLocaleName(&mut locale) };
         let locale = HSTRING::from_wide(&locale);
@@ -86,8 +89,7 @@ impl DirectWriteTextSystem {
         let components = DirectWriteComponents {
             locale,
             factory,
-            in_memory_loader,
-            builder,
+            custom_fonts,
             text_renderer,
             system_ui_font_name,
             system_subpixel_rendering,
@@ -100,7 +102,8 @@ impl DirectWriteTextSystem {
                 .GetSystemFontCollection(false, &mut result, false)?;
             result.context("Failed to get system font collection")?
         };
-        let custom_font_set = unsafe { components.builder.CreateFontSet()? };
+        let custom_font_set =
+            unsafe { components.factory.CreateFontSetBuilder()?.CreateFontSet()? };
         let custom_font_collection = unsafe {
             components
                 .factory
@@ -272,33 +275,22 @@ impl DirectWriteState {
         components: &DirectWriteComponents,
         fonts: Vec<Cow<'static, [u8]>>,
     ) -> Result<()> {
-        for font_data in fonts {
-            match font_data {
-                Cow::Borrowed(data) => unsafe {
-                    let font_file = components
-                        .in_memory_loader
-                        .CreateInMemoryFontFileReference(
-                            &components.factory,
-                            data.as_ptr().cast(),
-                            data.len() as _,
-                            None,
-                        )?;
-                    components.builder.AddFontFile(&font_file)?;
-                },
-                Cow::Owned(data) => unsafe {
-                    let font_file = components
-                        .in_memory_loader
-                        .CreateInMemoryFontFileReference(
-                            &components.factory,
-                            data.as_ptr().cast(),
-                            data.len() as _,
-                            None,
-                        )?;
-                    components.builder.AddFontFile(&font_file)?;
-                },
+        let (loader, builder) = components
+            .custom_fonts
+            .as_ref()
+            .context("Embedded fonts require Windows 10 1703; using system fonts")?;
+        for data in fonts {
+            unsafe {
+                let font_file = loader.CreateInMemoryFontFileReference(
+                    &components.factory,
+                    data.as_ptr().cast(),
+                    data.len() as _,
+                    None,
+                )?;
+                builder.AddFontFile(&font_file)?;
             }
         }
-        let set = unsafe { components.builder.CreateFontSet()? };
+        let set = unsafe { builder.CreateFontSet()? };
         let collection = unsafe { components.factory.CreateFontCollectionFromFontSet(&set)? };
         self.custom_font_collection = collection;
         // Resolve future layouts against the new collections/cascade. Old
@@ -310,7 +302,7 @@ impl DirectWriteState {
 
     fn generate_font_fallbacks(
         fallbacks: &FontFallbacks,
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         custom_font_collection: &IDWriteFontCollection1,
         system_font_collection: &IDWriteFontCollection1,
     ) -> Result<Option<IDWriteFontFallback>> {
@@ -383,7 +375,7 @@ impl DirectWriteState {
     }
 
     unsafe fn generate_font_features(
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         font_features: &FontFeatures,
     ) -> Result<IDWriteTypography> {
         let direct_write_features = unsafe { factory.CreateTypography()? };
@@ -400,7 +392,7 @@ impl DirectWriteState {
             style,
         }: &Font,
         collection: &IDWriteFontCollection1,
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         custom_font_collection: &IDWriteFontCollection1,
         system_font_collection: &IDWriteFontCollection1,
         system_ui_font_name: &SharedString,
@@ -1803,7 +1795,7 @@ fn get_system_ui_font_name() -> SharedString {
 fn is_color_glyph(
     font_face: &IDWriteFontFace3,
     glyph_id: GlyphId,
-    factory: &IDWriteFactory5,
+    factory: &IDWriteFactory4,
 ) -> bool {
     let glyph_run = DWRITE_GLYPH_RUN {
         fontFace: ManuallyDrop::new(Some(unsafe { std::ptr::read(&****font_face) })),

@@ -56,8 +56,8 @@ struct GitHubRelease {
 }
 
 pub fn compare_versions(left: &str, right: &str) -> i8 {
-    let left = version_parts(left);
-    let right = version_parts(right);
+    let (left, left_rank) = version_parts(left);
+    let (right, right_rank) = version_parts(right);
     let len = left.len().max(right.len());
     for index in 0..len {
         let a = left.get(index).copied().unwrap_or(0);
@@ -69,12 +69,18 @@ pub fn compare_versions(left: &str, right: &str) -> i8 {
             return -1;
         }
     }
-    0
+    left_rank.cmp(&right_rank) as i8
 }
 
-fn version_parts(version: &str) -> Vec<u64> {
-    version
-        .trim()
+fn version_parts(version: &str) -> (Vec<u64>, u32) {
+    // Rank the installed RC below the final only after comparing the numeric
+    // core. GitHub announcements still have to pass numeric_version.
+    let version = version.trim();
+    let (core, rank) = version
+        .split_once("-rc.")
+        .and_then(|(core, n)| Some((core, n.parse::<u8>().ok()? as u32)))
+        .unwrap_or((version, u32::MAX));
+    let parts = core
         .trim_start_matches(['v', 'V'])
         .split('.')
         .map(|part| {
@@ -84,7 +90,8 @@ fn version_parts(version: &str) -> Vec<u64> {
                 .parse()
                 .unwrap_or(0)
         })
-        .collect()
+        .collect();
+    (parts, rank)
 }
 
 pub(crate) fn numeric_version(tag: &str) -> Option<&str> {
@@ -336,6 +343,11 @@ mod tests {
         .unwrap();
         assert_eq!(release.version, "2.4.0");
         assert!(has_newer_release("2.3.1", &release));
+        assert!(has_newer_release("2.4.0-rc.1", &release));
+        assert!(!has_newer_release("2.4.1-rc.1", &release));
+        assert_eq!(compare_versions("2.4.0-rc.2", "2.4.0-rc.10"), -1);
+        assert!(parse_github_release(r#"{"tag_name":"v2.4.1-rc.1"}"#).is_err());
+        assert!(parse_github_release(r#"{"tag_name":"v2.4.1","prerelease":true}"#).is_err());
         assert!(!has_newer_release("2.4.0", &release));
         assert!(parse_github_release("{").is_err());
     }

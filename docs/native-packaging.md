@@ -1,6 +1,6 @@
 # Native desktop verification
 
-The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. These branch and manual builds never publish. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
+The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. Branch and manual builds never publish their own packages. A separate manual retry can publish a verified tag run. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
 | Runner | Packages | Scope |
 | --- | --- | --- |
@@ -24,23 +24,84 @@ window should open in the same process. A corrupt database or a rule pointing
 to a missing host should keep the recovery window open. Keep both profile
 directories and any existing recovery files intact.
 
-## Stable tags
+## Release candidates are manual downloads only
 
-Merge through a reviewed PR, including a version-matched
-`.github/release-notes/vX.Y.Z.md`. Only a stable tag pushed by the maintainer
-on the current official main commit matching Cargo.toml releases the app.
-All five builds, tests, macOS signature and recovery checks must pass first.
-The publishing job accepts only the same run’s release assets, verifies
-their digests and four Electron channels, then checks the uploaded draft
-against the local list before publication. Inspect any partial draft before
-retrying. No preview or lab artifact is promoted.
+| Tag | Actions packages | GitHub Release | Public files including SHA256SUMS |
+| --- | --- | --- | --- |
+| `v2.0.1-rc.1` | `netcatty-<target>-rc` | Prerelease from draft through publication, `make_latest=false` | 20: Windows x64 EXE/ZIP, macOS Intel and Apple Silicon DMG/ZIP, both Linux CPUs in all four formats, five recording source archives and checksums |
+| `v2.0.1` | `netcatty-<target>-release` | Stable, explicitly Latest at publication | 27: also two migration ZIPs, the EXE blockmap and four validated `latest*.yml` files |
 
-The tag must still point to the original commit on main at upload time.
-Later commits on main are allowed. A newer or equal public release blocks publication.
-If the original tag run failed after package verification and no draft exists,
-the maintainer can dispatch build-packages on main with `retry_publish_run`
-set to the original run ID. This rechecks the successful jobs, downloads
-only that run's artifacts, and repeats verification with the tagged release notes.
+The RC keeps the signed migration ZIPs inside Actions for recovery checks only.
+Do not publish an update manifest, bump Homebrew or Nix, or promote a draft RC
+to stable. Rebuild the final version from its own reviewed commit and tag.
+Use a disposable profile and a separate machine or VM for manual testing.
+Do not overwrite a legacy Electron Mac installation with the native DMG.
+
+### Rehearse without publishing
+
+Run from the repository root with Python 3.11+, Node 24+, Bash, jq and sha256sum.
+The packaging tests substitute local Git and GitHub responses, including failed
+uploads and retries. Never run `publish.sh` directly as a dry run.
+
+```sh
+python3 -m unittest discover -s scripts/packaging -p 'test*.py'
+python3 scripts/test_stage_native_app.py
+node --test .github/scripts/test-update-nix-release.js
+cargo +1.100.1 test --locked -p netcatty-domain release_check
+```
+
+For the original Electron provider, verify the official 1.2.4 Mac ZIP against
+`mac_package_roles.ROLLBACK`, extract it, then run `python3 scripts/packaging/check-electron-mac-feed.py /path/to/Netcatty.app/Contents/Resources/app.asar`.
+The replay puts an RC first in Atom. Both 1.2.4 update checks use the stable
+GitHub provider, which resolves `/releases/latest` before reading the channel.
+Its notification service also trusts the REST Latest response. The 2.0.0
+startup and Settings checks use REST Latest and reject drafts, prereleases and
+non-numeric tags. Keep that boundary even if an RC appears first in the list.
+
+### Prepare and review a real release
+
+1. Record the current public Latest **ID and tag** from both endpoints below.
+   Use the actual responses, not the newest tag or the first Atom entry.
+   Merge a reviewed change to `workspace.package.version`, the corresponding
+   workspace entries in `Cargo.lock` and `.github/release-notes/<tag>.md`.
+   Use `X.Y.Z-rc.N` with N from 1 to 255, no leading zeros, or `X.Y.Z` for final.
+   Document manual installation, backup and known limitations. Do not claim
+   upgrade recovery or RDP fixes without separate acceptance evidence.
+2. Verify the clean checkout matches `origin/main`, the release commit passed CI,
+   and `python3 scripts/packaging/release.py --channel v2.0.1-rc.1 <current-latest-tag>`
+   returns `rc` (substitute the intended tag). Only after release approval may
+   `binaricat` push that single lightweight tag on the official main tip. **The
+   tag push publishes automatically** after all five builds and tests pass.
+3. Check both Mac signatures, notarization, stapling, Gatekeeper and recovery
+   logs. Test Windows NSIS in-place replacement and portable ZIP, both Mac
+   architectures, and AppImage, DEB, RPM and pacman on matching systems.
+   Test RC to final manually: `2.0.1-rc.1` precedes `2.0.1-rc.10` and `2.0.1`.
+   The first RC uses Windows PE `2.0.0.1`, Mac short version `2.0.1` with build
+   `2.0.1fc1`, DEB/RPM `2.0.1~rc.1` and Arch `2.0.1rc1`. The app keeps full
+   SemVer. A newer announcement does not enable native automatic installation.
+4. Repeat both Latest reads. For RC, require unchanged ID/tag, `draft=false`,
+   `prerelease=true`, exactly the manual inventory above and no stable feeds.
+   Download the release into an empty directory and run `sha256sum -c SHA256SUMS`.
+   On isolated 1.2.4 and 2.0.0 systems exercise automatic and manual checks:
+   an existing stable update is allowed; no RC prompt or RC asset request is.
+
+```sh
+gh api repos/binaricat/Netcatty/releases/latest --jq '{id,tag_name}'
+curl -fsSL -H 'Accept: application/json' https://github.com/binaricat/Netcatty/releases/latest | jq '{id,tag_name}'
+gh api repos/binaricat/Netcatty/releases/tags/v2.0.1-rc.1 --jq '{draft,prerelease,assets:[.assets[].name]}'
+```
+
+### Retry only the original verified upload
+
+If publication fails, first check whether the release is already public. Stop
+if it is. Inspect any partial draft and obtain approval to discard only that
+draft, keeping the tag. The workflow will not adopt or overwrite it. Once no
+draft remains, dispatch `build-packages` on main with `retry_publish_run` set
+to the original failed tag run ID, within artifact retention. Do not rerun the
+original jobs or move the tag. Retry checks the original first-attempt jobs,
+tagged version, notes and package digests again. Main may have advanced but
+must contain the tag commit. An equal or newer stable Latest blocks publication.
+Repeat the post-publication review above.
 
 Windows retains the unsigned 1.2.4 policy. Use the installed edition to
 update in place. macOS requires the in-app update for legacy installations,
