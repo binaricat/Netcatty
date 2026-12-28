@@ -246,3 +246,49 @@ fn local_file_references_only_cross_same_profile_import() {
     let bad = host("bad", json!({"identityFilePaths":["fixture\ninvalid"]}));
     assert_eq!(transfer_same_profile(&mut data, vec![bad], vec![], vec![], vec![], None).skipped_hosts, 1);
 }
+
+#[test]
+fn keyword_highlight_fields_import_for_hosts_only() {
+    let rules = json!([
+        {"id":"r1","label":"Error","patterns":["ERROR"],"color":"#ff5555","enabled":true}
+    ]);
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![
+            host("disabled", json!({"keywordHighlightEnabled": false})),
+            host(
+                "enabled",
+                json!({
+                    "keywordHighlightEnabled": true,
+                    "keywordHighlightRules": rules
+                }),
+            ),
+        ],
+        vec![
+            json!({"path": "GroupEnabled", "keywordHighlightEnabled": true}),
+            json!({"path": "GroupRules", "keywordHighlightRules": rules}),
+        ],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(report.skipped_group_configs, 2);
+    assert!(data.group_configs.is_empty());
+    assert_eq!(data.hosts[0].id, "disabled");
+    assert_eq!(
+        data.hosts[0].extras.get("keywordHighlightEnabled"),
+        Some(&json!(false))
+    );
+    assert_eq!(data.hosts[1].id, "enabled");
+    assert_eq!(
+        data.hosts[1].extras.get("keywordHighlightEnabled"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        data.hosts[1].extras.get("keywordHighlightRules"),
+        Some(&rules)
+    );
+}

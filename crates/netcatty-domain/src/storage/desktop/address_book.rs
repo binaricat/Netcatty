@@ -124,6 +124,8 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: 
                 | "sshInputCompatibility"
                 | "showLineTimestamps"
                 | "disableDynamicTabTitle"
+                | "keywordHighlightEnabled"
+                | "keywordHighlightRules"
                 | "pinned"
                 | "lastConnectedAt" => !group,
                 "sftpSudo" | "externalEditorShellIntegration" => !group && v == false,
