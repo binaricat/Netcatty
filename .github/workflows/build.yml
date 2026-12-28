@@ -388,10 +388,10 @@ jobs:
           if [[ "$RELEASE_BUILD" == true ]]; then
             : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
           fi
-          extra=()
-          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
+          args=(build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui)
+          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then args+=(--features native-successor-lab); fi
+          if [[ "$RELEASE_BUILD" != true ]]; then args+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" "${args[@]}"
       - name: Compile Intel recovery launcher on Apple Silicon
         run: |
           extra=()
