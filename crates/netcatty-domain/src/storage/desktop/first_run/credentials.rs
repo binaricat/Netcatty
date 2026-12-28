@@ -352,12 +352,19 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
         ("org.kde.kwalletd6", "/modules/kwalletd6"),
         ("org.kde.kwalletd5", "/modules/kwalletd5"),
     ] {
-        // Do not activate a second desktop's wallet daemon during migration.
-        let name = service.try_into().map_err(|_| unavailable())?;
-        if !bus.name_has_owner(name).map_err(|_| unavailable())? {
+        // A stopped, activatable wallet may still hold the original entry.
+        // Never start it implicitly, even if its owner exits between calls.
+        let name = zbus::names::BusName::try_from(service).map_err(|_| unavailable())?;
+        if !bus.name_has_owner(name.clone()).map_err(|_| unavailable())? {
+            if bus.list_activatable_names().map_err(|_| unavailable())?
+                .iter().any(|candidate| candidate.as_str() == service)
+            {
+                return Err(unavailable());
+            }
             continue;
         }
-        let proxy = Proxy::new(&connection, service, path, "org.kde.KWallet")
+        let owner = bus.get_name_owner(name).map_err(|_| unavailable())?;
+        let proxy = Proxy::new(&connection, owner.as_str(), path, "org.kde.KWallet")
             .map_err(|_| unavailable())?;
         let mut seen = HashSet::new();
         for method in ["networkWallet", "localWallet"] {
