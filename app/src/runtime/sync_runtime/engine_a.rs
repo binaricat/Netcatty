@@ -47,6 +47,19 @@ impl SyncRuntime {
     /// `tombstones`, `strategy`, and `master_key_config` across app restarts.
     pub fn new(checkpoints_dir: PathBuf) -> Self {
         let state_path = Self::state_file_path(&checkpoints_dir);
+        if let Some(runtime) = Self::load_existing(checkpoints_dir.clone()) {
+            return runtime;
+        }
+        let mut runtime = Self::empty(checkpoints_dir);
+        runtime.history = history::load(&runtime.state.checkpoints_dir);
+        if state_path.try_exists().unwrap_or(true) || runtime.persist_state().is_err() {
+            runtime.desktop_pending = true;
+        }
+        runtime
+    }
+
+    pub(super) fn load_existing(checkpoints_dir: PathBuf) -> Option<Self> {
+        let state_path = Self::state_file_path(&checkpoints_dir);
         if let Ok(raw) = fs::read_to_string(&state_path) {
             if let Ok(persisted) = serde_json::from_str::<PersistedSyncRuntimeState>(&raw) {
                 let security_state = if persisted.master_key_config.is_some() {
@@ -54,7 +67,7 @@ impl SyncRuntime {
                 } else {
                     SecurityState::NoKey
                 };
-                return Self {
+                return Some(Self {
                     desktop_pending: false,
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
@@ -94,16 +107,10 @@ impl SyncRuntime {
                         checkpoints_dir,
                     },
                     crypto: WebCryptoCompatibleCrypto,
-                };
+                });
             }
         }
-
-        let mut runtime = Self::empty(checkpoints_dir);
-        runtime.history = history::load(&runtime.state.checkpoints_dir);
-        if state_path.try_exists().unwrap_or(true) || runtime.persist_state().is_err() {
-            runtime.desktop_pending = true;
-        }
-        runtime
+        None
     }
 
     fn empty(checkpoints_dir: PathBuf) -> Self {

@@ -235,7 +235,11 @@ pub(in crate::chrome::settings) fn render_sync_tab(
                     .text_size(px(14.0))
                     .line_height(px(20.0))
                     .text_color(tokens.muted_foreground)
-                    .child(messages.text("cloudSync.gate.desc")),
+                    .child(messages.text(if view.state.sync_master_key_configured {
+                        "cloudSync.unlock.desc"
+                    } else {
+                        "cloudSync.gate.desc"
+                    })),
             )
             .child(
                 div()

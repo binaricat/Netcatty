@@ -57,7 +57,25 @@ impl SyncRuntime {
             return Ok(None);
         }
         let lock = self.state_lock()?;
-        self.assert_saved_config(None)?;
+        if let Err(error) = self.assert_saved_config(None) {
+            // Another process may have configured sync while we read the desktop
+            // profile. Adopt its complete locked replica, never the stale password.
+            let Some(mut saved) = Self::load_existing(self.state.checkpoints_dir.clone())
+                .filter(|rt| rt.state.master_key_config.is_some())
+            else {
+                return Err(error);
+            };
+            saved.remembered = self.remembered.take();
+            saved.include_chat_history = self.include_chat_history;
+            saved.plugin_host = std::mem::take(&mut self.plugin_host);
+            saved.schedule = std::mem::take(&mut self.schedule);
+            std::mem::swap(
+                &mut saved.security_generation,
+                &mut self.security_generation,
+            );
+            *self = saved;
+            return Ok(None);
+        }
         let Some(handoff) = handoff else {
             self.desktop_pending = false;
             return Ok(None);
@@ -281,8 +299,12 @@ mod tests {
         assert!(
             stale
                 .adopt_desktop(&mut settings, Some(source(pass)))
-                .is_err()
+                .unwrap()
+                .is_none()
         );
+        assert_eq!(stale.state.security_state, SecurityState::Locked);
+        assert!(stale.unlock_master_key(pass).is_err());
+        stale.unlock_master_key("newer native password").unwrap();
         assert_eq!(
             SyncRuntime::new(dir.path().join("checkpoints"))
                 .state
