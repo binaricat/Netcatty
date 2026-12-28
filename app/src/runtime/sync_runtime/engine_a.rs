@@ -16,6 +16,10 @@ impl SyncRuntime {
     /// Return a shared process-wide `Arc<tokio::sync::Mutex<SyncRuntime>>` for `checkpoints_dir`
     /// so `NetcattyShell` and `SettingsWindow` operate on a single consistent runtime.
     pub fn shared(checkpoints_dir: PathBuf) -> Arc<AsyncMutex<Self>> {
+        if netcatty_domain::profile_directory::profile_detached() {
+            // No profile yet. Do not read or create a relative store in the launch directory.
+            return Arc::new(AsyncMutex::new(Self::empty(PathBuf::new())));
+        }
         let map = SHARED_SYNC_RUNTIMES.get_or_init(|| SyncMutex::new(BTreeMap::new()));
         let mut guard = map.lock();
         guard
@@ -93,7 +97,14 @@ impl SyncRuntime {
             }
         }
 
-        let runtime = Self {
+        let mut runtime = Self::empty(checkpoints_dir);
+        runtime.history = history::load(&runtime.state.checkpoints_dir);
+        let _ = runtime.persist_state();
+        runtime
+    }
+
+    fn empty(checkpoints_dir: PathBuf) -> Self {
+        Self {
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,
@@ -111,7 +122,7 @@ impl SyncRuntime {
             checkpoint_generation: None,
             pending_key_updates: BTreeMap::new(),
             remote_anchors: BTreeMap::new(),
-            history: history::load(&checkpoints_dir),
+            history: Vec::new(),
             state: SyncRuntimeState {
                 device_id: generate_device_id(),
                 device_name: get_default_device_name(),
@@ -132,9 +143,7 @@ impl SyncRuntime {
                 checkpoints_dir,
             },
             crypto: WebCryptoCompatibleCrypto,
-        };
-        let _ = runtime.persist_state();
-        runtime
+        }
     }
 
     pub(super) fn state_file_path(checkpoints_dir: &Path) -> PathBuf {

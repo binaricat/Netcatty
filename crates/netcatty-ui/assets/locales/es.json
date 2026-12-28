@@ -1,5 +1,11 @@
 {
   "profile.openError": "No se pudieron abrir los datos locales. Comprueba los permisos y vuelve a abrir Netcatty.",
+  "profile.loading": "Cargando la bóveda…",
+  "profile.invalidPort": "Introduce un puerto de host válido (1–65535) antes de conectarte.",
+  "profile.invalidProxy": "El tipo o el puerto del proxy guardado no es válido. Corrige la configuración del proxy antes de conectarte.",
+  "profile.invalidRoute": "Corrige la configuración del proxy o del host de salto de esta ruta antes de conectarte.",
+  "profile.unavailable": "La bóveda no está disponible.",
+  "profile.partialImport": "Error de subida. No se pudieron verificar algunos registros locales. La copia en la nube no se sobrescribió.",
   "action.convertToHost": "Convertir en host",
   "action.copy": "Copiar",
   "action.copyPublicKey": "Copiar clave pública",

@@ -1,6 +1,8 @@
 //! First-run, read-only adoption of Electron's TerminalSettings. Do not run
 //! desktop default migrations against cloud imports or subsequent native loads.
-use super::{Db, DomainError};
+#[cfg(any(target_os = "linux", windows, test))]
+use super::Db;
+use super::{DomainError, seed::Reader};
 use crate::{
     models::{AppSettings, TerminalSettings},
     terminal_images::ImageOptions,
@@ -12,13 +14,55 @@ const TERMINAL: &str = "netcatty_term_settings_v1";
 const EXIT_MIGRATED: &str = "netcatty_term_auto_close_exit_migrated_v1";
 const SHIFT_MIGRATED: &str = "netcatty_term_shift_enter_newline_migrated_v1";
 
-pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainError> {
-    let Some(mut fields) = db
-        .read(TERMINAL)?
-        .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok())
-    else {
+pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), DomainError> {
+    let Some(raw) = db.read(TERMINAL)? else { return Ok(()) };
+    let Ok(mut fields) = serde_json::from_str::<Map<String, Value>>(&raw) else {
+        db.malformed();
+        if db.recovering() {
+            if let Some(system) = settings.extras.get_mut("systemPrefs") {
+                system["startupLanding"] = "vault".into();
+            }
+        }
         return Ok(());
     };
+    if db.recovering() {
+        // Treat the executable and argv as one choice. In particular never
+        // transfer an orphaned command line to the system default shell.
+        let shell = fields.get("localShell");
+        let args = fields.get("localShellArgs");
+        let valid = shell.is_none_or(|v| v.as_str().is_some_and(|s| !s.chars().any(char::is_control)))
+            && args.is_none_or(|v| v.as_array().is_some_and(|a| a.is_empty() || (
+                shell.and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                && a.iter().all(|arg| arg.as_str().is_some_and(|s| !s.contains('\0')))
+            )));
+        if !valid {
+            db.malformed();
+            fields.remove("localShell");
+            fields.remove("localShellArgs");
+            if let Some(system) = settings.extras.get_mut("systemPrefs") {
+                system["startupLanding"] = "vault".into();
+            }
+        }
+        if let Some(policy) = fields.get_mut("osc52Clipboard") {
+            if !matches!(policy.as_str(), Some("off" | "write-only" | "prompt" | "read-write")) {
+                db.malformed();
+                *policy = "off".into();
+            }
+        }
+        for (key, safe) in [("sshAutoReconnectEnabled", false), ("confirmBeforeMultilinePaste", true)] {
+            if let Some(flag) = fields.get_mut(key).filter(|v| !v.is_boolean()) {
+                db.malformed();
+                *flag = safe.into();
+            }
+        }
+        if let Some(rules) = fields.get_mut("keywordHighlightRules").and_then(Value::as_array_mut) {
+            rules.retain(|rule| {
+                let keep = crate::models::KeywordHighlightRule::deserialize(rule).is_ok();
+                if !keep { db.malformed(); }
+                keep
+            });
+        }
+    }
     // Match settingsStateDefaults.ts. A legacy materialized default should
     // change once, while a user who chose it again keeps the explicit choice.
     if fields.get("autoCloseOnExit") == Some(&Value::Bool(true))
@@ -48,6 +92,7 @@ pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainErro
     let mut prefs = match TerminalSettings::deserialize(&raw) {
         Ok(prefs) => prefs,
         Err(_) => {
+            db.malformed();
             let Some(fields) = raw.as_object_mut() else {
                 return Ok(());
             };
@@ -141,7 +186,7 @@ fn normalize(prefs: &mut TerminalSettings) {
 mod tests;
 
 pub(super) fn seed_toolbar(
-    db: &Db,
+    db: &dyn Reader,
     initial: &mut crate::models::SettingsDiskEnvelope,
 ) -> Result<(), DomainError> {
     const DIRECTORY: &str = "netcatty_terminal_ymodem_send_dir_v1";
@@ -152,10 +197,7 @@ pub(super) fn seed_toolbar(
         initial.local_ui.insert(DIRECTORY.into(), dir.into());
     }
     const CONTAINERS: &str = "netcatty_container_runtime_v1";
-    if let Some(saved) = db
-        .read(CONTAINERS)?
-        .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok())
-    {
+    if let Some(saved) = db.json::<Map<String, Value>>(CONTAINERS)? {
         let mut preferences = Map::new();
         for (host, entry) in saved {
             if host.is_empty()
@@ -195,9 +237,7 @@ pub(super) fn seed_toolbar(
         initial.local_ui.insert(WIDTH.into(), Value::String(raw));
     }
     const KEY: &str = "netcatty_terminal_toolbar_layout_v1";
-    if let Some(layout) = db
-        .read(KEY)?
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    if let Some(layout) = db.json::<Value>(KEY)?
         .filter(|v| v.is_object() || v.is_array())
     {
         initial.local_ui.insert(KEY.into(), layout);
@@ -228,22 +268,34 @@ impl crate::FileVaultStore {
     }
 }
 
-fn read_device_tip(db: &Db, id: &str) -> Result<bool, DomainError> {
+fn read_device_tip(db: &dyn Reader, id: &str) -> Result<bool, DomainError> {
     let key = format!("{}{id}", crate::protocol::NETWORK_DEVICE_TIP_PREFIX);
-    Ok(db.read(&key)?.as_deref() == Some("true"))
+    Ok(db.flag(&key)?.unwrap_or(false))
 }
 
-fn read_encoding(db: &Db, key: &str) -> Result<Option<String>, DomainError> {
-    Ok(db
-        .read(key)?
-        .filter(|s| matches!(s.as_str(), "utf-8" | "gb18030")))
+fn read_encoding(db: &dyn Reader, key: &str) -> Result<Option<String>, DomainError> {
+    Ok(db.read(key)?.filter(|s| {
+        let valid = matches!(s.as_str(), "utf-8" | "gb18030");
+        if !valid { db.malformed(); }
+        valid
+    }))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(super) fn recover_host_preferences(
+    db: &Db,
+    hosts: &[crate::models::Host],
+    initial: &mut crate::models::SettingsDiskEnvelope,
+    partial: &mut bool,
+) -> Result<(), DomainError> {
+    seed_host_preferences(&super::seed::Recovery(db, std::cell::Cell::from_mut(partial)), hosts, initial)
 }
 
 /// Snapshot adapters cannot consult Electron on the next attach. Read only
 /// keys for imported hosts, leaving the syncable host charset untouched.
 #[cfg(any(target_os = "linux", windows, test))]
 pub(super) fn seed_host_preferences(
-    db: &Db,
+    db: &dyn Reader,
     hosts: &[crate::models::Host],
     initial: &mut crate::models::SettingsDiskEnvelope,
 ) -> Result<(), DomainError> {

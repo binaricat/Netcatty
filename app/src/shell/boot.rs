@@ -1,6 +1,46 @@
 use super::*;
 
 impl NetcattyShell {
+    pub(crate) fn attach_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = window.focused(cx);
+        let mut ready = Self::new(self.appearance.clone(), window, cx);
+        // Keep the original input entities, including selections, IME composition and
+        // subscriptions. Rebuilding from strings would also reset password edits.
+        macro_rules! retain {
+            ($($field:ident),* $(,)?) => {$(std::mem::swap(&mut self.$field, &mut ready.$field);)*};
+        }
+        retain!(
+            input_subscriptions, focus_handle, vault_list_focus, vault_nav_section,
+            vault_search_input, vault_dropdown, vault_modal, new_group_input, new_group_parent,
+            vault_aside, host_editor_width, host_editor_scroll, parked_host_editor,
+            aside_editing_host_id, aside_editing_group_path, host_form_initial, host_copy_draft,
+            aside_protocol, aside_distro, aside_group, plugin_host_draft, aside_icon_picker,
+            aside_auth_method, aside_sub_panel, aside_serial_baud, aside_label_input,
+            aside_hostname_input, aside_port_input, aside_username_input, aside_password_input,
+            aside_domain_input, local_label_input, local_shell_input, local_start_dir_input,
+            local_startup_cmd_input, protocol_dialog, import_destination, vault_import_step,
+            quick_switcher_input, quick_switcher_open, quick_switcher_previous_focus,
+            quick_switcher_selected, quick_switcher_keyboard_nav, quick_switcher_scroll,
+            quick_connect, quick_connect_ports, quick_connect_endpoint_input,
+            quick_connect_domain_input, quick_connect_username_input, quick_connect_password_input,
+        );
+        ready.set_active_tab_id(self.active_tab_id.clone());
+        *self = ready;
+        if !self.app_locked {
+            if let Some(focus) = focus { window.focus(&focus, cx); }
+        }
+        cx.notify();
+    }
+
+    // Recheck the password against the installed verifier. No unlock token
+    // survives the handoff, and a failed check leaves the normal lock active.
+    pub(crate) fn resume_lock_password(&mut self, pass: zeroize::Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.app_locked { return; }
+        let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        input.update(cx, |field, cx| field.set_value(pass.as_str().to_owned(), window, cx));
+        self.submit_lock_password(None, input, window, cx);
+    }
+
     pub fn new(
         appearance: Entity<AppearanceStore>,
         window: &mut Window,
@@ -31,16 +71,21 @@ impl NetcattyShell {
             }
             return shell;
         }
+        if netcatty_domain::profile_directory::profile_detached() {
+            return Self::with_storage(appearance, None, None, window, cx);
+        }
+        #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
+        if cx.has_global::<crate::migration_recovery::Prepared>() {
+            if let Some((vault, settings)) = cx.global_mut::<crate::migration_recovery::Prepared>().0.take() {
+                return Self::with_storage(appearance, Some(vault), Some(settings), window, cx);
+            }
+        }
         let settings = SettingsRuntime::open_default();
         let vault = settings.as_ref().ok().map(|_| VaultRuntime::open_default()).transpose();
-        if settings.is_err() || vault.is_err() {
-            #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
-            if crate::upgrade_pending() { crate::upgrade_failed(); }
-            let message=crate::chrome::i18n::Messages::current(cx).text("profile.openError");
-            window.defer(cx,move |_,_|{toast_error(message,None);});
-        }
         let vault_runtime = vault.ok().flatten().map(|mut vault| {
-            let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
+            if !netcatty_domain::FileVaultStore::desktop_import_incomplete(vault.root_dir()) {
+                let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
+            }
             vault
         });
         Self::with_storage(appearance, vault_runtime, settings.ok(), window, cx)
@@ -66,7 +111,12 @@ impl NetcattyShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let input_owner = window.window_handle().window_id();
-        if !cx.has_global::<crate::app_icon::ActiveIcon>() {
+        // Detached startup installed defaults without a persistence callback.
+        // Replace them once, without resetting live preferences in later windows.
+        let attaching = settings_runtime.is_some() && cx
+            .try_global::<netcatty_terminal::backend::TerminalSearchPreference>()
+            .is_some_and(|preference| preference.save.is_none());
+        if attaching || !cx.has_global::<crate::app_icon::ActiveIcon>() {
             let saved = settings_runtime.as_ref().and_then(|s| s.settings().extras.get("appearancePrefs"))
                 .and_then(|prefs| prefs.get("appIconVariant")).and_then(|v| v.as_str()).unwrap_or("original");
             crate::app_icon::select(crate::app_icon::resolve(saved), cx);
@@ -89,11 +139,11 @@ impl NetcattyShell {
             });
             (open, save)
         };
-        if !cx.has_global::<netcatty_terminal::backend::TerminalSearchPreference>() {
+        if attaching || !cx.has_global::<netcatty_terminal::backend::TerminalSearchPreference>() {
             let (open, save) = read_visibility("netcatty_terminal_search_open_v1");
             cx.set_global(netcatty_terminal::backend::TerminalSearchPreference { open, save });
         }
-        if !cx.has_global::<netcatty_terminal::backend::TerminalComposePreference>() {
+        if attaching || !cx.has_global::<netcatty_terminal::backend::TerminalComposePreference>() {
             let (open, save) = read_visibility("netcatty_terminal_compose_bar_open_v1");
             cx.set_global(netcatty_terminal::backend::TerminalComposePreference { open, save });
         }
@@ -235,7 +285,7 @@ impl NetcattyShell {
         }));
 
         use crate::chrome::sftp::shortcuts::FileShortcuts;
-        if cx.try_global::<FileShortcuts>().is_none()
+        if attaching || cx.try_global::<FileShortcuts>().is_none()
             || cx.try_global::<netcatty_terminal::input::font_zoom::Bindings>().is_none()
             || cx.try_global::<crate::chrome::top_tabs::shortcuts::NumberShortcuts>().is_none()
         {
@@ -247,12 +297,12 @@ impl NetcattyShell {
             crate::chrome::vault::sidebar::VaultNavSidebarPrefs::apply_desktop_layout(&layout, cx);
         }
         use crate::chrome::top_tabs::RemoveDragArea;
-        if cx.try_global::<RemoveDragArea>().is_none() {
+        if attaching || cx.try_global::<RemoveDragArea>().is_none() {
             Self::publish_tab_drag_area(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);
         }
         subscriptions.push(cx.observe_global::<RemoveDragArea>(|_, cx| cx.notify()));
         use crate::chrome::vault::HostListPreferences;
-        if cx.try_global::<HostListPreferences>().is_none() {
+        if attaching || cx.try_global::<HostListPreferences>().is_none() {
             Self::publish_host_navigation(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);
         }
         subscriptions.push(cx.observe_global::<HostListPreferences>(|this, cx| {
@@ -279,7 +329,26 @@ impl NetcattyShell {
                     store.set_ui_language(crate::chrome::settings::resolve_supported_locale(&settings_snapshot.ui_language), cx);
                 });
                 match (window_role == ShellWindowRole::Primary).then(|| sr.load_session_restore()) {
-                    Some(Ok(snap)) if !snap.tabs.is_empty() => {
+                    Some(Ok(mut snap)) if !snap.tabs.is_empty() => {
+                        // A stale pane can dial its recorded networkTarget even
+                        // when the corresponding Vault host is no longer live.
+                        if let Some(vault) = &vault_runtime {
+                            snap.tabs.retain_mut(|tab| {
+                                let blocked = vault.requires_manual_recovery(tab.host_id.as_deref());
+                                let Some(layout) = snap.workspaces.get_mut(&tab.tab_id) else { return !blocked };
+                                let excluded = layout.panes.iter().filter(|(_, p)| vault.requires_manual_recovery(p.host_id.as_deref()))
+                                    .map(|(id, _)| id.clone()).collect();
+                                if !layout.prune_restore_panes(excluded) { return false; }
+                                if blocked {
+                                    let Some(pane) = layout.panes.get(&layout.focused_session_id) else { return false };
+                                    *tab = netcatty_domain::models::settings::SessionRestoreTab {
+                                        tab_id: tab.tab_id.clone(), title: tab.title.clone(), ..pane.clone()
+                                    };
+                                }
+                                true
+                            });
+                            snap.workspaces.retain(|id, _| snap.tabs.iter().any(|t| t.tab_id == *id));
+                        }
                         restored_workspaces=snap.workspaces;
                         workspace_tab_ids.extend(restored_workspaces.iter()
                             .filter(|(_, ws)| ws.explicit_workspace || ws.custom_name.is_some())

@@ -4,6 +4,7 @@
 pub(super) mod forwards;
 mod routes;
 mod same_profile;
+pub(super) use same_profile::metadata;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -18,6 +19,89 @@ pub struct DesktopImport {
     pub skipped_group_configs: usize,
     pub skipped_proxies: usize,
     pub skipped_forwards: usize,
+}
+
+pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) {
+    for mut host in recovery_hosts(rows, &payload.hosts) {
+        let mut fields = host.extras.remove("recoveryFields").unwrap_or_default();
+        host.proxy_profile_id = fields["proxyProfileId"].as_str().map(str::to_owned);
+        host.host_chain = serde_json::from_value(fields["hostChain"].clone()).ok();
+        crate::models::sync::legacy_rows::port(&mut fields, "port");
+        for key in ["gpuiInvalidPort", crate::models::sync::legacy_rows::STRING_PORT] {
+            if let Some(value) = fields.get(key) { host.extras.insert(key.into(), value.clone()); }
+        }
+        host.port = fields.get("port").map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0));
+        host.extras.insert("gpuiUnverifiedHost".into(), true.into());
+        host.apply_local_host_defaults();
+        payload.hosts.push(host);
+    }
+    payload.refresh_desktop_routes();
+}
+
+// The executable graph must never double as the list of visible hosts. Keep
+// untrusted route text in the editor only; never copy a credential or a slot.
+pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
+    let active: HashSet<_> = accepted.iter().map(|h| h.id.as_str()).collect();
+    let duplicates = routes::duplicates(rows);
+    let mut reserved: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
+    let mut drafts = Vec::new();
+    for row in rows {
+        let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let mut id = text("id");
+        if active.contains(id.as_str()) || (text("hostname").trim().is_empty() && text("label").trim().is_empty()) { continue; }
+        if id.trim().is_empty() || duplicates.contains(&id) {
+            let digest = backup_codec::digest(row.to_string().as_bytes());
+            let stem = Uuid::from_bytes(digest[..16].try_into().unwrap());
+            let mut index = 0;
+            loop {
+                id = format!("recovery-{stem}-{index}");
+                if reserved.insert(id.clone()) { break; }
+                index += 1;
+            }
+        }
+        let mut host = Host {
+            id, label: text("label"), hostname: text("hostname"), username: text("username"),
+            group: row["group"].as_str().map(str::to_owned),
+            notes: row["notes"].as_str().map(str::to_owned),
+            tags: row["tags"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            ..Default::default()
+        };
+        host.extras.insert("recoveryFields".into(), Host::recovery_fields(row));
+        drafts.push(host);
+    }
+    drafts
+}
+
+/// Apply only explicit corrections to the unique original, never construct a
+/// connection from the lossy display projection. Callers revalidate the graph.
+#[cfg(target_os = "macos")]
+pub(super) fn apply_repair(row: &mut Value, draft: &Host) -> bool {
+    let Some(fields) = draft.extras.get("recoveryFields") else { return false };
+    let mut original = Host::recovery_fields(row);
+    let address = row["hostname"].as_str().unwrap_or_default();
+    if row["id"] != draft.id || draft.id.trim().is_empty()
+        || (!row["protocol"].is_null() && row["protocol"] != "ssh")
+        || draft.hostname.is_empty() || draft.hostname.chars().any(|c| c.is_whitespace() || c.is_control())
+        || (!address.is_empty() && address != draft.hostname)
+        || row["username"].as_str().unwrap_or_default() != draft.username
+        || !Host::valid_recovery_edit(&original, fields)
+    { return false; }
+    if address.is_empty() && ["password", "identityId", "identityFileId", "identityFilePaths", "totp", "group"]
+        .iter().any(|&k| !row[k].is_null() && row[k] != "") { return false; }
+    let port_changed = original["port"] != fields["port"];
+    if port_changed {
+        if row["port"].as_u64().is_some_and(|p| (1..=65535).contains(&p))
+            || !fields["port"].as_u64().is_some_and(|p| (1..=65535).contains(&p))
+        { return false; }
+        original["port"] = fields["port"].clone();
+    }
+    if original != *fields || (!port_changed && !address.is_empty()) { return false; }
+    if port_changed { row["port"] = fields["port"].clone(); }
+    row["hostname"] = json!(draft.hostname);
+    row["label"] = json!(draft.label);
+    row["tags"] = json!(draft.tags);
+    row["notes"] = json!(draft.notes);
+    true
 }
 
 fn desktop_options(value: &Value, rdp: bool) -> bool {
@@ -266,7 +350,6 @@ pub(super) fn transfer(
 
 // First-run migration stays on the original device/account. File references
 // are preserved as strings, never opened or executed during the import.
-#[cfg(any(target_os = "linux", windows, test))]
 pub(super) fn transfer_same_profile(
     payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
     profiles: Vec<Value>, global_proxy: Option<&str>,
@@ -274,11 +357,56 @@ pub(super) fn transfer_same_profile(
     transfer_checked(payload, hosts, configs, groups, profiles, global_proxy, true)
 }
 
+// Credential recovery may have removed a profile, identity or jump. Recheck
+// the decrypted graph before clearing a missing default or importing rules.
+pub(super) fn retain_resolved(payload: &mut SyncPayload, global_proxy: Option<&str>) {
+    let identities: HashSet<_> = payload.identities.iter()
+        .filter(|i| !i.username.trim().is_empty())
+        .filter(|i| i.password.as_deref().is_some_and(|p| !p.is_empty()))
+        .map(|i| i.id.as_str())
+        .collect();
+    let usable = |proxy: &crate::models::ProxyConfig| {
+        proxy.identity_id.as_deref()
+            .is_none_or(|id| id.is_empty() || identities.contains(id))
+    };
+    payload.proxy_profiles.retain(|profile| usable(&profile.config));
+    let profiles: HashSet<_> = payload.proxy_profiles.iter().map(|p| p.id.as_str()).collect();
+    let missing_global = global_proxy.is_some_and(|id| !profiles.contains(id));
+    let resolved = |id: Option<&str>, inline: Option<&crate::models::ProxyConfig>| {
+        id.is_none_or(|id| profiles.contains(id)) && inline.is_none_or(usable)
+    };
+    let mut blocked: HashSet<_> = payload.group_configs.iter()
+        .filter(|g| !resolved(g.proxy_profile_id.as_deref(), g.proxy_config.as_ref()))
+        .map(|g| g.path.clone())
+        .collect();
+    payload.group_configs.retain(|g| !under(&g.path, &blocked));
+    payload.hosts.retain(|host| {
+        resolved(host.proxy_profile_id.as_deref(), host.proxy_config.as_ref())
+            && !under(host.group.as_deref().unwrap_or_default(), &blocked)
+            && (!missing_global || routes::independent_of_default(host, &payload.group_configs))
+    });
+    routes::retain_complete(&mut payload.hosts, &mut payload.group_configs, &mut blocked);
+    payload.custom_groups.retain(|path| !under(path, &blocked));
+}
+
 fn transfer_checked(
     payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
     profiles: Vec<Value>, global_proxy: Option<&str>, same_profile: bool,
 ) -> DesktopImport {
+    // A missing collection is empty. A present but unreadable collection is
+    // represented by [null]: no grouped host has a known inheritance path.
+    let unknown_groups = same_profile && matches!(configs.as_slice(), [Value::Null]);
     let profile_count = profiles.len();
+    let mut profiles = profiles;
+    let mut repaired_profiles = HashSet::new();
+    if same_profile {
+        for profile in &mut profiles {
+            if let Some(config) = profile.get_mut("config") { crate::models::sync::legacy_rows::proxy(config); }
+            if same_profile::repair_metadata(profile, Some("updatedAt")) {
+                repaired_profiles.insert(profile["id"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+    }
     payload.proxy_profiles = routes::profiles(profiles, same_profile);
     let proxies = payload
         .proxy_profiles
@@ -292,13 +420,22 @@ fn transfer_checked(
             portable(item, group, &proxies)
         }
     };
-    let missing_global = global_proxy.is_some_and(|id| !proxies.contains(id));
+    // Some("") deliberately fails closed for an unreadable default setting.
+    let missing_global = global_proxy.is_some_and(|id| !payload.proxy_profiles.iter().any(|p| {
+        p.id == id && !crate::models::sync::legacy_rows::invalid(&p.config)
+    }));
     let total = hosts.len();
     let config_count = configs.len();
     let mut blocked = HashSet::new();
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
-    for item in configs {
+    let mut repaired_groups = HashSet::new();
+    for mut item in configs {
+        if same_profile {
+            crate::models::sync::legacy_rows::numeric_port(&mut item, "port");
+            if let Some(config) = item.get_mut("proxyConfig") { crate::models::sync::legacy_rows::proxy(config); }
+        }
+        let repaired = same_profile && same_profile::repair_options(&mut item, true);
         let Some(path) = item["path"].as_str() else {
             continue;
         };
@@ -313,6 +450,9 @@ fn transfer_checked(
                     blocked.insert(key);
                     continue;
                 }
+                if repaired {
+                    repaired_groups.insert(key);
+                }
                 config.sanitize_for_vault();
                 candidates.push(config);
             }
@@ -321,28 +461,23 @@ fn transfer_checked(
             }
         }
     }
-    let mut overrides = HashSet::new();
-    candidates.retain(|cfg| {
-        if under(&cfg.path, &blocked) {
-            return false;
-        }
-        if cfg.direct_proxy == Some(true)
-            || cfg.proxy_config.is_some()
-            || cfg.proxy_profile_id.is_some()
-        {
-            overrides.insert(cfg.path.clone());
-        }
-        true
-    });
+    candidates.retain(|cfg| !under(&cfg.path, &blocked));
     let duplicates = routes::duplicates(&hosts);
     let mut imported = Vec::new();
+    let mut repaired_hosts = HashSet::new();
     for mut item in hosts {
+        if same_profile {
+            crate::models::sync::legacy_rows::host(&mut item);
+        }
+        let repaired = same_profile && same_profile::repair_options(&mut item, false);
         if !accepts(&item, false) {
             continue;
         }
         let serial = item["protocol"] == "serial";
         crate::models::normalize_serial_port(&mut item);
-        crate::models::discard_invalid_icon_values(&mut item);
+        if !same_profile {
+            crate::models::discard_invalid_icon_values(&mut item);
+        }
         let Ok(mut host) = serde_json::from_value::<Host>(item) else {
             continue;
         };
@@ -367,33 +502,40 @@ fn transfer_checked(
                 .hostname
                 .chars()
                 .any(|c| (!serial && c.is_whitespace()) || c.is_control())
-            || (!path.is_empty() && (!canonical(path) || under(path, &blocked)))
-            || (!serial
-                && missing_global
-                && host.direct_proxy != Some(true)
-                && host.proxy_config.is_none()
-                && host.proxy_profile_id.is_none()
-                && !under(path, &overrides))
+            || (!path.is_empty() && (unknown_groups || !canonical(path) || under(path, &blocked)))
+            || (missing_global && !routes::independent_of_default(&host, &candidates))
         {
             continue;
+        }
+        if repaired {
+            repaired_hosts.insert(host.id.clone());
         }
         host.apply_local_host_defaults();
         imported.push(host);
     }
     routes::retain_complete(&mut imported, &mut candidates, &mut blocked);
-    let report = DesktopImport {
+    // Count a partial row once even if later pruned by a dependency.
+    let mut report = DesktopImport {
         skipped_forwards: 0,
-        skipped_proxies: profile_count - payload.proxy_profiles.len(),
+        skipped_proxies: profile_count
+            - payload.proxy_profiles.iter().filter(|p| !repaired_profiles.contains(&p.id)).count()
+            + usize::from(same_profile && missing_global),
         imported_hosts: imported.len(),
-        skipped_hosts: total - imported.len(),
-        skipped_group_configs: config_count - candidates.len(),
+        skipped_hosts: total - imported.iter().filter(|h| !repaired_hosts.contains(&h.id)).count(),
+        skipped_group_configs: config_count
+            - candidates.iter().filter(|g| !repaired_groups.contains(&g.path)).count(),
     };
     let mut unique = HashSet::new();
+    let group_count = groups.len();
     payload.custom_groups = groups
         .into_iter()
         .filter(|path| canonical(path) && !under(path, &blocked) && unique.insert(path.clone()))
         .collect();
+    if same_profile {
+        report.skipped_group_configs += group_count - payload.custom_groups.len();
+    }
     payload.group_configs = candidates;
     payload.hosts = imported;
+    if same_profile { payload.refresh_desktop_routes(); }
     report
 }

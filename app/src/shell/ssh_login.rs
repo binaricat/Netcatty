@@ -208,6 +208,9 @@ impl NetcattyShell {
         mut form: TerminalLoginSelection,
         cx: &mut Context<Self>,
     ) -> Result<Option<SshLogin>, String> {
+        if let Some(reason) = self.session_execution_error(&form.session_id, cx) {
+            return Err(reason.into());
+        }
         let (credential,selected_identity)=self.resolve_ssh_login_material(&mut form)?;
         if form.remember {
             let session = self
@@ -269,6 +272,10 @@ impl NetcattyShell {
             let id = form.session_id;
             cx.defer(move |cx| {
                 let _ = shell.update(cx, |s, cx| {
+                    if let Some(reason) = s.session_execution_error(&id, cx) {
+                        toast_error(reason, None);
+                        return false;
+                    }
                     s.workspace_controller.sessions.reconnect_session(&id, cx)
                 });
             });

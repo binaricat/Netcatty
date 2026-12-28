@@ -72,7 +72,7 @@ pub fn normalize_group_target_path(value: &str) -> String {
 /// paths can have their own connection defaults). New choices use canonical paths.
 pub fn host_group_for_save(value: &str, original: Option<&str>) -> Option<String> {
     if Some(value) == original {
-        return original.filter(|s| !s.is_empty()).map(str::to_owned);
+        return original.map(str::to_owned);
     }
     let path = normalize_group_target_path(value);
     (!path.is_empty()).then_some(path)
@@ -204,5 +204,7 @@ mod tests {
             Some("stage/web")
         );
         assert_eq!(host_group_for_save("", Some(legacy)), None);
+        assert_eq!(host_group_for_save("", None), None);
+        assert_eq!(host_group_for_save("", Some("")).as_deref(), Some(""));
     }
 }

@@ -144,11 +144,16 @@ pub(super) fn before_open(base: &Path) -> Result<(), LaunchFailure> {
         return manual::check(base, app);
     }
     gate(&state, app, || {
+        // The helper waits for this PID to exit. A background profile retry
+        // must not spawn another waiter for the same handoff.
+        static DISPATCHED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if DISPATCHED.get().is_some() { return Ok(()); }
         std::process::Command::new(app.join(install::HELPER))
             .arg("--recover-after-exit")
             .arg(app)
             .arg(std::process::id().to_string())
             .spawn()?;
+        let _ = DISPATCHED.set(());
         Ok(())
     }).map_err(|_| LaunchFailure::Update)?;
     manual::check(base, app)

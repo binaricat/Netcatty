@@ -561,6 +561,8 @@ pub trait CredentialFields: Send + Sync {
 }
 
 pub trait SecretStore: Send + Sync {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, _key: &str) -> Result<Option<String>, DomainError> { Ok(None) }
     /// A passive status check must never prompt the OS. Only an explicit
     /// refresh can recheck existing protection, without creating a key.
     fn protection_available(&self, _refresh: bool) -> Option<bool> { None }
@@ -575,6 +577,11 @@ pub trait SecretStore: Send + Sync {
 pub struct KeyringSecretStore {
     service: String,
 }
+
+// SecKeychain's interaction policy is process-wide. Never let a background
+// lookup suppress an interactive operation or wait for an open prompt.
+#[cfg(target_os = "macos")]
+static KEYCHAIN_UI: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 impl Default for KeyringSecretStore {
     fn default() -> Self {
@@ -596,6 +603,8 @@ impl KeyringSecretStore {
         key: &str,
         action: impl FnOnce(&keyring::Entry) -> Result<T, keyring::Error> + Send,
     ) -> Result<T, DomainError> {
+        #[cfg(target_os = "macos")]
+        let _interactive = KEYCHAIN_UI.read().map_err(|_| DomainError::SecretStore("Keychain unavailable".into()))?;
         let run = || {
             keyring::Entry::new(&self.service, key)
                 .and_then(|entry| action(&entry))
@@ -617,6 +626,31 @@ impl KeyringSecretStore {
 }
 
 impl SecretStore for KeyringSecretStore {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
+        use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+        use security_framework::os::macos::keychain::SecKeychain;
+        let Ok(_exclusive) = KEYCHAIN_UI.try_write() else { return Ok(None) };
+        // skip_authenticated_items alone still prompts for legacy login-keychain ACLs.
+        let _no_ui = match SecKeychain::user_interaction_allowed() {
+            Ok(true) => Some(SecKeychain::disable_user_interaction().map_err(|e| DomainError::SecretStore(e.to_string()))?),
+            Ok(false) => None,
+            Err(_) => return Ok(None),
+        };
+        let mut items = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(&self.service)
+            .account(key)
+            .skip_authenticated_items(true)
+            .load_data(true)
+            .search()
+            .map_err(|e| DomainError::SecretStore(e.to_string()))?;
+        match items.pop() {
+            Some(SearchResult::Data(data)) if items.is_empty() => Ok(String::from_utf8(data).ok()),
+            _ => Ok(None),
+        }
+    }
+
     fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> {
         self.with_entry(key, |entry| entry.set_password(value))
     }
@@ -644,6 +678,11 @@ pub struct MemorySecretStore {
 }
 
 impl SecretStore for MemorySecretStore {
+    #[cfg(target_os = "macos")]
+    fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
+        self.get_secret(key)
+    }
+
     fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> {
         self.entries
             .lock()

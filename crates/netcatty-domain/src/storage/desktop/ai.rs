@@ -28,28 +28,45 @@ fn records<'a>(field: &str, value: &'a Value) -> Result<&'a [Value], DomainError
     }
 }
 
-pub(super) fn read(db: &db::Startup<'_>) -> Result<Value, DomainError> {
+pub(super) fn read(db: &db::Startup<'_>, partial: &mut bool) -> Result<Value, DomainError> {
     let mut ai = json!({});
     for &(name, field) in electron::AI {
-        let Some(raw) = db.read(name)? else { continue };
-        let value = if string_field(field) {
+        let Some(raw) = db.projected(name, partial)? else { continue };
+        let mut value = if string_field(field) {
             Value::String(raw)
         } else {
-            serde_json::from_str(&raw).map_err(|_| invalid())?
+            serde_json::from_str(&raw).unwrap_or(Value::Null)
         };
-        if value.is_null() {
+        if field == "providers" {
+            if let Some(rows) = value.as_array_mut() {
+                let count = rows.len();
+                let repeated = records::duplicates(field, rows);
+                rows.retain(|row| row["id"].as_str().is_some_and(|id| !id.trim().is_empty() && !repeated.contains(id))
+                    && supported_credentials(row));
+                *partial |= rows.len() != count;
+            } else {
+                *partial = true;
+                value = json!([]);
+            }
+        } else if records(field, &value).is_err() || !supported_credentials(&value) {
+            *partial = true;
             continue;
         }
-        records(field, &value)?;
         ai[field] = value;
     }
     Ok(ai)
 }
 
+fn supported_credentials(row: &Value) -> bool {
+    let valid = |v: &Value| v.is_null() || v == "" || v.as_str().is_some_and(Fields::sealed);
+    valid(&row["apiKey"]) && (row["customHeaders"].is_null()
+        || row["customHeaders"].as_object().is_some_and(|headers| headers.values().all(valid)))
+}
+
 // Omitted cloud fields leave the installed settings alone. Explicit removals
 // delete the storage key and adjust Chromium's usage in the same batch.
 pub(super) fn stage(
-    fields: &Fields,
+    data: &Desktop,
     current: &mut Value,
     incoming: &mut Map<String, Value>,
     updates: &mut Vec<(&'static str, Option<String>)>,
@@ -61,9 +78,20 @@ pub(super) fn stage(
         if current[field] == value {
             continue;
         }
+        let mut packed = value.clone();
+        if field == "providers" {
+            if let Some(raw) = data.db.read(name)? {
+                let old = serde_json::from_str(&raw).map_err(|_| invalid())?;
+                if packed.is_null() { packed = json!([]); }
+                records::preserve(&old, &current[field], field, &mut packed)?;
+            }
+        } else if field == "webSearchConfig" && current.get(field).is_none() && data.db.read(name)?.is_some() {
+            return Err(invalid());
+        }
         if value.is_null() {
             current.as_object_mut().ok_or_else(invalid)?.remove(field);
-            updates.push((name, None));
+            let retained = packed.as_array().filter(|rows| !rows.is_empty()).map(|_| packed.to_string());
+            updates.push((name, retained));
             continue;
         }
         // Reject accidental cleartext and unreadable device-bound replacements.
@@ -75,25 +103,29 @@ pub(super) fn stage(
                 .as_str()
                 .filter(|s| s.starts_with("enc:v1:"))
                 .ok_or_else(invalid)?;
-            fields.open(encrypted)?;
+            data.fields.open(encrypted)?;
             Ok(())
         };
         for record in records(field, &value)? {
-            check(&record["apiKey"])?;
+            let previous = if field == "providers" {
+                current[field].as_array().and_then(|rows| rows.iter().find(|r| r["id"] == record["id"]))
+            } else { current.get(field) };
+            if previous.is_none_or(|old| old["apiKey"] != record["apiKey"]) {
+                check(&record["apiKey"])?;
+            }
             if !record["customHeaders"].is_null() {
-                for v in record["customHeaders"]
+                for (name, v) in record["customHeaders"]
                     .as_object()
                     .ok_or_else(invalid)?
-                    .values()
                 {
-                    check(v)?;
+                    if previous.is_none_or(|old| old["customHeaders"][name] != *v) { check(v)?; }
                 }
             }
         }
         let encoded = if string_field(field) {
             value.as_str().ok_or_else(invalid)?.to_owned()
         } else {
-            value.to_string()
+            packed.to_string()
         };
         current[field] = value;
         updates.push((name, Some(encoded)));
@@ -104,19 +136,18 @@ pub(super) fn stage(
 impl Desktop {
     pub(super) fn validate_upgrade(&self) -> Result<(), DomainError> {
         for raw in self.slots.lock().map_err(|_| invalid())?.values() {
-            if self.fields.open(raw)?.is_empty() {
+            if raw.is_empty() || (raw.starts_with("enc:") && !Fields::sealed(raw)) {
                 return Err(invalid());
             }
         }
-        // Reuse the write validator with an empty baseline, without persisting
-        // the resulting batch. Displaying settings alone never opens AI keys.
-        let mut ai = self.view.lock().map_err(|_| invalid())?["ai"].clone();
-        stage(
-            &self.fields,
-            &mut json!({}),
-            ai.as_object_mut().ok_or_else(invalid)?,
-            &mut Vec::new(),
-        )?;
+        // Validate envelopes only. Authorization belongs to the first use.
+        let view = self.view.lock().map_err(|_| invalid())?;
+        for (field, value) in view["ai"].as_object().ok_or_else(invalid)? {
+            for row in records(field, value)? {
+                if !supported_credentials(row) { return Err(invalid()); }
+            }
+        }
+        drop(view);
         indexed_db::validate_upgrade(self)
     }
 }
@@ -220,7 +251,7 @@ impl FileVaultStore {
             changes.insert(field.into(), value);
         }
         let mut updates = vec![];
-        stage(&data.fields, &mut current, &mut changes, &mut updates)?;
+        stage(&data, &mut current, &mut changes, &mut updates)?;
         if !updates.is_empty() {
             data.db.commit(&updates)?;
             view["ai"] = current;

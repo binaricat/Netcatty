@@ -3,9 +3,33 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static DETACHED: AtomicBool = AtomicBool::new(false);
+thread_local! { static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub fn set_profile_detached(value: bool) {
+    DETACHED.store(value, Ordering::Release);
+}
+
+pub fn profile_detached() -> bool {
+    DETACHED.load(Ordering::Acquire) && !PROBING.get()
+}
+
+/// Only the synchronous import worker may resolve the real profile until
+/// its lock and publication journal have been checked. Never span an await.
+pub fn probe_profile<T>(check: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { PROBING.set(self.0); }
+    }
+    let _restore = Restore(PROBING.replace(true));
+    check()
+}
 
 #[cfg(not(windows))]
 pub fn profile_directory() -> Option<PathBuf> {
+    if profile_detached() { return None; }
     static PROFILE: OnceLock<Option<PathBuf>> = OnceLock::new();
     PROFILE
         .get_or_init(|| dirs::data_dir().map(|base| base.join("netcatty-gpui")))
@@ -44,6 +68,7 @@ fn windows_profile() -> Option<&'static (PathBuf, PathBuf)> {
 
 #[cfg(windows)]
 pub fn profile_directory() -> Option<PathBuf> {
+    if profile_detached() { return None; }
     Some(windows_profile()?.0.clone())
 }
 

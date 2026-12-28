@@ -6205,6 +6205,7 @@ dependencies = [
  "rusty-leveldb",
  "same-file",
  "secret-service",
+ "security-framework",
  "serde",
  "serde_json",
  "sha1 0.10.7",

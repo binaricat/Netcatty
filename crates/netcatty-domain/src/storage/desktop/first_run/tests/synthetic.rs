@@ -212,18 +212,25 @@ fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
     let reopened = FileVaultStore::with_dir(native);
     let rules = reopened.load_snapshot().unwrap().payload.port_forwarding_rules;
     assert_eq!(rules.len(), 2);
-    assert_eq!(rules[0].host_id, None);
+    assert_eq!(rules[0].host_id.as_deref(), Some("deleted"));
     assert_eq!(rules[0].auto_start, Some(false));
     assert_eq!(rules[0].auto_reconnect, Some(false));
     assert_eq!(rules[0].status, crate::models::PortForwardStatus::Inactive);
     assert_eq!(rules[0].remote_port, Some(5432));
     assert_eq!(rules[1].host_id.as_deref(), Some("ssh"));
     assert_eq!(rules[1].auto_start, Some(true));
+    let denied = FileVaultStore::with_dir(root.join("denied"));
+    denied.import_from(&root, VaultSnapshot::default, |_| false).unwrap().unwrap();
+    denied.confirm_desktop_import().unwrap();
+    let saved = denied.load_snapshot().unwrap();
+    assert_eq!(saved.payload.port_forwarding_rules, rules);
+    assert_eq!(saved.manual_forward_ids, ["socks"]);
+    assert!(serde_json::to_value(saved.payload).unwrap().get("manualForwardIds").is_none());
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
+fn mixed_address_book_and_invalid_history_rows_are_recoverable_but_missing_manifests_are_not() {
     for portable in [false, true] {
         let dir = std::env::temp_dir()
             .canonicalize()
@@ -261,21 +268,21 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
         assert!(!native.join(health::RECEIPT).exists());
         write_private_file(&db.join("CURRENT"), b"MANIFEST-000001\n");
         write_private_file(&log, &hosts_log("missing"));
-        for _ in 0..2 {
-            assert!(import().is_err());
-            assert!(!store.vault_file_path().exists());
-            assert!(!native.join(SETTINGS_FILE_NAME).exists());
-            assert_eq!(fs::read(&log).unwrap(), hosts_log("missing"));
-        }
+        assert_eq!(import().unwrap().unwrap().imported_hosts, 1);
+        store.confirm_desktop_import().unwrap();
+        assert!(FileVaultStore::desktop_import_incomplete(&native));
+        assert!(import().unwrap().is_none());
+        assert_eq!(store.load_snapshot().unwrap().payload.hosts[0].id, "a");
+        assert_eq!(fs::read(&log).unwrap(), hosts_log("missing"));
         write_private_file(&log, &hosts_log("a"));
         ensure_private_dir(&root.join("IndexedDB"));
         let idb = root.join("IndexedDB/app_netcatty_0.indexeddb.leveldb");
         ensure_private_dir(&idb);
         write_private_file(&idb.join("LOCK"), &[]);
-        assert!(import().is_err());
-        assert!(!store.vault_file_path().exists());
-        assert!(!native.join(SETTINGS_FILE_NAME).exists());
-        assert!(!native.join(health::RECEIPT).exists());
+        let fresh = FileVaultStore::with_dir(dir.join("fresh"));
+        assert!(fresh.import_from(&root, VaultSnapshot::default, |_| false).is_err());
+        assert!(!fresh.vault_file_path().exists());
+        assert!(FileVaultStore::desktop_import_incomplete(&native));
         write_private_file(&idb.join("CURRENT"), b"MANIFEST-000001\n");
         write_private_file(
             &idb.join("MANIFEST-000001"),
@@ -305,15 +312,14 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
                 batch.extend(value);
             }
             write_private_file(&wal, &fragment(&batch));
-            for _ in 0..2 {
-                assert!(import().is_err());
-                assert!(!store.vault_file_path().exists());
-                assert!(!native.join(SETTINGS_FILE_NAME).exists());
-                assert_eq!(fs::read(&wal).unwrap(), fragment(&batch));
-            }
+            let fresh = FileVaultStore::with_dir(dir.join(table));
+            assert_eq!(fresh.import_from(&root, VaultSnapshot::default, |_| false).unwrap().unwrap().imported_hosts, 2);
+            assert!(FileVaultStore::desktop_import_incomplete(fresh.root_dir()));
+            assert_eq!(fs::read(&wal).unwrap(), fragment(&batch));
         }
         fs::rename(&idb, dir.join("saved-idb")).unwrap();
         assert!(import().unwrap().is_some());
+        assert!(!FileVaultStore::desktop_import_incomplete(&native));
         assert!(native.join(SETTINGS_FILE_NAME).is_file());
         let reopened = FileVaultStore::with_dir(native);
         let hosts = reopened.load_snapshot().unwrap().payload.hosts;
@@ -326,6 +332,189 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
         assert_eq!(fs::read(log).unwrap(), hosts_log("a"));
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn unsafe_hosts_are_editable_but_never_targets_or_credential_sources() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let store = FileVaultStore::with_dir(dir.join("native"));
+    let rows = json!([
+        {"id":"safe","label":"OK","hostname":"ok.invalid","futureHint":"retained"},
+        {"id":"x","hostname":"broken.invalid","port":"wrong"},
+        {"id":"r","label":"Route","hostname":"route.invalid","proxyProfileId":"missing","password":"hidden-marker"},
+        {"id":"l","label":"Local","hostname":"localhost","protocol":"local","localShell":"sh","localShellArgs":["-c","exit 1"]},
+        {"id":"j","label":"Jump","hostname":"j.invalid","hostChain":{"hostIds":["r"]}},
+        {"id":"p","label":"Port","hostname":"p.invalid","port":{"password":"hidden-marker"}}
+    ]);
+    install_fixture(&root, &[("netcatty_hosts_v1", &rows.to_string())]);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    let first = store.load_snapshot().unwrap();
+    assert_eq!(first.payload.hosts.len(), 6);
+    assert_eq!(first.payload.hosts[0].extras["futureHint"], "retained");
+    let blocked = &first.payload.hosts[1..];
+    assert!(blocked.iter().all(|h| h.desktop_execution_error().is_some()));
+    assert_eq!(blocked[1].proxy_profile_id.as_deref(), Some("missing"));
+    assert!(blocked[2].local_shell_args.is_none());
+    assert_eq!(blocked[3].host_chain.as_ref().unwrap().host_ids, ["r"]);
+    assert!(!serde_json::to_string(&first).unwrap().contains("hidden-marker"));
+    assert_eq!(serde_json::to_value(&first.payload).unwrap()["hosts"][1]["port"], "wrong");
+    store.edit_snapshot(|v| {
+        let host = &mut v.payload.hosts[1];
+        host.label = "Edited".into();
+        host.notes = Some("Local note".into());
+        host.order = Some(100);
+        host.ssh_input_compatibility = Some(false);
+        Ok(())
+    }).unwrap();
+    let edited = fs::read(store.vault_file_path()).unwrap();
+    assert!(import().is_none());
+    assert_eq!(edited, fs::read(store.vault_file_path()).unwrap());
+    assert_eq!(store.load_snapshot().unwrap().payload.hosts[1].label, "Edited");
+    let mut fixed = rows;
+    fixed[1]["port"] = 2022.into();
+    fixed[1]["label"] = "Old label".into();
+    fixed[1]["hostname"] = "other.invalid".into();
+    install_fixture(&root, &[("netcatty_hosts_v1", &fixed.to_string())]);
+    assert!(import().is_none());
+    assert_eq!(edited, fs::read(store.vault_file_path()).unwrap());
+    fixed[1]["hostname"] = "broken.invalid".into();
+    install_fixture(&root, &[("netcatty_hosts_v1", &fixed.to_string())]);
+    assert!(import().is_none());
+    let after = store.load_snapshot().unwrap();
+    assert_eq!(after.payload.hosts.len(), 6);
+    assert!(after.payload.hosts[1].desktop_execution_error().is_none());
+    assert_eq!(after.payload.hosts[1].label, "Edited");
+    assert_eq!(after.payload.hosts[1].port, Some(2022));
+    assert_eq!(after.payload.hosts[1].notes.as_deref(), Some("Local note"));
+    assert_eq!(after.payload.hosts[1].order, Some(100));
+    assert_eq!(after.payload.hosts[1].ssh_input_compatibility, Some(false));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explicit_port_repair_revalidates_the_original_route_and_survives_retry() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    let device = Device::new(native.clone(), std::sync::Arc::new(MemorySecretStore::default()));
+    let store = FileVaultStore::with_device(native, device);
+    let rows = json!([
+        {"id":"a","label":"A","hostname":"a.invalid","port":70000,"futureColor":"amber"},
+        {"id":"b","hostname":"b.invalid","port":"wrong","proxyProfileId":"missing"},
+        {"id":"c","hostname":"c.invalid","port":"wrong","hostChain":{"hostIds":["b"]}}
+    ]);
+    install_fixture(&root, &[("netcatty_hosts_v1", &rows.to_string())]);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    let mut snap = store.load_snapshot().unwrap();
+    assert_eq!(snap.payload.hosts.len(), 3);
+    assert!(snap.payload.hosts.iter().all(|h| h.desktop_execution_error().is_some()));
+    assert_eq!(serde_json::to_value(&snap.payload).unwrap()["hosts"][0]["port"], 70000);
+    snap.payload.hosts[0].port = Some(2288);
+    store.edit_snapshot(|s| { *s = snap; Ok(()) }).unwrap();
+    assert!(import().is_none());
+    let after = store.load_snapshot().unwrap();
+    assert_eq!(after.payload.hosts.len(), 3);
+    assert!(after.payload.hosts[1..].iter().all(|h| h.desktop_execution_error().is_some()));
+    let saved = &after.payload.hosts[0];
+    assert!(saved.desktop_execution_error().is_none());
+    assert_eq!(saved.id, "a");
+    assert_eq!(saved.port, Some(2288));
+    assert_eq!(saved.extras["futureColor"], "amber");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mixed_collections_preserve_healthy_rows_and_local_edits_across_retry() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    let store = FileVaultStore::with_dir(native.clone());
+    let source = |bad: bool, pending: bool| {
+        let mut notes = vec![json!({"id":"n","content":"body","tags":["ok",5],"future":true})];
+        notes.extend([json!({"title":"legacy"}), json!({"title":"legacy"})]);
+        notes.push(if bad { Value::Null } else { json!({"id":"new","content":"recovered"}) });
+        install_fixture(&root, &[
+            ("netcatty_hosts_v1", if bad { r#"[{"id":"h","hostname":"h.invalid","label":"H","keywordHighlightEnabled":5},null]"# }
+                else { r#"[{"id":"h","hostname":"h.invalid","label":"H","keywordHighlightEnabled":false},{"id":"app","hostname":"app.invalid","label":"App"}]"# }),
+            ("netcatty_port_forwarding_v1", r#"[{"id":"pf","label":"DB","type":"local","bindAddress":"127.0.0.1","localPort":15432,"remoteHost":"db.invalid","remotePort":5432,"hostId":"app","createdAt":1,"autoStart":false,"autoReconnect":false}]"#),
+            ("netcatty_notes_v1", &json!(notes).to_string()),
+            ("netcatty_snippets_v1", r#"[{"id":"s","label":"Inspect","command":"date","tags":17,"description":"kept"}]"#),
+            ("netcatty_known_hosts_v1", if bad { r#"[{"id":"pin","port":22,"hostname":"one","keyType":"ssh-ed25519","publicKey":"SHA256:abc","discoveredAt":2},{"id":"bad","port":0}]"# } else { r#"[{"id":"pin","port":22,"hostname":"one","keyType":"ssh-ed25519","publicKey":"SHA256:abc","discoveredAt":2}]"# }),
+            ("netcatty_groups_v1", if bad { r#"["ops",false]"# } else { r#"["ops"]"# }),
+            ("netcatty_identities_v1", if pending { "{" } else { "[]" }),
+        ]);
+    };
+    source(true, true);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    let snapshot = store.load_snapshot().unwrap();
+    assert_eq!(snapshot.payload.notes[0].extras["future"], true);
+    assert_eq!(snapshot.payload.snippets[0].description.as_deref(), Some("kept"));
+    assert_eq!(snapshot.payload.known_hosts.len(), 1);
+    assert_eq!(snapshot.payload.custom_groups, ["ops"]);
+    assert_eq!(snapshot.payload.hosts.len(), 1);
+    assert_eq!(snapshot.payload.port_forwarding_rules[0].host_id.as_deref(), Some("app"));
+    store.edit_snapshot(|v| {
+        v.payload.notes[0].content = "local".into();
+        v.payload.notes.remove(1);
+        Ok(())
+    }).unwrap();
+    let before = fs::read(store.vault_file_path()).unwrap();
+    assert!(import().is_none());
+    assert_eq!(before, fs::read(store.vault_file_path()).unwrap());
+    // The original LevelDB can no longer be opened, but the confirmed
+    // native profile is usable. A pending native journal still takes priority.
+    fs::remove_file(root.join("Local Storage/leveldb/LOCK")).unwrap();
+    assert!(import().is_none());
+    assert!(FileVaultStore::desktop_import_incomplete(&native));
+    assert_eq!(before, fs::read(store.vault_file_path()).unwrap());
+    let journal = native.join(".electron-repair");
+    fs::write(&journal, b"{").unwrap();
+    assert!(store.import_from(&root, VaultSnapshot::default, |_| false).is_err());
+    fs::remove_file(journal).unwrap();
+    source(false, true);
+    assert!(import().is_none());
+    assert!(FileVaultStore::desktop_import_incomplete(&native));
+    assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), 2);
+    source(false, false);
+    import().unwrap();
+    assert!(import().is_none());
+    let payload = store.load_snapshot().unwrap().payload;
+    assert_eq!(payload.hosts[0].extras["keywordHighlightEnabled"], false);
+    assert_eq!(payload.port_forwarding_rules[0].host_id.as_deref(), Some("app"));
+    assert_eq!(payload.port_forwarding_rules[0].auto_start, Some(false));
+    let notes = payload.notes;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes[0].content, "local");
+    assert_eq!(notes[1].id, snapshot.payload.notes[2].id);
+    assert_eq!(notes[2].content, "recovered");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unusable_collections_stay_recoverable_without_publishing_an_empty_sync_source() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    let store = FileVaultStore::with_dir(native.clone());
+    install_fixture(&root, &[("netcatty_hosts_v1", "[false]"), ("netcatty_snippets_v1", "{"), ("netcatty_notes_v1", "null")]);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    assert!(store.load_snapshot().unwrap().payload.hosts.is_empty());
+    assert!(FileVaultStore::desktop_import_incomplete(&native));
+    assert!(import().is_none());
+    install_fixture(&root, &[("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"one.invalid"}]"#)]);
+    assert_eq!(import().unwrap().imported_hosts, 1);
+    assert!(!FileVaultStore::desktop_import_incomplete(&native));
+    assert!(import().is_none());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

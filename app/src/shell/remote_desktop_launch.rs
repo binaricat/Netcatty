@@ -15,6 +15,9 @@ impl NetcattyShell {
         tab_id: &str,
         host_id: &str,
     ) -> Result<Option<netcatty_transport::types::ProxyConfig>, TransportError> {
+        if let Some(reason) = self.host_execution_error(tab_id, host_id) {
+            return Err(TransportError::Connect(reason.into()));
+        }
         if self.session_host(tab_id, host_id).is_none() {
             return Ok(None);
         }
@@ -344,6 +347,14 @@ impl NetcattyShell {
         stages: Option<async_channel::Sender<RemoteDesktopEvent>>,
         probe: Option<tokio_util::sync::CancellationToken>, cx: &mut Context<Self>,
     ) -> impl std::future::Future<Output=Result<DesktopRoute,TransportError>> + Send + 'static {
+        let blocked = self.host_execution_error(tab_id, &host_id).or_else(|| {
+            let (config, _) = route.as_ref().ok()?.as_ref()?;
+            self.ssh_execution_error(config)
+        });
+        let route = match blocked {
+            Some(reason) => Err(TransportError::Connect(reason.into())),
+            None => route,
+        };
         // Host tests must use the live form, including a switch from saved proxy to direct.
         let direct_proxy = if matches!(&route, Ok(None)) {
             self.direct_desktop_proxy(tab_id, &host_id)

@@ -138,6 +138,7 @@ impl VaultRuntime {
                     remote_port,
                     host_id:r.host_id.clone(),
                     auto_start: match previous {
+                        Some(old) if self.snapshot.manual_forward_ids.contains(&r.id) && !r.auto_start => old.auto_start,
                         Some(old) if old.auto_start.is_none() && !r.auto_start => None,
                         _ => Some(r.auto_start),
                     },
@@ -150,6 +151,7 @@ impl VaultRuntime {
                 }
             })
             .collect();
+        self.snapshot.manual_forward_ids.retain(|id| subpages.port_forwarding.rules.iter().any(|r| r.id == *id && !r.auto_start));
         netcatty_domain::models::apply_forward_order(&self.snapshot.payload.port_forwarding_rules, &mut pf_rules);
         self.snapshot.payload.port_forwarding_rules =
             netcatty_domain::credentials::to_persisted_port_forwarding_rules(&pf_rules);

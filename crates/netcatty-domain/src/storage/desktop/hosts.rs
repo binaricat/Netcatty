@@ -1,11 +1,13 @@
 //! Import Electron's app-wide host preferences separately from window-local list state.
-use super::{Db, DomainError, Value};
+#[cfg(test)]
+use super::Db;
+use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 const PANEL_TABS: &str = "netcatty_terminal_side_panel_tab_layout_v1";
 const PANEL_ORDER: &str = "netcatty_terminal_side_panel_tab_order_v1";
 const SYSTEM_TABS: &str = "netcatty_system_manager_tab_layout_v1";
-const PROXY: &str = "netcatty_global_default_proxy_profile_v1";
+pub(super) const PROXY: &str = "netcatty_global_default_proxy_profile_v1";
 const AUTO_IMPORT: &str = "netcatty_auto_import_system_known_hosts_v1";
 const VIEW: &str = "netcatty_vault_hosts_view_mode_v1";
 const SORT: &str = "netcatty_vault_hosts_sort_mode_v1";
@@ -13,7 +15,7 @@ const EXPANDED: &str = "netcatty_vault_hosts_tree_expanded_v1";
 const WIDTH: &str = "netcatty_vault_sidebar_width_v1";
 const COLLAPSED: &str = "netcatty_vault_sidebar_collapsed_v1";
 
-pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     let settings = &mut initial.settings;
     if let Some(raw) = db.read(PROXY)? {
         let id = raw.trim();
@@ -31,7 +33,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
             }
         }
     }
-    if let Some(enabled) = db.read(AUTO_IMPORT)?.and_then(|v| v.parse::<bool>().ok()) {
+    if let Some(enabled) = db.flag(AUTO_IMPORT)? {
         let prefs = settings
             .extras
             .entry("appearancePrefs".to_owned())
@@ -56,7 +58,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
             &mut settings.show_host_tree_sidebar,
         ),
     ] {
-        if let Some(value) = db.read(key)?.and_then(|s| s.parse::<bool>().ok()) {
+        if let Some(value) = db.flag(key)? {
             *field = value;
         }
     }
@@ -116,11 +118,13 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
             local.insert(key.into(), value.into());
         }
     }
-    if let Some(paths) = db
-        .read(EXPANDED)?
-        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-    {
-        local.insert(EXPANDED.into(), Value::from(paths));
+    if let Some(mut paths) = db.json::<Vec<Value>>(EXPANDED)? {
+        let count = paths.len();
+        paths.retain(Value::is_string);
+        if paths.len() != count { db.malformed(); }
+        if db.recovering() || paths.len() == count {
+            local.insert(EXPANDED.into(), Value::Array(paths));
+        }
     }
     if let Some(width) = db
         .read(WIDTH)?
@@ -129,7 +133,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
     {
         local.insert(WIDTH.into(), width.into());
     }
-    if let Some(collapsed) = db.read(COLLAPSED)?.and_then(|s| s.parse::<bool>().ok()) {
+    if let Some(collapsed) = db.flag(COLLAPSED)? {
         local.insert(COLLAPSED.into(), collapsed.into());
     }
     Ok(())

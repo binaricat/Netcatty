@@ -1,5 +1,11 @@
 {
   "profile.openError": "無法開啟本機資料，請檢查系統授權後重新啟動 Netcatty。",
+  "profile.loading": "正在讀取資料庫…",
+  "profile.invalidPort": "請先將主機連接埠設為 1 至 65535 之間的整數，再連線。",
+  "profile.invalidProxy": "已儲存的代理伺服器類型或連接埠無效。請先修正代理設定，再連線。",
+  "profile.invalidRoute": "請先修正此連線使用的代理伺服器或跳板主機設定，再連線。",
+  "profile.unavailable": "資料庫暫時無法使用。",
+  "profile.partialImport": "上傳失敗。部分本機記錄無法驗證，未覆蓋雲端副本。",
   "action.convertToHost": "轉換為主機",
   "action.copy": "複製",
   "action.copyPublicKey": "複製公鑰",

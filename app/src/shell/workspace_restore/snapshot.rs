@@ -370,16 +370,17 @@ impl NetcattyShell {
         let mut layouts = BTreeMap::new();
         let mut selections = std::borrow::Cow::Borrowed(&self.selected_protocol_ports);
         let mut locals = std::borrow::Cow::Borrowed(&self.local_sessions);
+        let manual = |id: Option<&str>| self.vault_runtime.as_ref().is_some_and(|v| v.requires_manual_recovery(id));
         for tab in self.tabs.iter().filter(|tab| !self.catty_opened_sessions.is_silent(&tab.id)) {
             let mut tab = tab.clone();
             if let Some(mut layout) = self.snapshot_terminal_workspace(&tab.id, cx)
                 .or_else(|| self.restored_workspaces.get(&tab.id).cloned())
             {
                 let excluded = layout.panes.keys().filter(|sid| {
-                    self.workspace_controller.sessions.get_session(sid)
+                    manual(layout.panes[*sid].host_id.as_deref()) || self.workspace_controller.sessions.get_session(sid)
                         .is_some_and(|entity| entity.read(cx).is_external_mcp_owned())
                 }).cloned().collect::<Vec<_>>();
-                if !excluded.is_empty() {
+                if !excluded.is_empty() || manual(tab.host_id.as_deref()) {
                     if !layout.explicit_workspace {
                         continue;
                     }
@@ -397,6 +398,8 @@ impl NetcattyShell {
                     tab.kind = if layout.panes.is_empty() { WorkTabKind::Local } else { WorkTabKind::Ssh };
                 }
                 layouts.insert(tab.id.clone(), layout);
+            } else if manual(tab.host_id.as_deref()) {
+                continue;
             }
             visible.push(tab);
         }
@@ -496,6 +499,10 @@ impl NetcattyShell {
         pane: &SessionRestoreTab,
     ) -> Option<TerminalLaunchSpec> {
         if matches!(pane.protocol.as_str(), "vnc" | "rdp") { return None; }
+        if let Some(reason) = pane.host_id.as_deref().and_then(|id| self.host_execution_error(workspace, id)) {
+            toast_error(reason, None);
+            return None;
+        }
         // Bind the snapshot to the exact saved provider. Deleted or repurposed hosts
         // cannot fall through to a cached local shell, serial device or network target.
         let provider = pane.host_id.as_deref()
@@ -663,6 +670,10 @@ impl NetcattyShell {
         inherit_local_cwd: bool,
         cx: &App,
     ) -> Option<TerminalLaunchSpec> {
+        if let Some(reason) = self.session_execution_error(session_id, cx) {
+            toast_error(reason, None);
+            return None;
+        }
         let sessions = &self.workspace_controller.sessions;
         let mut spec = sessions.session_launch_spec(session_id)?.clone();
         if let TerminalLaunchSpec::Local(config) = &mut spec {
@@ -702,6 +713,10 @@ impl NetcattyShell {
     }
 
     pub(in crate::shell) fn reconnect_terminal_session(&mut self, sid: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(reason) = self.session_execution_error(sid, cx) {
+            toast_error(reason, None);
+            return false;
+        }
         let Some(session) = self.workspace_controller.sessions.get_session(sid) else {
             return false;
         };

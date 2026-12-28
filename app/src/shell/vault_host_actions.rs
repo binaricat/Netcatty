@@ -66,7 +66,11 @@ impl NetcattyShell {
                     let _ = old.close().await;
                 });
             }
-            let message = if source_session_id.is_some() {
+            let message = if let Some(reason) = self.host_execution_error("", &host.id)
+                .or_else(|| source_session_id.as_deref().and_then(|id| self.session_execution_error(id, cx)))
+            {
+                reason.to_owned()
+            } else if source_session_id.is_some() {
                 "The requested terminal connection is no longer available".to_string()
             } else {
                 "Could not resolve the SSH connection or its jump hosts.".to_string()
@@ -352,7 +356,10 @@ impl NetcattyShell {
         let saved = self.vault_runtime.as_ref().and_then(|v| v.find_domain_host(host_id));
         let mut saved=saved.cloned();
         if self.work_editor_active {self.work_editor_opened = saved.clone();}
-        if saved.as_ref().is_some_and(|h|netcatty_domain::plugin_connection::provider_id(h.protocol.as_ref()).is_some()) {
+        // Shared passwords stay in the original sealed slots. Viewing an
+        // editor or changing a label is not consent to open the Keychain.
+        if self.vault_runtime.as_ref().is_some_and(|v| v.shares_desktop())
+            || saved.as_ref().is_some_and(|h|netcatty_domain::plugin_connection::provider_id(h.protocol.as_ref()).is_some()) {
             self.aside_password_input.update(cx, |s,cx|s.set_value("",window,cx));
             self.hydrate_host_form(saved.as_ref(),window,cx);
             cx.notify();
@@ -406,6 +413,11 @@ impl NetcattyShell {
         let mut entry = crate::runtime::vault_runtime::domain_host_to_ui(host);
         let draft_key=format!("connection-test-{}",uuid::Uuid::new_v4());
         self.transient_hosts.insert(draft_key.clone(),host.clone());
+        if let Some(reason) = self.host_execution_error(&draft_key, &entry.id) {
+            self.transient_hosts.remove(&draft_key);
+            toast_error(reason, None);
+            return;
+        }
         if matches!(protocol, HostProtocol::Rdp | HostProtocol::Vnc) {
             self.run_desktop_host_probe(&draft_key, &entry, source, protocol, cx);
             self.transient_hosts.remove(&draft_key);
@@ -564,6 +576,10 @@ impl NetcattyShell {
     }
 
     pub(super) fn activate_vault_host(&mut self, host_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reason) = self.host_execution_error("", &host_id) {
+            toast_error(reason, None);
+            return;
+        }
         let protocol=if let Some(h)=self.resolved_session_host("",&host_id){
             if host_protocol::should_ask(&h){self.open_protocol_dialog(h,window,cx);return;}
             host_protocol::default_protocol(&h)
@@ -581,6 +597,10 @@ impl NetcattyShell {
     }
 
     pub(super) fn activate_vault_host_protocol(&mut self,host_id:String,default_protocol:HostProtocol,cx:&mut Context<Self>) {
+        if let Some(reason) = self.host_execution_error("", &host_id) {
+            toast_error(reason, None);
+            return;
+        }
         if self.vault_runtime.as_ref().and_then(|vault|vault.find_domain_host(&host_id))
             .is_some_and(|h| h.protocol.as_ref().is_some_and(|p| p.built_in().is_none())
                 && (default_protocol != HostProtocol::Plugin || TerminalLaunchSpec::plugin(h).is_none())) {

@@ -67,8 +67,18 @@ fn latest(root: &Path) -> Option<Vec<Value>> {
     None
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn recover(
     data: &Desktop,
+    items: &mut Imported,
+    recovery: Option<&str>,
+) -> std::result::Result<(), DomainError> {
+    recover_from(data, &data.db, items, recovery)
+}
+
+pub(super) fn recover_from(
+    data: &Desktop,
+    db: &dyn seed::Reader,
     items: &mut Imported,
     recovery: Option<&str>,
 ) -> std::result::Result<(), DomainError> {
@@ -82,8 +92,7 @@ pub(super) fn recover(
         }
     }
     let partial = !occupied.is_empty() || items.report.skipped_chats > 0;
-    let mut missing = data
-        .db
+    let mut missing = db
         .read(DISK)?
         .and_then(|s| serde_json::from_str::<BTreeSet<String>>(&s).ok())
         .unwrap_or_default();
@@ -98,7 +107,7 @@ pub(super) fn recover(
         } else {
             format!("{CHUNKS}_{i}")
         };
-        let Some(chunk) = data.db.read(&key)? else {
+        let Some(chunk) = db.read(&key)? else {
             break;
         };
         if chunks.len() + chunk.len() > MAX_TOTAL {
@@ -107,7 +116,7 @@ pub(super) fn recover(
         }
         chunks.push_str(&chunk);
     }
-    let live = data.db.read(LIVE)?;
+    let live = db.read(LIVE)?;
     let no_primary = chunks.is_empty() && live.is_none() && missing.is_empty();
     let mut primary_is_array = false;
     let mut rows = Vec::<Value>::new();
@@ -153,7 +162,7 @@ pub(super) fn recover(
     // Only uninitialized profiles get full backup recovery. The source
     // preference affects retention here and never enables network access.
     if !partial && missing.is_empty() && rows.is_empty() && !primary_is_array {
-        if let Some(backup) = restore_uninitialized(data)? {
+        if let Some(backup) = restore_uninitialized(data, db)? {
             rows = backup;
         } else if no_primary {
             return Ok(());
@@ -170,20 +179,19 @@ pub(super) fn recover(
     Ok(())
 }
 
-fn restore_uninitialized(data: &Desktop) -> std::result::Result<Option<Vec<Value>>, DomainError> {
+fn restore_uninitialized(data: &Desktop, db: &dyn seed::Reader) -> std::result::Result<Option<Vec<Value>>, DomainError> {
     let Some(mut backup) = latest(&data.root) else {
         return Ok(None);
     };
     backup.retain(valid);
     backup.sort_by_key(|r| std::cmp::Reverse(r["updatedAt"].as_u64().unwrap_or_default()));
-    let synced = data
-        .db
+    let synced = db
         .read("netcatty_cloud_sync_ai_sessions_v1")?
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .is_some_and(|v| v["enabled"] == true);
     if !synced {
         let mut ai = crate::models::AiSettings::default();
-        if let Some(cap) = data.db.read("netcatty_ai_session_message_cap_v1")? {
+        if let Some(cap) = db.read("netcatty_ai_session_message_cap_v1")? {
             ai.extras.insert("sessionMessageCap".into(), cap.into());
         }
         backup.truncate(1000);

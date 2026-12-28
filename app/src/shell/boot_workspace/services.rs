@@ -6,31 +6,36 @@ impl NetcattyShell {
         all(any(windows, target_os = "linux"), not(feature = "ui-tests"))
     ))]
     pub(crate) fn finish_upgrade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_runtime.is_none() || self.settings_runtime.is_none() {
-            crate::upgrade_failed();
-        }
-        // For a proven standalone native successor, read and decrypt the
-        // existing portable vault and AI/provider preferences without exporting
-        // or transmitting them. Ordinary startup alone tolerates unavailable
-        // deferred credentials; a health commit must not silently accept that.
-        #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
-        if self.vault_runtime.as_ref().is_some_and(|vault| !vault.shares_desktop()) {
-            let verified = crate::upgrade_macos::native_successor().unwrap_or(false);
-            if !verified || self.vault_runtime.as_ref().unwrap().cloud_payload().is_err() {
-                eprintln!("Native successor credential validation failed; preserve the protected generation.");
-                crate::upgrade_failed();
+        if self.vault_runtime.is_none() || self.settings_runtime.is_none() { return; }
+        #[cfg(not(feature = "ui-tests"))]
+        cx.spawn_in(window, async move |owner, cx| {
+            loop {
+                let result = cx.background_executor().spawn(async {
+                    crate::upgrade_startup::commit(
+                        #[cfg(target_os = "macos")]
+                        crate::upgrade_macos::commit_healthy,
+                        #[cfg(any(windows, target_os = "linux"))]
+                        || netcatty_domain::FileVaultStore::default_isolated()
+                            .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
+                    )
+                }).await;
+                if result.is_ok() {
+                    let _ = owner.update_in(cx, |shell, window, cx| shell.start_verified_services(window, cx));
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                if owner.upgrade().is_none() { break; }
             }
-        }
-        crate::upgrade_startup::commit_or_exit(
-            #[cfg(target_os = "macos")]
-            crate::upgrade_macos::commit_healthy,
-            #[cfg(any(windows, target_os = "linux"))]
-            || netcatty_domain::FileVaultStore::default_isolated()
-                .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
-            crate::upgrade_failed,
-        );
+        }).detach();
         #[cfg(feature = "ui-tests")]
-        crate::upgrade_startup::probe::event("committed");
+        {
+            crate::upgrade_startup::commit_or_exit(crate::upgrade_macos::commit_healthy, crate::upgrade_failed);
+            crate::upgrade_startup::probe::event("committed");
+            self.start_verified_services(window, cx);
+        }
+    }
+
+    fn start_verified_services(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_window_services(window, cx);
         self.start_saved_forwards(cx);
         if !self.restored_workspaces.is_empty()
@@ -82,6 +87,32 @@ impl NetcattyShell {
         }
         if !primary {
             return;
+        }
+        #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+        if let Some(root) = self.vault_runtime.as_ref().map(|v| v.root_dir().to_owned())
+            .filter(|root| netcatty_domain::FileVaultStore::desktop_import_incomplete(root))
+        {
+            cx.spawn(async move |owner, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                    match owner.update(cx, |shell, _| shell.app_locked) {
+                        Err(_) => break,
+                        Ok(true) => continue,
+                        Ok(false) => (),
+                    }
+                    let path = root.clone();
+                    let (changed, incomplete) = cx.background_executor().spawn(async move {
+                        let stamp = || std::fs::metadata(path.join("vault.json")).and_then(|m| m.modified()).ok();
+                        let before = stamp();
+                        let result = VaultRuntime::import_desktop_snapshot(|_| false);
+                        (result.is_ok() && before != stamp(), netcatty_domain::FileVaultStore::desktop_import_incomplete(&path))
+                    }).await;
+                    if changed {
+                        cx.update(|cx| cx.set_global(crate::chrome::settings::sync_overview::VaultSyncApplied(root.clone())));
+                    }
+                    if !incomplete { break; }
+                }
+            }).detach();
         }
         self.restore_sync_session(cx);
         let mcp = netcatty_transport::external_mcp_loopback::shared();

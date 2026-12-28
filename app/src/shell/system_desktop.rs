@@ -208,6 +208,10 @@ impl NetcattyShell {
         kind: WorkTabKind,
         cx: &mut Context<Self>,
     ) {
+        if let Some(reason) = self.host_execution_error(tab, host_id) {
+            toast_error(reason, None);
+            return;
+        }
         let Some(host) = self.resolved_session_host(tab, host_id) else {
             toast_error("Remote desktop host is unavailable".to_string(), None);
             return;

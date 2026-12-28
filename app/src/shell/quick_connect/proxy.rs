@@ -34,6 +34,12 @@ impl NetcattyShell {
         let Some(proxy) = profile.map(|p| &p.config).or(host.proxy_config.as_ref()) else {
             return Ok(None);
         };
+        // Ambient defaults and unsaved test routes need not occur in the saved
+        // host graph. Validate the actual selection before interpreting its type.
+        let selected = Host { proxy_config: Some(proxy.clone()), ..Default::default() };
+        if let Some(reason) = selected.desktop_execution_error() {
+            return Err(reason.into());
+        }
         let unavailable = "Unlock or update the credentials for this proxy.";
         let identity_id = proxy.identity_id.as_deref().filter(|id| !id.is_empty());
         let (username, password) = if let Some(id) = identity_id {

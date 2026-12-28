@@ -49,9 +49,14 @@ impl NetcattyShell {
         } else {
             self.all_hosts_flat().into_iter().map(|host| host.id).collect()
         };
+        let mut blocked = HashSet::new();
         let targets: Vec<_> = ordered_ids.into_iter()
             .filter(|id| self.vault_selected_hosts.contains(id))
             .filter_map(|id| {
+                if let Some(reason) = self.host_execution_error("", &id) {
+                    blocked.insert(reason);
+                    return None;
+                }
                 let protocol = self.resolved_session_host("", &id)
                     .map(|host| super::host_protocol::default_protocol(&host))
                     .or_else(|| self.find_host_with_group(&id).map(|(host, _)| host.protocol))?;
@@ -72,9 +77,14 @@ impl NetcattyShell {
         self.vault_selected_hosts.clear();
         self.vault_multi_select = false;
         crate::chrome::vault::VaultUiOverlayState::clear_group_selection(self.input_owner, cx);
-        let notice = crate::chrome::i18n::Messages::current(cx)
-            .format("vault.hosts.connectMultiple.success", &[("count", &count.to_string())]);
-        toast_success(notice, None);
+        if count > 0 {
+            let notice = crate::chrome::i18n::Messages::current(cx)
+                .format("vault.hosts.connectMultiple.success", &[("count", &count.to_string())]);
+            toast_success(notice, None);
+        }
+        for reason in blocked {
+            toast_error(reason, None);
+        }
         cx.notify();
     }
 

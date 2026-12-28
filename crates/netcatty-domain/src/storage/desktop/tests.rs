@@ -60,8 +60,9 @@ fn preserves_unknown_fields_and_absence_of_defaults() {
         json!([{"id":"h","label":"before","hostname":"example.invalid","extra":{"nested":12}}]);
     let model: SyncPayload = serde_json::from_value(json!({"hosts":raw})).unwrap();
     let mut output = serde_json::to_value(model).unwrap()["hosts"].clone();
+    let visible = output.clone();
     output[0]["label"] = "after".into();
-    records::preserve(&raw, "hosts", &mut output).unwrap();
+    records::preserve(&raw, &visible, "hosts", &mut output).unwrap();
     let mut expected = raw;
     expected[0]["label"] = "after".into();
     assert_eq!(output, expected);
@@ -112,6 +113,292 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+#[test]
+fn shared_unresolved_hosts_are_editable_without_changing_electron_connection_targets() {
+    let hosts = json!([
+        {"id":"a","label":"Alpha","hostname":"a.invalid","future":{"accent":"indigo"}},
+        {"id":"x","hostname":"broken.invalid","port":"wrong","group":"Work/Ops"},
+        {"id":"b","label":"Beta","hostname":"b.invalid"},
+        {"id":"r","label":"Proxy","hostname":"r.invalid","proxyProfileId":"missing","password":"enc:v2:opaque"},
+        {"id":"l","label":"Shell","hostname":"localhost","protocol":"local","localShell":"sh","localShellArgs":["-c","exit 1"]}
+    ]).to_string();
+    let f = Fixture::new(&[("netcatty_hosts_v1", &hosts)]);
+    let expected = {
+        let store = f.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        let list = &mut snapshot.payload.hosts;
+        assert_eq!(list.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["a", "b", "x", "r", "l"]);
+        assert!(list[2..].iter().all(|h| h.desktop_execution_error().is_some()));
+        assert_eq!(list[2].group.as_deref(), Some("Work/Ops"));
+        assert!(!serde_json::to_string(list).unwrap().contains("opaque"));
+        list[2].label = "edited".into();
+        list[2].group = Some("Personal".into());
+        list[3].hostname = "edit.invalid".into();
+        list[4].notes = Some("review shell".into());
+        store.desktop.as_ref().unwrap().delete_secret("host:password:r").unwrap();
+        store.save_snapshot(&snapshot).unwrap();
+        let expected = snapshot.payload.hosts.clone();
+        snapshot.payload.hosts[2].password = Some("never-persist".into());
+        assert!(store.save_snapshot(&snapshot).is_err());
+        expected
+    };
+    for _ in 0..2 {
+        let store = f.store();
+        let snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.payload.hosts, expected);
+        store.save_snapshot(&snapshot).unwrap();
+        let state = fs::read_to_string(store.vault_file_path()).unwrap();
+        assert!(!state.contains("opaque") && !state.contains("never-persist"));
+        let data = store.desktop.as_ref().unwrap();
+        assert_eq!(data.db.read("netcatty_hosts_v1").unwrap().unwrap(), hosts);
+        assert!(data.incomplete.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn shared_startup_and_metadata_edits_do_not_request_keychain_access() {
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let cipher = Fields::new(system.clone()).seal("saved").unwrap();
+    system.0.store(0, Ordering::SeqCst);
+    let mut rows = json!([
+        {"id":"a","label":"A","hostname":"a.invalid","password":cipher},
+        {"id":"b","label":"B","hostname":"b.invalid","proxyProfileId":"p"}
+    ]);
+    let profiles = json!([{"id":"p","label":"Proxy","createdAt":1,
+        "config":{"type":"http","host":"proxy.invalid","port":8080,"password":cipher}}]);
+    let providers = json!([{"id":"ai","name":"old","apiKey":cipher,"customHeaders":{"token":cipher}}]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &rows.to_string()),
+        ("netcatty_proxy_profiles_v1", &profiles.to_string()),
+        ("netcatty_ai_providers_v1", &providers.to_string())]);
+    let root_dir = f.0.join("native");
+    let store = FileVaultStore {
+        desktop: Desktop::open(f.0.clone(), &root_dir, system.clone(), system.clone()).unwrap(),
+        root_dir, device: None,
+    };
+    let data = store.desktop.as_ref().unwrap();
+    data.validate_upgrade().unwrap();
+    let mut snapshot = store.load_snapshot().unwrap();
+    assert!(snapshot.payload.hosts[1].desktop_execution_error().is_some());
+    snapshot.payload.hosts[0].label = "Edited".into();
+    store.save_snapshot(&snapshot).unwrap();
+    rows[0]["label"] = "Edited".into();
+    assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), rows);
+    assert_eq!(data.db.read("netcatty_proxy_profiles_v1").unwrap().unwrap(), profiles.to_string());
+    let mut view = data.view.lock().unwrap();
+    let mut incoming = view["ai"].clone();
+    incoming["providers"][0]["name"] = "Edited".into();
+    ai::stage(data, &mut view["ai"], incoming.as_object_mut().unwrap(), &mut vec![]).unwrap();
+    assert_eq!(system.0.load(Ordering::SeqCst), 0);
+    assert_eq!(data.get_secret("host:password:a").unwrap().as_deref(), Some("saved"));
+    assert_eq!(system.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_wire_port_round_trips_and_corrects_in_place_with_ciphertext() {
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let cipher = Fields::new(system.clone()).seal("saved-password").unwrap();
+    let mut raw = json!([
+        {"id":"x","label":"X","group":"Ops","hostname":"x.invalid","port":"wrong",
+         "password":cipher,"future":{"accent":"blue"}},
+        {"id":"a","label":"A","hostname":"a.invalid"}
+    ]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &raw.to_string())]);
+    let root_dir = f.0.join("native");
+    let open = || FileVaultStore {
+        desktop: Desktop::open(f.0.clone(), &root_dir, system.clone(), system.clone()).unwrap(),
+        root_dir: root_dir.clone(), device: None,
+    };
+    for correct in [false, true] {
+        let store = open();
+        let data = store.desktop.as_ref().unwrap();
+        let mut snapshot = store.load_snapshot().unwrap();
+        assert!(!data.incomplete.load(Ordering::Acquire));
+        assert!(data.blocked_sessions.contains("x"));
+        let x = &mut snapshot.payload.hosts[0];
+        assert!(x.desktop_execution_error().is_some());
+        assert_eq!(x.port, Some(0));
+        assert_eq!(x.extras["gpuiHostPassword"], true);
+        if correct {
+            x.port = Some(2222);
+            x.extras.remove("gpuiInvalidPort");
+            raw[0]["port"] = json!(2222);
+        } else {
+            x.group = Some("Ops/Test".into());
+            snapshot.payload.hosts[1].label = "renamed".into();
+            raw[0]["group"] = json!("Ops/Test");
+            raw[1]["label"] = json!("renamed");
+        }
+        store.save_snapshot(&snapshot).unwrap();
+        let saved = data.db.read("netcatty_hosts_v1").unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), raw);
+    }
+    let store = open();
+    let snapshot = store.load_snapshot().unwrap();
+    let x = &snapshot.payload.hosts[0];
+    assert_eq!((x.id.as_str(), x.port, x.group.as_deref()), ("x", Some(2222), Some("Ops/Test")));
+    assert!(x.desktop_execution_error().is_none());
+    assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:x").unwrap().as_deref(), Some("saved-password"));
+}
+
+#[test]
+fn explicit_port_repair_rechecks_the_original_route_and_never_publishes_the_local_host() {
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let encrypted = Fields::new(system.clone()).seal("original-password").unwrap();
+    let mut rows = json!([
+        {"id":"x","hostname":"loop.invalid","port":"wrong","future":{"accent":"blue"},"password":encrypted},
+        {"id":"r","hostname":"r.invalid","port":"wrong","proxyProfileId":"missing"},
+        {"id":"a","hostname":"a.invalid","label":"Alpha"}
+    ]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &rows.to_string())]);
+    let root_dir = f.0.join("native");
+    let open = || FileVaultStore {
+        desktop: Desktop::open(f.0.clone(), &root_dir, system.clone(), system.clone()).unwrap(),
+        root_dir: root_dir.clone(), device: None,
+    };
+    {
+        let store = open();
+        let mut snapshot = store.load_snapshot().unwrap();
+        let data = store.desktop.as_ref().unwrap();
+        assert_eq!(data.get_secret("host:password:x").unwrap(), None);
+        let mut x = snapshot.payload.hosts[1].clone();
+        x.port = Some(45281);
+        let mut r = snapshot.payload.hosts[2].clone();
+        r.port = Some(45281);
+        let repair = |draft| store.repaired_host(draft, &snapshot.payload).unwrap();
+        assert!(repair(&r).is_none());
+        let mut redirected = x.clone();
+        redirected.hostname = "other.invalid".into();
+        assert!(repair(&redirected).is_none());
+        let mut moved = x.clone();
+        moved.group = Some("Other".into());
+        assert!(repair(&moved).is_none());
+        let verified = repair(&x).unwrap();
+        assert_eq!(data.get_secret("host:password:x").unwrap(), None);
+        snapshot.payload.hosts[1] = verified;
+        store.save_snapshot(&snapshot).unwrap();
+        assert_eq!(data.get_secret("host:password:x").unwrap().as_deref(), Some("original-password"));
+        assert!(data.delete_secret("host:password:x").is_err());
+    }
+    for n in 1..=2 {
+        let store = open();
+        let mut snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.payload.hosts.len(), 3);
+        assert!(snapshot.payload.hosts[2].desktop_execution_error().is_some());
+        assert!(snapshot.payload.hosts[1].desktop_execution_error().is_none());
+        assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:x").unwrap().as_deref(), Some("original-password"));
+        assert_eq!(store.current_doc().unwrap()["manualRecoveryIds"], json!(["x"]));
+        let state = fs::read_to_string(store.vault_file_path()).unwrap();
+        assert!(!state.contains("manualRecoveryIds") && !state.contains("original-password") && !state.contains(&encrypted));
+        let x = &mut snapshot.payload.hosts[1];
+        assert_eq!((x.id.as_str(), x.port), ("x", Some(45281)));
+        x.last_connected_at = Some(n);
+        x.label = format!("edited-{n}");
+        snapshot.payload.hosts[0].label = format!("real-{n}");
+        store.save_snapshot(&snapshot).unwrap();
+        rows[2]["label"] = json!(format!("real-{n}"));
+        let data = store.desktop.as_ref().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), rows);
+        assert_eq!(store.load_snapshot().unwrap().payload.hosts, snapshot.payload.hosts);
+        assert!(data.incomplete.load(Ordering::Acquire));
+    }
+    rows[0]["future"]["accent"] = json!("replaced");
+    Db::open(&f.0).unwrap().commit(&[("netcatty_hosts_v1", Some(rows.to_string()))]).unwrap();
+    let store = open();
+    let snapshot = store.load_snapshot().unwrap();
+    assert_eq!(snapshot.payload.hosts.len(), 3);
+    assert!(snapshot.payload.hosts[1..].iter().all(|h| h.desktop_execution_error().is_some()));
+    assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:x").unwrap(), None);
+}
+
+#[test]
+fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let encrypted = Fields::new(system.clone()).seal("synthetic-original").unwrap();
+    let hosts = json!([
+        {"id":"h","label":"before","hostname":"one.invalid","password":encrypted,
+         "future":{"color":"blue"},"fontSize":"future","tags":["good",42]},
+        {"id":"bad","label":"broken","hostname":"bad.invalid","password":"enc:v2:opaque"},
+        {"id":"dup","label":"first","hostname":"a.invalid","password":encrypted},
+        {"id":"dup","label":"second","hostname":"b.invalid"},
+        {"id":"dependent","label":"jump","hostname":"jump.invalid","hostChain":{"hostIds":["bad"]}},
+        {"id":"other","label":"other","hostname":"other.invalid"},null
+    ]);
+    let providers = json!([{"id":"ok","name":"before","apiKey":encrypted},null,{"id":"bad","apiKey":"enc:v1:broken"}]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &hosts.to_string()),
+        ("netcatty_notes_v1", "[broken"), ("netcatty_snippet_packages_v1", r#"["a",3,"b"]"#),
+        ("netcatty_ai_providers_v1", &providers.to_string()), ("netcatty_unknown_v1", "opaque")]);
+    let root_dir = f.0.join("native");
+    let open = || FileVaultStore {
+        desktop: Desktop::open(f.0.clone(), &root_dir, system.clone(), system.clone()).unwrap(),
+        root_dir: root_dir.clone(), device: None,
+    };
+    {
+        let store = open();
+        let data = store.desktop.as_ref().unwrap();
+        data.validate_upgrade().unwrap();
+        let mut snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.payload.hosts.len(), 6);
+        assert!(snapshot.payload.hosts[2..].iter().all(|h| h.desktop_execution_error().is_some()));
+        assert_eq!(snapshot.payload.snippet_packages, ["a", "b"]);
+        assert_eq!(data.get_secret("host:password:dup").unwrap(), None);
+        let mut backup = data.backup_snapshot(&snapshot).unwrap();
+        snapshot.payload.hosts[0].label = "renamed".into();
+        store.save_snapshot(&snapshot).unwrap();
+        let mut expected = hosts.clone();
+        expected[0]["label"] = "renamed".into();
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), expected);
+        snapshot.payload.hosts[0].id = "bad".into();
+        assert!(store.save_snapshot(&snapshot).is_err());
+        data.restore_snapshot(&store, &mut backup).unwrap();
+        let mut view = data.view.lock().unwrap();
+        assert_eq!(view["ai"]["providers"].as_array().unwrap().len(), 1);
+        let mut updates = vec![];
+        let mut incoming = view["ai"].clone();
+        incoming["providers"][0]["name"] = "after".into();
+        ai::stage(data, &mut view["ai"], incoming.as_object_mut().unwrap(), &mut updates).unwrap();
+        data.db.commit(&updates).unwrap();
+    }
+    for _ in 0..2 {
+        let store = open();
+        let data = store.desktop.as_ref().unwrap();
+        assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), 6);
+        assert_eq!(data.get_secret("host:password:h").unwrap().as_deref(), Some("synthetic-original"));
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), hosts);
+        let mut expected = providers.clone();
+        expected[0]["name"] = "after".into();
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_ai_providers_v1").unwrap().unwrap()).unwrap(), expected);
+        assert_eq!(data.db.read("netcatty_notes_v1").unwrap().as_deref(), Some("[broken"));
+        assert_eq!(data.db.read("netcatty_unknown_v1").unwrap().as_deref(), Some("opaque"));
+    }
+}
+
+#[test]
+#[cfg(feature = "desktop-fixtures")]
+fn shared_upload_requires_a_complete_projection_of_the_active_profile() {
+    let hosts = r#"[{"id":"grouped","hostname":"group.invalid","label":"child","group":"Ops"},{"id":"safe","hostname":"safe.invalid","label":"safe","directProxy":true}]"#;
+    let f = Fixture::new(&[("netcatty_hosts_v1", hosts), ("netcatty_group_configs_v1", "[broken")]);
+    fs::write(f.0.join("fixture-only"), b"Netcatty").unwrap();
+    let local = f.0.join("native");
+    let open = || FileVaultStore::desktop_fixture(&f.0, local.clone(), true).unwrap();
+    assert!(!FileVaultStore::desktop_import_incomplete(&local));
+    {
+        let store = open();
+        let snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.payload.hosts.len(), 2);
+        assert_eq!(snapshot.payload.hosts[0].id, "safe");
+        assert!(snapshot.payload.hosts[1].desktop_execution_error().is_some());
+        store.save_snapshot(&snapshot).unwrap();
+        assert!(FileVaultStore::desktop_import_incomplete(&local));
+    }
+    Db::open(&f.0).unwrap().commit(&[("netcatty_group_configs_v1", Some("[]".into()))]).unwrap();
+    let store = open();
+    assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), 2);
+    assert!(!FileVaultStore::desktop_import_incomplete(&local));
+    assert!(!FileVaultStore::desktop_import_incomplete(&local.join("unrelated")));
+    drop(store);
+    assert!(FileVaultStore::desktop_import_incomplete(&local));
 }
 
 #[test]

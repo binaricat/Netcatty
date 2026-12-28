@@ -35,6 +35,9 @@ pub fn check(id: Option<&str>, payload: Option<&SyncPayload>) -> Result<(), &'st
         if !seen.insert(raw.id.as_str()) {
             continue;
         }
+        if let Some(reason) = raw.desktop_execution_error() {
+            return Err(reason);
+        }
         check_auth(raw, payload)?;
         // Resolve inheritance without filtering unavailable profiles or
         // fetching passwords. Direct and empty overrides stay authoritative.
@@ -67,6 +70,22 @@ mod tests {
             username: "fixture".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn blocked_hosts_and_inherited_hops_report_the_original_reason_before_auth() {
+        let mut data = SyncPayload::default();
+        data.hosts = vec![host("db"), host("jump"), host("direct")];
+        data.hosts[0].group = Some("prod".into());
+        data.group_configs = serde_json::from_value(json!([
+            {"path":"prod","hostChain":{"hostIds":["jump"]}}
+        ])).unwrap();
+        data.hosts[1].extras.insert("gpuiInvalidPort".into(), json!(70000));
+        data.hosts[1].identity_id = Some("unavailable".into());
+        let reason = data.hosts[1].desktop_execution_error().unwrap();
+        assert_eq!(check(Some("jump"), Some(&data)), Err(reason));
+        assert_eq!(check(Some("db"), Some(&data)), Err(reason));
+        assert_eq!(check(Some("direct"), Some(&data)), Ok(()));
     }
 
     #[test]

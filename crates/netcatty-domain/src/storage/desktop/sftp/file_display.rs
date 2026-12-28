@@ -8,11 +8,8 @@ const TOOLBAR: &str = "netcatty_sftp_toolbar_layout_v1";
 const COLUMNS: &str = "netcatty_sftp_visible_columns_v1";
 const DIRECTORIES: &str = "netcatty_sftp_directories_first_v1";
 
-pub(super) fn seed(db: &Db, envelope: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
-    let read = |key: &str| {
-        db.read(key)
-            .map(|s| s.and_then(|s| serde_json::from_str::<Value>(&s).ok()))
-    };
+pub(super) fn seed(db: &dyn Reader, envelope: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    let read = |key: &str| db.json::<Value>(key);
     for (key, min) in [
         ("netcatty_sftp_transfer_panel_height_v1", 112.0),
         ("netcatty_sftp_transfer_child_name_width_v1", 160.0),
@@ -47,8 +44,14 @@ pub(super) fn seed(db: &Db, envelope: &mut SettingsDiskEnvelope) -> Result<(), D
         let mut seen = std::collections::HashSet::new();
         let entries: Vec<_> = values
             .into_iter()
-            .filter_map(|v| {
-                let mut entry = serde_json::from_value::<SftpBookmark>(v).ok()?;
+            .filter_map(|mut v| {
+                // The enclosing key determines scope in Electron, not a
+                // redundant flag on an individual bookmark.
+                if db.recovering() && v.get("global").is_some_and(|g| !g.is_boolean() && !g.is_null()) {
+                    db.malformed();
+                    v["global"] = Value::Null;
+                }
+                let mut entry = serde_json::from_value::<SftpBookmark>(v).inspect_err(|_| db.malformed()).ok()?;
                 if entry.id.is_empty()
                     || entry.path.is_empty()
                     || entry.path.contains('\0')

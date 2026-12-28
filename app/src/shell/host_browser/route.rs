@@ -56,6 +56,11 @@ impl NetcattyShell {
         if self.app_locked || live.pending_route.is_some() || live.tunnel.is_some() {
             return;
         }
+        if let Some(reason) = self.session_execution_error(&owner, cx) {
+            self.side_panel_state.browser.status_notice = Some(reason.into());
+            cx.notify();
+            return;
+        }
         let sessions = &self.workspace_controller.sessions;
         let config = match sessions.session_launch_spec(&owner) {
             Some(TerminalLaunchSpec::Ssh(config)) => Some(config.clone()),

@@ -539,6 +539,31 @@ async fn webdav_rejected_write_keeps_bases_and_requires_manual_sync() {
     rejected_write(None).await;
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_import_never_publishes_even_a_forced_webdav_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let key = rt.unlock_master_key("fixture").unwrap();
+    let puts = Arc::new(parking_lot::Mutex::new(0));
+    let (base, stored) = super::super::tests::mock_with_put_count(puts.clone(), None, false).await;
+    let provider = Arc::new(WebDavSyncProvider::new(base, "dav/vault".into(), None, None).unwrap());
+    let (_, create) = provider.pull_for_write().await.unwrap();
+    let mut local = SyncPayload::default();
+    local.hosts.push(host("survivor"));
+    for marker in [".electron-partial", ".electron-repair"] {
+        let path = dir.path().join(marker);
+        fs::write(&path, []).unwrap();
+        assert!(rt.push_payload(provider.clone(), &local, &key, None, create.as_ref(), true).await.is_err());
+        assert_eq!(*puts.lock(), 0);
+        assert!(stored.lock().is_none());
+        fs::remove_file(path).unwrap();
+    }
+    rt.push_payload(provider, &local, &key, None, create.as_ref(), true).await.unwrap();
+    assert_eq!(*puts.lock(), 1);
+    assert!(stored.lock().is_some());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webdav_restart_after_rejection() {
     use crate::runtime::{cloud_connections, settings_runtime::SettingsRuntime};

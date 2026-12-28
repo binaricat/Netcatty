@@ -21,6 +21,13 @@ fn login_method_menu_reselects_without_overriding_group_and_keeps_inherited_user
         })).unwrap());
         payload.group_configs.push(GroupConfig{path:"Team".into(),identity_id:Some(identity.id.clone()),..Default::default()});
         payload.identities.push(identity);payload.hosts.push(host);v.replace_payload(payload).unwrap();
+        s.open_edit_host_aside("group-login-method",w,cx);
+        s.aside_label_input.update(cx, |field, cx| field.set_value("Renamed", w, cx));
+        s.save_host_form(cx).unwrap();
+        let saved = s.vault_runtime.as_ref().unwrap().find_domain_host("group-login-method").unwrap();
+        assert_eq!(saved.label, "Renamed");
+        assert_eq!(saved.auth_method, None);
+        assert_eq!(saved.auth_policy_version, None);
         s.open_edit_host_aside("group-login-method",w,cx);cx.notify();
     });w.render_frame(cx)});
     assert_eq!(
@@ -63,6 +70,7 @@ fn login_method_menu_reselects_without_overriding_group_and_keeps_inherited_user
                 .unwrap();
             assert_eq!(saved.username, "group-account");
             assert_eq!(saved.auth_method, Some(HostAuthMethod::Password));
+            assert_eq!(saved.auth_policy_version, Some(1));
             assert_eq!(saved.identity_id.as_deref(), Some(""));
         })
     });

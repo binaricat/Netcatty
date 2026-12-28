@@ -1,6 +1,12 @@
 use super::*;
 
 impl VaultRuntime {
+    pub(crate) fn requires_manual_recovery(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| self.snapshot.manual_recovery_ids.iter().any(|h| h == id)
+            || self.find_domain_host(id).is_some_and(|h| h.desktop_execution_error().is_some())
+            || self.snapshot.recovery_hosts.iter().any(|h| h.id == id))
+    }
+
     /// Project the domain vault hosts + groups into UI `Vec<HostGroup>`.
     pub fn to_ui_host_groups(&self) -> Vec<HostGroup> {
         let mut grouped: BTreeMap<String, Vec<HostEntry>> = BTreeMap::new();
@@ -261,11 +267,39 @@ impl VaultRuntime {
         let _lock=self.host_credential_lock()?;
         netcatty_domain::importers::managed_sources::bind_managed_group(&mut host, &self.snapshot.payload);
         let serial = host.protocol.as_ref().and_then(DomainProto::built_in) == Some(BuiltInHostProtocol::Serial);
+        // Shared slots are ciphertext in the original row. An unchanged slot
+        // must never enter the read/rollback transaction, even when locked.
+        let previous = self.find_domain_host(&host.id).filter(|_| self.store.shares_desktop());
+        let keep_password = password_edit.is_none() && previous.is_some_and(|old| {
+            old.hostname == host.hostname && old.port == host.port && old.username == host.username
+                && old.protocol == host.protocol && old.identity_id == host.identity_id
+                && old.save_password == host.save_password && old.password == host.password
+        });
+        let keep_proxy = previous.is_some_and(|old| old.proxy_config == host.proxy_config);
+        let keep_telnet = previous.is_some_and(|old| {
+            old.hostname == host.hostname && old.username == host.username
+                && old.telnet_port == host.telnet_port && old.telnet_username == host.telnet_username
+                && old.telnet_identity_id == host.telnet_identity_id && old.telnet_password == host.telnet_password
+                && old.extras.get("gpuiTelnetPassword") == host.extras.get("gpuiTelnetPassword")
+        });
+        let mut entries = Vec::new();
+        if keep_password {
+            if let Some(marker) = previous.and_then(|old| old.extras.get("gpuiHostPassword")) {
+                host.extras.insert("gpuiHostPassword".into(), marker.clone());
+            } else {
+                host.extras.remove("gpuiHostPassword");
+            }
+        } else {
         let password=match password_edit {
             Some(value)=>value,
             None if !serial && host.save_password==Some(false)=>None,
             None=>self.load_secret(&format!("host:password:{}",host.id))?.or_else(||host.password.clone()),
         };
+        host.password=None;
+        if password.is_some(){host.extras.insert("gpuiHostPassword".into(),true.into());}else{host.extras.remove("gpuiHostPassword");}
+        entries.push((format!("host:password:{}",host.id),password));
+        }
+        if !keep_proxy {
         let proxy_password=match host.proxy_config.as_ref(){
             Some(proxy)=>self.host_proxy_password(&host.id,proxy)?,
             None=>None,
@@ -274,9 +308,14 @@ impl VaultRuntime {
             proxy.password=None;
             if proxy_password.is_some(){proxy.extras.insert("gpuiHostProxyPassword".into(),true.into());}else{proxy.extras.remove("gpuiHostProxyPassword");}
         }
+        entries.push((format!("host:proxy-password:{}",host.id),proxy_password));
+        }
+        if !keep_telnet {
         let telnet_password=self.host_telnet_password(&host)?.filter(|s|!s.is_empty());
         if telnet_password.is_some(){host.telnet_password=None;host.extras.insert("gpuiTelnetPassword".into(),true.into());}
         else{host.extras.remove("gpuiTelnetPassword");}
+        entries.push((format!("host:telnet-password:{}",host.id),telnet_password));
+        }
         let totp_uri = match host.totp.as_mut() {
             Some(totp) if !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(&totp.uri)) => {
                 if !totp.uri.is_empty() {
@@ -304,9 +343,6 @@ impl VaultRuntime {
             netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(&t.uri))
                 || (t.uri.is_empty() && host.extras.get(secret_seal::HOST_TOTP_URI_MARKER).and_then(|v| v.as_bool()) == Some(true))
         });
-        host.password=None;
-        if password.is_some(){host.extras.insert("gpuiHostPassword".into(),true.into());}else{host.extras.remove("gpuiHostPassword");}
-        let mut entries=vec![(format!("host:password:{}",host.id),password),(format!("host:proxy-password:{}",host.id),proxy_password),(format!("host:telnet-password:{}",host.id),telnet_password)];
         if !preserve_unreadable_totp && !self.store.shares_desktop() {
             entries.push((secret_seal::host_totp_uri_slot(&host.id), totp_uri));
         }
@@ -387,6 +423,28 @@ impl VaultRuntime {
     }
     fn upsert_host_with_scripts(&mut self,mut host:Host,identities:Vec<netcatty_domain::models::Identity>,queue:Option<&netcatty_domain::host_connect_scripts::QueueBaseline>,reference:Option<&str>)->Result<(),DomainError>{
         let mut next=self.snapshot.clone();
+        if let Some(old) = self.find_domain_host(&host.id).filter(|h| h.desktop_execution_error().is_some()) {
+            if old.hostname != host.hostname || old.username != host.username {
+                return Err(DomainError::Validation("Correct the saved route before changing its credential destination.".into()));
+            }
+            if let Some(original) = old.extras.get("gpuiInvalidPort") {
+                if host.port.is_some_and(|p| p != 0) {
+                    host.extras.remove("gpuiInvalidPort");
+                } else {
+                    host.port = Some(0);
+                    host.extras.insert("gpuiInvalidPort".into(), original.clone());
+                }
+            }
+            if old.extras.contains_key("gpuiUnverifiedHost") {
+                host.extras.insert("gpuiUnverifiedHost".into(), true.into());
+                #[cfg(target_os = "macos")]
+                if self.store.shares_desktop() && old.port != host.port {
+                    if let Some(verified) = self.store.repaired_host(&host, &next.payload)? {
+                        host = verified;
+                    }
+                }
+            }
+        }
         if let Some(queue) = queue {
             let payload = &mut next.payload;
             queue.sync(&mut host, &mut payload.snippets, &mut payload.hosts);
@@ -416,6 +474,7 @@ impl VaultRuntime {
         } else {
             next.payload.hosts.push(cleaned);
         }
+        next.payload.refresh_desktop_routes();
         next.payload.synced_at = Utc::now().timestamp_millis();
         next.payload.record_populated_collections();
         self.persist_window_checked(&next, false, |latest| {
@@ -608,7 +667,7 @@ impl VaultRuntime {
                             r.remote_host.as_deref(), r.remote_port,
                         ),
                         active: false,
-                        auto_start: r.auto_start.unwrap_or(false),
+                        auto_start: r.auto_start.unwrap_or(false) && !self.snapshot.manual_forward_ids.contains(&r.id),
                     })
                     .collect(),
                 // Omitted autoReconnect follows autoStart until the user overrides it.

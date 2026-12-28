@@ -1,5 +1,11 @@
 {
   "profile.openError": "Unable to open your local data. Check system access and reopen Netcatty.",
+  "profile.loading": "Loading your vault…",
+  "profile.invalidPort": "Enter a valid host port (1–65535) before connecting.",
+  "profile.invalidProxy": "The saved proxy type or port is invalid. Correct the proxy before connecting.",
+  "profile.invalidRoute": "A proxy or jump host on this route needs a valid configuration before connecting.",
+  "profile.unavailable": "The vault is unavailable.",
+  "profile.partialImport": "Upload failed. Some local records could not be verified. The cloud copy was not replaced.",
   "action.convertToHost": "Convert to Host",
   "action.copy": "Copy",
   "action.copyPublicKey": "Copy Public Key",

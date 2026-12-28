@@ -10,7 +10,6 @@ pub(super) mod backups;
 mod chat;
 mod completions;
 pub(super) mod browser;
-#[cfg(any(target_os = "linux", windows, test))]
 pub(super) mod address_book;
 #[cfg(any(target_os = "linux", windows))]
 mod first_run;
@@ -43,6 +42,14 @@ use fields::Fields;
 
 // Electron uses its lowercase package name for both the profile and Keychain.
 const ELECTRON_NAME: &str = "netcatty";
+#[cfg(target_os = "macos")]
+impl FileVaultStore {
+    pub fn repaired_host(&self, draft: &crate::models::Host, _: &SyncPayload) -> Result<Option<crate::models::Host>, DomainError> {
+        if let Some(data) = &self.desktop { return data.repaired_host(draft); }
+        Ok(None)
+    }
+}
+
 // Chromium uses the package name plus " Key" as the macOS item account.
 #[cfg(target_os = "macos")]
 const ELECTRON_KEYCHAIN_ACCOUNT: &str = "netcatty Key";
@@ -142,7 +149,35 @@ pub(super) struct Desktop {
     slots: Mutex<records::Slots>,
     other: Arc<dyn SecretStore>,
     view: Mutex<Value>,
+    recovery: Vec<(String, Value)>,
+    blocked_sessions: std::collections::HashSet<String>,
+    pending_repair: Mutex<Option<String>>,
     dirty: Mutex<std::collections::BTreeSet<&'static str>>,
+    incomplete: std::sync::atomic::AtomicBool,
+}
+#[cfg(target_os = "macos")]
+impl seed::Reader for Desktop {
+    fn malformed(&self) {
+        self.incomplete.store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn recovering(&self) -> bool { true }
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        self.db.read_optional(key, || {
+            self.malformed();
+            // A broken privacy/clear marker must never enable a service or
+            // resurrect data from an older generation.
+            match key {
+                completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
+                "netcatty_restore_previous_session_v1" | "netcatty_ssh_deep_link_enabled_v1"
+                | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
+                "netcatty_connection_log_terminal_data_rev_v1" | "netcatty_ai_sessions_idb_recovery_v1"
+                | "netcatty_ai_privacy_v1" | "netcatty_ai_external_mcp_redaction_v1"
+                | "netcatty_ai_command_blocklist_v1" | "netcatty_term_settings_v1"
+                | "netcatty_ai_active_session_map_v1" => Some(String::new()),
+                _ => None,
+            }
+        })
+    }
 }
 #[cfg(target_os = "macos")]
 impl Desktop {
@@ -167,13 +202,20 @@ impl Desktop {
         let db = Db::open(&root)?;
         let reader = db.startup()?;
         check_vault_apply(reader.read(APPLY_IN_PROGRESS)?)?;
-        let ai = ai::read(&reader)?;
+        let mut partial = false;
+        let ai = ai::read(&reader, &mut partial)?;
         let mut view = json!({});
+        let mut source_hosts = None;
         for (name, field) in names() {
-            let Some(raw) = reader.read(name)? else {
+            let Some(raw) = reader.projected(name, &mut partial)? else {
                 continue;
             };
-            view[field] = serde_json::from_str(&raw).map_err(|_| invalid())?;
+            // A present but unreadable collection still selects this profile.
+            // Never replace its source with a synthetic empty array on save.
+            view[field] = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            if field == "hosts" {
+                source_hosts = Some(raw);
+            }
         }
         // A notes-only or snippets-only profile is a real vault too. Preferences
         // alone are not a vault marker (Electron writes defaults on first start).
@@ -204,10 +246,14 @@ impl Desktop {
                 && !local.join("desktop-state.json").try_exists().map_err(|_| invalid())?
             {
                 let initial = FileVaultStore::standalone_preferences(&db, local)?;
-                seed.set((local.to_owned(), initial)).map_err(|_| invalid())?;
+                if seed.get_or_init(|| (local.to_owned(), initial)).0 != local { return Err(invalid()); }
             }
             return Ok(None);
         }
+        let mut unknown_proxy = false;
+        let proxy = reader.projected(hosts::PROXY, &mut unknown_proxy)?;
+        let proxy = proxy.as_deref().map(str::trim).filter(|s| unknown_proxy || !s.is_empty());
+        partial |= unknown_proxy;
         drop(reader);
         // Decide before opening any sealed field or publishing a shared handle.
         let dual = !db::attached(local)?
@@ -216,6 +262,8 @@ impl Desktop {
             return Ok(None);
         }
         let fields = Fields::new(keychain);
+        let host_count = view["hosts"].as_array().map_or(0, Vec::len);
+        partial |= records::select(&fields, &mut view, proxy)?;
         let mut slots = records::Slots::new();
         for (_, field) in names() {
             if let Some(rows) = view.get_mut(field) {
@@ -223,7 +271,34 @@ impl Desktop {
             }
         }
         // Validate before anything can be saved through the new handle.
-        let payload: SyncPayload = serde_json::from_value(view).map_err(|_| invalid())?;
+        let mut payload: SyncPayload = serde_json::from_value(view).map_err(|_| invalid())?;
+        let mut blocked_sessions: std::collections::HashSet<_> = payload.hosts.iter()
+            .filter(|h| h.desktop_execution_error().is_some()).map(|h| h.id.clone()).collect();
+        let mut recovery = Vec::new();
+        if host_count > payload.hosts.len() {
+            let rows: Vec<Value> = serde_json::from_str(source_hosts.as_deref().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            // Only the lossless part belongs in the Electron diff baseline.
+            // Attach the rest to the same hosts list after applying local edits.
+            let accepted = payload.hosts.len();
+            address_book::project_unresolved(&mut payload, &rows);
+            let originals: std::collections::HashMap<_, _> = rows.iter()
+                .filter_map(|row| Some((row["id"].as_str()?, row))).collect();
+            // Include ambiguous IDs even when the editor uses synthetic IDs.
+            let known: std::collections::HashSet<_> = payload.hosts[..accepted].iter().map(|h| h.id.as_str()).collect();
+            blocked_sessions.extend(originals.keys().copied().filter(|id| !known.contains(id)).map(str::to_owned));
+            // Match the load_snapshot -> save_snapshot wire form, including
+            // defaults and removal of transient dependency-block markers.
+            let mut local_rows = SyncPayload { hosts: payload.hosts.split_off(accepted), ..Default::default() };
+            for host in &mut local_rows.hosts { host.apply_local_host_defaults(); }
+            let mut projected = serde_json::to_value(local_rows).map_err(|_| invalid())?;
+            for projection in projected["hosts"].as_array_mut().ok_or_else(invalid)?.drain(..) {
+                let original = originals.get(projection["id"].as_str().ok_or_else(invalid)?);
+                // Bind edits to the original, including opaque fields and ciphertext.
+                let key = format!("{:x}", Sha256::digest(original.copied().unwrap_or(&projection).to_string().as_bytes()));
+                recovery.push((key, projection));
+            }
+        }
         let mut view = serde_json::to_value(payload).map_err(|_| invalid())?;
         // An absent Electron key also overrides stale native sidecar metadata.
         if view.get("managedSources").is_none() {
@@ -237,7 +312,11 @@ impl Desktop {
             slots: Mutex::new(slots),
             other,
             view: Mutex::new(view),
+            recovery,
+            blocked_sessions,
+            pending_repair: Mutex::default(),
             dirty: Mutex::default(),
+            incomplete: partial.into(),
         };
         fs::create_dir_all(local).map_err(|_| invalid())?;
         data.recover(local)?;
@@ -289,6 +368,34 @@ impl Desktop {
                 payload.insert(field.into(), rows.clone());
             }
         }
+        doc.as_object_mut().ok_or_else(invalid)?.remove("recoveryHosts");
+        doc.as_object_mut().ok_or_else(invalid)?.remove("manualRecoveryIds");
+        if !self.recovery.is_empty() {
+            let mut projected = Vec::new();
+            let mut manual = Vec::new();
+            let mut recovered = records::Slots::new();
+            for (key, source) in &self.recovery {
+                let edit = &doc["desktopRecoveryEdits"][key];
+                let draft = records::edited_draft(source, edit);
+                if let Some(approved) = edit["approved"].as_str() {
+                    let candidate = serde_json::from_value(draft.clone()).map_err(|_| invalid())?;
+                    if let Some((mut host, slots, fingerprint)) = self.verify_repair(&candidate)? {
+                        if approved == fingerprint {
+                            host.last_connected_at = edit["lastConnectedAt"].as_i64().or(host.last_connected_at);
+                            recovered.extend(slots);
+                            manual.push(Value::String(host.id.clone()));
+                            projected.push(serde_json::to_value(host).map_err(|_| invalid())?);
+                            continue;
+                        }
+                    }
+                }
+                projected.push(draft);
+            }
+            let mut slots = self.slots.lock().map_err(|_| invalid())?;
+            self.replace_repaired_slots(&mut slots, recovered);
+            doc["payload"]["hosts"].as_array_mut().ok_or_else(invalid)?.extend(projected);
+            if !manual.is_empty() { doc["manualRecoveryIds"] = Value::Array(manual); }
+        }
         Ok(())
     }
     // A sidecar contains only native state (history, synchronization metadata,
@@ -313,6 +420,58 @@ impl Desktop {
     fn commit(&self, store: &FileVaultStore, mut doc: Value, restored: Option<records::Slots>) -> Result<(), DomainError> {
         self.recover(store.root_dir())?;
         let mut current = self.view.lock().map_err(|_| invalid())?;
+        // Keep edits out of Electron: changing even a hostname there could
+        // redirect a credential when the old client next opens the profile.
+        doc.as_object_mut().ok_or_else(invalid)?.remove("recoveryHosts");
+        // This marker must be derived from this Mac's revalidation, never
+        // trusted from a restored snapshot or saved as a second authority.
+        doc.as_object_mut().ok_or_else(invalid)?.remove("manualRecoveryIds");
+        doc.as_object_mut().ok_or_else(invalid)?.remove("desktopRecoveryEdits");
+        let mut repaired_slots = records::Slots::new();
+        if !self.recovery.is_empty() {
+            let mut edits = json!({});
+            if store.vault_file_path().try_exists().map_err(|_| invalid())? {
+                let bytes = fs::read(store.vault_file_path()).map_err(|_| invalid())?;
+                let mut saved = store.read_json(&bytes)?;
+                if saved["desktopRecoveryEdits"].is_object() { edits = saved["desktopRecoveryEdits"].take(); }
+            }
+            let hosts = doc["payload"]["hosts"].as_array_mut().ok_or_else(invalid)?;
+            let mut by_id = std::collections::HashMap::new();
+            for row in hosts.iter() {
+                if by_id.insert(row["id"].as_str().ok_or_else(invalid)?, row).is_some() { return Err(invalid()); }
+            }
+            let mut local = std::collections::HashSet::new();
+            for (key, source) in &self.recovery {
+                let id = source["id"].as_str().ok_or_else(invalid)?;
+                let Some(row) = by_id.remove(id) else { continue };
+                local.insert(id);
+                if let Ok(changes) = records::draft_changes(source, row) {
+                    if changes.as_object().is_some_and(|map| map.is_empty()) {
+                        edits.as_object_mut().unwrap().remove(key);
+                    } else {
+                        edits[key] = changes;
+                    }
+                    continue;
+                }
+                // An ordinary edit may replace the projection with a verified
+                // host. Never accept a sync/restore as first-time approval.
+                let draft = records::repair_candidate(source, row, &edits[key])?;
+                let candidate = serde_json::from_value(draft.clone()).map_err(|_| invalid())?;
+                let (mut verified, recovered, fingerprint) = self.verify_repair(&candidate)?.ok_or_else(invalid)?;
+                if edits[key]["approved"] != fingerprint && (restored.is_some()
+                    || self.pending_repair.lock().map_err(|_| invalid())?.take() != Some(fingerprint.clone())) {
+                    return Err(invalid());
+                }
+                verified.last_connected_at = row["lastConnectedAt"].as_i64();
+                if serde_json::to_value(verified).map_err(|_| invalid())? != *row { return Err(invalid()); }
+                edits[key] = records::draft_changes(source, &draft)?;
+                edits[key]["approved"] = fingerprint.into();
+                edits[key]["lastConnectedAt"] = row["lastConnectedAt"].clone();
+                repaired_slots.extend(recovered);
+            }
+            hosts.retain(|h| !h["id"].as_str().is_some_and(|id| local.contains(id)));
+            doc["desktopRecoveryEdits"] = edits;
+        }
         let mut next = json!({});
         let mut updates = Vec::new();
         next["ai"] = current["ai"].clone();
@@ -320,7 +479,7 @@ impl Desktop {
             .pointer_mut("/payload/settings/ai")
             .and_then(Value::as_object_mut)
         {
-            ai::stage(&self.fields, &mut next["ai"], incoming, &mut updates)?;
+            ai::stage(self, &mut next["ai"], incoming, &mut updates)?;
         }
         let mut slots = self.slots.lock().map_err(|_| invalid())?;
         let mut dirty = self.dirty.lock().map_err(|_| invalid())?;
@@ -329,7 +488,9 @@ impl Desktop {
                 .get_mut(field)
                 .map(|v| std::mem::replace(v, json!([])))
                 .unwrap_or(json!([]));
-            if restored.is_none() && !dirty.contains(field) && current.get(field) == Some(&rows) {
+            if !dirty.contains(field) && current.get(field) == Some(&rows)
+                && (restored.is_none() || !matches!(field, "hosts" | "keys" | "identities")
+                    || rows.as_array().is_some_and(Vec::is_empty)) {
                 next[field] = rows;
                 continue;
             }
@@ -345,7 +506,7 @@ impl Desktop {
                     .transpose()
                     .map_err(|_| invalid())?;
                 if let Some(original) = &old {
-                    records::preserve(original, field, &mut encoded)?;
+                    records::preserve(original, &current[field], field, &mut encoded)?;
                 }
                 if old.as_ref() != Some(&encoded) {
                     updates.push((name, Some(encoded.to_string())));
@@ -366,6 +527,7 @@ impl Desktop {
         if let Some(restored) = restored {
             *slots = restored;
         }
+        self.replace_repaired_slots(&mut slots, repaired_slots);
         dirty.clear();
         *current = next;
         Ok(())
@@ -376,6 +538,20 @@ impl FileVaultStore {
     pub fn connect_installed_desktop(choose_shared: impl FnOnce() -> bool) -> Result<(), DomainError> {
         let base = dirs::config_dir().ok_or_else(invalid)?;
         let local = crate::profile_directory::profile_directory().ok_or_else(invalid)?;
+        // Settings or update validation may have failed after LevelDB was
+        // attached. Reuse its exclusive handle only for the same database.
+        if let Some((path, data)) = ACTIVE.get() {
+            if path != &local || data.root != base.join(ELECTRON_NAME)
+                || !db::attached(&local)? || !data.db.same_directory(&data.root)? {
+                return Err(invalid());
+            }
+            check_vault_apply(data.db.startup()?.read(APPLY_IN_PROGRESS)?)?;
+            return data.recover(&local);
+        }
+        if let Some(path) = UNATTACHED.get() {
+            if path != &local { return Err(invalid()); }
+            return db::require_unattached(&local);
+        }
         let attached = Self::connect_profile(base.join(ELECTRON_NAME), local.clone(), choose_shared, || {
             (Arc::new(KeyringSecretStore::with_service(format!("{ELECTRON_NAME} Safe Storage"))),
              Arc::new(ProfileSecrets::current("vault")))
@@ -420,6 +596,17 @@ impl FileVaultStore {
         UPDATE_OPT_OUT.get().is_some_and(|path| path == local)
     }
 
+    /// Recompute on every attachment. A local edit does not prove that
+    /// records outside the current projection have been recovered.
+    pub fn desktop_import_incomplete(root: &Path) -> bool {
+        if let Some(data) = active(root) {
+            return data.incomplete.load(std::sync::atomic::Ordering::Acquire);
+        }
+        db::require_unattached(root).is_err()
+            || (crate::profile_directory::profile_directory().as_deref() == Some(root)
+                && UNATTACHED.get().map(PathBuf::as_path) != Some(root))
+    }
+
     /// Seed the native settings file from Electron once. Never rewrite the
     /// full terminal settings blob, which can contain unknown desktop fields.
     pub fn seed_desktop_preferences(
@@ -427,7 +614,7 @@ impl FileVaultStore {
         initial: &mut crate::models::SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         if let Some(data) = active(root) {
-            return Self::seed_from_db(&data.db, initial);
+            return Self::seed_from_db(data.as_ref(), initial);
         }
         if let Some((local, seed)) = INITIAL_SETTINGS.get().filter(|(path, _)| path == root) {
             if !local.join(SETTINGS_FILE_NAME).try_exists().map_err(|_| invalid())? {
@@ -446,6 +633,9 @@ impl FileVaultStore {
         let Some(raw) = data.db.read(SESSION_RESTORE)? else { return Ok(None) };
         let Ok(mut snapshot) = serde_json::from_str::<Value>(&raw) else { return Ok(None) };
         let Some(rows) = snapshot.get_mut("sessions").and_then(Value::as_array_mut) else { return Ok(None) };
+        // Never convert a legacy launch into an independent direct connection
+        // when the shared host needs repair or explicit manual selection.
+        rows.retain(|row| !row["hostId"].as_str().is_some_and(|id| data.blocked_sessions.contains(id)));
         // Older snapshots omitted the protocol. Only consult matching hosts
         // in the active device profile, never copy host credentials or commands.
         let view = data.view.lock().map_err(|_| invalid())?;

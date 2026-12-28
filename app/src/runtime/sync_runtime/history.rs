@@ -69,6 +69,9 @@ impl SyncRuntime {
         reviewed: Option<&WebDavReview>,
     ) -> Result<String, netcatty_transport::types::TransportError> {
         use netcatty_transport::types::TransportError;
+        if self.state.checkpoints_dir.parent().is_some_and(netcatty_domain::FileVaultStore::desktop_import_incomplete) {
+            return Err(TransportError::Protocol("Cloud uploads paused to protect records not yet verified on this device.".into()));
+        }
         // Reserve the pause before sending. A 412 must not need a second disk write.
         let io = |e: DomainError| TransportError::Io(e.to_string());
         let _publication = self.publication_guard().map_err(io)?;

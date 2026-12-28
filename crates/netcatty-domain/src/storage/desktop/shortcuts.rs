@@ -1,7 +1,9 @@
 //! Electron localStorage hotkey scheme and customKeyBindings.ts records.
 //! Only seed a new native profile. The version and origin are Electron's
 //! cross-window metadata, not shortcut names or native sync state.
-use super::{Db, DomainError};
+#[cfg(test)]
+use super::Db;
+use super::{seed::Reader, DomainError};
 use crate::models::{AppSettings, KeyBinding, KeyBindingExtra};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -9,15 +11,18 @@ use std::collections::BTreeMap;
 const SCHEME: &str = "netcatty_hotkey_scheme_v1";
 const BINDINGS: &str = "netcatty_custom_key_bindings_v1";
 
-pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainError> {
+pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), DomainError> {
     if let Some(scheme) = db
         .read(SCHEME)?
         .filter(|s| matches!(s.as_str(), "mac" | "pc" | "disabled"))
     {
         settings.extras.insert("hotkeyScheme".into(), scheme.into());
     }
-    if let Some(bindings) = db.read(BINDINGS)?.and_then(|raw| parse(&raw)) {
-        settings.custom_key_bindings = bindings;
+    if let Some(raw) = db.read(BINDINGS)? {
+        match parse(&raw) {
+            Some(bindings) => settings.custom_key_bindings = bindings,
+            None => db.malformed(),
+        }
     }
     Ok(())
 }

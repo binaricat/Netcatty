@@ -78,6 +78,21 @@ impl NetcattyShell {
                     .update(cx, |s, cx| s.set_value("", window, cx));
             }
             VaultAction::TriggerConnect => {
+                // A search for a saved, restricted route must not create a new
+                // direct connection that omits the host's proxy or credentials.
+                let text = self.vault_search_input.read(cx).value();
+                let query = crate::chrome::vault::host_filter_query(&text);
+                if let Some(vault) = self.vault_runtime.as_ref().filter(|_| !query.is_empty()) {
+                    let target = crate::chrome::vault::parse_quick_connect_input_with_warnings(query).target;
+                    if let Some(error) = vault.payload().hosts.iter().filter(|host| {
+                        host.label.trim().eq_ignore_ascii_case(query)
+                            || host.hostname.trim().eq_ignore_ascii_case(query)
+                            || target.as_ref().is_some_and(|t| host.hostname.trim().eq_ignore_ascii_case(&t.hostname))
+                    }).find_map(|host| self.host_execution_error("", &host.id)) {
+                        toast_error(error.to_owned(), None);
+                        return;
+                    }
+                }
                 self.handle_vault_connect_click(window, cx);
             }
             VaultAction::ToggleDropdown(dd) => {

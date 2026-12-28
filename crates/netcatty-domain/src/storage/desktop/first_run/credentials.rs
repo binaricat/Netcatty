@@ -3,6 +3,9 @@ use crate::models::{HostAuthMethod, IdentityAuthMethod, KeyCategory, KeySource};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
+pub(super) mod recovery;
+pub(super) use recovery::open_file_passphrases;
+
 pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
     let state = load(root)?;
     state.decrypt(blob).map(Zeroizing::new)
@@ -12,8 +15,20 @@ pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
     validate_checked(payload, false)
 }
 
+#[cfg(test)]
 pub(super) fn validate_same_profile(payload: &SyncPayload) -> Result<(), DomainError> {
     validate_checked(payload, true)
+}
+
+fn valid_key(key: &crate::models::SshKey, same_profile: bool) -> bool {
+    if !key.extras.is_empty() && (!same_profile || !key.extras.iter().all(|(k, v)| address_book::metadata(k, v))) {
+        return false;
+    }
+    if key.source != KeySource::Reference {
+        return !key.private_key.is_empty();
+    }
+    same_profile && key.category == KeyCategory::Key && key.private_key.is_empty()
+        && key.file_path.as_deref().is_some_and(address_book::valid_reference_path)
 }
 
 fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), DomainError> {
@@ -21,11 +36,7 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
     for key in &payload.keys {
         if key.id.trim().is_empty()
             || !keys.insert(key.id.as_str())
-            || !key.extras.is_empty()
-            || if key.source == KeySource::Reference {
-                !same_profile || key.category != KeyCategory::Key || !key.private_key.is_empty()
-                    || !key.file_path.as_deref().is_some_and(address_book::valid_reference_path)
-            } else { key.private_key.is_empty() }
+            || !valid_key(key, same_profile)
         {
             return Err(invalid());
         }
@@ -84,46 +95,21 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
     Ok(())
 }
 
-// The Electron file-passphrase map is device-local, not part of its sync payload.
-// Decode all entries before publishing; never import an unreadable map partially.
-pub(super) fn open_file_passphrases(
-    root: &Path, raw: Option<&str>, protected: bool,
-) -> Result<Option<Zeroizing<String>>, DomainError> {
-    let Some(raw) = raw else { return Ok(None) };
-    let rows: BTreeMap<String, String> = serde_json::from_str(raw).map_err(|_| invalid())?;
-    if rows.is_empty() { return Ok(None); }
-    if !protected { return Err(invalid()); }
-    let mut source = None;
-    let mut file = crate::default_key_passphrases::DefaultKeyPassphraseFile::default();
-    for (path, text) in rows {
-        if !address_book::valid_reference_path(&path) { return Err(invalid()); }
-        let value = if text.is_empty() { String::new() } else {
-            let blob = BASE64.decode(text.strip_prefix("enc:v1:").ok_or_else(invalid)?)
-                .map_err(|_| invalid())?;
-            if source.is_none() { source = Some(load(root)?); }
-            let value = source.as_ref().ok_or_else(invalid)?.decrypt(&blob)?;
-            if value.is_empty() || value.starts_with("enc:") { return Err(invalid()); }
-            value
-        };
-        file.entries.insert(path, value);
-    }
-    serde_json::to_string(&file).map(Zeroizing::new).map(Some).map_err(|_| invalid())
-}
-
 // Only provider records, their selected model and web-search config are carried.
 // External agent commands, executable definitions, and cloud sign-ins remain local.
 pub(super) fn reprotect_ai(
-    root: &Path, ai: Value, envelope: &mut SettingsDiskEnvelope, device: Option<&std::sync::Arc<Device>>,
+    root: &Path, mut ai: Value, envelope: &mut SettingsDiskEnvelope, device: Option<&std::sync::Arc<Device>>,
+    partial: &mut bool,
 ) -> Result<(), DomainError> {
     if ai.as_object().is_some_and(|map| map.is_empty()) { return Ok(()); }
     let device = device.ok_or_else(invalid)?;
+    let source = recovery::SourceCache::new();
+    recovery::filter_ai(root, &source, &mut ai, partial)?;
     let target = ProfileSecrets::new(device.clone(), "ai");
     let mut payload = SyncPayload::default();
     payload.raw_settings_json = Some(json!({"ai": ai}));
-    let mut source = None;
     super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
-        if source.is_none() { source = Some(load(root)?); }
-        source.as_ref().ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
+        source.get().and_then(Option::as_ref).ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
     })?;
     let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
         .and_then(Value::as_object).ok_or_else(invalid)?;
@@ -137,6 +123,7 @@ pub(super) fn reprotect_ai(
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
 const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];
 const FIELDS: [&str; 6] = ["/password", "/telnetPassword", "/proxyConfig/password", "/config/password", "/privateKey", "/passphrase"];
 
@@ -164,40 +151,15 @@ fn check_totp(row: &Value) -> Result<(), DomainError> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), DomainError> {
-    let mut source = None;
-    for collection in COLLECTIONS {
-        let Some(rows) = doc["payload"]
-            .get_mut(collection)
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        for row in rows {
-            for pointer in paths(collection) {
-                let Some(Value::String(text)) = row.pointer_mut(pointer) else {
-                    continue;
-                };
-                if text.is_empty() {
-                    continue;
-                }
-                if !protected {
+    let source = recovery::SourceCache::new();
+    for name in COLLECTIONS {
+        if let Some(rows) = doc["payload"].get_mut(name).and_then(Value::as_array_mut) {
+            for row in rows {
+                if !recovery::open_row(root, &source, protected, name, row)? {
                     return Err(invalid());
                 }
-                let blob = BASE64
-                    .decode(text.strip_prefix("enc:v1:").ok_or_else(invalid)?)
-                    .map_err(|_| invalid())?;
-                if source.is_none() {
-                    source = Some(load(root)?);
-                }
-                let plain = source.as_ref().ok_or_else(invalid)?.decrypt(&blob)?;
-                if plain.is_empty() || plain.starts_with("enc:") {
-                    return Err(invalid());
-                }
-                *text = plain;
-            }
-            if collection == "hosts" {
-                check_totp(row)?;
             }
         }
     }
@@ -205,7 +167,7 @@ pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), 
 }
 
 #[cfg(windows)]
-struct Source(Vec<u8>);
+pub(super) struct Source(Vec<u8>);
 
 #[cfg(windows)]
 fn load(root: &Path) -> Result<Source, DomainError> {
@@ -229,7 +191,7 @@ impl Source {
 }
 
 #[cfg(target_os = "linux")]
-struct Source {
+pub(super) struct Source {
     keys: Vec<Zeroizing<[u8; 16]>>,
 }
 
@@ -359,7 +321,14 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
             if bus.list_activatable_names().map_err(|_| unavailable())?
                 .iter().any(|candidate| candidate.as_str() == service)
             {
-                return Err(unavailable());
+                // A D-Bus service file can be installed on GNOME without a
+                // wallet ever having existed. KWallet 5/6 store their wallets
+                // under GenericDataLocation/kwalletd. Only a missing directory
+                // rules this backend out; even a dangling link is inconclusive.
+                let wallets = dirs::data_dir().ok_or_else(unavailable)?.join("kwalletd");
+                if !matches!(wallets.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                    return Err(unavailable());
+                }
             }
             continue;
         }

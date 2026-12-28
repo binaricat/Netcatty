@@ -69,7 +69,16 @@ impl NetcattyShell {
             .then_some(h.port).flatten().or_else(|| vnc.and_then(|v| v.port));
         let set_primary_port = |port: Option<u16>, window: &mut Window, cx: &mut Context<Self>| {
             self.aside_port_input.update(cx, |i, cx| {
-                i.set_value(port.map(|p| p.to_string()).unwrap_or_default(), window, cx);
+                let text = if h.port == Some(0) {
+                    h.extras.get("gpuiInvalidPort").and_then(|value| {
+                        value.as_i64().map(|n| n.to_string()).or_else(|| {
+                            value.as_str()?.parse::<i64>().ok().map(|n| n.to_string())
+                        })
+                    })
+                } else {
+                    port.filter(|p| *p != 0).map(|p| p.to_string())
+                };
+                i.set_value(text.unwrap_or_default(), window, cx);
             });
         };
         match stored_primary {
@@ -93,7 +102,7 @@ impl NetcattyShell {
             (
                 KEY_RDP_PORT,
                 local_rdp_port.or_else(|| inherited_rdp_port.is_none().then_some(3389))
-                    .map(|p| p.to_string()).unwrap_or_default(),
+                    .filter(|p| *p != 0).map(|p| p.to_string()).unwrap_or_default(),
             ),
             (
                 KEY_RDP_USER,
@@ -135,7 +144,7 @@ impl NetcattyShell {
                 super::super::host_protocol::protocol_port(h, "telnet")
                     .or(h.telnet_port)
                     .or_else(|| (stored_primary == HostProtocol::Telnet).then_some(h.port).flatten())
-                    .map(|p| p.to_string()).unwrap_or_default(),
+                    .filter(|p| *p != 0).map(|p| p.to_string()).unwrap_or_default(),
             ),
             (
                 KEY_TELNET_USER,
@@ -201,7 +210,7 @@ impl NetcattyShell {
             ),
             (
                 KEY_SUB_PROXY_PORT,
-                proxy.map(|p| p.port.to_string()).unwrap_or_default(),
+                proxy.filter(|p| p.port != 0).map(|p| p.port.to_string()).unwrap_or_default(),
             ),
             (
                 KEY_SUB_PROXY_USER,

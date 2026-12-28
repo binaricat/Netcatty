@@ -161,6 +161,15 @@ impl Startup<'_> {
     pub(super) fn contains(&self, name: &str) -> Result<bool, DomainError> {
         self.lookup(key(name))
     }
+    // Only a malformed Chromium string is recoverable. Iterator failures are
+    // still fatal, and presence must remain distinct from an absent key.
+    pub(super) fn projected(&self, name: &str, partial: &mut bool) -> Result<Option<String>, DomainError> {
+        if !self.contains(name)? { return Ok(None); }
+        Ok(Some(decode(&self.0.value()).unwrap_or_else(|_| {
+            *partial = true;
+            String::new()
+        })))
+    }
     pub(super) fn read(&self, name: &str) -> Result<Option<String>, DomainError> {
         if self.contains(name)? {
             decode(&self.0.value()).map(Some)
@@ -170,8 +179,13 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>);
+pub(super) struct Db(Database<Key>, same_file::Handle);
 impl Db {
+    pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
+        let path = root.join("Local Storage/leveldb");
+        Ok(path.join("CURRENT").is_file() && self.1 == same_file::Handle::from_path(path).map_err(|_| invalid())?)
+    }
+
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
         let path = root.join("Local Storage/leveldb");
         if path.to_str().is_none() || !path.join("CURRENT").is_file() {
@@ -180,11 +194,12 @@ impl Db {
         let mut options = Options::new();
         options.create_if_missing = false;
         options.paranoid_checks = true;
+        let directory = same_file::Handle::from_path(&path).map_err(|_| invalid())?;
         Ok(Self(Database::open(&path, options).map_err(|_| {
             DomainError::Storage(
                 "Close the other Netcatty window and check the original profile.".into(),
             )
-        })?))
+        })?, directory))
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
         let reader = Startup(self.0.iter(read_options()));
@@ -195,6 +210,10 @@ impl Db {
     }
     fn raw(&self, k: Key) -> Result<Option<Vec<u8>>, DomainError> {
         self.0.get(read_options(), k).map_err(|_| invalid())
+    }
+    pub(super) fn read_optional(&self, name: &str, malformed: impl FnOnce() -> Option<String>) -> Result<Option<String>, DomainError> {
+        let Some(bytes) = self.raw(key(name))? else { return Ok(None) };
+        Ok(decode(&bytes).map(Some).unwrap_or_else(|_| malformed()))
     }
     pub(super) fn read(&self, name: &str) -> Result<Option<String>, DomainError> {
         self.raw(key(name))?.map(|bytes| decode(&bytes)).transpose()

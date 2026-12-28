@@ -4,6 +4,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn proxy(config: &Value) -> bool {
+    network_proxy(config, false)
+}
+
+fn network_proxy(config: &Value, same_profile: bool) -> bool {
     matches!(config["type"].as_str(), Some("http" | "socks5"))
         && config["host"].as_str().is_some_and(|s| {
             !s.is_empty()
@@ -15,16 +19,24 @@ pub(super) fn proxy(config: &Value) -> bool {
             .as_u64()
             .is_some_and(|n| (1..=65535).contains(&n))
         && config.as_object().is_some_and(|map| {
-            map.keys()
-                .all(|k| matches!(k.as_str(), "type" | "host" | "port" | "username")
-                    || (k == "password" && config[k].as_str().is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))))
+            map.keys().all(|k| match k.as_str() {
+                "type" | "host" | "port" | "username" => true,
+                "password" => {
+                    (same_profile && config[k].is_null())
+                        || config[k]
+                            .as_str()
+                            .is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))
+                }
+                "identityId" => same_profile,
+                "command" => same_profile && (config[k].is_null() || config[k] == ""),
+                _ => same_profile && super::same_profile::metadata(k, &config[k]),
+            })
         })
 }
 
 // Electron 1.2.4 persists ProxyCommand as type/host/port/command after
 // normalizeManualProxyConfig. Optional username/password/identityId may still
-// appear as null or empty leftovers; unknown keys stay rejected so extras
-// cannot carry an opaque execution payload.
+// appear as null or empty leftovers.
 fn command_proxy(config: &Value) -> bool {
     config["type"].as_str() == Some("command")
         && config["command"]
@@ -45,13 +57,38 @@ fn command_proxy(config: &Value) -> bool {
                         || v.as_str()
                             .is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))
                 }
-                _ => false,
+                _ => super::same_profile::metadata(k, v),
             })
         })
 }
 
 pub(super) fn proxy_for(config: &Value, same_profile: bool) -> bool {
-    proxy(config) || (same_profile && command_proxy(config))
+    if same_profile && (config.get("gpuiInvalidPort").is_some() || config.get("gpuiInvalidProxyType").is_some()) {
+        // Validate the remaining fields without ever treating this proxy as direct.
+        return matches!(config["type"].as_str(), Some("http" | "socks5"))
+            && config.as_object().is_some_and(|map| map.iter().all(|(k,v)| match k.as_str() {
+                "type" | "host" | "port" | "username" | "identityId" => true,
+                "password" => v.is_null() || v == "" || v.as_str().is_some_and(|s| s.starts_with("enc:v1:")),
+                "gpuiInvalidPort" | "gpuiInvalidProxyType" => super::same_profile::metadata("",v),
+                _ => super::same_profile::metadata(k,v),
+            }));
+    }
+    network_proxy(config, same_profile) || (same_profile && command_proxy(config))
+}
+
+pub(super) fn independent_of_default(host: &Host, groups: &[GroupConfig]) -> bool {
+    if host.serial_config.is_some()
+        || host
+            .protocol
+            .as_ref()
+            .is_some_and(|p| p.as_str() == "local")
+    {
+        return true;
+    }
+    // A false host directProxy flag can suppress an inherited direct override.
+    // Check the actual runtime selection without supplying a fallback profile.
+    let resolved = crate::host_tree::resolve_effective_host(host, groups, None);
+    resolved.host.direct_proxy == Some(true) || resolved.effective_proxy.is_some()
 }
 
 pub(super) fn duplicates(rows: &[Value]) -> HashSet<String> {
@@ -71,8 +108,14 @@ pub(super) fn profiles(rows: Vec<Value>, same_profile: bool) -> Vec<ProxyProfile
         .filter(|p| {
             !p.id.trim().is_empty()
                 && !repeated.contains(&p.id)
-                && p.extras.is_empty()
-                && p.config.extras.is_empty()
+                && if same_profile {
+                    p.id.trim() == p.id
+                        && p.extras
+                            .iter()
+                            .all(|(k, v)| super::same_profile::metadata(k, v))
+                } else {
+                    p.extras.is_empty() && p.config.extras.is_empty()
+                }
         })
         .collect()
 }
@@ -88,7 +131,9 @@ pub(super) fn retain_complete(
     let by_id: HashMap<_, _> = hosts
         .iter()
         .enumerate()
-        .filter(|(_, h)| h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local"))
+        .filter(|(_, h)| {
+            h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local")
+        })
         .map(|(i, h)| (h.id.as_str(), i))
         .collect();
     let by_path: HashMap<_, _> = groups

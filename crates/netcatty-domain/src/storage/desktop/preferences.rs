@@ -1,6 +1,7 @@
 //! Import appearance and device preferences only when creating the native settings file.
 //! Electron may store revisioned values, which must not be rewritten as scalars.
 use super::*;
+use super::seed::Reader;
 use crate::appearance::{parse_custom_accent_record, serialize_custom_accent_record, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::models::AppSettings;
 
@@ -26,13 +27,14 @@ fn font_size(raw: &str) -> Option<f32> {
         .then(|| size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE))
 }
 
-pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainError> {
-    if let Some(raw) = db.read("netcatty_http_network_proxy_v1")?
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(Value::is_object)
-    {
-        let proxy = crate::models::settings::http_proxy::normalize_proxy(&raw);
-        settings.extras.insert("networkProxy".into(), proxy);
+pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), DomainError> {
+    if let Some(raw) = db.read("netcatty_http_network_proxy_v1")? {
+        if let Some(raw) = serde_json::from_str::<Value>(&raw).ok().filter(Value::is_object) {
+            let proxy = crate::models::settings::http_proxy::normalize_proxy(&raw);
+            settings.extras.insert("networkProxy".into(), proxy);
+        } else {
+            db.malformed();
+        }
     }
     for &(name, field) in electron::PREFERENCES {
         if !matches!(
@@ -63,6 +65,8 @@ pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainErro
             "uiLanguage" => {
                 if let Some(lang) = crate::locale::match_supported_locale(&value) {
                     settings.ui_language = lang.into();
+                } else {
+                    db.malformed();
                 }
             }
             "lightUiThemeId" => settings.light_ui_theme_id = value,
@@ -85,15 +89,19 @@ pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainErro
             "followAppTerminalTheme" => {
                 if let Ok(follow) = value.parse() {
                     settings.follow_app_terminal_theme = follow;
+                } else {
+                    db.malformed();
                 }
             }
             "terminalFontFamily" => settings.terminal_font_family = value,
             "terminalFontSize" => {
                 if let Some(size) = font_size(&value) {
                     settings.terminal_font_size = size;
+                } else {
+                    db.malformed();
                 }
             }
-            _ => {}
+            _ => db.malformed(),
         }
     }
     seed_system(db, settings)
@@ -102,7 +110,7 @@ pub(super) fn seed(db: &Db, settings: &mut AppSettings) -> Result<(), DomainErro
 // These localStorage values belong to this device. Keep them outside the
 // synced vault payload and never update Chromium's settings on native edits.
 pub(super) fn seed_announcements(
-    db: &Db,
+    db: &dyn Reader,
     initial: &mut crate::models::SettingsDiskEnvelope,
 ) -> Result<(), DomainError> {
     use crate::release_check::{announcement_record, cached_announcement, numeric_version};
@@ -128,7 +136,7 @@ pub(super) fn seed_announcements(
     Ok(())
 }
 
-fn seed_system(db: &Db, settings: &mut AppSettings) -> Result<(), DomainError> {
+fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), DomainError> {
     let mut prefs = serde_json::Map::new();
     for (key, field) in [
         (
@@ -149,8 +157,15 @@ fn seed_system(db: &Db, settings: &mut AppSettings) -> Result<(), DomainError> {
         ("netcatty_close_to_tray_v1", "closeToTray"),
         ("netcatty_show_tray_icon_v1", "showTrayIcon"),
     ] {
-        if let Some(flag) = db.read(key)?.and_then(|value| value.parse::<bool>().ok()) {
-            prefs.insert(field.into(), Value::Bool(flag));
+        if let Some(raw) = db.read(key)? {
+            if let Ok(flag) = raw.parse::<bool>() {
+                prefs.insert(field.into(), Value::Bool(flag));
+            } else if db.recovering() {
+                db.malformed();
+                if matches!(field, "restorePreviousSession" | "sshDeepLinkEnabled" | "jmsDeepLinkEnabled") {
+                    prefs.insert(field.into(), Value::Bool(false));
+                }
+            }
         }
     }
     for (key, field, choices) in [

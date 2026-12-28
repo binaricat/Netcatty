@@ -28,6 +28,7 @@ use super::{
 
 mod payload_types;
 mod meta_and_cloud;
+pub(crate) mod legacy_rows;
 
 pub use payload_types::*;
 pub use meta_and_cloud::*;

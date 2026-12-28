@@ -445,6 +445,39 @@ impl NetcattyShell {
         Ok(())
     }
 
+    // Check the original record before applying session overrides or group defaults.
+    // A blocked profile is still present: treating it as missing permits address fallback.
+    pub(super) fn host_execution_error(&self, tab: &str, id: &str) -> Option<&'static str> {
+        let vault = self.vault_runtime.as_ref();
+        let saved = vault.and_then(|v| v.find_domain_host(id));
+        let transient = self.transient_hosts.get(tab).filter(|h| h.id == id);
+        if let Some(reason) = saved.and_then(Host::desktop_execution_error)
+            .or_else(|| transient.and_then(Host::desktop_execution_error))
+        {
+            return Some(reason);
+        }
+        let host = if self.selected_protocol_ports.contains_key(tab) { saved.or(transient) } else { transient.or(saved) }?;
+        let payload = vault?.payload();
+        let inherited;
+        let chain = if host.group.is_some() && payload.group_configs.iter().any(|group| group.host_chain.is_some()) {
+            inherited = netcatty_domain::host_tree::resolve_effective_host(host, &payload.group_configs, None);
+            inherited.host.host_chain.as_ref()
+        } else {
+            host.host_chain.as_ref()
+        }?;
+        chain.host_ids.iter().find_map(|hop| {
+            payload.hosts.iter().find(|h| h.id == *hop)?.desktop_execution_error()
+        })
+    }
+
+    // Pinned connections can still reference a previous route after a vault edit.
+    pub(super) fn ssh_execution_error(&self, config: &netcatty_transport::SshConnectConfig) -> Option<&'static str> {
+        let vault = self.vault_runtime.as_ref()?;
+        std::iter::once(config).chain(&config.jump_chain).find_map(|hop| {
+            vault.find_domain_host(hop.vault_host_id.as_deref()?)?.desktop_execution_error()
+        })
+    }
+
     pub(super) fn session_host(&self, tab: &str, host_id: &str) -> Option<std::borrow::Cow<'_, Host>> {
         let transient = self.transient_hosts.get(tab).filter(|host| host.id == host_id);
         let saved = self.vault_runtime.as_ref().and_then(|vault| vault.find_domain_host(host_id));
@@ -531,6 +564,10 @@ impl NetcattyShell {
     ) -> Option<TerminalLaunchSpec> {
         let mut entry = entry.clone();
         if let Some(host) = host {
+            if let Some(reason) = host.desktop_execution_error().or_else(|| self.host_execution_error(tab, &entry.id)) {
+                toast_error(reason, None);
+                return None;
+            }
             let protocol = netcatty_domain::protocol::resolve_terminal_protocol(host);
             if protocol.built_in().is_none() {
                 return TerminalLaunchSpec::plugin(host);
@@ -562,6 +599,10 @@ impl NetcattyShell {
         entry: &HostEntry,
         password: Option<String>,
     ) -> Option<TerminalLaunchSpec> {
+        if let Some(reason) = self.host_execution_error(tab, &entry.id) {
+            toast_error(reason, None);
+            return None;
+        }
         // Built-in-only callers (file transfer, tunnels, key export) cannot open a plugin host.
         if self.session_host(tab, &entry.id).is_some_and(|host| {
             host.protocol.as_ref().is_some_and(|protocol| protocol.built_in().is_none())

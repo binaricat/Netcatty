@@ -90,6 +90,9 @@ impl NetcattyShell {
         let workspace_id = format!("snippet-{}", uuid::Uuid::new_v4());
         let mut launches = Vec::new();
         for host in targets {
+            if let Some(reason) = self.host_execution_error(&workspace_id, &host.id) {
+                return Err(reason.into());
+            }
             let effective = self.resolved_session_host(&workspace_id, &host.id);
             let spec = self
                 .terminal_destination_launch(&workspace_id, &host, effective.as_ref())

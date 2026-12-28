@@ -217,6 +217,17 @@ pub fn render_toast_stack<V: 'static>(
             .flex_col()
             .gap(px(8.0))
             .children(toasts.iter().map(|toast| {
+                // Keep the original errors for non-UI callers. Translate only
+                // these complete local diagnostics, never arbitrary substrings.
+                let key = match (toast.kind, toast.message.as_str()) {
+                    (ToastKind::Error, "Enter a valid host port (1–65535) before connecting.") => Some("profile.invalidPort"),
+                    (ToastKind::Error, "The saved proxy type or port is invalid. Correct the proxy before connecting.") => Some("profile.invalidProxy"),
+                    (ToastKind::Error, "A proxy or jump host on this route needs a valid configuration before connecting.") => Some("profile.invalidRoute"),
+                    (ToastKind::Error, "The vault is unavailable" | "The vault is unavailable.") => Some("profile.unavailable"),
+                    _ => None,
+                };
+                let message = key.map(|key| crate::chrome::i18n::Messages::current(cx).text(key))
+                    .unwrap_or(&toast.message).to_owned();
                 let (icon_name, icon_color, border_color): (IconName, Hsla, Hsla) = match toast.kind {
                     ToastKind::Success => (
                         IconName::CircleCheck,
@@ -252,7 +263,7 @@ pub fn render_toast_stack<V: 'static>(
                     .id(SharedString::from(format!("toast-item-{}", toast.id)))
                     .debug_selector(move || selector)
                     .when(!clickable && cfg!(feature = "ui-tests"), |row| {
-                        row.role(Role::Status).aria_label(toast.message.clone())
+                        row.role(Role::Status).aria_label(message.clone())
                     })
                     .occlude()
                     .p(px(12.0))
@@ -300,7 +311,7 @@ pub fn render_toast_stack<V: 'static>(
                                 div()
                                     .text_size(px(14.0))
                                     .text_color(muted)
-                                    .child(toast.message.clone()),
+                                    .child(message),
                             )
                             .when_some(
                                 clickable
@@ -349,4 +360,3 @@ pub fn render_toast_stack<V: 'static>(
     )
     .with_priority(Z_TOAST)
 }
-

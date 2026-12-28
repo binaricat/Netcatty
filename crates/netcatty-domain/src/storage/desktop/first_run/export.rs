@@ -201,7 +201,7 @@ impl FileVaultStore {
         let result = (|| {
             write(&stage, payload)?;
             let _guard = self.write_lock()?;
-            if self
+            if Self::desktop_import_incomplete(&self.root_dir) || self
                 .root_dir
                 .join(health::RECEIPT)
                 .try_exists()
