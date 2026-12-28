@@ -291,9 +291,21 @@ fn load(_: &Path) -> Result<Source, DomainError> {
 #[cfg(target_os = "linux")]
 fn secret_service_passwords(applications: &[&str]) -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
     use secret_service::{EncryptionType, blocking::SecretService};
-    let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
+    use zbus::blocking::{Connection, fdo::DBusProxy};
+    const SERVICE: &str = "org.freedesktop.secrets";
+    let connection = Connection::session().map_err(|_| unavailable())?;
+    let bus = DBusProxy::new(&connection).map_err(|_| unavailable())?;
+    let name = SERVICE.try_into().map_err(|_| unavailable())?;
+    // Only a genuinely absent backend contributes no candidates. Session setup
+    // errors must not turn a partial lookup into a successful migration.
+    if !bus.name_has_owner(name).map_err(|_| unavailable())?
+        && !bus.list_activatable_names().map_err(|_| unavailable())?
+            .iter().any(|name| name.as_str() == SERVICE)
+    {
         return Ok(Vec::new());
-    };
+    }
+    let service = SecretService::connect_with_existing(EncryptionType::Dh, connection)
+        .map_err(|_| unavailable())?;
     let mut passwords = Vec::new();
     for &application in applications {
         let expected = [
