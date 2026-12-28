@@ -1823,6 +1823,8 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     enum ServerMode {
         StrictCas,
         IgnorePreconditions,
+        Probe503,
+        CommitThen503,
         Conflict409,
     }
 
@@ -1911,7 +1913,9 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                             (204, "No Content", None, Vec::new())
                         }
                         "PUT" => {
-                            if probes.lock().insert(path.clone()) {
+                            if cur_mode == ServerMode::Probe503 {
+                                (503, "Service Unavailable", None, Vec::new())
+                            } else if probes.lock().insert(path.clone()) {
                                 (201, "Created", None, Vec::new())
                             } else if cur_mode == ServerMode::IgnorePreconditions {
                                 (204, "No Content", None, Vec::new())
@@ -1944,7 +1948,9 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                                 if ok {
                                     let created = cur.is_none();
                                     *cur = Some(body);
-                                    if created {
+                                    if cur_mode == ServerMode::CommitThen503 {
+                                        (503, "Service Unavailable", None, Vec::new())
+                                    } else if created {
                                         (201, "Created", None, Vec::new())
                                     } else {
                                         (204, "No Content", None, Vec::new())
@@ -2029,17 +2035,55 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     let mut init_payload = SyncPayload::default();
     init_payload.hosts.push(host("alpha"));
     vault_a.replace_payload(init_payload).unwrap();
-    rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), None)
-        .await
-        .unwrap();
-    assert_eq!(target_puts(), 1);
-    assert_eq!(decrypt_remote(), (1, vec!["alpha".into()]));
-
-    // Capture Profile A's real v1 WebDavCondition before Profile B writes v2.
+    // An unsupported sibling probe never sent the create. Manual retries must
+    // probe again, but neither a background tick nor a new peer file is consent.
     let provider_a = SyncRuntime::build_provider(
         &cloud_connections::build_sync_provider_config("webdav", &creds).unwrap(),
     )
     .unwrap();
+    let local = vault_a.cloud_payload().unwrap();
+    for (failure, reason) in [
+        (ServerMode::IgnorePreconditions, "conditional PUT"),
+        (ServerMode::Probe503, "503"),
+    ] {
+        *mode.lock() = failure;
+        let (_, remote, condition) = rt_a
+            .pull_for_review(provider_a.as_ref(), &creds, &local, password)
+            .await.unwrap();
+        let error = rt_a
+            .push_payload(provider_a.clone(), &local, &key_a, remote.as_ref(), condition.as_ref(), false)
+            .await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(target_puts(), 0);
+    }
+    *mode.lock() = ServerMode::StrictCas;
+    // Drop the in-memory pause so the background check must use durable state.
+    rt_a.schedule.manual_success(std::time::Instant::now());
+    assert_eq!(rt_a.inspect_profile(&vault_a, &settings_a).await.unwrap(), CloudInspection::Paused);
+    assert!(rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), Some(Tick::Edits))
+        .await.is_err());
+    let mut peer = local.clone();
+    peer.hosts[0] = host("peer");
+    let file = rt_a.crypto.encrypt_payload_with_password(&peer, password, EncryptMeta {
+        version: 7, updated_at: 1_700_000_000_000, device_id: "peer".into(),
+        device_name: None, app_version: "fixture".into(), sync_schema_version: None,
+    }).unwrap();
+    *stored.lock() = Some(serde_json::to_vec(&file).unwrap());
+    let (_, remote, condition) = rt_a.pull_for_review(provider_a.as_ref(), &creds, &local, password).await.unwrap();
+    let error = rt_a.push_payload(provider_a.clone(), &local, &key_a, remote.as_ref(), condition.as_ref(), false)
+        .await.unwrap_err();
+    assert!(matches!(error, DomainError::SyncBlocked(reason) if reason == SyncRuntime::WEBDAV_TARGET_APPEARED));
+    assert_eq!(decrypt_remote(), (7, vec!["peer".into()]));
+    assert_eq!(target_puts(), 0);
+    *stored.lock() = None;
+    rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), None)
+        .await
+        .unwrap();
+    assert!(!rt_a.schedule.webdav_review_required);
+    assert_eq!(target_puts(), 1);
+    assert_eq!(decrypt_remote(), (1, vec!["alpha".into()]));
+
+    // Capture Profile A's real v1 WebDavCondition before Profile B writes v2.
     let (_, stale_v1_cond) = provider_a.pull_for_write().await.unwrap();
     assert!(stale_v1_cond.is_some());
 
@@ -2345,6 +2389,23 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
         CloudInspection::Paused,
         "409 Conflict / Protocol upload failure pause must persist across restarts"
     );
+
+    // A 503 after storing the target is not a failed probe. Even another 404
+    // must not authorize a second create after restarting.
+    *stored.lock() = None;
+    let (mut rt, _, mut vault, mut settings) = open_profile("uncertain", true);
+    vault.replace_payload(local).unwrap();
+    *mode.lock() = ServerMode::CommitThen503;
+    let before = target_puts();
+    let err = rt.sync_profile(&mut vault, &mut settings, &mut ProfileProgress::default(), None).await.unwrap_err();
+    assert!(err.to_string().contains("503"));
+    assert!(stored.lock().take().is_some());
+    drop((rt, vault, settings));
+    *mode.lock() = ServerMode::StrictCas;
+    let (mut rt, _, mut vault, mut settings) = open_profile("uncertain", false);
+    assert_eq!(rt.inspect_profile(&vault, &settings).await.unwrap(), CloudInspection::Paused);
+    assert!(rt.sync_profile(&mut vault, &mut settings, &mut ProfileProgress::default(), None).await.is_err());
+    assert_eq!(target_puts(), before + 1);
 
     server.abort();
 }

@@ -3233,6 +3233,7 @@
   "cloudSync.provider.pluginUnavailable": "مزوّد المزامنة غير متاح. فعّل الإضافة الأصلية وتحقق من أذوناتها.",
   "cloudSync.provider.preview": "معاينة",
   "cloudSync.provider.pull": "تنزيل ودمج",
+  "cloudSync.webdav.targetAppeared": "توجد لقطة WebDAV في هذا المسار ولم يتم استبدالها. اختر «تنزيل ودمج» وراجع البيانات قبل الرفع.",
   "cloudSync.provider.push": "رفع لقطة",
   "cloudSync.provider.saveFailed": "تعذّر حفظ اتصال المزامنة.",
   "cloudSync.provider.snapshotFile": "اسم ملف اللقطة",

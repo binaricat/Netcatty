@@ -74,9 +74,18 @@ pub(crate) struct ReviewSnapshot {
     context: [u8; 32],
 }
 
+impl ReviewSnapshot {
+    pub(super) fn probe_pause(&self, condition: Option<&WebDavCondition>) -> Option<&history::WebDavReview> {
+        self.review.as_ref().filter(|pause| {
+            pause.failed_create_probe() && self.condition.as_ref() == condition
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ManualChoice {
     Sync,
+    AutomaticWebDav,
     Resolve(ConflictResolution, ReviewSnapshot),
     ConfirmShrink(ShrinkFinding, ReviewSnapshot),
 }
@@ -310,7 +319,11 @@ impl SyncRuntime {
             remote_version.is_some() && remote_version != last_provider_version,
             file.is_some(),
         );
-        let review = self.review_snapshot.as_ref().and_then(|s| s.review.clone());
+        let snapshot = self.review_snapshot.as_ref();
+        let retry = snapshot.filter(|_| matches!(choice, ManualChoice::Sync)
+            && file.is_none() && condition.as_ref().is_some_and(WebDavCondition::is_create))
+            .and_then(|s| s.probe_pause(condition.as_ref())).cloned();
+        let review = snapshot.filter(|_| retry.is_none()).and_then(|s| s.review.clone());
         if self.gist_restore_pending && matches!(choice, ManualChoice::Sync) {
             if let (Some(remote), Some(file)) = (&remote, &file) {
                 self.record_conflict(id, local, remote, &file.meta);
@@ -463,7 +476,7 @@ impl SyncRuntime {
         let force = matches!(choice, ManualChoice::ConfirmShrink(ref finding, _)
             if finding.suspicious && *finding == self.check_push_safety(outgoing, remote.as_ref()));
         match self
-            .push_reviewed_payload(provider.clone(), outgoing, key, remote.as_ref(), condition.as_ref(), force, review.as_ref(), seed)
+            .push_reviewed_payload(provider.clone(), outgoing, key, remote.as_ref(), condition.as_ref(), force, review.as_ref().or(retry.as_ref()), seed)
             .await
         {
             Ok(sent) if !sent.pushed && action == CloudSyncConflictAction::SmartMerge => {

@@ -1169,6 +1169,7 @@
   "cloudSync.provider.pluginUnavailable": "Провайдер недоступен. Включите исходный плагин и проверьте его разрешения.",
   "cloudSync.provider.preview": "Предпросмотр",
   "cloudSync.provider.pull": "Загрузить и объединить",
+  "cloudSync.webdav.targetAppeared": "По этому пути уже есть снимок WebDAV. Он не перезаписан. Нажмите «Загрузить и объединить» и проверьте данные перед отправкой.",
   "cloudSync.provider.push": "Отправить снимок",
   "cloudSync.provider.saveFailed": "Не удалось сохранить подключение синхронизации.",
   "cloudSync.provider.snapshotFile": "Имя файла снимка",

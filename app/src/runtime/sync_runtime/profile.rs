@@ -294,7 +294,11 @@ impl SyncRuntime {
                     &password,
                     &key,
                     (mirror.connection.last_version, &mirror.credentials),
-                    ManualChoice::Sync,
+                    if automatic.is_some() && mirror.id == "webdav" {
+                        ManualChoice::AutomaticWebDav
+                    } else {
+                        ManualChoice::Sync
+                    },
                 )
                 .await
             {
