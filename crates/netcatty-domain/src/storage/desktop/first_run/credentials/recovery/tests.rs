@@ -251,3 +251,15 @@ fn no_path_alias_or_provider_fallback() {
     assert!(partial);
     assert_eq!(ai, json!({"providers":[{"id":"safe","apiKey":""}]}));
 }
+
+#[test]
+fn removing_the_active_provider_leaves_an_inactive_model_not_a_partial_import() {
+    for (selected, expected) in [("", false), ("missing", true)] {
+        let mut ai = json!({"providers":[{"id":"other"}],
+            "activeProviderId":selected,"activeModelId":"previous-model"});
+        let mut partial = false;
+        filter_ai(Path::new(""), &SourceCache::new(), &mut ai, &mut partial).unwrap();
+        assert_eq!(partial, expected);
+        assert_eq!(ai, json!({"providers":[{"id":"other"}]}));
+    }
+}

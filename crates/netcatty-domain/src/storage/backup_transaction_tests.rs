@@ -121,7 +121,7 @@ fn native_backup_prune_never_touches_electron_vault_backups_directory() {
     fs::create_dir_all(&electron_backups).unwrap();
     fs::create_dir_all(&native).unwrap();
     let electron_file = electron_backups.join("vault-backup-keep.json");
-    let electron_bytes = serde_json::to_vec(&json!({
+    let electron_bytes = serde_json::to_vec(&serde_json::json!({
         "id": "keep",
         "reason": "before_restore",
         "createdAt": 1234,

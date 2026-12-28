@@ -383,7 +383,12 @@ pub(super) fn filter_ai(
         .and_then(Value::as_array)
         .is_some_and(|rows| rows.iter().any(|r| r["id"] == selected))
     {
-        *partial |= !selected.is_empty() || object.get("activeModelId").is_some_and(|m| m != "");
+        // Electron 1.2.4 clears the selected provider on removal but leaves
+        // its last model name behind. No record is missing in that case.
+        let cleared = object.get("activeProviderId").and_then(Value::as_str) == Some("")
+            && object.get("providers").is_some_and(Value::is_array);
+        *partial |= !selected.is_empty()
+            || object.get("activeModelId").is_some_and(|m| m != "" && !(cleared && m.is_string()));
         object.remove("activeProviderId");
         object.remove("activeModelId");
     }
