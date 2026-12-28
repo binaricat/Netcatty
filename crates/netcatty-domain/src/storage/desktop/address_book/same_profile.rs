@@ -11,6 +11,11 @@ pub(super) fn valid_route(row: &Value, group: bool, proxies: &HashSet<&str>) -> 
     if row["protocol"] == "local" {
         return !group && local_shell(row, std::env::consts::OS);
     }
+    let sealed_or_empty = |value: &Value| {
+        value.is_null()
+            || value == ""
+            || value.as_str().is_some_and(|s| s.starts_with("enc:v1:"))
+    };
     (row["proxyConfig"].is_null() || routes::proxy(&row["proxyConfig"]))
         && (row["proxyProfileId"].is_null()
             || row["proxyProfileId"]
@@ -24,6 +29,17 @@ pub(super) fn valid_route(row: &Value, group: bool, proxies: &HashSet<&str>) -> 
                     .all(|p| p.as_str().is_some_and(valid_reference_path))
             }))
         && (row["serialConfig"].is_null() || row["protocol"] == "serial")
+        && sealed_or_empty(&row["password"])
+        && sealed_or_empty(&row["telnetPassword"])
+        && (row["totp"].is_null()
+            || row["totp"]["uri"] == ""
+            || row["totp"]["uri"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("enc:v1:")))
+        && (row["sftpSudo"].is_null() || row["sftpSudo"].is_boolean())
+        && (row["sshInputCompatibility"].is_null() || row["sshInputCompatibility"].is_boolean())
+        && (row["externalEditorShellIntegration"].is_null()
+            || row["externalEditorShellIntegration"].is_boolean())
 }
 
 pub(super) fn valid_group(group: &GroupConfig) -> bool {
@@ -93,6 +109,8 @@ pub(super) fn normalize_host(host: &mut Host) -> bool {
         && host.plugin_connection.is_none()
         && host.local_shell.is_none()
         && host.local_shell_args.is_none()
+        && host.local_shell_name.is_none()
+        && host.local_shell_icon.is_none()
         && host.local_start_dir.is_none()
         && host
             .host_chain

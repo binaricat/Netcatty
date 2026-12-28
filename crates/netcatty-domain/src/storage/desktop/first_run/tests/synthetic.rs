@@ -571,3 +571,184 @@ fn first_run_preserves_known_hosts_and_provider_configuration() {
     assert!(store.import_from(&root, VaultSnapshot::default, |_| false).unwrap().is_none());
     fs::remove_dir_all(dir).unwrap();
 }
+
+const ISSUE_5027_TEST: &str = "issue_5027_electron_1_2_4_snapshot_imports_completely";
+
+#[test]
+fn issue_5027_electron_1_2_4_snapshot_imports_completely() {
+    if std::env::var_os("NC_5027_CHILD").is_some() {
+        issue_5027_child();
+        return;
+    }
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("nc-5027-{}", Uuid::new_v4()));
+    ensure_private_dir(&base);
+    let bin = base.join("bin");
+    ensure_private_dir(&bin);
+    let exe_name = if cfg!(windows) {
+        "netcatty-5027-test.exe"
+    } else {
+        "netcatty-5027-test"
+    };
+    let exe = bin.join(exe_name);
+    fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    ensure_private_dir(&bin.join("resources"));
+    write_private_file(&bin.join("resources/netcatty-package"), b"");
+    ensure_private_dir(&bin.join("data"));
+    let root = if cfg!(windows) {
+        bin.join("data")
+    } else {
+        let config = base.join("config");
+        ensure_private_dir(&config.join("netcatty"));
+        config.join("netcatty")
+    };
+
+    let hosts = r##"[
+        {
+            "id": "prod-ssh",
+            "label": "Production SSH",
+            "hostname": "prod.invalid",
+            "port": 2222,
+            "username": "ops",
+            "group": "Prod",
+            "tags": ["prod", "linux"],
+            "os": "linux",
+            "protocol": "ssh",
+            "sftpSudo": true,
+            "keywordHighlightEnabled": true,
+            "keywordHighlightRules": [
+                {
+                    "id": "rule-error",
+                    "label": "Errors",
+                    "patterns": ["ERROR", "FATAL"],
+                    "color": "#ff5555",
+                    "enabled": true
+                }
+            ],
+            "startupCommand": "echo ready",
+            "startupCommandRunMode": "paste",
+            "environmentVariables": [
+                {"name": "LANG", "value": "C"},
+                {"name": "TERM", "value": "xterm-256color"}
+            ],
+            "sftpBookmarks": [{"id": "bm-logs", "path": "/var/log", "label": "Logs"}],
+            "showLineTimestamps": true,
+            "pinned": true
+        },
+        {
+            "id": "console",
+            "label": "Serial Console",
+            "hostname": "COM10",
+            "protocol": "serial",
+            "port": 115200,
+            "serialConfig": {
+                "path": "COM10",
+                "baudRate": 115200,
+                "localEcho": true
+            },
+            "keywordHighlightEnabled": false,
+            "keywordHighlightRules": []
+        }
+    ]"##;
+    install_fixture(
+        &root,
+        &[
+            ("netcatty_hosts_v1", hosts),
+            ("netcatty_groups_v1", r#"["Prod"]"#),
+            (
+                "netcatty_group_configs_v1",
+                r#"[{"path":"Prod","username":"deploy","port":2222}]"#,
+            ),
+        ],
+    );
+
+    let mut command = std::process::Command::new(&exe);
+    command
+        .arg(ISSUE_5027_TEST)
+        .arg("--nocapture")
+        .env("NC_5027_CHILD", "1")
+        .env("NC_5027_BASE", &base)
+        .current_dir(&base);
+    if cfg!(windows) {
+        command.env("PORTABLE_EXECUTABLE_DIR", &bin);
+    } else {
+        command.env("XDG_CONFIG_HOME", base.join("config"));
+    }
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let _ = fs::remove_dir_all(&base);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "issue 5027 child failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+fn issue_5027_child() {
+    let base = PathBuf::from(std::env::var_os("NC_5027_BASE").unwrap());
+    let local = base.join("native");
+    let store = FileVaultStore::with_dir(local.clone());
+    let report = store
+        .import_desktop_snapshot(VaultSnapshot::default, |_| {
+            panic!("issue 5027 snapshot has no port forwards")
+        })
+        .expect("first-run import_desktop_snapshot must succeed")
+        .expect("a desktop snapshot must be imported");
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(report.skipped_group_configs, 0);
+    assert_eq!(report.skipped_proxies, 0);
+    assert_eq!(report.skipped_forwards, 0);
+    assert!(store.vault_file_path().is_file());
+    assert!(local.join(SETTINGS_FILE_NAME).is_file());
+    assert!(store.desktop_import_pending().unwrap());
+    store.confirm_desktop_import().unwrap();
+    assert!(!store.desktop_import_pending().unwrap());
+    assert!(store
+        .import_desktop_snapshot(VaultSnapshot::default, |_| false)
+        .unwrap()
+        .is_none());
+
+    let snapshot = FileVaultStore::with_dir(local).load_snapshot().unwrap();
+    let payload = snapshot.payload;
+    assert_eq!(
+        payload.hosts.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        ["prod-ssh", "console"]
+    );
+    let prod = &payload.hosts[0];
+    assert_eq!(prod.group.as_deref(), Some("Prod"));
+    assert_eq!(prod.sftp_sudo, Some(true));
+    assert_eq!(prod.startup_command.as_deref(), Some("echo ready"));
+    assert_eq!(prod.startup_command_run_mode, Some(crate::models::MultiLineRunMode::Paste));
+    let env = prod.environment_variables.as_ref().unwrap();
+    assert_eq!(env.len(), 2);
+    assert_eq!((env[0].name.as_str(), env[0].value.as_str()), ("LANG", "C"));
+    assert_eq!((env[1].name.as_str(), env[1].value.as_str()), ("TERM", "xterm-256color"));
+    assert_eq!(prod.sftp_bookmarks.as_ref().unwrap().len(), 1);
+    assert_eq!(prod.extras.get("keywordHighlightEnabled"), Some(&json!(true)));
+    let rules = prod.extras.get("keywordHighlightRules").and_then(Value::as_array).unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["id"], "rule-error");
+    assert_eq!(rules[0]["patterns"], json!(["ERROR", "FATAL"]));
+    assert_eq!(rules[0]["color"], "#ff5555");
+
+    let console = &payload.hosts[1];
+    let serial = console.serial_config.as_ref().unwrap();
+    assert_eq!(serial.path, "COM10");
+    assert_eq!(serial.baud_rate, 115200);
+    assert_eq!(serial.local_echo, Some(true));
+    assert_eq!(console.extras.get("keywordHighlightEnabled"), Some(&json!(false)));
+    assert_eq!(
+        console.extras.get("keywordHighlightRules"),
+        Some(&json!([]))
+    );
+
+    assert_eq!(payload.custom_groups, ["Prod"]);
+    assert_eq!(payload.group_configs.len(), 1);
+    let group = &payload.group_configs[0];
+    assert_eq!(group.path, "Prod");
+    assert_eq!(group.username.as_deref(), Some("deploy"));
+    assert_eq!(group.port, Some(2222));
+}

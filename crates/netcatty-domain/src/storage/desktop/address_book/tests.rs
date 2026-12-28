@@ -652,3 +652,152 @@ fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
     );
     assert!(data.port_forwarding_rules.is_empty());
 }
+
+#[test]
+fn external_backup_still_rejects_enabled_sftp_sudo_and_shell_integration() {
+    let mut data = SyncPayload::default();
+    let report = transfer(
+        &mut data,
+        vec![
+            host("sudo", json!({"sftpSudo": true})),
+            host("sudo-off", json!({"sftpSudo": false})),
+            host("editor", json!({"externalEditorShellIntegration": true})),
+            host("editor-off", json!({"externalEditorShellIntegration": false})),
+            host("bad", json!({"sftpSudo": "true"})),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 3);
+    assert_eq!(report.skipped_group_configs, 0);
+    assert_eq!(data.hosts[0].id, "sudo-off");
+    assert_eq!(data.hosts[0].sftp_sudo, Some(false));
+    assert_eq!(data.hosts[1].id, "editor-off");
+    assert_eq!(data.hosts[1].external_editor_shell_integration, Some(false));
+}
+
+#[test]
+fn keyword_highlight_fields_require_boolean_and_array_types() {
+    let rules = json!([
+        {"id":"r1","label":"Error","patterns":["ERROR"],"color":"#ff5555","enabled":true}
+    ]);
+    for same_profile in [false, true] {
+        let mut data = SyncPayload::default();
+        let rows = vec![
+            host(
+                "valid",
+                json!({"keywordHighlightEnabled": true, "keywordHighlightRules": rules}),
+            ),
+            host("bad-enabled", json!({"keywordHighlightEnabled": "true"})),
+            host("bad-rules", json!({"keywordHighlightRules": {"id": "r1"}})),
+        ];
+        let report = if same_profile {
+            transfer_same_profile(&mut data, rows, vec![], vec![], vec![], None)
+        } else {
+            transfer(&mut data, rows, vec![], vec![], vec![], None)
+        };
+        assert_eq!(report.imported_hosts, 1);
+        assert_eq!(report.skipped_hosts, 2);
+        assert_eq!(data.hosts[0].id, "valid");
+        assert_eq!(
+            data.hosts[0].extras.get("keywordHighlightEnabled"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            data.hosts[0].extras.get("keywordHighlightRules"),
+            Some(&rules)
+        );
+    }
+}
+
+#[test]
+fn electron_1_2_4_full_host_record_imports_on_same_profile() {
+    let rules = json!([
+        {"id":"rule-1","label":"Error","patterns":["ERROR"],"color":"#ff5555","enabled":true}
+    ]);
+    let full = serde_json::from_str::<Value>(r##"{
+        "id":"full","label":"Full Host","hostname":"full.invalid","port":2222,"username":"ops",
+        "identityId":"identity-1","group":"Prod","connectProtocolBehavior":"ask",
+        "tags":["linux","prod"],"os":"linux","osOverride":"auto","deviceType":"general",
+        "identityFileId":"key-ref","identityFilePaths":["~/.ssh/id_fixture"],
+        "protocol":"ssh","sshInputCompatibility":true,
+        "password":"enc:v1:YWJj","savePassword":true,"authMethod":"key","authPolicyVersion":1,
+        "requiresMfa":true,"totp":{"uri":"enc:v1:YWJj","autoSubmit":true,"promptPattern":"OTP"},
+        "useSshAgent":true,"identityAgent":"SSH_AUTH_SOCK","identitiesOnly":true,
+        "addKeysToAgent":"yes","useKeychain":true,
+        "agentForwarding":true,"x11Forwarding":true,"x11Display":":10",
+        "createdAt":1700000000000,"startupCommand":"echo ready","startupCommandRunMode":"paste",
+        "loginScriptId":"login","connectScriptIds":["login","after"],
+        "outputTriggers":[{"id":"trigger","pattern":"ready","scriptId":"after"}],
+        "proxyProfileId":"gw",
+        "proxyConfig":{"type":"http","host":"proxy.invalid","port":8080,"username":"proxy-user","password":"enc:v1:YWJj"},
+        "directProxy":true,"hostChain":{"hostIds":["jump"]},
+        "environmentVariables":[{"name":"LANG","value":"C"}],
+        "charset":"UTF-8","moshEnabled":true,"moshServerPath":"/usr/bin/mosh-server","moshPorts":"60000:61000",
+        "etEnabled":false,"etPort":2022,
+        "theme":"midnight","themeOverride":true,"fontFamily":"JetBrains Mono","fontFamilyOverride":true,
+        "fontSize":14.0,"fontSizeOverride":true,"fontWeight":500,"fontWeightOverride":true,
+        "distro":"ubuntu","distroMode":"manual","manualDistro":"ubuntu",
+        "iconMode":"custom","iconId":"server","iconColorMode":"manual","iconColor":"blue","iconColorCustom":"#336699",
+        "protocols":[{"protocol":"telnet","enabled":true,"port":2323,"theme":"night"}],
+        "telnetPort":23,"telnetEnabled":false,"telnetIdentityId":"identity-1",
+        "telnetUsername":"telnet-ops","telnetPassword":"enc:v1:YWJj",
+        "rdpConfig":{"enabled":true,"defaultConnect":false,"port":3398,"domain":"LAB","username":"demo","useHostCredentials":false},
+        "vncConfig":{"enabled":true,"defaultConnect":false,"port":5902,"username":"demo","viewOnly":true},
+        "sftpSudo":true,"sftpFileProtocol":"auto","sftpEncoding":"utf-8",
+        "sftpBookmarks":[{"id":"bm-1","path":"/var/log","label":"Logs"}],
+        "sftpFollowTerminalCwd":true,"managedSourceId":"source-1",
+        "keywordHighlightRules":[{"id":"rule-1","label":"Error","patterns":["ERROR"],"color":"#ff5555","enabled":true}],
+        "keywordHighlightEnabled":true,
+        "legacyAlgorithms":true,"skipEcdsaHostKey":true,
+        "algorithms":{"kex":["diffie-hellman-group14-sha256"]},
+        "keepaliveInterval":30,"keepaliveCountMax":3,"keepaliveOverride":true,
+        "sshTcpConnectTimeoutSeconds":10,"sshAuthReadyTimeoutSeconds":20,
+        "showLineTimestamps":true,"externalEditorShellIntegration":true,
+        "backspaceBehavior":"ctrl-h","disableDynamicTabTitle":true,
+        "pinned":true,"lastConnectedAt":1700000001000,
+        "notes":"Production host","order":42
+    }"##).unwrap();
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![host("jump", json!({})), full],
+        vec![],
+        vec![],
+        vec![json!({
+            "id":"gw","label":"Gateway","createdAt":1,
+            "config":{"type":"socks5","host":"proxy.invalid","port":1080}
+        })],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(report.skipped_group_configs, 0);
+    assert_eq!(report.skipped_proxies, 0);
+    let imported = &data.hosts[1];
+    assert_eq!(imported.id, "full");
+    assert_eq!(imported.sftp_sudo, Some(true));
+    assert_eq!(imported.external_editor_shell_integration, Some(true));
+    assert_eq!(imported.startup_command.as_deref(), Some("echo ready"));
+    assert_eq!(imported.environment_variables.as_ref().unwrap().len(), 1);
+    assert_eq!(imported.identity_file_paths.as_ref().unwrap(), &["~/.ssh/id_fixture"]);
+    assert_eq!(imported.identity_agent.as_deref(), Some("SSH_AUTH_SOCK"));
+    assert_eq!(imported.sftp_bookmarks.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        imported.extras.get("protocols"),
+        Some(&json!([
+            {"protocol":"telnet","enabled":true,"port":2323,"theme":"night"}
+        ]))
+    );
+    assert_eq!(
+        imported.extras.get("keywordHighlightEnabled"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        imported.extras.get("keywordHighlightRules"),
+        Some(&rules)
+    );
+}

@@ -75,6 +75,8 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                     value.as_str().is_some_and(|s| !s.contains('\0'))
                 }
                 "tags" | "createdAt" | "pinned" | "lastConnectedAt" | "order" => true,
+                "keywordHighlightEnabled" => value.is_boolean(),
+                "keywordHighlightRules" => value.is_array(),
                 "localShell" | "localShellArgs" | "localStartDir" => true,
                 // Electron v1.2.4 applies these fixed local-host UI normalization values
                 // after creation. They are not SSH credentials or routing policy.
@@ -195,6 +197,8 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 }
                 "password" | "telnetPassword" => v == "" || v.as_str().is_some_and(|s| s.starts_with("enc:v1:")),
                 "startupCommand" => v == "",
+                "keywordHighlightEnabled" => !group && v.is_boolean(),
+                "keywordHighlightRules" => !group && v.is_array(),
                 "rdpConfig" => desktop_options(v, true),
                 "vncConfig" => desktop_options(v, false),
                 "id"
@@ -230,11 +234,13 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 | "sshInputCompatibility"
                 | "showLineTimestamps"
                 | "disableDynamicTabTitle"
-                | "keywordHighlightEnabled"
-                | "keywordHighlightRules"
                 | "pinned"
                 | "lastConnectedAt" => !group,
-                "sftpSudo" | "externalEditorShellIntegration" => !group && v == false,
+                // External backups may not enable host-side privilege escalation
+                // or automatic shell integration.
+                "sftpSudo" | "externalEditorShellIntegration" => {
+                    !group && v.is_boolean() && v == false
+                }
                 _ => false,
             }
         })
