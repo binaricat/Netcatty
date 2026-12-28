@@ -28,10 +28,19 @@ wrapped commands only. Linking and metadata-only checks are outside the hit rate
 ### Compiler cache maintenance
 
 The [daily workflow](../.github/workflows/sccache-cleanup.yml) runs at 05:43 UTC.
-Manual dispatch defaults to a preview. The script's TTL, HIGH and LOW settings
-use seconds and decimal bytes. Unused objects expire after 14 days. If the bucket
-exceeds 8 GB, evict the oldest entries first until at most 7 GB remain. The
-bucket can exceed the target between runs. Keep age-based R2 object expiry off.
+Manual dispatch defaults to a preview. Edit the [repository variables](https://github.com/binaricat/Netcatty/settings/variables/actions)
+under Settings > Secrets and variables > Actions > Variables. Each run shows
+the effective policy. Changes apply to the next run without a code change.
+
+| Variable | Default | Meaning |
+| --- | ---: | --- |
+| `SCCACHE_MAX_GB` | 20 | Start size-based eviction above this many decimal GB |
+| `SCCACHE_TRIM_TO_GB` | 17 | Remove least recently used entries until at or below this size |
+| `SCCACHE_TTL_DAYS` | 30 | Remove entries unused for this many days |
+
+Use positive whole numbers and keep the trim target below the maximum.
+Removing a variable restores its default. The bucket can exceed the target
+between runs. Keep age-based R2 object expiry off.
 
 Each build saves only the latest completed S3 read time per object and operation
 counts in its own GitHub artifact. The raw log stays in a temporary directory.

@@ -13,10 +13,17 @@ from r2_cache import BUCKET, OBJECT
 
 DAY = 86400
 GB = 10**9
-TTL = 14 * DAY
-HIGH = 8 * GB
-LOW = 7 * GB
 INDEX = "_maintenance/usage.json"
+
+
+def limits():
+    # Actions supplies an empty string when a repository variable is unset.
+    high = int(os.getenv("SCCACHE_MAX_GB") or 20)
+    low = int(os.getenv("SCCACHE_TRIM_TO_GB") or 17)
+    days = int(os.getenv("SCCACHE_TTL_DAYS") or 30)
+    if not 0 < low < high or days <= 0:
+        raise ValueError("Require 0 < SCCACHE_TRIM_TO_GB < SCCACHE_MAX_GB and SCCACHE_TTL_DAYS > 0")
+    return high, low, days
 
 
 def github(path):
@@ -64,7 +71,8 @@ def merge(state, events, now):
     state["through"] = now
 
 
-def plan(objects, used, now):
+def plan(objects, used, now, policy=None):
+    high, low, days = policy or limits()
     total = sum(o["Size"] for o in objects)
     ranked = []
     for obj in objects:
@@ -73,10 +81,10 @@ def plan(objects, used, now):
             written = obj["LastModified"].timestamp()
             last = max(written, used.get(key.rsplit("/", 1)[1], 0))
             ranked.append((last, key, obj["Size"]))
-    target = LOW if total > HIGH else HIGH
+    target = low * GB if total > high * GB else high * GB
     delete = []
     for last, key, size in sorted(ranked):
-        if last > now - TTL and total <= target:
+        if last > now - days * DAY and total <= target:
             break
         delete.append(key)
         total -= size
@@ -102,6 +110,7 @@ def costs(size, reads, writes):
 
 
 def maintain(s3, preview):
+    high, low, days = policy = limits()
     now = int(time.time())
     objects = inventory(s3)
     before = sum(o["Size"] for o in objects)
@@ -112,7 +121,7 @@ def maintain(s3, preview):
     # yet. Keep compiling uninterrupted and defer eviction to the next sweep.
     active = building()
     merge(state, reports(state.get("through", now - 30 * DAY) - 3600), now)
-    keys = [] if active else plan(objects, state["used"], now)
+    keys = [] if active else plan(objects, state["used"], now, policy)
     if not preview:
         live = {o["Key"].rsplit("/", 1)[1] for o in objects if OBJECT.fullmatch(o["Key"])}
         state["used"] = {k: t for k, t in state["used"].items() if k in live}
@@ -135,6 +144,7 @@ def maintain(s3, preview):
     writes = sum(v[2] for v in state["requests"].values())
     return "\n\n".join([
         "## Netcatty R2 cache" + (" (preview only)" if preview else ""),
+        f"Policy: above {high} GB trim to {low} GB · expire after {days} idle days",
         "Build in progress. Deletion deferred." if active else "",
         f"Storage: {before / GB:.6f} → {after / GB:.6f} GB",
         f"Objects {'to delete' if preview else 'deleted'}: {len(keys)} · space reclaimed: {freed:,} bytes",
