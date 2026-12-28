@@ -1,7 +1,7 @@
 param([switch]$DirectUpgradeCandidate, [switch]$ReleaseBuild)
 
 $ErrorActionPreference = 'Stop'
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "([\d.]+)"').Matches[0].Groups[1].Value
+$version = python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
 if (!$version) { throw 'Missing workspace version' }
 Rename-Item stage/Netcatty/netcatty-gpui.exe Netcatty.exe
 # Ship the x64 redistributable beside the app, including in the portable ZIP.

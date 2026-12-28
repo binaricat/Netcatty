@@ -17,7 +17,8 @@ if (!(Test-Path -LiteralPath $exe) -or
     (Test-Path -LiteralPath (Join-Path $AppDir 'resources/app.asar'))) {
     throw 'Expected a clean, packaged native GPUI stage; refusing to include a profile or Electron runtime.'
 }
-if ($Version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') { throw 'Invalid app version' }
+if ($Version -cnotmatch '^\d+\.\d+\.\d+(-rc\.[1-9][0-9]*)?$') { throw 'Invalid app version' }
+$manualOnly = $Version.Contains('-rc.')
 if (Test-Path -LiteralPath (Join-Path $OutputDir 'latest.yml')) { throw 'Output directory already has update metadata' }
 
 # Keep the packaging tool isolated from the plugin workspaces and pin the
@@ -123,6 +124,10 @@ $config = @{
         @{provider = 'github'; owner = 'binaricat'; repo = 'Netcatty'; releaseType = 'release'}
     )
 }
+if ($manualOnly) {
+    $config.publish = $null
+    $config.nsis.differentialPackage = $false
+}
 $configPath = Join-Path $project 'electron-builder.json'
 $config | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $configPath -Encoding utf8
 
@@ -150,14 +155,22 @@ try {
 $installer = Join-Path $OutputDir "Netcatty-$Version-win-x64.exe"
 $blockmap = "$installer.blockmap"
 $latest = Join-Path $OutputDir 'latest.yml'
-foreach ($file in @($installer, $blockmap, $latest)) {
+$files = @($installer)
+if ($manualOnly) {
+    if (Get-ChildItem -LiteralPath $OutputDir -Filter 'latest*.yml') { throw 'Stable metadata in RC build' }
+} else {
+    $files += @($blockmap, $latest)
+}
+foreach ($file in $files) {
     if (!(Test-Path -LiteralPath $file)) { throw "Missing old-compatible update artifact: $file" }
 }
-$shaBytes = [Convert]::FromHexString((Get-FileHash -LiteralPath $installer -Algorithm SHA512).Hash)
-$sha512 = [Convert]::ToBase64String($shaBytes)
-$metadata = Get-Content -LiteralPath $latest -Raw
-if (!$metadata.Contains($sha512) -or !$metadata.Contains((Split-Path $installer -Leaf)) -or !$metadata.Contains("version: $Version")) {
-    throw 'Generated latest.yml does not authenticate the installer'
+if (!$manualOnly) {
+    $shaBytes = [Convert]::FromHexString((Get-FileHash -LiteralPath $installer -Algorithm SHA512).Hash)
+    $sha512 = [Convert]::ToBase64String($shaBytes)
+    $metadata = Get-Content -LiteralPath $latest -Raw
+    if (!$metadata.Contains($sha512) -or !$metadata.Contains((Split-Path $installer -Leaf)) -or !$metadata.Contains("version: $Version")) {
+        throw 'Generated latest.yml does not authenticate the installer'
+    }
 }
 $signature = (Get-AuthenticodeSignature -FilePath $installer).Status
 if ($RequireSigned -and $signature -ne 'Valid') { throw "Installer signature is not valid: $signature" }
@@ -168,6 +181,6 @@ if (!$RequireSigned -and $signature -ne 'Valid') {
         Write-Warning 'Unsigned test candidate. Never publish a lab artifact.'
     }
 }
-@($installer, $blockmap, $latest) | ForEach-Object {
+$files | ForEach-Object {
     "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)"
 } | Set-Content -LiteralPath (Join-Path $OutputDir 'SHA256SUMS') -Encoding utf8

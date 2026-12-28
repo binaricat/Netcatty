@@ -29,13 +29,24 @@ fn compile_windows_version_info() {
     let patch: u16 = env!("CARGO_PKG_VERSION_PATCH")
         .parse()
         .expect("PE version patch");
+    // Stable PE versions end in .0. Put RC builds in the preceding revision
+    // range so even a minor/major rollover sorts below its final release.
+    let (major, minor, patch, revision) = match env!("CARGO_PKG_VERSION_PRE").strip_prefix("rc.") {
+        Some(rc) => {
+            let core = (u64::from(major) << 32) | (u64::from(minor) << 16) | u64::from(patch);
+            let previous = core.checked_sub(1).expect("RC must follow 0.0.0");
+            ((previous >> 32) as u16, (previous >> 16) as u16, previous as u16,
+             rc.parse::<u16>().expect("PE candidate revision"))
+        }
+        None => (major, minor, patch, 0),
+    };
     let resource = format!(
         r#"
 1 ICON "netcatty.ico"
 
 1 VERSIONINFO
- FILEVERSION {major},{minor},{patch},0
- PRODUCTVERSION {major},{minor},{patch},0
+ FILEVERSION {major},{minor},{patch},{revision}
+ PRODUCTVERSION {major},{minor},{patch},{revision}
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L

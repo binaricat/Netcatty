@@ -36,7 +36,7 @@ on:
         default: false
   push:
     branches: [main]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
   pull_request:
     paths: ['.github/workflows/build.yml', 'scripts/packaging/**', 'scripts/stage-native-app.py', 'scripts/prepare-*.py', 'Cargo.toml']
 permissions:
@@ -50,6 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.guard.outputs.release }}
+      artifact_suffix: ${{ steps.guard.outputs.artifact_suffix }}
       matrix: ${{ steps.targets.outputs.matrix }}
       intel: ${{ steps.targets.outputs.intel }}
       other: ${{ steps.targets.outputs.other }}
@@ -59,16 +60,19 @@ jobs:
           persist-credentials: false
       - id: guard
         if: github.ref_type == 'tag'
-        name: Require a stable version on the official main branch
+        name: Require a stable or RC version on the official main branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_ACTOR" == binaricat && "$GITHUB_REPOSITORY" == binaricat/Netcatty ]]
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$GITHUB_TRIGGERING_ACTOR" == binaricat && "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$GITHUB_REF_NAME" == "v$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" ]]
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          channel=$(python3 scripts/packaging/release.py --channel "$GITHUB_REF_NAME" "$latest")
+          echo "artifact_suffix=${channel/stable/release}" >> "$GITHUB_OUTPUT"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" == "$GITHUB_SHA" ]]
           test -s ".github/release-notes/$GITHUB_REF_NAME.md"
           echo 'release=true' >> "$GITHUB_OUTPUT"
       - id: targets
@@ -266,7 +270,7 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-${{ matrix.target }}-${{ env.RELEASE_BUILD == 'true' && 'release' || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
+          name: netcatty-${{ matrix.target }}-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
@@ -498,7 +502,7 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          version=$(plutil -extract CFBundleShortVersionString raw -o - stage/Netcatty.app/Contents/Info.plist)
+          version=$(plutil -extract NetcattyVersion raw -o - stage/Netcatty.app/Contents/Info.plist)
           ditto -xk "dist/Netcatty-$version-mac-x64.zip" "$work"
           app="$work/Netcatty.app"
           codesign --verify --deep --strict "$app"
@@ -513,7 +517,7 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-darwin-x64-${{ env.RELEASE_BUILD == 'true' && 'release' || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || inputs.sign_mac && 'developer-id' || 'preview' }}
+          name: netcatty-darwin-x64-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || inputs.sign_mac && 'developer-id' || 'preview' }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -534,11 +538,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: netcatty-darwin-x64-${{ needs.select-targets.outputs.release == 'true' && 'release' || 'developer-id' }}
+          name: netcatty-darwin-x64-${{ needs.select-targets.outputs.artifact_suffix || 'developer-id' }}
           path: signed/x64
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: netcatty-darwin-arm64-${{ needs.select-targets.outputs.release == 'true' && 'release' || 'developer-id' }}
+          name: netcatty-darwin-arm64-${{ needs.select-targets.outputs.artifact_suffix || 'developer-id' }}
           path: signed/arm64
       - uses: actions/setup-node@v7.2.0
         with:
@@ -546,8 +550,17 @@ jobs:
       - name: Verify legacy metadata generator
         run: python3 -m unittest discover -s scripts/packaging -p test_legacy_mac_metadata.py
       - name: Generate legacy Mac channel candidate
+        id: metadata
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ "$version" == *-rc.* ]]; then
+            for arch in x64 arm64; do
+              python3 scripts/packaging/mac_package_roles.py "signed/$arch/Netcatty-$version-mac-$arch.zip" \
+                "signed/$arch/Netcatty-$version-migration-mac-$arch.zip" "$arch"
+            done
+            echo 'manual_only=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python3 scripts/packaging/legacy-mac-metadata.py --version "$version" \
             --release-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --x64 signed/x64 --arm64 signed/arm64 --output dist/latest-mac.yml
@@ -560,6 +573,7 @@ jobs:
           done
           (cd dist && sha256sum latest-mac.yml > SHA256SUMS)
       - uses: actions/upload-artifact@v7.0.2
+        if: steps.metadata.outputs.manual_only != 'true'
         with:
           name: netcatty-legacy-mac-metadata
           path: |
@@ -592,13 +606,13 @@ jobs:
         run: |
           node .github/scripts/generate-release-note.js
           python3 scripts/packaging/release.py
-      - name: Verify the draft before making it the latest release
+      - name: Verify and publish the draft on its tag channel
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/packaging/publish.sh
 
   retry-publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.retry_publish_run && github.ref == 'refs/heads/main' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat'
+    if: github.event_name == 'workflow_dispatch' && inputs.retry_publish_run && github.ref == 'refs/heads/main' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && github.triggering_actor == 'binaricat'
     concurrency: publish-stable
     runs-on: ubuntu-24.04
     permissions:
@@ -631,8 +645,9 @@ jobs:
           TAG: ${{ steps.source.outputs.tag }}
         run: |
           GITHUB_REF_NAME="$TAG" node .github/scripts/generate-release-note.js
-          python3 scripts/packaging/release.py
-      - name: Verify the draft before making it the latest release
+          python3 ../scripts/packaging/release.py --channel "$TAG"
+          python3 ../scripts/packaging/release.py
+      - name: Verify and publish the draft on its tag channel
         working-directory: tagged
         env:
           GH_TOKEN: ${{ github.token }}

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+from release import parse_tag
 
 REPO = "binaricat/Netcatty"
 REQUIRED = {
@@ -22,10 +23,10 @@ def validate(run_id):
     path = f"actions/runs/{run_id}"
     run = api(path)
     tag, sha = run["head_branch"], run["head_sha"]
+    parse_tag(tag)
     if not (run["event"] == "push" and run["path"] == ".github/workflows/build.yml"
             and run["actor"]["login"] == "binaricat" and run["head_repository"]["full_name"] == REPO
             and run["conclusion"] == "failure" and run["run_attempt"] == 1
-            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
             and re.fullmatch("[a-f0-9]{40}", sha)
             and api(f"git/ref/tags/{tag}")["object"]["sha"] == sha):
         raise ValueError("Expected the failed original run of an unchanged official release tag")

@@ -70,8 +70,8 @@ function renderReleaseNix({ version, x64Hash, arm64Hash, armArch }) {
 const args = parseArgs(process.argv);
 const version = args.version.replace(/^v/, '');
 
-if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-.+)?$/.test(version)) {
-  throw new Error(`Expected semver version, got: ${args.version}`);
+if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
+  throw new Error(`Expected stable version, got: ${args.version}`);
 }
 
 const x64AppImage = findArtifact(args.artifacts, `Netcatty-${version}-linux-x86_64.AppImage`);

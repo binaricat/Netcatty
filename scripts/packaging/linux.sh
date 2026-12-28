@@ -22,7 +22,7 @@ fetch() {
 fetch "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch" runtime "$runtime"
 fetch "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${arch/aarch64/arm64}.tar.gz" nfpm.tar.gz "$nfpm"
 tar -C "$tools" -xf "$tools/nfpm.tar.gz" nfpm
-version=$(awk '/^version = /{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 base="dist/Netcatty-$version-linux"
 app=stage/AppDir
 mkdir -p "$app/usr/"{lib,bin,share/applications,share/icons/hicolor/512x512/apps}
@@ -67,7 +67,7 @@ cat > "$tools/nfpm.yml" <<CONFIG
 name: netcatty
 arch: $goarch
 platform: linux
-version: $version
+version_schema: none
 maintainer: Netcatty <support@netcatty.com>
 description: Netcatty SSH workspace
 license: GPL-3.0-only
@@ -107,11 +107,18 @@ for format in deb rpm archlinux; do
       pacarch=$arch; if [[ $arch == x86_64 ]]; then pacarch=x64; fi
       file="$base-$pacarch.pacman" ;;
   esac
-  "$tools/nfpm" package --config "$tools/nfpm.yml" --packager "$format" --target "$file"
+  # dpkg and RPM sort tilde before final; libalpm uses an attached alpha suffix.
+  pkgver=${version/-rc./\~rc.}
+  if [[ $format == archlinux ]]; then pkgver=${version/-rc./rc}; fi
+  cp "$tools/nfpm.yml" "$tools/$format.yml"
+  echo "version: $pkgver" >> "$tools/$format.yml"
+  "$tools/nfpm" package --config "$tools/$format.yml" --packager "$format" --target "$file"
 done
 dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
 "$tools/probe/usr/lib/netcatty/netcatty" --check-bundled-assets
 
 # Legacy Electron clients resolve these per-architecture channels. Generate
 # only after all package bytes are finalized; native signed feeds are separate.
-python3 scripts/packaging/linux-electron-feed.py --dist dist --version "$version" --arch "$arch" --epoch "${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+if [[ $version != *-rc.* ]]; then
+  python3 scripts/packaging/linux-electron-feed.py --dist dist --version "$version" --arch "$arch" --epoch "${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+fi

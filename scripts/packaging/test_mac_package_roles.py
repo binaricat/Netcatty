@@ -10,7 +10,7 @@ import zipfile
 import mac_package_roles as roles
 
 
-def fixture(path, backup=None, helper=b"helper", main=b"main"):
+def fixture(path, backup=None, helper=b"helper", main=b"main", version="2.0.0"):
     with zipfile.ZipFile(path, "w") as archive:
         contents = {
             roles.MAIN: main,
@@ -19,7 +19,9 @@ def fixture(path, backup=None, helper=b"helper", main=b"main"):
                 "CFBundleIdentifier": "com.netcatty.app",
                 "CFBundleExecutable": "Netcatty",
                 "NetcattyNativeRuntime": "gpui",
-                "CFBundleShortVersionString": "2.0.0",
+                "CFBundleShortVersionString": version.partition("-rc.")[0],
+                "CFBundleVersion": version.replace("-rc.", "fc"),
+                "NetcattyVersion": version,
             }),
         }
         if backup is not None:
