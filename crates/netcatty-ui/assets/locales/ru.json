@@ -1283,6 +1283,7 @@
   "cloudSync.webdav.token": "Токен",
   "cloudSync.webdav.username": "Имя пользователя",
   "cloudSync.webdav.validation.credentials": "Имя пользователя и пароль обязательны.",
+  "cloudSync.webdav.validation.conditionalPut": "Загрузка остановлена, так как не удалось проверить условную запись. Проверьте права на создание и удаление файлов в папке WebDAV и поддержку условных запросов PUT на сервере.",
   "cloudSync.webdav.validation.digest": "Сервер WebDAV не предложил поддерживаемый вариант Digest. Проверьте адрес и способ аутентификации.",
   "cloudSync.webdav.validation.endpoint": "Введите корректный WebDAV endpoint.",
   "cloudSync.webdav.validation.token": "Токен обязателен.",

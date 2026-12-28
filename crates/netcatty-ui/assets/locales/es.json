@@ -1283,6 +1283,7 @@
   "cloudSync.webdav.token": "Token",
   "cloudSync.webdav.username": "Nombre de usuario",
   "cloudSync.webdav.validation.credentials": "El nombre de usuario y la contraseña son obligatorios.",
+  "cloudSync.webdav.validation.conditionalPut": "La carga se detuvo porque no se pudieron verificar las escrituras condicionales. Comprueba que la carpeta WebDAV permita crear y eliminar archivos y que el servidor admita solicitudes PUT condicionales.",
   "cloudSync.webdav.validation.digest": "El servidor WebDAV no ofreció un desafío Digest compatible. Revisa la dirección y el método de autenticación.",
   "cloudSync.webdav.validation.endpoint": "Ingresa un endpoint WebDAV válido.",
   "cloudSync.webdav.validation.token": "El token es obligatorio.",
