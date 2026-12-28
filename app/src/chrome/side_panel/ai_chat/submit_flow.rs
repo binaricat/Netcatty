@@ -668,13 +668,15 @@ pub(super) fn submit_prompt_or_command(
     };
 
     let (init_tx, init_rx) = async_channel::bounded(1);
-    let (blocklist_snapshot, grant_dir_snapshot, visible_files, privacy_sync) = {
+    let (blocklist_snapshot, grant_dir_snapshot, visible_files, privacy_sync, summary_profile, summary_scope) = {
         let rt = runtime_arc.lock();
         (
             rt.command_blocklist.clone(),
             rt.settings_dir.clone(),
             attachments::visible_files(&rt.reply.messages),
             manager_titles::sync_privacy_to_service(&rt, &ai_service),
+            rt.history_store.as_ref().map(|store| store.profile().to_owned()),
+            serde_json::json!([rt.scope.id(), rt.scope.host_ids, rt.scope.members, rt.scope.focused_member, rt.scope.plugin_owner]).to_string(),
         )
     };
     if let Err(reason) = privacy_sync {
@@ -684,7 +686,9 @@ pub(super) fn submit_prompt_or_command(
     }
     // Freeze this turn's server list before credential resolution yields. Another
     // window may start a turn with different integration settings meanwhile.
-    let svc = ai_service.for_chat_turn(blocklist_snapshot, &chat_id);
+    let svc = ai_service.for_scoped_chat_turn(
+        blocklist_snapshot, &chat_id, summary_profile.as_deref().filter(|_| plugin.is_none()), &summary_scope,
+    );
     if plugin.is_none() {
     let mcp_configs = grant_dir_snapshot.clone()
         .filter(|_| tool_integration_mode == "mcp")

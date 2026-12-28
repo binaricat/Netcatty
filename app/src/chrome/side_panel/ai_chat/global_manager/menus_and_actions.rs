@@ -396,6 +396,7 @@ pub(in crate::chrome::side_panel::ai_chat) fn restore(panel: &mut LiveAiPanelRun
     let key = format!("{}:{}", panel.scope.kind(), panel.scope.target.as_deref().unwrap_or_default());
     if let Some(chat) = panel.scope.initial_chat(&panel.sessions, &panel.manager.saved_active) {
         let id = chat.id.clone();
+        if panel.active_session_id.as_deref() != Some(id.as_str()) { panel.revoke_successful_summary(); }
         panel.reply.messages = chat.open_messages();
         panel.active_session_id = Some(id.clone());
         if panel.manager.saved_active.get(&key) != Some(&id) {
@@ -477,6 +478,7 @@ pub(crate) fn is_active_in(state: &AiChatPanelState, id: &str, tab: &str, cx: &A
     })
 }
 pub(crate) fn stop_by_id(state: &AiChatPanelState, id: &str, cx: &App) {
+    if let Some(global) = cx.try_global::<AiPanelRuntimeGlobal>() { global.service.clear_successful_summary(); }
     for panel in panels(state, cx) {
         panel.lock().stop_saved_reply(id);
     }
@@ -512,6 +514,7 @@ pub(crate) fn remove_scoped(input_owner: gpui_kit::WindowId,
     Ok(open_draft)
 }
 pub(crate) fn forget(state: &AiChatPanelState, ids: &[String], cx: &mut App) {
+    if let Some(global) = cx.try_global::<AiPanelRuntimeGlobal>() { global.service.clear_successful_summary(); }
     for panel in panels(state, cx) {
         let mut p = panel.lock();
         for id in ids { p.discard_background_reply(id); }

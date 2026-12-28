@@ -386,6 +386,7 @@ impl LiveAiPanelRuntime {
         self.thinking_level=value.into();
     }
     pub(super) fn stop_active_stream(&mut self) {
+        self.revoke_successful_summary();
         self.compacting = false;
         self.reply.stop();
     }
@@ -460,6 +461,7 @@ impl LiveAiPanelRuntime {
 
     pub(super) fn delete_session(&mut self, session_id: &str) {
         if let Some(store)=&self.history_store{if let Err(e)=store.delete(session_id){self.panel_command_note=Some(e.to_string());return;}}
+        self.revoke_successful_summary();
         self.discard_background_reply(session_id);
         self.external_threads.remove(session_id);
         self.coordinator.lock().clear_session(session_id);

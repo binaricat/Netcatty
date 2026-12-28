@@ -100,6 +100,8 @@ pub struct CattyAiService {
     redact_mcp_output: bool,
     summary_recovery: Arc<parking_lot::Mutex<summary_recovery::FailedSummaries>>,
     summary_chat: Option<String>,
+    successful_summary: Arc<parking_lot::Mutex<summary_recovery::SuccessfulSummary>>,
+    summary_epoch: Option<u64>,
     privacy_bridge: Arc<crate::ai_model_privacy::PolicyModelPrivacyBridge>,
 }
 

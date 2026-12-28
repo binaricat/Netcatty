@@ -622,6 +622,7 @@ impl LiveAiPanelRuntime {
             }
             new.stored = Some(stored);
         }
+        self.revoke_successful_summary();
         self.reply.messages = new.open_messages();
         Arc::make_mut(&mut self.sessions).insert(0, new);
         self.active_session_id = Some(id);
@@ -689,6 +690,7 @@ impl LiveAiPanelRuntime {
                     {
                         self.reply.messages = session.open_messages();
                     } else {
+                        self.revoke_successful_summary();
                         self.active_session_id = None;
                         self.reply.messages.clear();
                     }
