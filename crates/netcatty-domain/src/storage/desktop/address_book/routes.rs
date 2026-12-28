@@ -21,6 +21,39 @@ pub(super) fn proxy(config: &Value) -> bool {
         })
 }
 
+// Electron 1.2.4 persists ProxyCommand as type/host/port/command after
+// normalizeManualProxyConfig. Optional username/password/identityId may still
+// appear as null or empty leftovers; unknown keys stay rejected so extras
+// cannot carry an opaque execution payload.
+fn command_proxy(config: &Value) -> bool {
+    config["type"].as_str() == Some("command")
+        && config["command"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        && config["host"]
+            .as_str()
+            .is_some_and(|s| !s.chars().any(char::is_control))
+        && config["port"]
+            .as_u64()
+            .is_some_and(|n| n <= u16::MAX as u64)
+        && config.as_object().is_some_and(|map| {
+            map.iter().all(|(k, v)| match k.as_str() {
+                "type" | "host" | "port" | "command" => true,
+                "username" | "identityId" => v.is_null() || v.as_str().is_some_and(str::is_empty),
+                "password" => {
+                    v.is_null()
+                        || v.as_str()
+                            .is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))
+                }
+                _ => false,
+            })
+        })
+}
+
+pub(super) fn proxy_for(config: &Value, same_profile: bool) -> bool {
+    proxy(config) || (same_profile && command_proxy(config))
+}
+
 pub(super) fn duplicates(rows: &[Value]) -> HashSet<String> {
     let mut ids = HashSet::new();
     rows.iter()
@@ -30,12 +63,17 @@ pub(super) fn duplicates(rows: &[Value]) -> HashSet<String> {
         .collect()
 }
 
-pub(super) fn profiles(rows: Vec<Value>) -> Vec<ProxyProfile> {
+pub(super) fn profiles(rows: Vec<Value>, same_profile: bool) -> Vec<ProxyProfile> {
     let repeated = duplicates(&rows);
     rows.into_iter()
-        .filter(|row| proxy(&row["config"]))
+        .filter(|row| proxy_for(&row["config"], same_profile))
         .filter_map(|row| serde_json::from_value::<ProxyProfile>(row).ok())
-        .filter(|p| !p.id.trim().is_empty() && !repeated.contains(&p.id) && p.extras.is_empty())
+        .filter(|p| {
+            !p.id.trim().is_empty()
+                && !repeated.contains(&p.id)
+                && p.extras.is_empty()
+                && p.config.extras.is_empty()
+        })
         .collect()
 }
 

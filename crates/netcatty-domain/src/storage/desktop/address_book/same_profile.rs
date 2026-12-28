@@ -11,7 +11,7 @@ pub(super) fn valid_route(row: &Value, group: bool, proxies: &HashSet<&str>) -> 
     if row["protocol"] == "local" {
         return !group && local_shell(row, std::env::consts::OS);
     }
-    (row["proxyConfig"].is_null() || routes::proxy(&row["proxyConfig"]))
+    (row["proxyConfig"].is_null() || routes::proxy_for(&row["proxyConfig"], true))
         && (row["proxyProfileId"].is_null()
             || row["proxyProfileId"]
                 .as_str()
