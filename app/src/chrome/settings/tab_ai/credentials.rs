@@ -36,11 +36,6 @@ pub(crate) fn default_credential_store() -> std::sync::Arc<dyn SecretStore> {
     native
 }
 
-pub fn encrypt_secret_field(plaintext: &str) -> Result<String, String> {
-    let store = default_credential_store();
-    encrypt_secret_field_with_store(plaintext, store.as_ref())
-}
-
 pub fn decrypt_secret_field(stored: &str) -> DecryptFieldOutcome {
     let store = default_credential_store();
     decrypt_secret_field_with_store(stored, store.as_ref())

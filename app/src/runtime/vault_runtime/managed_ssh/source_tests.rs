@@ -245,7 +245,7 @@ fn explicit_managed_import_adopts_orphaned_host_without_stealing_active_source()
     let data = tempfile::tempdir().unwrap();
     let active_path = data.path().join("active");
     let orphan_path = data.path().join("config");
-    let mut vault = registered(root.path(), &active_path);
+    let vault = registered(root.path(), &active_path);
     let active = vault.payload().hosts[0].clone();
     let active_bytes = fs::read(&active_path).unwrap();
     let mut orphan = active.clone();
@@ -270,7 +270,7 @@ fn explicit_managed_import_adopts_orphaned_host_without_stealing_active_source()
     assert_eq!(vault.payload().hosts[0].managed_source_id, active.managed_source_id);
     vault.update_managed_files().unwrap();
     assert_eq!(fs::read(&active_path).unwrap(), active_bytes);
-    let mut reopened = vault.reopen().unwrap();
+    let reopened = vault.reopen().unwrap();
     assert!(reopened.payload().extras["managedSources"].as_array().unwrap().iter().any(|row| row["id"].as_str() == Some(claimed.as_str())));
     reopened.update_managed_files().unwrap();
     assert!(fs::read_to_string(&orphan_path).unwrap().contains("orphan.invalid"));

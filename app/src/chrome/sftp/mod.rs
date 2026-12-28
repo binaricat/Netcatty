@@ -37,7 +37,7 @@ use netcatty_ui::prelude::{
     RADIUS_MD, UiTokens,
 };
 
-use crate::chrome::protocol_visuals::{AMBER_400, EMERALD_400, SKY_400};
+use crate::chrome::protocol_visuals::AMBER_400;
 use crate::chrome::sftp::modals::render_sftp_modal;
 use crate::chrome::sftp::pane::render_sftp_pane;
 use crate::chrome::sftp::state::{
@@ -67,9 +67,9 @@ use crate::ui_bridge::WindowState;
 mod bound_input_and_split;
 mod transfer_queue;
 
-pub use bound_input_and_split::{compute_split_ratio_from_pointer, render_sftp_view};
+pub use bound_input_and_split::render_sftp_view;
 pub(crate) use transfer_queue::{
-    ARCHIVE_CLEANUP_WARNING, EXTRACTION_WARNING, INTERRUPTED_EXTRACTION, PUBLICATION_UNKNOWN,
+    ARCHIVE_CLEANUP_WARNING, EXTRACTION_WARNING, INTERRUPTED_EXTRACTION,
     RETAINED_STAGE, UNKNOWN_EXTRACTION, UNPUBLISHED_STAGE, cancelled_stage_warning,
     publication_unknown, render_scoped_transfer_queue,
 };

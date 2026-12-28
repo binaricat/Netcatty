@@ -22,6 +22,7 @@ pub enum AiProviderId {
 }
 
 impl AiProviderId {
+    #[cfg(test)]
     pub const ALL: &'static [Self] = &[
         Self::Hualong,
         Self::Zhenapi,
@@ -234,7 +235,6 @@ impl ProviderPickerTab {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderPreset {
-    pub provider_id: AiProviderId,
     pub name: &'static str,
     pub default_base_url: &'static str,
     pub models_endpoint: Option<&'static str>,
@@ -345,7 +345,6 @@ pub const OPENCODE_GO_DEFAULT_MODEL: &str = "kimi-k2.7-code";
 pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
     match id {
         AiProviderId::Hualong => ProviderPreset {
-            provider_id: AiProviderId::Hualong,
             name: "HuaLongAI",
             default_base_url: "https://api.hualong.online/v1",
             models_endpoint: Some("/models"),
@@ -354,7 +353,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Zhenapi => ProviderPreset {
-            provider_id: AiProviderId::Zhenapi,
             name: "ZhenAPI",
             default_base_url: "https://api.zhenapi.ai/v1",
             models_endpoint: Some("/models"),
@@ -363,7 +361,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Marucode => ProviderPreset {
-            provider_id: AiProviderId::Marucode,
             name: "MaruCode",
             default_base_url: "https://api.muteki.site/v1",
             models_endpoint: Some("/models"),
@@ -372,7 +369,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::OpenAi => ProviderPreset {
-            provider_id: AiProviderId::OpenAi,
             name: "OpenAI",
             default_base_url: "https://api.openai.com/v1",
             models_endpoint: Some("/models"),
@@ -381,7 +377,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Anthropic => ProviderPreset {
-            provider_id: AiProviderId::Anthropic,
             name: "Anthropic",
             default_base_url: "https://api.anthropic.com",
             models_endpoint: Some("/v1/models"),
@@ -390,7 +385,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Google => ProviderPreset {
-            provider_id: AiProviderId::Google,
             name: "Google AI",
             default_base_url: "https://generativelanguage.googleapis.com/v1beta",
             models_endpoint: None,
@@ -399,7 +393,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Ollama => ProviderPreset {
-            provider_id: AiProviderId::Ollama,
             name: "Ollama",
             default_base_url: "http://localhost:11434/v1",
             models_endpoint: Some("/models"),
@@ -408,7 +401,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::OpenRouter => ProviderPreset {
-            provider_id: AiProviderId::OpenRouter,
             name: "OpenRouter",
             default_base_url: "https://openrouter.ai/api/v1",
             models_endpoint: Some("/models"),
@@ -417,7 +409,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::OpencodeGo => ProviderPreset {
-            provider_id: AiProviderId::OpencodeGo,
             name: "OpenCode Go",
             default_base_url: "https://opencode.ai/inference/go/openai/v1",
             models_endpoint: Some("/models"),
@@ -426,7 +417,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: OPENCODE_GO_MODEL_PROTOCOLS,
         },
         AiProviderId::Qwen => ProviderPreset {
-            provider_id: AiProviderId::Qwen,
             name: "Qwen",
             default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             models_endpoint: Some("/models"),
@@ -435,7 +425,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::DeepSeek => ProviderPreset {
-            provider_id: AiProviderId::DeepSeek,
             name: "DeepSeek",
             default_base_url: "https://api.deepseek.com/v1",
             models_endpoint: Some("/models"),
@@ -444,7 +433,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Kimi => ProviderPreset {
-            provider_id: AiProviderId::Kimi,
             name: "Kimi",
             default_base_url: "https://api.moonshot.ai/v1",
             models_endpoint: Some("/models"),
@@ -453,7 +441,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Zhipu => ProviderPreset {
-            provider_id: AiProviderId::Zhipu,
             name: "Zhipu",
             default_base_url: "https://open.bigmodel.cn/api/paas/v4",
             models_endpoint: Some("/models"),
@@ -462,7 +449,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Doubao => ProviderPreset {
-            provider_id: AiProviderId::Doubao,
             name: "Doubao",
             default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
             models_endpoint: Some("/models"),
@@ -471,7 +457,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Mimo => ProviderPreset {
-            provider_id: AiProviderId::Mimo,
             name: "Xiaomi MiMo",
             default_base_url: "https://api.xiaomimimo.com/v1",
             models_endpoint: Some("/models"),
@@ -480,7 +465,6 @@ pub fn provider_preset(id: AiProviderId) -> ProviderPreset {
             model_protocols: &[],
         },
         AiProviderId::Custom => ProviderPreset {
-            provider_id: AiProviderId::Custom,
             name: "Custom",
             default_base_url: "",
             models_endpoint: None,

@@ -6,7 +6,7 @@ pub(super) fn render_scripts_creator_panel(
     ui: &netcatty_ui::prelude::UiTokens,
     fg: Hsla,
     muted: Hsla,
-    hover_bg: Hsla,
+    _hover_bg: Hsla,
     messages: crate::chrome::i18n::Messages,
     state: &ScriptsPanelState,
     dispatch: &SidePanelDispatcher,

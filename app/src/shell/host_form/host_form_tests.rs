@@ -38,7 +38,7 @@ mod tests {
         payload.custom_groups.push("Lab".to_owned());
         vault.replace_payload(payload).unwrap();
 
-        let (mut app, shell, mut ui) = window(root);
+        let (app, shell, mut ui) = window(root);
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.open_edit_host_aside("override", w, cx);
@@ -146,7 +146,7 @@ mod tests {
             ..Host::default()
         });
         vault.replace_payload(payload).unwrap();
-        let (mut app, shell, mut ui) = window(root);
+        let (app, shell, mut ui) = window(root);
         let field = |ui: &mut VisualTestContext, key| {
             ui.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), key, cx))
         };
@@ -450,7 +450,7 @@ mod tests {
     fn host_form_secure_roundtrip_reopen_and_launch() {
         let root =
             std::env::temp_dir().join(format!("netcatty-host-form-{}", uuid::Uuid::new_v4()));
-        let (mut test, shell, mut ui) = window(&root);
+        let (test, shell, mut ui) = window(&root);
         let id = ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let v = s.vault_runtime.as_mut().unwrap();
@@ -615,7 +615,7 @@ mod tests {
             })
         });
         test.quit();
-        let (mut second, shell, mut ui) = window(&root);
+        let (second, shell, mut ui) = window(&root);
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.open_new_host_aside(HostProtocol::Ssh, w, cx);
@@ -644,7 +644,7 @@ mod device_tests {
         let dir=tempfile::tempdir().unwrap();
         let working=dir.path().join("directory with spaces");
         std::fs::create_dir(&working).unwrap();
-        let (mut test,shell,mut ui)=window(dir.path());
+        let (test,shell,mut ui)=window(dir.path());
         let mut settings=SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
         settings.update_settings(|s|{
             s.terminal_settings.local_shell="/bin/bash".into();
@@ -677,7 +677,7 @@ mod device_tests {
             s.terminal_settings.local_start_dir=dir.path().to_string_lossy().into_owned();
             s.terminal_settings.local_shell_args=vec!["-c".into(),r#"printf '%s\n' "$BASH_VERSION" >> real-launches"#.into()];
         }).unwrap();
-        let (mut app,shell,mut ui)=window(dir.path());
+        let (app,shell,mut ui)=window(dir.path());
         ui.update(|w,cx|shell.update(cx,|s,cx|s.handle_overlay_action(OverlayAction::OpenQuickSwitcher,w,cx)));
         ui.run_until_parked();
         ui.update(|w,cx|{shell.read(cx).quick_switcher_input.clone().update(cx,|i,cx|i.set_value("bash",w,cx));w.render_frame(cx);});
@@ -702,7 +702,7 @@ mod device_tests {
         assert_eq!(saved.local.local_shell_args.as_ref().unwrap()[0],"-c");
         app.quit();
         prefs.update_settings(|s|{s.terminal_settings.local_shell="/bin/sh".into();s.terminal_settings.local_shell_args.clear();}).unwrap();
-        let (mut other,restored,mut ui)=window(dir.path());
+        let (other,restored,mut ui)=window(dir.path());
         ui.run_until_parked();
         wait(2,&mut ui);
         ui.update(|w,cx|{
@@ -718,7 +718,7 @@ mod device_tests {
     #[::core::prelude::v1::test]
     fn local_and_serial_profiles_launch_with_saved_parameters() {
         let root = std::env::temp_dir().join(format!("netcatty-devices-{}", uuid::Uuid::new_v4()));
-        let (mut test, shell, mut ui) = window(&root);
+        let (test, shell, mut ui) = window(&root);
         let work = root.join("space in directory");
         std::fs::create_dir_all(&work).unwrap();
         let session = ui.update(|w, cx| {
@@ -831,7 +831,7 @@ mod live_tests {
     fn saved_host_connection_test_and_then_normal_terminal_via_jump() {
         let root =
             std::env::temp_dir().join(format!("netcatty-connection-form-{}", uuid::Uuid::new_v4()));
-        let (mut test, shell, mut ui) = window(&root);
+        let (test, shell, mut ui) = window(&root);
         use crate::shell::ui_test_support::connection_action;
         let add = connection_action(&mut ui, "terminal.hostKey.addAndContinue");
         let show = connection_action(&mut ui, "terminal.connection.showLogs");
@@ -1006,7 +1006,7 @@ mod live_tests {
         use gpui_kit::test::TestWindowExt;
         let root =
             std::env::temp_dir().join(format!("netcatty-host-duplicate-{}", uuid::Uuid::new_v4()));
-        let (mut app, shell, mut ui) = offline_window(&root);
+        let (app, shell, mut ui) = offline_window(&root);
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let mut h = Host {
@@ -1072,7 +1072,7 @@ mod live_tests {
     fn local_shell_aside_save_edit_duplicate_concurrent_and_connect() {
         use netcatty_domain::models::{BuiltInHostProtocol, HostProtocol as Stored};
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.set_active_tab_id(VAULT_TAB_ID.into());
@@ -1222,7 +1222,7 @@ mod live_tests {
         };
         let mut vault = VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
         vault.upsert_host(original.clone()).unwrap();
-        let (mut app, shell, mut ui) = window(profile.path());
+        let (app, shell, mut ui) = window(profile.path());
         let open = |ui: &mut VisualTestContext, id: &str| {
             ui.update(|w, cx| {
                 shell.update(cx, |s, cx| s.open_edit_host_aside(id, w, cx));
@@ -1477,7 +1477,7 @@ mod live_tests {
             SerialParity,
         };
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -1606,9 +1606,9 @@ mod live_tests {
     #[::core::prelude::v1::test]
     fn serial_connect_modal_connect_and_save_and_multi_select_group_summary() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
-            shell.update(cx, |s, cx| {
+            shell.update(cx, |s, _cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
                 let mut payload = vault.payload().clone();
                 payload.custom_groups = vec!["Keep/Alpha".into(), "Keep/Beta".into(), "Keep".into()];
@@ -1660,7 +1660,7 @@ mod live_tests {
             assert_eq!(saved.hostname, "/dev/tty.lab0");
             assert_eq!(saved.serial_config.as_ref().unwrap().baud_rate, 57600);
             assert!(saved.tags.contains(&"serial".to_string()));
-            shell.update(cx, |s, cx| {
+            shell.update(cx, |s, _cx| {
                 s.set_active_tab_id(VAULT_TAB_ID.into());
                 s.vault_multi_select = true;
                 s.vault_selected_hosts.insert("h-1".into());
@@ -1698,7 +1698,7 @@ mod live_tests {
     fn ssh_credential_picker_three_way_key_cert_local_file_roundtrip() {
         use netcatty_domain::models::{KeyCategory, KeySource, KeyType, SshKey};
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -1881,7 +1881,7 @@ mod live_tests {
         use netcatty_domain::models::{BuiltInHostProtocol, GroupConfig, HostProtocol as Stored};
 
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -2360,7 +2360,7 @@ mod live_tests {
         use netcatty_domain::models::{BuiltInHostProtocol, HostProtocol as Stored};
 
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -2525,10 +2525,10 @@ mod live_tests {
     #[::core::prelude::v1::test]
     fn open_new_local_shell_and_serial_asides_reset_interactive_draft_state() {
         use super::super::ui_test_support::window;
-        use gpui_kit::test::TestWindowExt;
+
 
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.open_new_host_aside(HostProtocol::Ssh, w, cx);

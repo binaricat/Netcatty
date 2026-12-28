@@ -14,7 +14,7 @@ impl Render for OtherWindow {
 #[::core::prelude::v1::test]
 fn marquee_capture_loss_restores_the_selection_and_ends_the_drag() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     ui.update(|w, cx| {
         w.activate_window();
         shell.update(cx, |s, cx| {

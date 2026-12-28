@@ -65,7 +65,7 @@ fn mac_vault_source_cold_start() {
                 "local.invalid"
             }
         );
-        let mut test = test_app();
+        let test = test_app();
         test.update(|cx| cx.set_global(OfflineHome(local.clone())));
         let (app, _, mut ui) = window_with_vault(&local, test, vault);
         app.background_executor.allow_parking();

@@ -26,7 +26,7 @@ impl Render for ComposeHost {
 fn compose_layout_and_repeated_menu_clicks_in_wide_and_narrow_hosts() {
     for width in [760., 236.] {
         #[cfg(target_os = "macos")]
-        let mut test = TestAppContext::build_with_text_system(
+        let test = TestAppContext::build_with_text_system(
             TestDispatcher::new(0),
             None,
             Arc::new(gpui_apple::AppleTextSystem::new()),

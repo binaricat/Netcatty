@@ -4,6 +4,7 @@
 pub(super) mod forwards;
 mod routes;
 mod same_profile;
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) use same_profile::metadata;
 #[cfg(test)]
 mod tests;
@@ -349,6 +350,7 @@ fn under(path: &str, paths: &HashSet<String>) -> bool {
                 .any(|(i, _)| paths.contains(&path[..i])))
 }
 
+#[cfg(any(test, windows, target_os = "linux"))]
 pub(super) fn transfer(
     payload: &mut SyncPayload,
     hosts: Vec<Value>,

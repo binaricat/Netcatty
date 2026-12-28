@@ -351,7 +351,7 @@ mod tests {
         let mut scheduler = test_scheduler::TestSchedulerConfig::with_seed(0);
         scheduler.randomize_order = false;
         let scheduler = std::sync::Arc::new(test_scheduler::TestScheduler::new(scheduler));
-        let mut app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
+        let app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
         let (handle, panel) = app.update(|cx| {
             gpui_kit::init(cx);
             let row = TmuxSessionRow {

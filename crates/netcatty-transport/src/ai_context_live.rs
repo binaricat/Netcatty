@@ -312,6 +312,7 @@ pub(super) fn normalize_history(req: &mut AiTurnRequest, outputs: Option<&ToolOu
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn prepare(
     req: &mut AiTurnRequest,
     rounds: &mut Vec<ToolRound>,

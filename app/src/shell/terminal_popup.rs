@@ -19,8 +19,10 @@ pub const DEFAULT_POPUP_WIDTH: f32 = 920.0;
 pub const DEFAULT_POPUP_HEIGHT: f32 = 580.0;
 pub const MIN_POPUP_WIDTH: f32 = 480.0;
 pub const MIN_POPUP_HEIGHT: f32 = 320.0;
+#[cfg(test)]
 const POPUP_GAP: f32 = 12.0;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupRect {
     pub x: f32,
@@ -29,6 +31,7 @@ pub struct PopupRect {
     pub height: f32,
 }
 
+#[cfg(test)]
 impl PopupRect {
     pub fn area(self) -> f32 {
         self.width.max(0.0) * self.height.max(0.0)
@@ -63,6 +66,7 @@ impl PopupRect {
     }
 }
 
+#[cfg(test)]
 /// Clamp a popup frame strictly inside `work_area`, enforcing `MIN_POPUP_WIDTH x MIN_POPUP_HEIGHT`
 /// (`terminalPopupPlacement.cjs:3-47`).
 pub fn clamp_popup_frame(frame: PopupRect, work_area: PopupRect) -> PopupRect {
@@ -82,6 +86,7 @@ pub fn clamp_popup_frame(frame: PopupRect, work_area: PopupRect) -> PopupRect {
     }
 }
 
+#[cfg(test)]
 /// Official `placeTerminalPopup` (`terminalPopupPlacement.cjs:49-127`):
 /// chooses the largest visible non-overlapping slot around `avoid` (right / left / bottom),
 /// falling back to centered placement when no clear slot meets minimum dimensions.
@@ -154,7 +159,6 @@ pub struct TerminalPopupRecord {
     pub popup_id: String,
     pub attach_session_id: Option<String>,
     pub tab_id: String,
-    pub title: String,
     pub owns_session_lifetime: bool,
     pub handle: Option<AnyWindowHandle>,
 }
@@ -182,7 +186,6 @@ impl TerminalPopupRegistry {
         requested_popup_id: Option<String>,
         attach_session_id: Option<String>,
         tab_id: String,
-        title: String,
         owns_session_lifetime: bool,
         handle: Option<AnyWindowHandle>,
     ) -> Result<OpenPopupRegistration, String> {
@@ -209,7 +212,6 @@ impl TerminalPopupRegistry {
                 popup_id: popup_id.clone(),
                 attach_session_id,
                 tab_id,
-                title,
                 owns_session_lifetime,
                 handle,
             },
@@ -250,10 +252,12 @@ impl TerminalPopupRegistry {
         self.popups.values().filter_map(|p| p.handle).collect()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.popups.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.popups.is_empty()
     }
@@ -597,7 +601,6 @@ impl NetcattyShell {
             Some(popup_id.clone()),
             attach_session_id,
             tab_id.clone(),
-            popup_title,
             owns_session_lifetime,
             Some(created.0),
         )?;
@@ -749,7 +752,6 @@ mod tests {
                 Some("popup-1".into()),
                 Some("sess-42".into()),
                 "tab-1".into(),
-                "prod-web".into(),
                 true,
                 None,
             )
@@ -767,7 +769,6 @@ mod tests {
                 None,
                 Some("sess-42".into()),
                 "tab-1".into(),
-                "prod-web".into(),
                 true,
                 None,
             )
@@ -785,7 +786,6 @@ mod tests {
             Some("popup-1".into()),
             None,
             "tab-2".into(),
-            "other".into(),
             false,
             None,
         );

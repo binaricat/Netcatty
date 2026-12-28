@@ -144,6 +144,7 @@ pub fn quick_switcher_visual_index(items: &[QuickSwitcherItem], selected: usize)
     selected + headers
 }
 
+#[cfg(test)]
 /// Build the exact ordered list of navigable items for `QuickSwitcher`.
 pub fn build_quick_switcher_items(
     query: &str,
@@ -301,6 +302,7 @@ pub fn opacity_from_slider_x(mouse_x: f32, track_left: f32, track_width: f32) ->
     (pct / 100.0).clamp(0.50, 1.0)
 }
 
+#[cfg(test)]
 /// Fuzzy-match helper for `QuickSwitcher`.
 pub fn fuzzy_matches(query: &str, candidate: &str) -> bool {
     let q = query.trim().to_ascii_lowercase();

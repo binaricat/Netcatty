@@ -498,6 +498,7 @@ impl ModelDiscoveryState {
         self.highlight = next.clamp(0, len as i32 - 1) as usize;
     }
 
+    #[cfg(test)]
     pub fn take_highlighted<'a>(&mut self, models: &'a [FetchedModel]) -> Option<&'a FetchedModel> {
         let model = models.get(self.highlight)?;
         self.is_open = false;

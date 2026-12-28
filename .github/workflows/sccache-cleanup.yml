@@ -1,0 +1,36 @@
+name: Compiler cache maintenance
+on:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview without changing the cache
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: netcatty-sccache-maintenance
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'binaricat/Netcatty' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install boto3==1.45.8
+      - name: Merge access records and collect unused entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          PREVIEW: ${{ inputs.dry_run || false }}
+        run: python3 scripts/packaging/sccache_cleanup.py

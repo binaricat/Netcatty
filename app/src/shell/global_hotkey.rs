@@ -356,10 +356,10 @@ pub(crate) mod linux_x11 {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(any(windows, target_os = "macos")), any(test, not(target_os = "linux"))))]
 struct NoopHotkeyBackend;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(not(any(windows, target_os = "macos")), any(test, not(target_os = "linux"))))]
 impl OsGlobalHotkeyBackend for NoopHotkeyBackend {
     fn is_live(&self) -> bool {
         false

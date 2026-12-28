@@ -632,7 +632,7 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[test]
     fn runtime_callbacks_wire_bell_and_osc_notification_to_session() {
-        use gpui_kit::{AppContext as _, TestAppContext};
+        use gpui_kit::TestAppContext;
 
         let test = TestAppContext::single();
         let bells = Arc::new(Mutex::new(Vec::<String>::new()));

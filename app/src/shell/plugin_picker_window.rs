@@ -35,7 +35,7 @@ impl NetcattyShell {
         self.groups = vec![HostGroup {
             name: "Large".into(),
             path: "Large".into(),
-            default_expanded: false,
+
             hosts: (5..55)
                 .map(|i| {
                     let mut h = host(i, &format!("Z {i}"), HostProtocol::Ssh);

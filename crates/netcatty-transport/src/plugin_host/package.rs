@@ -227,6 +227,7 @@ pub(super) fn declares_host_drawn_view(features: &Value) -> bool {
         .any(|feature| super::placement::has_feature(features, feature))
 }
 
+#[cfg(test)]
 /// Negotiate enabled features for a manifest against the host's advertised feature set.
 /// Rejects if any required feature is unsupported; optional unsupported features are omitted.
 pub(crate) fn negotiate_features(
@@ -263,9 +264,14 @@ pub(crate) fn negotiate_features(
 }
 
 fn check_engines(m: &Value) -> Result<(), TransportError> {
-    node_semver::Version::parse(m["version"].as_str().unwrap_or_default()).map_err(invalid)?;
+    check_engines_for_host(m, env!("CARGO_PKG_VERSION"))
+}
+
+fn check_engines_for_host(m: &Value, host: &str) -> Result<(), TransportError> {
+    use node_semver::{Identifier, Version};
+    Version::parse(m["version"].as_str().unwrap_or_default()).map_err(invalid)?;
     for (field, current) in [
-        ("netcatty", env!("CARGO_PKG_VERSION")),
+        ("netcatty", host),
         ("api", "0.1.0-internal.1"),
     ] {
         let range = node_semver::Range::parse(m["engines"][field].as_str().unwrap_or_default())
@@ -280,10 +286,14 @@ fn check_engines(m: &Value) -> Result<(), TransportError> {
         {
             continue;
         }
-        if !node_semver::Version::parse(current)
-            .map_err(invalid)?
-            .satisfies(&range)
-        {
+        let current = Version::parse(current).map_err(invalid)?;
+        // An RC supports the same plugins as its intended release. The plugin
+        // API has its own prerelease contract and must match exactly as declared.
+        let compatible_rc = field == "netcatty"
+            && matches!(&current.pre_release[..],
+                [Identifier::AlphaNumeric(tag), Identifier::Numeric(_)] if tag == "rc")
+            && Version::new(current.major, current.minor, current.patch).satisfies(&range);
+        if !current.satisfies(&range) && !compatible_rc {
             return Err(invalid(format!("Incompatible plugin {field} version")));
         }
     }

@@ -1,6 +1,5 @@
 use super::*;
 use crate::shell::ui_test_support::{offline_window, scroll_click};
-use gpui_kit::test::TestWindowExt;
 
 #[::core::prelude::v1::test]
 fn explorer_system_toggle_uses_isolated_menu() {

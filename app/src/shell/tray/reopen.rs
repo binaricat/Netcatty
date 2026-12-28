@@ -48,6 +48,7 @@ pub(super) fn ensure_main(
     }
 }
 
+#[cfg(not(test))]
 pub(super) fn lock_hidden(cx: &mut App) {
     // All main windows in the session share the same lock.
     if let Some((_, owner)) = live_main(cx) {

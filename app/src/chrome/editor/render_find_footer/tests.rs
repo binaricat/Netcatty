@@ -22,7 +22,7 @@ impl Render for EditorFixture {
 
 #[::core::prelude::v1::test]
 fn editor_footer_loading_covers_only_document_and_preserves_stats() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let (handle, panel) = app.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(netcatty_ui::i18n::Messages::for_locale("en"));
@@ -166,7 +166,7 @@ fn file_search_status_caps_decorations_and_uses_monaco_input_shortcuts() {
 
 #[::core::prelude::v1::test]
 fn file_search_field_alignment_and_nonempty_query_without_results() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let (handle, panel) = app.update(|cx| {
         gpui_kit::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {

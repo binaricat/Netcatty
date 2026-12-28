@@ -22,7 +22,6 @@ pub enum QuickForwardRuleStatus {
     Active,
     Connecting,
     Inactive,
-    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

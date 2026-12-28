@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use netcatty_transport::ai::{CattyAiService, ToolExecutorFn};
+#[cfg(test)]
+use netcatty_transport::ai::CattyAiService;
 use netcatty_transport::plugin_host::DefaultPluginHostService;
 use netcatty_transport::port_forward::SshPortForwardService;
 use netcatty_transport::ssh::{HostKeyStore, InMemoryHostKeyStore};
@@ -17,14 +18,16 @@ use netcatty_transport::system_manager::{
     RuntimeOpOutput, ServiceScope, SessionExecMeta, sources_from_capabilities,
 };
 use netcatty_transport::traits::{
-    AiService, PluginHostService, PortForwardService, SystemManagerService, TerminalTransport,
+    PluginHostService, SystemManagerService, TerminalTransport,
 };
+#[cfg(test)]
+use netcatty_transport::traits::AiService;
 use netcatty_transport::types::{
-    AiModelInfo, AiStreamChunk, AiTurnRequest, DockerAction, GpuAcceleratorInfo,
-    McpServerConfig, McpToolSpec, PluginManifestSummary,
-    PortForwardKind, PortForwardRule, PortForwardRuntimeState, PortForwardStatus, ServerStats,
-    SshConnectConfig, SystemCapabilities, SystemdAction, TransportError,
+    DockerAction, GpuAcceleratorInfo, PluginManifestSummary,
+    PortForwardKind, PortForwardRule, PortForwardRuntimeState, PortForwardStatus, ServerStats, SystemCapabilities, SystemdAction, TransportError,
 };
+#[cfg(test)]
+use netcatty_transport::types::{McpServerConfig, McpToolSpec};
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +60,7 @@ pub struct LiveSystemSnapshot {
 
 /// Pending AI write-tool approval callback held while Confirm mode pauses the stream.
 #[derive(Clone)]
+#[cfg(test)]
 pub struct PendingAiApproval {
     pub tool_call_id: String,
     pub tool_name: String,
@@ -65,6 +69,7 @@ pub struct PendingAiApproval {
     respond: async_channel::Sender<bool>,
 }
 
+#[cfg(test)]
 impl PendingAiApproval {
     pub fn decide(&self, allow: bool) {
         let _ = self.respond.try_send(allow);
@@ -80,10 +85,14 @@ pub struct LiveSidePanelController {
     port_forward: Arc<SshPortForwardService>,
     system_manager: Arc<DefaultSystemManagerService>,
     tmux_sources: RwLock<HashMap<String, (std::sync::Weak<dyn TerminalTransport>, Arc<DefaultSystemManagerService>)>>,
+    #[cfg(test)]
     ai_service: RwLock<Option<Arc<CattyAiService>>>,
     plugin_host: Arc<DefaultPluginHostService>,
+    #[cfg(test)]
     pending_ai_approvals: RwLock<HashMap<String, PendingAiApproval>>,
+    #[cfg(test)]
     active_ai_cancel: RwLock<Option<CancellationToken>>,
+    #[cfg(test)]
     active_ai_cancels: RwLock<HashMap<String, CancellationToken>>,
 }
 
@@ -115,17 +124,18 @@ impl LiveSidePanelController {
             port_forward: Arc::new(SshPortForwardService::new(host_key_store)),
             system_manager: Arc::new(DefaultSystemManagerService::new()),
             tmux_sources: RwLock::default(),
+            #[cfg(test)]
             ai_service: RwLock::default(),
             plugin_host: Arc::new(DefaultPluginHostService::new(plugins_dir).with_device(device)),
+            #[cfg(test)]
             pending_ai_approvals: RwLock::new(HashMap::new()),
+            #[cfg(test)]
             active_ai_cancel: RwLock::new(None),
+            #[cfg(test)]
             active_ai_cancels: RwLock::new(HashMap::new()),
         })
     }
 
-    pub fn with_default_dirs() -> Result<Self, TransportError> {
-        Self::with_host_keys(Arc::new(InMemoryHostKeyStore::new()))
-    }
     pub fn for_settings_profile(root: Option<&std::path::Path>) -> Result<Self, TransportError> {
         Self::for_profile(Arc::new(InMemoryHostKeyStore::new()),root)
     }
@@ -147,57 +157,7 @@ impl LiveSidePanelController {
     // 1. Port Forwarding (-L / -R / -D SOCKS5) & Host Browser Proxy Bridge
     // -----------------------------------------------------------------------
 
-    pub fn subscribe_port_forwards(&self) -> async_channel::Receiver<PortForwardRuntimeState> {
-        self.port_forward.subscribe()
-    }
-
     pub fn port_forward_service(&self)->Arc<SshPortForwardService>{self.port_forward.clone()}
-
-    pub async fn start_port_forward(
-        &self,
-        rule: &PortForwardRule,
-        ssh_config: &SshConnectConfig,
-    ) -> Result<PortForwardRuntimeState, TransportError> {
-        self.port_forward.start(rule, ssh_config).await
-    }
-
-    pub async fn stop_port_forward(&self, rule_id: &str) -> Result<(), TransportError> {
-        self.port_forward.stop(rule_id).await
-    }
-
-    pub async fn stop_all_port_forwards(&self) -> Result<(), TransportError> {
-        self.port_forward.stop_all().await
-    }
-
-    pub async fn port_forward_snapshot(&self) -> Vec<PortForwardRuntimeState> {
-        self.port_forward.snapshot().await
-    }
-
-
-    /// Start a dedicated `-D` SOCKS5 tunnel for the Host Browser side panel and sync its UI state.
-    pub async fn start_host_browser_socks5(
-        &self,
-        rule_id: &str,
-        ssh_config: &SshConnectConfig,
-        side_panel: &mut SidePanelState,
-    ) -> Result<u16, TransportError> {
-        let rule = PortForwardRule {
-            id: rule_id.to_string(),
-            label: "Host Browser SOCKS5".to_string(),
-            kind: PortForwardKind::Dynamic,
-            bind_address: "127.0.0.1".to_string(),
-            local_port: 0,
-            remote_host: None,
-            remote_port: None,
-            auto_reconnect: true,
-        };
-        let state = self.start_port_forward(&rule, ssh_config).await?;
-        let port = state.bound_port.unwrap_or(0);
-        side_panel.browser.socks5_proxy_active = state.status == PortForwardStatus::Active;
-        side_panel.browser.socks5_proxy_addr = format!("127.0.0.1:{port}");
-        side_panel.browser.status_notice = Some(format!("SOCKS5 tunnel active on 127.0.0.1:{port}"));
-        Ok(port)
-    }
 
     /// Convert a Vault `PortForwardRuleItem` into a transport `PortForwardRule` without
     /// conflating `auto_start` with `auto_reconnect` (`11d2-051`).
@@ -234,6 +194,7 @@ impl LiveSidePanelController {
         }
     }
 
+    #[cfg(test)]
     /// Resolve a rule's transport config against `PortForwardingState::rule_auto_reconnect`
     /// (`autoReconnect ?? autoStart`, matching Electron `isPortForwardingAutoReconnectEnabled`).
     pub fn to_transport_rule_for_state(
@@ -847,6 +808,7 @@ impl LiveSidePanelController {
         self.plugin_host.list_installed().await
     }
 
+    #[cfg(test)]
     pub async fn install_plugin(
         &self,
         ncpkg_path: &Path,
@@ -866,6 +828,7 @@ impl LiveSidePanelController {
         self.plugin_host.set_enabled(plugin_id, enabled).await
     }
 
+    #[cfg(test)]
     pub async fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), TransportError> {
         self.remove_plugin_package(plugin_id,false).await
     }
@@ -873,18 +836,10 @@ impl LiveSidePanelController {
         self.plugin_host.uninstall_package(plugin_id, clear_private).await
     }
 
-    pub async fn invoke_plugin_rpc(
-        &self,
-        plugin_id: &str,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, TransportError> {
-        self.plugin_host.invoke_rpc(plugin_id, method, params).await
-    }
-
 }
 
 #[path = "sidepanel_runtime/ai_turns.rs"]
+#[cfg(test)]
 mod ai_turns;
 
 #[cfg(test)]

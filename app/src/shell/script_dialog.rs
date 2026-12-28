@@ -531,7 +531,7 @@ mod tests {
                 .unwrap()
                 .update_settings(|s| s.ui_language = language.into())
                 .unwrap();
-            let (mut app, shell, mut ui) = window(profile.path());
+            let (app, shell, mut ui) = window(profile.path());
             let previous = ui.update(|w, cx| {
                 crate::shell::bind_global_keybindings(cx);
                 w.focused(cx).unwrap()
@@ -669,7 +669,7 @@ mod tests {
         let storage =
             std::env::temp_dir().join(format!("netcatty-script-ui-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&storage).unwrap();
-        let (mut app, shell, mut ui) = window(&storage);
+        let (app, shell, mut ui) = window(&storage);
         for accept in [true, false] {
             let (response, result) = async_channel::bounded(1);
             ui.update(|w, cx| {

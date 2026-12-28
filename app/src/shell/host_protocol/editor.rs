@@ -584,7 +584,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn saved_host_tabs_enable_remove_choose_default_and_promote_without_editing_by_navigation() {
         let home = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(home.path());
+        let (app, shell, mut ui) = window(home.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let host = Host {
@@ -662,7 +662,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn fresh_host_direct_switch_keeps_custom_port_until_credentials_are_entered() {
         let home = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(home.path());
+        let (app, shell, mut ui) = window(home.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.open_new_host_aside(HostProtocol::Ssh, w, cx);

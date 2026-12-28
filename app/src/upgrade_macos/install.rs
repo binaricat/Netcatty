@@ -226,7 +226,7 @@ impl Prepared {
             .arg(std::process::id().to_string())
             .spawn()
             .map_err(|e| e.to_string())?;
-        self.stage.keep();
+        let _ = self.stage.keep();
         Ok(())
     }
 }
@@ -297,4 +297,17 @@ fn dropping_preparation_never_launches_or_retains_candidate() {
     for bad in ["v2.0.0", "2.0.0-beta", "2.0", "02.0.0"] {
         assert!(version(bad).is_err());
     }
+}
+
+#[test]
+fn missing_installer_does_not_leave_a_staged_candidate() {
+    let stage = tempfile::tempdir().unwrap();
+    let path = stage.path().to_owned();
+    let prepared = Prepared {
+        stage,
+        app: path.join("missing.app"),
+        version: "2.0.0".into(),
+    };
+    assert!(prepared.authorize().is_err());
+    assert!(!path.exists());
 }

@@ -109,7 +109,7 @@ fn filtered_bulk_delete_preserves_hidden_groups_and_other_hosts_after_reopen() {
     ])).unwrap();
     vault.replace_payload(data).unwrap();
     drop(vault);
-    let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.select_tab(VAULT_TAB_ID.into(), w, cx);
         s.vault_view_mode = VaultViewMode::Grid;
@@ -159,7 +159,7 @@ fn select_all_replaces_targets_before_moving_filtered_hosts() {
     ])).unwrap();
     vault.replace_payload(data).unwrap();
     drop(vault);
-    let (mut app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.select_tab(VAULT_TAB_ID.into(), w, cx);
         s.vault_multi_select = true;
@@ -218,7 +218,7 @@ fn select_all_replaces_targets_before_moving_filtered_hosts() {
 #[::core::prelude::v1::test]
 fn bulk_connect_opens_in_saved_order_at_ninety_millisecond_intervals() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
     ui.update(|w, cx| shell.update(cx, |s, cx| {
@@ -276,7 +276,7 @@ fn bulk_connect_opens_in_saved_order_at_ninety_millisecond_intervals() {
 #[::core::prelude::v1::test]
 fn empty_space_marquee_selects_hosts_adds_toggles_cancels_and_scrolls() {
     let root=tempfile::tempdir().unwrap();
-    let (mut app,shell,mut ui)=window(root.path());
+    let (app,shell,mut ui)=window(root.path());
     ui.update(|w,cx|shell.update(cx,|s,cx|{
         let vault=s.vault_runtime.as_mut().unwrap();let mut payload=vault.payload().clone();
         payload.custom_groups=vec!["Folder".into()];
@@ -335,7 +335,7 @@ fn empty_space_marquee_selects_hosts_adds_toggles_cancels_and_scrolls() {
 #[::core::prelude::v1::test]
 fn large_host_collections_mount_only_visible_rows_and_scroll_to_real_last_host() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let v = s.vault_runtime.as_mut().unwrap();
@@ -415,7 +415,7 @@ fn large_host_collections_mount_only_visible_rows_and_scroll_to_real_last_host()
 #[::core::prelude::v1::test]
 fn drag_and_move_hosts_and_groups_through_the_native_list() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -687,7 +687,7 @@ fn saved_group_order_uses_each_groups_own_rank_in_both_trees() {
 #[::core::prelude::v1::test]
 fn nested_groups_collapse_filter_and_restore_in_native_tree() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -757,7 +757,7 @@ fn nested_groups_collapse_filter_and_restore_in_native_tree() {
     );
     app.quit();
 
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         assert_eq!(shell.read(cx).vault_view_mode, VaultViewMode::Tree);
         assert_eq!(shell.read(cx).vault_sort_mode, VaultSortMode::Za);
@@ -790,7 +790,7 @@ fn sort_persistence_fallback_and_bulk_delete_jump_pruning() {
             .update_local_ui::<String>(SORT, |v| *v = "unknown-sort".into())
             .unwrap();
     }
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         assert_eq!(shell.read(cx).vault_sort_mode, VaultSortMode::Manual);
         shell.update(cx, |s, cx| {
@@ -865,7 +865,7 @@ fn sort_persistence_fallback_and_bulk_delete_jump_pruning() {
     app.quit();
 
     // Reopen window and confirm IP sort mode persisted.
-    let (mut app, shell, mut _ui) = window(root.path());
+    let (app, shell, mut _ui) = window(root.path());
     _ui.update(|_, cx| {
         assert_eq!(shell.read(cx).vault_sort_mode, VaultSortMode::Ip);
     });
@@ -1045,7 +1045,7 @@ fn vault_nav_sidebar_context_menu_customize_plugin_page_and_persistence() {
     let root = tempfile::tempdir().unwrap();
     let nav_cfg_path = root.path().join("vault-nav-config.json");
     // The live plugin scan would replace the injected page with the empty profile's catalog.
-    let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
     ui.update(|w, cx| {
         VaultNavSidebarPrefs::bind_storage_path(nav_cfg_path.clone(), cx);
         crate::runtime::plugin_host_views::install_offline_owner(w.window_handle().window_id(), cx);
@@ -1136,7 +1136,7 @@ fn vault_nav_sidebar_context_menu_customize_plugin_page_and_persistence() {
 #[::core::prelude::v1::test]
 fn vault_host_collection_pinned_general_filter_group_menu_and_context_menus() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -1513,7 +1513,7 @@ fn vault_grid_single_host_reorders_before_release_and_resolves_new_mouse_up_targ
         (VaultViewMode::List, false, false),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+        let (app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
         ui.simulate_resize(size(px(1320.), px(900.)));
         ui.update(|w, cx| {
             cx.set_reduce_motion(reduced);

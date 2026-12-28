@@ -52,7 +52,7 @@ impl Render for Panel {
 
 #[::core::prelude::v1::test]
 fn transfer_center_folder_warning_and_batch_actions_follow_target_type() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(Messages::for_locale("en"));

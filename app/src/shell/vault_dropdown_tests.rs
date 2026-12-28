@@ -911,7 +911,7 @@ fn wordmarks_match_about_and_the_keyboard_operated_vault_sidebar() {
 #[::core::prelude::v1::test]
 fn vault_navigation_shares_one_edge_and_keeps_its_width() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, _shell, mut ui) = window(profile.path());
+    let (app, _shell, mut ui) = window(profile.path());
     let edge = |ui: &mut VisualTestContext| {
         ui.update(|window, cx| window.render_frame(cx));
         let nav = ui.debug_bounds("vault-sidebar").unwrap();
@@ -950,7 +950,7 @@ fn vault_navigation_shares_one_edge_and_keeps_its_width() {
     ui.simulate_event(MouseUpEvent { position: end, button: MouseButton::Left, click_count: 1, ..Default::default() });
     assert_eq!(edge(&mut ui).center().x, end.x);
     app.quit();
-    let (mut app, _, mut reopened) = window(profile.path());
+    let (app, _, mut reopened) = window(profile.path());
     assert_eq!(edge(&mut reopened).center().x, end.x);
     click(&mut reopened, "vault-sidebar-brand-toggle");
     assert_eq!(edge(&mut reopened).center().x, start.x);
@@ -1285,7 +1285,6 @@ fn vault_import_existing_group_requires_exact_input_and_supports_keyboard_and_po
                     name: path.into(),
                     path: path.into(),
                     hosts: vec![],
-                    default_expanded: false,
                 })
                 .into();
         })

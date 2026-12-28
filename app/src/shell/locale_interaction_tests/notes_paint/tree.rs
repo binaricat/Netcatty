@@ -43,7 +43,7 @@ fn tree_fixture_in(dir: tempfile::TempDir) -> (
 
 #[::core::prelude::v1::test]
 fn notes_drag_reorders_and_moves_to_existing_folder_on_disk() {
-    let (dir, mut app, shell, mut ui) = tree_fixture();
+    let (dir, app, shell, mut ui) = tree_fixture();
     let read = || {
         VaultRuntime::open_in_dir(dir.path().to_owned(), true)
             .unwrap()
@@ -102,7 +102,7 @@ fn notes_drag_reorders_and_moves_to_existing_folder_on_disk() {
 fn notes_tree_inline_rename_and_filter_preserve_active_markdown_and_selection() {
     use crate::chrome::vault::notes::NoteEditorMode;
     use crate::shell::ui_test_support::menu;
-    let (dir, mut app, shell, mut ui) = tree_fixture();
+    let (dir, app, shell, mut ui) = tree_fixture();
     let read = || {
         VaultRuntime::open_in_dir(dir.path().to_owned(), true)
             .unwrap()
@@ -750,7 +750,7 @@ fn notes_html_paste_keeps_the_clipboard_and_selection_undo() {
 
 #[::core::prelude::v1::test]
 fn notes_tag_inline_focus_blur_exact_values_cancel_and_remove_survive_reopen() {
-    let (dir, mut app, _shell, mut ui) = tree_fixture();
+    let (dir, app, _shell, mut ui) = tree_fixture();
     let tags = || {
         let page = VaultRuntime::open_in_dir(dir.path().to_owned(), true)
             .unwrap()
@@ -805,7 +805,7 @@ fn notes_new_folder_selects_localized_name_and_commits_nested_paths_on_blur() {
         .unwrap()
         .update_settings(|s| s.ui_language = "zh-CN".into())
         .unwrap();
-    let (dir, mut app, shell, mut ui) = tree_fixture_in(dir);
+    let (dir, app, shell, mut ui) = tree_fixture_in(dir);
     let groups = || {
         VaultRuntime::open_in_dir(dir.path().to_owned(), true)
             .unwrap()
@@ -864,7 +864,7 @@ fn notes_new_folder_selects_localized_name_and_commits_nested_paths_on_blur() {
 #[::core::prelude::v1::test]
 fn notes_tree_enter_preserves_selected_titles_and_group_names() {
     use crate::shell::ui_test_support::menu;
-    let (dir, mut app, _shell, mut ui) = tree_fixture();
+    let (dir, app, _shell, mut ui) = tree_fixture();
     let read = || {
         VaultRuntime::open_in_dir(dir.path().to_owned(), true)
             .unwrap()
@@ -919,7 +919,7 @@ fn notes_tree_enter_preserves_selected_titles_and_group_names() {
 
 #[::core::prelude::v1::test]
 fn notes_drag_last_note_to_root_and_release_folder_on_opposite_edge() {
-    let (dir, mut app, shell, mut ui) = tree_fixture();
+    let (dir, app, shell, mut ui) = tree_fixture();
     let read = || VaultRuntime::open_in_dir(dir.path().to_owned(), true).unwrap();
     click(&mut ui, "notes-expand-all");
     drag(&mut ui, "note-item-c", "note-item-a", Some(false));
@@ -963,7 +963,7 @@ fn notes_drag_last_note_to_root_and_release_folder_on_opposite_edge() {
 
 #[::core::prelude::v1::test]
 fn notes_tree_search_enter_preserves_filter_and_live_title_selection() {
-    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let (_dir, app, shell, mut ui) = tree_fixture();
     let all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
     let frame = |ui: &mut VisualTestContext| {
         ui.run_until_parked();
@@ -1076,7 +1076,7 @@ fn notes_live_host_picker_handles_navigation_before_block_editor() {
 #[::core::prelude::v1::test]
 fn notes_layout_controls_preserve_document_and_restore_preferences() {
     use crate::chrome::vault::notes::NotesLayout;
-    let (dir, mut app, shell, mut ui) = tree_fixture();
+    let (dir, app, shell, mut ui) = tree_fixture();
     ui.simulate_resize(gpui_kit::size(px(1800.), px(960.)));
     ui.run_until_parked();
     click(&mut ui, "note-item-a");
@@ -1136,7 +1136,7 @@ fn notes_layout_controls_preserve_document_and_restore_preferences() {
 
 #[::core::prelude::v1::test]
 fn notes_tree_can_reopen_without_an_active_document_at_minimum_width() {
-    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let (_dir, app, shell, mut ui) = tree_fixture();
     ui.update(|w, cx| {
         crate::ui_bridge::ResizeLayoutGlobal::set_notes_sidebar_width(160., cx);
         shell.update(cx, |s, cx| {
@@ -1160,7 +1160,7 @@ fn notes_tree_can_reopen_without_an_active_document_at_minimum_width() {
 
 #[::core::prelude::v1::test]
 fn notes_title_wraps_away_from_actions_and_shrinks_after_editing() {
-    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let (_dir, app, shell, mut ui) = tree_fixture();
     let settle = |ui: &mut VisualTestContext| {
         for _ in 0..4 {
             ui.run_until_parked();
@@ -1200,7 +1200,7 @@ fn notes_title_wraps_away_from_actions_and_shrinks_after_editing() {
 #[::core::prelude::v1::test]
 fn notes_header_tracks_body_scroll_and_returns_to_top_in_all_modes() {
     use crate::chrome::vault::notes::{NoteEditorMode, NotesAction};
-    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let (_dir, app, shell, mut ui) = tree_fixture();
     let settle = |ui: &mut VisualTestContext| {
         for _ in 0..4 {
             ui.run_until_parked();

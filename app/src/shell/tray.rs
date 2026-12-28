@@ -1,6 +1,7 @@
 //! TrayPanel.tsx: one auxiliary panel backed by the live main window.
 use super::*;
 use crate::chrome::i18n::Messages;
+#[cfg(any(test, windows, target_os = "macos"))]
 use gpui_kit::{assets::IconName, component::Icon};
 #[cfg(target_os = "linux")]
 mod linux;
@@ -14,6 +15,7 @@ pub(crate) use macos::native_window;
 mod editor_quit;
 #[cfg(target_os = "macos")]
 mod reopen;
+#[cfg(any(test, windows, target_os = "macos"))]
 mod placement;
 pub(super) mod transfer_quit;
 #[cfg(windows)]
@@ -23,14 +25,16 @@ enum TrayEvent {
     Quit,
     #[cfg(target_os = "linux")]
     Menu(linux::Choice),
+    #[cfg(any(test, windows, target_os = "macos"))]
     Panel(Location),
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, all(target_os = "macos", not(test))))]
     Main,
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     Hidden,
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(test, windows, target_os = "macos"))]
 struct Location {
     bounds: Bounds<Pixels>,
     display: Option<DisplayId>,
@@ -39,6 +43,7 @@ struct Location {
 struct Tray {
     main: AnyWindowHandle,
     owner: WeakEntity<NetcattyShell>,
+    #[cfg(any(test, windows, target_os = "macos"))]
     appearance: Entity<AppearanceStore>,
     panel: Option<AnyWindowHandle>,
     close_to_tray: bool,
@@ -100,6 +105,7 @@ pub(crate) fn install(main: AnyWindowHandle, owner: Entity<NetcattyShell>, cx: &
     cx.set_global(Tray {
         main,
         owner: owner.downgrade(),
+        #[cfg(any(test, windows, target_os = "macos"))]
         appearance: owner.read(cx).appearance.clone(),
         panel: None,
         close_to_tray,
@@ -141,12 +147,13 @@ pub(crate) fn install(main: AnyWindowHandle, owner: Entity<NetcattyShell>, cx: &
                         editor_quit::finish();
                     }
                 }
+                #[cfg(any(test, windows, target_os = "macos"))]
                 TrayEvent::Panel(location) => cx.update(|cx| toggle(location, cx)),
                 #[cfg(target_os = "linux")]
                 TrayEvent::Menu(choice) => cx.update(|cx| linux_menu::act(choice, cx)),
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, all(target_os = "macos", not(test))))]
                 TrayEvent::Main => cx.update(show_main),
-                #[cfg(target_os = "macos")]
+                #[cfg(all(target_os = "macos", not(test)))]
                 TrayEvent::Hidden => cx.update(reopen::lock_hidden),
             }
         }
@@ -196,7 +203,7 @@ impl MainWindowRegistry {
     }
 }
 
-pub(crate) fn register_main_window(
+pub(super) fn register_main_window(
     handle: AnyWindowHandle,
     shell: WeakEntity<NetcattyShell>,
     role: super::ShellWindowRole,
@@ -687,6 +694,7 @@ pub(crate) fn probe_panel(cx: &mut App) -> AnyWindowHandle {
     cx.global::<Tray>().panel.unwrap()
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
 fn toggle(location: Location, cx: &mut App) {
     if let Some(handle) = cx.global_mut::<Tray>().panel.take() {
         if handle.update(cx, |_, w, _| w.remove_window()).is_ok() {
@@ -753,6 +761,7 @@ fn toggle(location: Location, cx: &mut App) {
     }
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
 struct Panel {
     main: AnyWindowHandle,
     owner: Option<WeakEntity<NetcattyShell>>,
@@ -765,6 +774,7 @@ struct Panel {
 }
 
 #[derive(Clone)]
+#[cfg(any(test, windows, target_os = "macos"))]
 enum Action {
     Main,
     Close,
@@ -841,6 +851,7 @@ impl NetcattyShell {
     }
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
 impl Panel {
     fn act(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.owner.as_ref().and_then(WeakEntity::upgrade) else {
@@ -941,6 +952,7 @@ impl Panel {
     }
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
 mod panel;
 
 #[cfg(all(test, feature = "ui-tests", unix))]

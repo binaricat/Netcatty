@@ -1,6 +1,5 @@
 use super::*;
 use crate::models::Host;
-use serde_json::json;
 
 fn host_snapshot(id: &str, label: &str) -> VaultSnapshot {
     let mut snap = VaultSnapshot::default();

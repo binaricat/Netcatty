@@ -7,7 +7,7 @@ fn edited_host_icon_and_typed_color_reopen_and_reach_connections() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.open_new_host_aside(HostProtocol::Ssh, w, cx);
@@ -160,7 +160,7 @@ impl gpui_kit::AssetSource for BrokenBrandFiles {
 #[::core::prelude::v1::test]
 fn automatic_detected_brand_and_previous_manual_brand_survive_switching() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
         shell.update(cx, |s, cx| {

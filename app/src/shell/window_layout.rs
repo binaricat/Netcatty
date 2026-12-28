@@ -807,7 +807,6 @@ impl NetcattyShell {
             combined.push(HostGroup {
                 path: String::new(),
                 name: "Ungrouped".to_string(),
-                default_expanded: true,
                 hosts: self.ungrouped_hosts.clone(),
             });
         }

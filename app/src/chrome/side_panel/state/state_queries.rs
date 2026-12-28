@@ -157,6 +157,7 @@ impl SidePanelState {
         }
     }
 
+    #[cfg(test)]
     /// Dismiss any open side-panel popover or magnified overlay. Returns `true` if something closed.
     pub fn dismiss_active_popovers(&mut self) -> bool {
         let mut closed = false;
@@ -346,12 +347,6 @@ impl SidePanelState {
             SplitDirection::Horizontal => self.panel_height - TERMINAL_SIDE_PANEL_TOOLBAR_HEIGHT,
         };
         length.max(MIN_SIDE_PANEL_PANE_PIXELS * 2.0 + SIDE_PANEL_SPLIT_DIVIDER_PIXELS)
-    }
-
-    pub fn next_available_tool(&self) -> Option<SidePanelTool> {
-        self.available_split_tools()
-            .into_iter()
-            .find_map(|t| SidePanelTool::from_domain(&t))
     }
 
     pub fn magnified_pane_for_active_tab(&self) -> Option<&MagnifiedSidePanelPane> {

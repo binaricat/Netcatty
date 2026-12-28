@@ -471,13 +471,14 @@ fn resolve_ssh_config_write_target(ssh_config_path: &Path) -> Result<(PathBuf, b
 
 fn write_ssh_config_atomically(ssh_config_path: &Path, content: &str) -> Result<(), TransportError> {
     use std::io::Write as _;
-    let (target_path, is_symlink, mode) = resolve_ssh_config_write_target(ssh_config_path)?;
+    let (target_path, _is_symlink, _mode) = resolve_ssh_config_write_target(ssh_config_path)?;
     let parent = target_path.parent().ok_or_else(|| {
         TransportError::Protocol("SSH config path has no parent directory".into())
     })?;
     std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    let file_mode = if is_symlink { mode } else { 0o600 };
+    #[cfg(unix)]
+    let file_mode = if _is_symlink { _mode } else { 0o600 };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

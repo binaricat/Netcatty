@@ -29,6 +29,10 @@ impl NetcattyShell {
         }
     }
 
+    #[cfg(any(
+        all(target_os = "macos", not(all(test, feature = "ui-tests"))),
+        all(any(windows, target_os = "linux"), not(feature = "ui-tests"))
+    ))]
     fn start_verified_services(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_window_services(window, cx);
         self.start_saved_forwards(cx);

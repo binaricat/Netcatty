@@ -6,7 +6,7 @@ use netcatty_domain::models::Host;
 #[::core::prelude::v1::test]
 fn switcher_stops_at_edges_and_activates_the_displayed_row() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, _| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -173,7 +173,7 @@ fn sftp_picker_filters_consecutive_input_and_keeps_added_tabs_in_order() {
 #[::core::prelude::v1::test]
 fn sftp_picker_arrows_and_enter_target_the_highlight_in_each_pane() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let v = s.vault_runtime.as_mut().unwrap();
@@ -232,7 +232,7 @@ fn sftp_picker_arrows_and_enter_target_the_highlight_in_each_pane() {
 #[::core::prelude::v1::test]
 fn alt_enter_on_a_host_row_connects_like_enter_for_non_plugin_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, _| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -272,7 +272,7 @@ fn alt_enter_on_a_host_row_connects_like_enter_for_non_plugin_rows() {
 #[::core::prelude::v1::test]
 fn switcher_keeps_vault_order_across_groups_and_opens_first_tied_host() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -324,7 +324,7 @@ fn switcher_keeps_vault_order_across_groups_and_opens_first_tied_host() {
 #[::core::prelude::v1::test]
 fn switcher_result_rows_fill_virtual_slot_excluding_scrollbar_gutter() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = super::ui_test_support::offline_window(dir.path());
+    let (app, shell, mut ui) = super::ui_test_support::offline_window(dir.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();

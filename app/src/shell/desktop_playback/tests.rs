@@ -224,7 +224,7 @@ fn desktop_scaling_and_empty_rdp_auth_stay_in_the_selected_tab() {
 fn records_live_vnc_and_plays_downloads_seeks_and_removes_individual_clips() {
     let root = tempfile::tempdir().unwrap();
     let stop = save_vnc_fixture(root.path());
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     app.update(bind_global_keybindings);
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, "vault-host-card-desktop-fixture");
@@ -604,7 +604,7 @@ fn archived_missing_and_invalid_files_show_recovery_and_keep_other_clips() {
     vault.record_connection_log(row).unwrap();
     std::fs::write(dir.join(format!("{invalid}.webm")), b"not a movie").unwrap();
     std::fs::write(dir.join(format!("{missing}.jpg")), b"old poster").unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.handle_vault_action(VaultAction::SelectNavSection(VaultNavSection::Logs), w, cx)
@@ -685,7 +685,7 @@ fn window_records_real_xrdp_sound_and_exports_the_remote_tone() {
         ..Default::default()
     };
     vault.upsert_host(host).unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|_, cx| {
         shell
             .read(cx)

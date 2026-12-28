@@ -7,10 +7,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::state::{
-        AiAgentKind, AiPermissionMode, AiToolApprovalStatus, HistoryScope, ScriptRunStatus,
-        ScriptsTab, SidePanelAction, SidePanelDock, SidePanelPluginPage, SidePanelState, SidePanelTool, SplitDirection,
-        SystemManagerTab, MAX_SIDE_PANEL_PANES, MAX_SIDE_PANEL_SIZE, MAX_TERMINAL_FONT_SIZE,
-        MIN_SIDE_PANEL_SIZE, MIN_TERMINAL_FONT_SIZE, NOTES_QUICK_INSERTS,
+        AiAgentKind, AiPermissionMode, AiToolApprovalStatus, HistoryScope, SidePanelAction, SidePanelDock, SidePanelPluginPage, SidePanelState, SidePanelTool, SplitDirection,
+        SystemManagerTab, MAX_SIDE_PANEL_PANES, MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE, NOTES_QUICK_INSERTS,
     };
 
     #[test]
@@ -621,7 +619,7 @@ mod tests {
 
     #[test]
     fn ai_menus_fork_stop_attachments_and_tool_inputs_state_transitions() {
-        use super::state::{AiChatMessage, AiMessageRole, AiToolApproval, HistoryEntry};
+        use super::state::{AiChatMessage, AiMessageRole, AiToolApproval};
 
         let mut state = SidePanelState::new();
         state.ai.messages.push(AiChatMessage {

@@ -42,7 +42,6 @@ impl VaultRuntime {
                 HostGroup {
                     path,
                     name,
-                    default_expanded: true,
                     hosts,
                 }
             })

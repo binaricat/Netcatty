@@ -33,7 +33,7 @@ impl Render for Queue {
 
 #[::core::prelude::v1::test]
 fn queue_cancel_button_consumes_click_once_without_triggering_parent() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(netcatty_ui::i18n::Messages::for_locale("en"));

@@ -108,6 +108,7 @@ impl AppLockRuntime {
         self.snapshot()
     }
 
+    #[cfg(test)]
     /// Official `setLocked(reason)` guard (`appLockRuntimeBridge.cjs:678-692`).
     pub fn set_locked(
         &mut self,
@@ -199,6 +200,7 @@ impl AppLockRuntime {
         250u64 << shift
     }
 
+    #[cfg(test)]
     pub fn reset_password_unlock_failures(&mut self) {
         self.password_unlock_failure_count = 0;
     }
@@ -312,6 +314,7 @@ impl AppLockRuntime {
     }
 }
 
+#[cfg(test)]
 /// Official `shouldLockOnBackgroundHide` (`appLockSettingsStore.cjs:140-143`).
 pub fn should_lock_on_background_hide(can_lock: bool, timeout_minutes: u32) -> bool {
     can_lock && normalize_app_lock_timeout_minutes(timeout_minutes) > 0

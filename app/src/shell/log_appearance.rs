@@ -531,7 +531,7 @@ mod tests {
         };
         vault.record_connection_log(make("export", raw)).unwrap();
         vault.record_connection_log(make("blank", "")).unwrap();
-        let (mut app, shell, mut ui) = window(folder);
+        let (app, shell, mut ui) = window(folder);
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.handle_vault_action(VaultAction::SelectNavSection(VaultNavSection::Logs), w, cx)

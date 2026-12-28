@@ -942,6 +942,19 @@ test("source hashing enforces its byte budget while reading", async (context) =>
   assert.equal((await hashFile(filePath, 4)).size, 4);
 });
 
+test("release candidates accept compatible stable plugins without relaxing the API", () => {
+  const accepts = (netcattyVersion: string, netcatty: string, api = "0.1.0-internal.1") =>
+    checkPluginCompatibility(manifest({ engines: { netcatty, api } }), { netcattyVersion }).compatible;
+  assert.equal(accepts("2.0.1-rc.2", ">=0.0.0"), true);
+  assert.equal(accepts("2.0.1-rc.2", "2.0.1"), true);
+  assert.equal(accepts("2.0.1-rc.2", "2.0.1-rc.2"), true);
+  assert.equal(accepts("2.0.1-rc.2", ">=2.0.2"), false);
+  assert.equal(accepts("2.0.1-rc.2", "<2.0.1"), false);
+  assert.equal(accepts("2.0.1-rc.2", ">=0.0.0", "0.1.0"), false);
+  assert.equal(accepts("2.0.1-beta.1", ">=0.0.0"), false);
+  assert.equal(accepts("2.0.1", "2.0.1-rc.2"), false);
+});
+
 test("semantic packages do not upgrade an explicitly older host", () => {
   const semantic = manifest({
     engines: { netcatty: ">=1.0.0", api: ">=0.2.0 <0.3.0" },

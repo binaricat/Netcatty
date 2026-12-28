@@ -9,6 +9,7 @@ use netcatty_transport::ssh::external_editor::{
     build_bridge_hostname_from_parts, get_ssh_bridge_config_status, install_ssh_bridge_config,
     SshBridgeConfigOptions,
 };
+#[cfg(test)]
 use netcatty_transport::ssh::pool::global_ssh_pool;
 use netcatty_transport::ssh::SshClientConnection;
 use serde_json::Value;
@@ -118,12 +119,14 @@ fn block_on_bridge<F: std::future::Future<Output = T> + Send, T: Send>(fut: F) -
     Ok(rt.block_on(fut))
 }
 
+#[cfg(test)]
 fn resolve_pool_connection(hostname: &str, username: &str, port: u16) -> Option<Arc<SshClientConnection>> {
     global_ssh_pool()
         .find_live_connection_by_tuple(hostname, port, username)
         .filter(|conn| !conn.is_disconnected())
 }
 
+#[cfg(test)]
 pub(super) fn launch(
     config: Option<&Value>,
     hostname: &str,

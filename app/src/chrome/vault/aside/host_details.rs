@@ -15,15 +15,6 @@ pub(super) fn icon_square_box(ui: &UiTokens, icon: IconName) -> Div {
         .child(Icon::new(icon).size(px(16.0)).text_color(ui.muted_foreground))
 }
 
-pub(super) fn wrap_aside_popover(input_owner: gpui_kit::WindowId, el: impl IntoElement) -> Div {
-    div()
-        .w_full()
-        .on_mouse_down_out(move |_, _, cx| {
-            HostAsideInteractiveState::close_open_menu(input_owner, cx);
-        })
-        .child(el)
-}
-
 pub(super) fn login_method_hint(messages: netcatty_ui::i18n::Messages, method: &str) -> &'static str {
     messages.text(match method {
         "SSH Key" => "hostDetails.auth.key.desc",
@@ -188,8 +179,6 @@ pub fn render_host_details_aside<V: 'static>(input_owner: gpui_kit::WindowId,
     let on_test_conn = on_action.clone();
     let on_save_header = on_action.clone();
     let on_save_footer = on_action.clone();
-    let on_select_proto = on_action.clone();
-
     let primary = HostAsideInteractiveState::editor_protocol(aside.protocol);
     let tab = draft.active_protocol_tab.unwrap_or(primary);
     let enabled = draft.enabled_host_protocols(primary);

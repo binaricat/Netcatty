@@ -344,7 +344,7 @@ fn file_whitespace_only_marks_selected_spaces_and_switches_with_the_open_documen
     let path=dir.path().join("whitespace.txt");
     let text="A B\tC  D\n E\tF";
     std::fs::write(&path,text).unwrap();
-    let (mut app,shell,mut ui)=window(dir.path());
+    let (app,shell,mut ui)=window(dir.path());
     ui.update(|_,cx|cx.set_reduce_motion(true));
     click(&mut ui,"root-tab-sftp");
     open_local_editor(&mut ui,&shell,&path);
@@ -948,7 +948,7 @@ fn host_tree_tracks_focused_pane_falls_back_in_tree_order_and_excludes_plugin_ta
     }
     SettingsRuntime::open_in_dir(temp.path().to_owned()).unwrap()
         .update_settings(|s| s.follow_app_terminal_theme = false).unwrap();
-    let (mut app, shell, mut ui) = window(temp.path());
+    let (app, shell, mut ui) = window(temp.path());
     let (tab, ws, left) = ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.activate_vault_host("left".into(), w, cx);
         let tab = s.active_tab_id.clone();

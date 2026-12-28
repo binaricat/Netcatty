@@ -790,11 +790,11 @@ pub fn load_custom_themes_from_settings_runtime(
 pub(crate) fn watch_desktop_appearance(
     appearance: &Entity<AppearanceStore>,
     window: &gpui_kit::Window,
-    cx: &mut App,
+    _cx: &mut App,
 ) -> gpui_kit::Subscription {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    appearance.update(cx, |store, cx| {
-        store.sync_system_mode(resolved_mode_from_window_appearance(window.appearance()), cx);
+    appearance.update(_cx, |store, _cx| {
+        store.sync_system_mode(resolved_mode_from_window_appearance(window.appearance()), _cx);
     });
     let appearance = appearance.clone();
     window.observe_window_appearance(move |window, cx| {

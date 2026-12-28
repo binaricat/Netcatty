@@ -14,10 +14,9 @@ pub use netcatty_sftp_core::path::{
     absolute_entry, join_posix_path, pane_path, pane_root, parent_posix_path, path_leaf, path_separator,
 };
 use crate::chrome::sftp::interactions::{
-    SamePanePasteResolution, SftpClipboardEntry, SftpClipboardOp,
+    SftpClipboardEntry, SftpClipboardOp,
     SftpClipboardState, create_sftp_bookmark, new_bookmark_id,
     move_sftp_bookmark, rename_sftp_bookmark,
-    resolve_same_pane_paste_action,
 };
 use crate::chrome::sftp::transfer_center::{
     PersistedTransferTask, SftpConflictExistingType, SftpTransferCenter, TransferDestinationRef,

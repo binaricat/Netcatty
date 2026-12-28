@@ -1,6 +1,60 @@
 # Native desktop verification
 
-The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. Branch and manual builds never publish their own packages. A separate manual retry can publish a verified tag run. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
+Pull requests and pushes to main run the [test workflow](../.github/workflows/test.yml).
+Plugin and packaging tests run alongside Rust tests and a Linux desktop check.
+The required `lint-and-test` result includes both jobs. Rust warnings fail the
+checked builds, including inside the Linux packaging container.
+
+The [build-packages workflow](../.github/workflows/build.yml) runs for a release
+tag, a manual request or a scheduled cross-platform verification on the official
+repository each Monday and Thursday at 19:17 UTC. Select a single target for
+a manual preview. Scheduled and manual builds keep preview artifacts for 14
+days. Only a verified release tag or an explicit retry of a verified tag run
+can publish. Each package set includes SHA256SUMS and recording tool sources.
+
+Main-branch checks and trusted preview runs populate separate dependency
+caches. A workspace version bump keeps the cache key. Changes to dependencies,
+the lockfile or Cargo settings update it. Cargo still checks the source on every
+build. Release runs read the caches without saving signed products or secrets.
+
+The native library tests and desktop package builds also share Rust library
+compilations through sccache and the private `netcatty-sccache` R2 bucket.
+Main pushes and unsigned main previews can write. Releases and other branches
+use read-only credentials. Fork PRs without secrets still use GitHub caches.
+Metadata-only checks and final linking run locally on each runner. Each build
+prints sccache hits, hit rate and compiler invocations. These counters cover
+wrapped commands only. Linking and metadata-only checks are outside the hit rate.
+
+### Compiler cache maintenance
+
+The [daily workflow](../.github/workflows/sccache-cleanup.yml) runs at 05:43 UTC.
+Manual dispatch defaults to a preview. The script's TTL, HIGH and LOW settings
+use seconds and decimal bytes. Unused objects expire after 14 days. If the bucket
+exceeds 8 GB, evict the oldest entries first until at most 7 GB remain. The
+bucket can exceed the target between runs. Keep age-based R2 object expiry off.
+
+Each build saves only the latest completed S3 read time per object and operation
+counts in its own GitHub artifact. The raw log stays in a temporary directory.
+sccache 0.23.0 reports completed reads before decompression, so a downloaded
+but invalid entry can be touched even when the compiler counts a miss. A
+cancelled job or a failed upload can lose its unreported reads. The daily job
+merges records by maximum timestamp, uses the write time as a floor, and keeps
+one compact index in R2. Only the standard compiler key layout is evicted.
+If a build is running, deletion waits for the next sweep.
+
+The cost estimate uses 30 days of observed read and write starts and the
+post-cleanup size projected over a month. The R2 free allowance is shared
+across the account. Other projects, maintenance, retries and daily peaks
+can raise the bill. Storage targets do not limit request costs.
+See [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+
+For rotation, create bucket-scoped R2 object tokens with read-only and read/write
+permissions. Use `gh secret set` via standard input for `SCCACHE_R2_ENDPOINT`
+and both pairs of `SCCACHE_R2_{READ,WRITE}_{ACCESS_KEY_ID,SECRET_ACCESS_KEY}`.
+Only the S3 credentials are needed. Keep the Cloudflare management token out
+of GitHub.
+
+The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
 | Runner | Packages | Scope |
 | --- | --- | --- |

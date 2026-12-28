@@ -93,176 +93,21 @@ fn layout(v: &Value) -> bool {
             "dialog" => v.is_boolean(),
             "modal" => v.is_boolean(),
             "monospace" => v.is_boolean(),
-            "easeMs" => v.as_object().is_some_and(|m| {
-                m.iter().all(|(key, v)| match key.as_str() {
-                    "background" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "border" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "color" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "opacity" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "width" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "offset" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    "shadow" => v
-                        .as_f64()
-                        .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
-                    _ => false,
-                })
-            }),
+            "easeMs" => v.as_object().is_some_and(object_0),
             "shiftX" => v.as_f64().is_some_and(|n| (-10.0..=10.0).contains(&n)),
             "shiftY" => v.as_f64().is_some_and(|n| (-10.0..=10.0).contains(&n)),
             "drawing" => v.as_array().is_some_and(|a| {
                 a.len() <= 128
                     && a.len() >= 1
-                    && a.iter().all(|v| {
-                        v.as_object().is_some_and(|m| {
-                            m.contains_key("kind")
-                                && m.contains_key("points")
-                                && m.contains_key("colorRgba")
-                                && m.iter().all(|(key, v)| match key.as_str() {
-                                    "kind" => {
-                                        matches!(v.as_str(), Some("stroke" | "fill" | "dots"))
-                                    }
-                                    "points" => v.as_array().is_some_and(|a| {
-                                        a.len() <= 4096
-                                            && a.len() >= 2
-                                            && a.iter().all(|v| {
-                                                v.as_f64().is_some_and(|n| {
-                                                    (-65536.0..=65536.0).contains(&n)
-                                                })
-                                            })
-                                    }),
-                                    "colorRgba" => v.as_f64().is_some_and(|n| {
-                                        n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)
-                                    }),
-                                    "endColorRgba" => v.as_f64().is_some_and(|n| {
-                                        n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)
-                                    }),
-                                    "dash" => v.as_array().is_some_and(|a| {
-                                        a.len() <= 2
-                                            && a.len() >= 2
-                                            && a.iter().all(|v| {
-                                                v.as_f64()
-                                                    .is_some_and(|n| (1.0..=1024.0).contains(&n))
-                                            })
-                                    }),
-                                    "size" => {
-                                        v.as_f64().is_some_and(|n| (0.25..=64.0).contains(&n))
-                                    }
-                                    _ => false,
-                                })
-                        })
-                    })
+                    && a.iter().all(|v| v.as_object().is_some_and(object_1))
             }),
-            "polygon" => v.as_object().is_some_and(|m| {
-                m.contains_key("points")
-                    && m.contains_key("colorRgba")
-                    && m.iter().all(|(key, v)| match key.as_str() {
-                        "points" => {
-                            v.as_array().is_some_and(|a| {
-                                a.len() <= 6
-                                    && a.len() >= 6
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            }) || v.as_array().is_some_and(|a| {
-                                a.len() <= 8
-                                    && a.len() >= 8
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            }) || v.as_array().is_some_and(|a| {
-                                a.len() <= 10
-                                    && a.len() >= 10
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            }) || v.as_array().is_some_and(|a| {
-                                a.len() <= 12
-                                    && a.len() >= 12
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            }) || v.as_array().is_some_and(|a| {
-                                a.len() <= 14
-                                    && a.len() >= 14
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            }) || v.as_array().is_some_and(|a| {
-                                a.len() <= 16
-                                    && a.len() >= 16
-                                    && a.iter().all(|v| {
-                                        v.as_f64()
-                                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
-                                    })
-                            })
-                        }
-                        "colorRgba" => v
-                            .as_f64()
-                            .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
-                        _ => false,
-                    })
-            }),
+            "polygon" => v.as_object().is_some_and(object_2),
             "outlines" => v.as_array().is_some_and(|a| {
                 a.len() <= 2
                     && a.len() >= 1
-                    && a.iter().all(|v| {
-                        v.as_object().is_some_and(|m| {
-                            m.contains_key("width")
-                                && m.contains_key("offset")
-                                && m.contains_key("radiusPx")
-                                && m.contains_key("colorRgba")
-                                && m.iter().all(|(key, v)| match key.as_str() {
-                                    "width" => {
-                                        v.as_f64().is_some_and(|n| (0.25..=16.0).contains(&n))
-                                    }
-                                    "offset" => {
-                                        v.as_f64().is_some_and(|n| (-16.0..=16.0).contains(&n))
-                                    }
-                                    "radiusPx" => {
-                                        v.as_f64().is_some_and(|n| (0.0..=1024.0).contains(&n))
-                                    }
-                                    "colorRgba" => v.as_f64().is_some_and(|n| {
-                                        n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)
-                                    }),
-                                    _ => false,
-                                })
-                        })
-                    })
+                    && a.iter().all(|v| v.as_object().is_some_and(object_3))
             }),
-            "shadow" => v.as_object().is_some_and(|m| {
-                m.contains_key("x")
-                    && m.contains_key("y")
-                    && m.contains_key("blur")
-                    && m.contains_key("spread")
-                    && m.contains_key("colorRgba")
-                    && m.iter().all(|(key, v)| match key.as_str() {
-                        "x" => v.as_f64().is_some_and(|n| (-128.0..=128.0).contains(&n)),
-                        "y" => v.as_f64().is_some_and(|n| (-128.0..=128.0).contains(&n)),
-                        "blur" => v.as_f64().is_some_and(|n| (0.0..=64.0).contains(&n)),
-                        "spread" => v.as_f64().is_some_and(|n| (-32.0..=32.0).contains(&n)),
-                        "colorRgba" => v
-                            .as_f64()
-                            .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
-                        _ => false,
-                    })
-            }),
+            "shadow" => v.as_object().is_some_and(object_4),
             "backgroundRgba" => v
                 .as_f64()
                 .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
@@ -513,19 +358,7 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
                 "scrollbarTrackRgba" => v
                     .as_f64()
                     .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
-                "scrollTo" => v.as_object().is_some_and(|m| {
-                    m.contains_key("left")
-                        && m.contains_key("top")
-                        && m.contains_key("request")
-                        && m.iter().all(|(key, v)| match key.as_str() {
-                            "left" => v.as_f64().is_some_and(|n| (0.0..=16777216.0).contains(&n)),
-                            "top" => v.as_f64().is_some_and(|n| (0.0..=16777216.0).contains(&n)),
-                            "request" => v.as_f64().is_some_and(|n| {
-                                n.fract() == 0.0 && (1.0..=2147483647.0).contains(&n)
-                            }),
-                            _ => false,
-                        })
-                }),
+                "scrollTo" => v.as_object().is_some_and(object_5),
                 "scrollbarThumbRgba" => v
                     .as_f64()
                     .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
@@ -702,20 +535,7 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
                 && m.iter().all(|(key, v)| match key.as_str() {
                     "layout" => layout(v),
                     "columns" => v.as_array().is_some_and(|a| {
-                        a.len() <= 64
-                            && a.iter().all(|v| {
-                                v.as_object().is_some_and(|m| {
-                                    m.contains_key("key")
-                                        && m.contains_key("label")
-                                        && m.iter().all(|(key, v)| match key.as_str() {
-                                            "key" => v.as_str().is_some_and(valid_id),
-                                            "label" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            _ => false,
-                                        })
-                                })
-                            })
+                        a.len() <= 64 && a.iter().all(|v| v.as_object().is_some_and(object_6))
                     }),
                     "rows" => v.as_array().is_some_and(|a| {
                         a.len() <= 4096
@@ -851,26 +671,7 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
                     .is_some_and(|n| n.fract() == 0.0 && (1.0..=2147483647.0).contains(&n)),
                 "softWrap" => v.is_boolean(),
                 "decorations" => v.as_array().is_some_and(|a| {
-                    a.len() <= 512
-                        && a.iter().all(|v| {
-                            v.as_object().is_some_and(|m| {
-                                m.contains_key("start")
-                                    && m.contains_key("end")
-                                    && m.contains_key("colorRgba")
-                                    && m.iter().all(|(key, v)| match key.as_str() {
-                                        "start" => v.as_f64().is_some_and(|n| {
-                                            n.fract() == 0.0 && (0.0..=131072.0).contains(&n)
-                                        }),
-                                        "end" => v.as_f64().is_some_and(|n| {
-                                            n.fract() == 0.0 && (0.0..=131072.0).contains(&n)
-                                        }),
-                                        "colorRgba" => v.as_f64().is_some_and(|n| {
-                                            n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)
-                                        }),
-                                        _ => false,
-                                    })
-                            })
-                        })
+                    a.len() <= 512 && a.iter().all(|v| v.as_object().is_some_and(object_7))
                 }),
                 "retainedKeys" => v.as_array().is_some_and(|a| {
                     a.len() <= 11
@@ -940,26 +741,7 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
                     "layout" => layout(v),
                     "value" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
                     "options" => v.as_array().is_some_and(|a| {
-                        a.len() <= 4096
-                            && a.iter().all(|v| {
-                                v.as_object().is_some_and(|m| {
-                                    m.contains_key("value")
-                                        && m.contains_key("label")
-                                        && m.iter().all(|(key, v)| match key.as_str() {
-                                            "value" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            "label" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            "disabled" => v.is_boolean(),
-                                            "group" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            _ => false,
-                                        })
-                                })
-                            })
+                        a.len() <= 4096 && a.iter().all(|v| v.as_object().is_some_and(object_8))
                     }),
                     "placeholder" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
                     "disabled" => v.is_boolean(),
@@ -1016,29 +798,7 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
                     "layout" => layout(v),
                     "value" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
                     "items" => v.as_array().is_some_and(|a| {
-                        a.len() <= 4096
-                            && a.iter().all(|v| {
-                                v.as_object().is_some_and(|m| {
-                                    m.contains_key("id")
-                                        && m.contains_key("label")
-                                        && m.iter().all(|(key, v)| match key.as_str() {
-                                            "id" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            "label" => v
-                                                .as_str()
-                                                .is_some_and(|s| s.chars().count() <= 131072),
-                                            "icon" => v.as_str().is_some_and(valid_id),
-                                            "badge" => {
-                                                v.as_str()
-                                                    .is_some_and(|s| s.chars().count() <= 131072)
-                                                    || v.is_number()
-                                            }
-                                            "disabled" => v.is_boolean(),
-                                            _ => false,
-                                        })
-                                })
-                            })
+                        a.len() <= 4096 && a.iter().all(|v| v.as_object().is_some_and(object_9))
                     }),
                     "variant" => matches!(v.as_str(), Some("underline" | "pill")),
                     _ => false,
@@ -1071,4 +831,209 @@ pub(super) fn valid(kind: &str, m: &Map<String, Value>, events: &[String]) -> bo
         }
         _ => false,
     }
+}
+fn object_0(m: &Map<String, Value>) -> bool {
+    m.iter().all(|(key, v)| match key.as_str() {
+        "background" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "border" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "color" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "opacity" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "width" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "offset" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        "shadow" => v
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=1000.0).contains(&n)),
+        _ => false,
+    })
+}
+fn object_1(m: &Map<String, Value>) -> bool {
+    m.contains_key("kind")
+        && m.contains_key("points")
+        && m.contains_key("colorRgba")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "kind" => matches!(v.as_str(), Some("stroke" | "fill" | "dots")),
+            "points" => v.as_array().is_some_and(|a| {
+                a.len() <= 4096
+                    && a.len() >= 2
+                    && a.iter().all(|v| {
+                        v.as_f64()
+                            .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                    })
+            }),
+            "colorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            "endColorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            "dash" => v.as_array().is_some_and(|a| {
+                a.len() <= 2
+                    && a.len() >= 2
+                    && a.iter()
+                        .all(|v| v.as_f64().is_some_and(|n| (1.0..=1024.0).contains(&n)))
+            }),
+            "size" => v.as_f64().is_some_and(|n| (0.25..=64.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_2(m: &Map<String, Value>) -> bool {
+    m.contains_key("points")
+        && m.contains_key("colorRgba")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "points" => {
+                v.as_array().is_some_and(|a| {
+                    a.len() <= 6
+                        && a.len() >= 6
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                }) || v.as_array().is_some_and(|a| {
+                    a.len() <= 8
+                        && a.len() >= 8
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                }) || v.as_array().is_some_and(|a| {
+                    a.len() <= 10
+                        && a.len() >= 10
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                }) || v.as_array().is_some_and(|a| {
+                    a.len() <= 12
+                        && a.len() >= 12
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                }) || v.as_array().is_some_and(|a| {
+                    a.len() <= 14
+                        && a.len() >= 14
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                }) || v.as_array().is_some_and(|a| {
+                    a.len() <= 16
+                        && a.len() >= 16
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|n| (-65536.0..=65536.0).contains(&n))
+                        })
+                })
+            }
+            "colorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_3(m: &Map<String, Value>) -> bool {
+    m.contains_key("width")
+        && m.contains_key("offset")
+        && m.contains_key("radiusPx")
+        && m.contains_key("colorRgba")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "width" => v.as_f64().is_some_and(|n| (0.25..=16.0).contains(&n)),
+            "offset" => v.as_f64().is_some_and(|n| (-16.0..=16.0).contains(&n)),
+            "radiusPx" => v.as_f64().is_some_and(|n| (0.0..=1024.0).contains(&n)),
+            "colorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_4(m: &Map<String, Value>) -> bool {
+    m.contains_key("x")
+        && m.contains_key("y")
+        && m.contains_key("blur")
+        && m.contains_key("spread")
+        && m.contains_key("colorRgba")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "x" => v.as_f64().is_some_and(|n| (-128.0..=128.0).contains(&n)),
+            "y" => v.as_f64().is_some_and(|n| (-128.0..=128.0).contains(&n)),
+            "blur" => v.as_f64().is_some_and(|n| (0.0..=64.0).contains(&n)),
+            "spread" => v.as_f64().is_some_and(|n| (-32.0..=32.0).contains(&n)),
+            "colorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_5(m: &Map<String, Value>) -> bool {
+    m.contains_key("left")
+        && m.contains_key("top")
+        && m.contains_key("request")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "left" => v.as_f64().is_some_and(|n| (0.0..=16777216.0).contains(&n)),
+            "top" => v.as_f64().is_some_and(|n| (0.0..=16777216.0).contains(&n)),
+            "request" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (1.0..=2147483647.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_6(m: &Map<String, Value>) -> bool {
+    m.contains_key("key")
+        && m.contains_key("label")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "key" => v.as_str().is_some_and(valid_id),
+            "label" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            _ => false,
+        })
+}
+fn object_7(m: &Map<String, Value>) -> bool {
+    m.contains_key("start")
+        && m.contains_key("end")
+        && m.contains_key("colorRgba")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "start" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=131072.0).contains(&n)),
+            "end" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=131072.0).contains(&n)),
+            "colorRgba" => v
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (0.0..=4294967295.0).contains(&n)),
+            _ => false,
+        })
+}
+fn object_8(m: &Map<String, Value>) -> bool {
+    m.contains_key("value")
+        && m.contains_key("label")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "value" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            "label" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            "disabled" => v.is_boolean(),
+            "group" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            _ => false,
+        })
+}
+fn object_9(m: &Map<String, Value>) -> bool {
+    m.contains_key("id")
+        && m.contains_key("label")
+        && m.iter().all(|(key, v)| match key.as_str() {
+            "id" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            "label" => v.as_str().is_some_and(|s| s.chars().count() <= 131072),
+            "icon" => v.as_str().is_some_and(valid_id),
+            "badge" => v.as_str().is_some_and(|s| s.chars().count() <= 131072) || v.is_number(),
+            "disabled" => v.is_boolean(),
+            _ => false,
+        })
 }

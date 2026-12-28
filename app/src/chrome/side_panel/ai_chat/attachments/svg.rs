@@ -106,7 +106,7 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<(Vec<u8>, AiImageDimensions)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
 

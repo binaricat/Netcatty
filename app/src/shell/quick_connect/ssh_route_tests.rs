@@ -65,7 +65,7 @@ fn explicit_key_ids_exclude_unrelated_files_on_target_and_jump() {
     let stale = root.path().join("unrelated");
     let selected = root.path().join("reference");
     ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut data = vault.payload().clone();
             data.keys = serde_json::from_value(json!([
@@ -122,7 +122,7 @@ fn jump_proxy_uses_trimmed_identity_or_manual_username_and_keeps_password_verbat
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut data = vault.payload().clone();
             data.identities = serde_json::from_value(json!([
@@ -180,7 +180,7 @@ fn roaming_launch_rejects_proxy_routes_before_bootstrap_but_not_plain_ssh() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut data = vault.payload().clone();
             data.group_configs = serde_json::from_value(json!([
@@ -232,7 +232,7 @@ fn roaming_launch_tracks_identity_and_distinct_ssh_and_et_ports() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut data = vault.payload().clone();
             data.identities = serde_json::from_value(json!([

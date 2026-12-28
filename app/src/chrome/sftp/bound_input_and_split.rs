@@ -115,11 +115,6 @@ impl SftpBoundInput {
         self
     }
 
-    pub(in crate::chrome::sftp) fn monospace(mut self, monospace: bool) -> Self {
-        self.monospace = monospace;
-        self
-    }
-
     pub(in crate::chrome::sftp) fn error(mut self, error: bool) -> Self {
         self.error = error;
         self

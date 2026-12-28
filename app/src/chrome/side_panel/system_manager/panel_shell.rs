@@ -213,12 +213,6 @@ pub fn render_system_manager_panel(
             "System Manager requires an SSH, Mosh, ET, or local shell session.",
             None,
         ),
-        SystemSessionState::Unavailable => system_error_state(
-            tokens,
-            "Session not found or not connected".into(),
-            dispatch.clone(),
-            messages.text("history.action.retry"),
-        ),
         SystemSessionState::Connected => {
             if state.active_tab == SystemManagerTab::Gpu {
                 render_gpu_tab(

@@ -12,6 +12,7 @@ pub(super) fn startup_intents() -> Vec<LaunchIntent> {
     collect_launch_intents(&args)
 }
 
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
 fn scheme_link(raw_url: String) -> LaunchIntent {
     LaunchIntent {
         raw_url,
@@ -76,6 +77,7 @@ impl NetcattyShell {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch_deep_link_url(
         &mut self,
         raw_url: &str,

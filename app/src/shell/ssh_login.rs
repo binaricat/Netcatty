@@ -312,7 +312,7 @@ mod tests {
     #[ignore = "requires the local isolated SSH fixture and its generated test key"]
     fn native_ssh_save_changed_username_password_saved_identity_and_key_then_reopen() {
         let profile = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(profile.path());
+        let (app, shell, mut ui) = window(profile.path());
         let password = std::env::var("NETCATTY_SSH_TEST_PASSWORD").unwrap();
         let add = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
         let key_file = std::env::var_os("NETCATTY_SSH_TEST_KEY")

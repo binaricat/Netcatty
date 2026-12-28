@@ -10,7 +10,7 @@ pub(crate) fn pending() -> bool {
     PENDING.load(Ordering::Acquire)
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, all(target_os = "macos", feature = "ui-tests")))]
 pub(crate) fn begin_or_exit(
     recover: fn() -> Result<(), String>,
     is_pending: fn() -> Result<bool, String>,

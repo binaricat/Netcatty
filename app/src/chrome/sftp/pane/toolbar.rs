@@ -3,7 +3,6 @@ use super::*;
 pub(super) const COL_MODIFIED_W: f32 = 122.0;
 pub(super) const COL_SIZE_W: f32 = 76.0;
 pub(super) const COL_KIND_W: f32 = 88.0;
-pub(super) const COL_PERMS_W: f32 = 88.0;
 pub(super) const COL_OWNER_W: f32 = 66.0;
 
 pub(super) fn filter_shortcut_action(side: SftpPaneSide, key: &Keystroke, window: &mut Window, cx: &mut App) -> SftpAction {

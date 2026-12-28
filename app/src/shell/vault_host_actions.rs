@@ -568,7 +568,6 @@ impl NetcattyShell {
             self.groups.push(HostGroup {
                 path: group_path.to_string(),
                 name: group_path.to_string(),
-                default_expanded: true,
                 hosts: vec![host],
             });
             self.vault_tree_expanded_paths.extend(netcatty_domain::host_tree::ancestor_group_paths(group_path));

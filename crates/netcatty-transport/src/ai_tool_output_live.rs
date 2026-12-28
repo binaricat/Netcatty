@@ -178,6 +178,7 @@ impl ToolOutputTurn {
             };
             if let Some(error) = result.error {
                 grant.charged = grant.units;
+                drop(grant);
                 return json!({"ok":false,"error":error});
             }
             result.content = secret_redaction::redact_page(&result.content, &chat, grant.units);
@@ -312,6 +313,7 @@ impl ToolOutputTurn {
                     capability_id: capability.into(),
                     content: RedactedModelOutput(content),
                     session_id: terminal.map(str::to_owned),
+                    #[cfg(test)]
                     preview_chars: None,
                 })
                 .map(|handle| handle.id)
@@ -721,6 +723,7 @@ mod tests {
             capability_id: "test".into(),
             content: RedactedModelOutput(format!("{first}{last}")),
             session_id: None,
+            #[cfg(test)]
             preview_chars: None,
         }).unwrap();
         let mut offset = 0;

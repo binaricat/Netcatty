@@ -115,7 +115,7 @@ fn chat_chip_and_composer_share_configured_http_history_and_stop() {
         s.ai.extras.insert("agentThinkingMap".into(),json!({"external":"max"}));
         s.ai.global_permission_mode="observer".into();
     }).unwrap();
-    let mut test = TestAppContext::single();
+    let test = TestAppContext::single();
     let (handle, shell) = test.update(|cx| {
         gpui_kit::init(cx);
         UiInputRegistry::init(cx);

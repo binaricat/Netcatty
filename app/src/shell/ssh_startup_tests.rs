@@ -186,7 +186,7 @@ fn native_ssh_zmodem_download_keeps_the_original_interactive_channel() {
     let port = listener.local_addr().unwrap().port();
     let profile = tempfile::tempdir().unwrap();
     let destination = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let runtime = ui.read(TokioRuntime::handle);
     let (writes, received) = async_channel::unbounded();
     let (ready, ready_rx) = async_channel::bounded(2);
@@ -348,7 +348,7 @@ fn edited_host_and_group_environment_reaches_the_real_ssh_channel() {
     }
     vault.replace_payload(payload).unwrap();
 
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     // The window has its own in-memory keyring, separate from the disk fixture.
     ui.read(|cx| {
         let vault = shell.read(cx).vault_runtime.as_ref().unwrap();
@@ -433,7 +433,7 @@ fn edited_host_and_group_environment_reaches_the_real_ssh_channel() {
 #[::core::prelude::v1::test]
 fn ssh_network_loss_reopens_the_shell_without_replaying_startup() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let rt = ui.read(TokioRuntime::handle);
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -500,7 +500,7 @@ fn ssh_network_loss_reopens_the_shell_without_replaying_startup() {
 fn native_ssh_startup_uses_real_pty_paste_boundaries_per_line_timers_and_cancellation() {
     const RAW: &str = "  first  \r\n\r\n \t\nsecond\r\n";
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let rt = ui.read(TokioRuntime::handle);
     for (index, (line_delay, bracketed, allow_brackets, stop)) in [
         (false, true, true, false),
@@ -661,7 +661,7 @@ fn ssh_editor_input_compatibility_splits_real_channel_data_until_reconnect() {
     use netcatty_terminal::SessionStatus as Status;
 
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let rt = ui.read(TokioRuntime::handle);
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -795,7 +795,7 @@ fn startup_delay_field_writes_valid_numbers_and_preserves_the_previous_setting()
         ui.run_until_parked();
     };
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut main) = window(profile.path());
+    let (app, shell, mut main) = window(profile.path());
     let handle = main.update(|w,cx| shell.update(cx, |s,cx| {
         s.open_settings(w,cx);
         s.settings_window(cx).unwrap()
@@ -861,7 +861,7 @@ fn ssh_debug_real_pty_is_opt_in_and_excludes_terminal_data() {
             .join("debug")
     );
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let rt = ui.read(TokioRuntime::handle);
     for (index, enabled) in [false, true, false].into_iter().enumerate() {
         let listener = rt

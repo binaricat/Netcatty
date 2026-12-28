@@ -17,6 +17,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+#[cfg(test)]
 use netcatty_domain::importers::{
     CsvImporter, FinalShellImporter, ImportFormat, MobaXtermImporter, NetcattyJsonImporter,
     OpenSshConfigImporter, PuttyRegImporter, RdpFileImporter, SecureCrtImporter, VaultImporter,
@@ -61,7 +62,6 @@ use crate::ui_bridge::{
 // Input Registry Keys for Host Aside / Modals
 // ---------------------------------------------------------------------------
 
-pub const KEY_HOST_SFTP_DIR: &str = "host-aside.sftp_start_dir";
 pub const KEY_HOST_NOTES: &str = "host-aside.notes";
 pub const KEY_HOST_FONT_FAMILY: &str = "host-aside.font_family";
 pub const KEY_HOST_MOSH_PORTS: &str = "host-aside.mosh_ports";
@@ -69,15 +69,12 @@ pub const KEY_HOST_MOSH_SERVER: &str = "host-aside.mosh_server";
 pub const KEY_HOST_ET_PORT: &str = "host-aside.et_port";
 pub const KEY_HOST_AGENT_SOCK: &str = "host-aside.agent_socket";
 pub const KEY_HOST_X11_DISPLAY: &str = "host-aside.x11_display";
-pub const KEY_HOST_SCROLLBACK: &str = "host-aside.scrollback";
 pub const KEY_HOST_KEEPALIVE_SEC: &str = "host-aside.keepalive_sec";
 pub const KEY_HOST_KEEPALIVE_COUNT: &str = "host-aside.keepalive_count";
 pub const KEY_HOST_CONNECT_TIMEOUT: &str = "host-aside.connect_timeout";
 pub const KEY_HOST_AUTH_TIMEOUT: &str = "host-aside.auth_timeout";
 pub const KEY_HOST_STARTUP_CMD: &str = "host-aside.startup_cmd";
 pub const KEY_HOST_TOTP_SECRET: &str = "host-aside.totp_secret";
-pub const KEY_HOST_PRE_SCRIPT: &str = "host-aside.pre_script";
-pub const KEY_HOST_POST_SCRIPT: &str = "host-aside.post_script";
 pub const KEY_HOST_KEY_SEARCH: &str = "host-aside.ssh_key_search";
 pub const KEY_HOST_CERT_SEARCH: &str = "host-aside.ssh_cert_search";
 pub const KEY_HOST_LOCAL_KEY_PATH: &str = "host-aside.local_key_path";

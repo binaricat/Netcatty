@@ -43,40 +43,6 @@ pub(super) fn render_host_sub_panel<V: 'static>(input_owner: gpui_kit::WindowId,
 
     let m=netcatty_ui::i18n::Messages::current(cx);
     let body: AnyElement = match sub {
-        HostAsideSubPanel::CreateGroup => {
-            let on_pick_group = on_action.clone();
-            let on_pop = on_action.clone();
-            NcSectionCard::new(m.text("hostDetails.group.title"), ui)
-                .icon(IconName::FolderPlus)
-                .child(
-                    NcRegisteredInput::new(
-                        KEY_SUB_CREATE_GROUP_NAME,
-                        "",
-                        m.text("hostDetails.group.namePlaceholder"),
-                        ui,
-                    )
-                    .size(NcInputSize::HostField),
-                )
-                .child(
-                    NcButton::new("sub-create-group-apply", ui)
-                        .variant(NcButtonVariant::Default)
-                        .size(NcButtonSize::Sm)
-                        .label(m.text("hostDetails.createGroup"))
-                        .full_width()
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            let name = UiInputRegistry::value(w.window_handle().window_id(), KEY_SUB_CREATE_GROUP_NAME, cx)
-                                .trim()
-                                .to_string();
-                            if !name.is_empty() {
-                                on_pick_group(v, VaultAction::SelectAsideGroup(name), w, cx);
-                                UiInputRegistry::set_value(KEY_SUB_CREATE_GROUP_NAME, "", w, cx);
-                            }
-                            on_pop(v, VaultAction::PopHostAsideSubPanel, w, cx);
-                        })),
-                )
-                .into_any_element()
-        }
-
         HostAsideSubPanel::Proxy => proxy::render(input_owner, draft, ui, aside.width, group_path.is_some(), on_action.clone(), cx),
 
         HostAsideSubPanel::JumpChain => jump_chain::panel(input_owner, draft, aside, group_path, ui, cx),
@@ -176,7 +142,6 @@ pub(super) fn render_host_sub_panel<V: 'static>(input_owner: gpui_kit::WindowId,
         HostAsideSubPanel::JumpChain => m.text("hostDetails.chain.title"),
         HostAsideSubPanel::Proxy => m.text("hostDetails.proxyPanel.title"),
         HostAsideSubPanel::EnvVars => m.text("hostDetails.envVars.title"),
-        HostAsideSubPanel::CreateGroup => m.text("hostDetails.group.title"),
         HostAsideSubPanel::TerminalTheme | HostAsideSubPanel::TelnetTheme => m.text("settings.terminal.themeModal.title"),
     };
     let mut panel = NcAsidePanel::new("host-details-sub-panel", title, ui).layout(aside.layout).track_scroll(aside.content_scroll);

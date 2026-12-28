@@ -975,6 +975,7 @@ impl SettingsWindowView {
         request_local_backups_reload(self.input_owner, can_restore);
     }
 
+    #[cfg(test)]
     /// Locks the master key. Electron's dashboard has no lock control, so no surface renders
     /// this action; it stays for callers that need it.
     pub(crate) fn lock_master_key(&mut self, cx: &mut Context<Self>) {

@@ -327,6 +327,7 @@ impl SettingsWindowView {
                             }
                             Err(err) => {
                                 this.state.system_unlock_error = match err {
+                                    #[cfg(any(test, target_os = "macos"))]
                                     crate::shell::app_lock_system_auth::SystemAuthError::Cancelled => None,
                                     other => Some(other.as_str().to_owned()),
                                 };

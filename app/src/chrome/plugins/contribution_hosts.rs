@@ -10,13 +10,16 @@ use crate::ui_bridge::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_ui::prelude::{UiTokens, RADIUS_SM};
+#[cfg(test)]
 use std::collections::HashSet;
 use std::rc::Rc;
 
 pub const MAX_HOST_ACTION_SELECTION: usize = 50;
+#[cfg(test)]
 const MAX_AGENT_TARGETS: usize = 32;
 mod navigation;
 pub use navigation::*;
+#[cfg(test)]
 mod validation;
 #[cfg(test)]
 pub use validation::*;

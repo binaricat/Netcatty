@@ -4,7 +4,7 @@ use gpui_kit::test::TestWindowExt;
 #[::core::prelude::v1::test]
 fn host_menu_copies_real_saved_fields_and_respects_protocol() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|_, cx| shell.update(cx, |s, _| {
         let vault = s.vault_runtime.as_mut().unwrap();
         let mut data = vault.payload().clone();
@@ -102,7 +102,7 @@ fn host_menu_copies_real_saved_fields_and_respects_protocol() {
 fn number_binding_respects_live_scheme_and_only_shows_hints_while_held() {
     use crate::shell::ui_test_support::scroll_click;
     let root=tempfile::tempdir().unwrap();
-    let (mut app,shell,mut ui)=window(root.path());
+    let (app,shell,mut ui)=window(root.path());
     let settings=ui.update(|w,cx|shell.update(cx,|s,cx|{
         s.select_tab(VAULT_TAB_ID.into(),w,cx);s.open_settings(w,cx);s.settings_window(cx).unwrap()
     }));
@@ -134,7 +134,7 @@ fn settings_window_changes_current_host_list_and_activation() {
     use netcatty_domain::models::Host;
 
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut main) = window(root.path());
+    let (app, shell, mut main) = window(root.path());
     let settings_window = main.update(|w, cx| shell.update(cx, |s, cx| {
         let v = s.vault_runtime.as_mut().unwrap();
         let mut payload = v.payload().clone();
@@ -279,7 +279,7 @@ fn host_protocol_choice_uses_temporary_port_and_remembers_only_the_default() {
     });
     let root =
         std::env::temp_dir().join(format!("netcatty-protocol-dialog-{}", uuid::Uuid::new_v4()));
-    let (mut app, shell, mut ui) = window(&root);
+    let (app, shell, mut ui) = window(&root);
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.open_new_host_aside(HostProtocol::Ssh, w, cx);
@@ -356,7 +356,7 @@ fn host_protocol_choice_uses_temporary_port_and_remembers_only_the_default() {
     click(&mut ui, "host-protocol-remember");
     click(&mut ui, "host-protocol-connect");
     let session = ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             assert!(s.protocol_dialog.is_none());
             let id = s.active_tab_id.clone();
             let effective = s.transient_hosts.get(&id).unwrap();
@@ -526,7 +526,7 @@ fn saved_companion_password_connects_after_reopening_vault() {
     use crate::chrome::vault::aside::*;
     let root =
         std::env::temp_dir().join(format!("netcatty-companion-{}", uuid::Uuid::new_v4()));
-    let (mut app, shell, mut ui) = window(&root);
+    let (app, shell, mut ui) = window(&root);
     let secret = std::env::var("NETCATTY_VNC_TEST_PASSWORD").expect("fixture password");
     let tab = ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
@@ -690,7 +690,7 @@ fn protocol_defaults_and_override_rules_match_official_spec() {
 #[::core::prelude::v1::test]
 fn host_new_profile_defaults_preserve_inheritance() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.set_active_tab_id(VAULT_TAB_ID.into());
         let v = s.vault_runtime.as_mut().unwrap();
@@ -729,7 +729,7 @@ fn host_new_profile_defaults_preserve_inheritance() {
 #[::core::prelude::v1::test]
 fn host_new_profile_local_shell_cancel_discards_input() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.set_active_tab_id(VAULT_TAB_ID.into());
         s.open_new_local_shell_aside(w, cx);
@@ -748,7 +748,7 @@ fn host_new_profile_local_shell_cancel_discards_input() {
 #[::core::prelude::v1::test]
 fn host_inherited_port_edit_and_duplicate_preserve_override_intent() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.set_active_tab_id(VAULT_TAB_ID.into());
         let v = s.vault_runtime.as_mut().unwrap();
@@ -794,7 +794,7 @@ fn host_inherited_port_edit_and_duplicate_preserve_override_intent() {
 fn host_inherited_port_copy_changes_group_with_rdp_and_telnet_companions() {
     use crate::chrome::vault::aside::{KEY_RDP_PORT, KEY_TELNET_PORT};
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         s.set_active_tab_id(VAULT_TAB_ID.into());
         let v = s.vault_runtime.as_mut().unwrap();
@@ -842,7 +842,7 @@ fn host_inherited_port_copy_changes_group_with_rdp_and_telnet_companions() {
 fn host_inherited_port_telnet_keyboard_clear_and_retype_follow_group() {
     use crate::chrome::vault::aside::KEY_TELNET_PORT;
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let clear = if cfg!(target_os = "macos") { "cmd-a backspace" } else { "ctrl-a backspace" };
     ui.update(|_, cx| shell.update(cx, |s, _| {
         s.set_active_tab_id(VAULT_TAB_ID.into());
@@ -922,7 +922,7 @@ fn host_inherited_port_telnet_keyboard_clear_and_retype_follow_group() {
 #[::core::prelude::v1::test]
 fn host_protocol_picker_starts_on_ssh_without_changing_direct_launch() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     for protocol in [HostProtocol::Mosh, HostProtocol::Et] {
         let host = Host {
             id: "host-1".into(),
@@ -956,7 +956,7 @@ fn protocol_port_input_selects_its_card_and_enter_uses_its_ipv6_endpoint() {
     let port = listener.local_addr().unwrap().port();
     let endpoint = format!("[::1]:{port}");
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
     let host = Host {
         id: "protocol-input".into(),
         label: "test".into(),

@@ -100,7 +100,7 @@ pub(crate) fn trim_allocator_heap() {
 }
 
 /// Return unused pages once GPUI has dropped closed views and windows.
-pub(crate) fn schedule_allocator_trim(cx: &App) {
+pub(crate) fn schedule_allocator_trim(_cx: &App) {
     trim_allocator_heap();
     #[cfg(target_os = "macos")]
     {
@@ -109,8 +109,8 @@ pub(crate) fn schedule_allocator_trim(cx: &App) {
         use std::sync::atomic::{AtomicBool, Ordering};
         static SCHEDULED: AtomicBool = AtomicBool::new(false);
         if !SCHEDULED.swap(true, Ordering::Relaxed) {
-            let timer = cx.background_executor().timer(std::time::Duration::from_millis(750));
-            cx.background_executor().spawn(async move {
+            let timer = _cx.background_executor().timer(std::time::Duration::from_millis(750));
+            _cx.background_executor().spawn(async move {
                 timer.await;
                 SCHEDULED.store(false, Ordering::Relaxed);
                 unsafe extern "C" {
@@ -123,8 +123,8 @@ pub(crate) fn schedule_allocator_trim(cx: &App) {
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        let timer = cx.background_executor().timer(std::time::Duration::from_millis(150));
-        cx.background_executor()
+        let timer = _cx.background_executor().timer(std::time::Duration::from_millis(150));
+        _cx.background_executor()
             .spawn(async move {
                 timer.await;
                 trim_allocator_heap();

@@ -1,7 +1,10 @@
 //! Session-scoped OpenSSH configuration for ET's own bootstrap processes.
-use crate::roaming::{BootstrapFiles, quote};
+use crate::roaming::BootstrapFiles;
+#[cfg(unix)]
+use crate::roaming::quote;
 use crate::ssh::SshClientConnection;
 use crate::types::*;
+#[cfg(windows)]
 use std::path::Path;
 
 mod agents;

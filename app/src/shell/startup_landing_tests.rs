@@ -1,6 +1,5 @@
 use super::*;
 use crate::shell::ui_test_support::{click, offline_window, scroll_click};
-use gpui_kit::test::TestWindowExt;
 use serde_json::json;
 
 #[::core::prelude::v1::test]

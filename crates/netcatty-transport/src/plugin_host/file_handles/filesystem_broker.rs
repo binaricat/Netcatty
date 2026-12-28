@@ -26,6 +26,7 @@ use icu_locale_core::locale;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 use super::FileAccess;
 use crate::plugin_host::package::invalid;
 use crate::types::TransportError;
@@ -49,6 +50,7 @@ pub enum FilesystemResourceKind {
 }
 
 impl FilesystemResourceKind {
+    #[cfg(test)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Exact => "exact",
@@ -88,6 +90,7 @@ impl FilesystemAuthContext {
         }
     }
 
+    #[cfg(test)]
     /// Build an exact-path authorization context tied to an existing `FileAccess` lease.
     pub fn from_file_access(
         access: &FileAccess,
@@ -115,6 +118,7 @@ impl FilesystemAuthContext {
         })
     }
 
+    #[cfg(test)]
     pub fn revoke(&self) {
         self.revoked.store(true, Ordering::Release);
         self.cancel.cancel();
@@ -454,11 +458,13 @@ impl PluginFilesystemBroker {
         }
     }
 
+    #[cfg(test)]
     pub fn with_protected_directories(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         self.protected_directories.extend(dirs);
         self
     }
 
+    #[cfg(test)]
     pub fn with_protected_read_directories(
         mut self,
         dirs: impl IntoIterator<Item = PathBuf>,
@@ -467,6 +473,7 @@ impl PluginFilesystemBroker {
         self
     }
 
+    #[cfg(test)]
     pub fn with_protected_files(mut self, files: impl IntoIterator<Item = PathBuf>) -> Self {
         self.protected_files.extend(files);
         self
@@ -477,15 +484,18 @@ impl PluginFilesystemBroker {
         self
     }
 
+    #[cfg(test)]
     pub fn with_directory_adapter(mut self, adapter: Arc<dyn SecureDirectoryAdapter>) -> Self {
         self.directory_adapter = Some(adapter);
         self
     }
 
+    #[cfg(test)]
     pub fn supports_directory_enumeration(&self) -> bool {
         self.directory_adapter.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn describe_read_authorization(
         &self,
         params: &Value,
@@ -501,6 +511,7 @@ impl PluginFilesystemBroker {
         }))
     }
 
+    #[cfg(test)]
     pub(crate) fn describe_write_authorization(
         &self,
         params: &Value,

@@ -504,14 +504,14 @@ pub(super) struct BootstrapFiles<'a> {
 }
 
 impl BootstrapFiles<'_> {
-    pub(super) fn stage(&mut self, name: &str, content: &str, executable: bool) -> Result<PathBuf, TransportError> {
+    pub(super) fn stage(&mut self, name: &str, content: &str, _executable: bool) -> Result<PathBuf, TransportError> {
         let path = self.dir.join(name);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(if executable { 0o700 } else { 0o600 });
+            options.mode(if _executable { 0o700 } else { 0o600 });
         }
         self.pending.push((name.to_owned(), options.open(&path)?, content.to_owned()));
         Ok(path)
@@ -570,7 +570,7 @@ async fn launch_et_with_timeout(
     ssh: &SshConnectConfig,
     conn: &SshClientConnection,
     events: &async_channel::Sender<TransportEvent>,
-    managed: bool,
+    _managed: bool,
     timeout: Duration,
 ) -> Result<(LocalPtyTransport, EtCredentials), TransportError> {
     let root = crate::local_pty::netcatty_temp_dir();
@@ -579,7 +579,7 @@ async fn launch_et_with_timeout(
     let mut builder = tempfile::Builder::new();
     builder.prefix("et-");
     #[cfg(unix)]
-    if managed {
+    if _managed {
         builder.prefix(et_lease::PREFIX);
     }
     #[cfg(unix)]
@@ -599,7 +599,7 @@ async fn launch_et_with_timeout(
     crate::et_ssh::prepare(&mut files, cfg, ssh, conn, &mut args, &mut env).await?;
     // A kill before registration may leave empty placeholders, never credential bytes.
     #[cfg(unix)]
-    let lease = managed.then(|| et_lease::claim(&files)).transpose()?;
+    let lease = _managed.then(|| et_lease::claim(&files)).transpose()?;
     for (_, mut file, content) in files.pending {
         std::io::Write::write_all(&mut file, content.as_bytes())?;
     }

@@ -443,7 +443,7 @@ impl SecondaryWindowLock {
         element
             .capture_any_mouse_down(move |_, _, cx| Self::record_activity(&mouse, cx))
             .capture_key_down(move |_, _, cx| Self::record_activity(&key, cx))
-            .on_scroll_wheel(move |_, _, cx| Self::record_activity(&scroll, cx))
+            .on_scroll(move |_, _, cx| Self::record_activity(&scroll, cx))
     }
 
     pub(crate) fn render_if_locked<V: 'static>(

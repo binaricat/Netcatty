@@ -47,7 +47,7 @@ fn work_and_vault_environment_subpanels_keep_independent_pending_input() {
     use crate::chrome::vault::aside::{KEY_SUB_ENV_KEY, KEY_SUB_ENV_VAL};
 
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let session = ui.update(|_, cx| shell.read(cx).active_tab_id.clone());
     let enter = |ui: &mut VisualTestContext| {
         ui.update(|w, cx| {
@@ -94,7 +94,7 @@ fn work_and_vault_environment_subpanels_keep_independent_pending_input() {
 #[::core::prelude::v1::test]
 fn work_surface_new_host_stays_on_terminal_and_keeps_its_own_draft_through_root_tabs() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let session = ui.update(|_, cx| shell.read(cx).active_tab_id.clone());
     click(&mut ui, "host-tree-new-host");
     assert!(ui.debug_bounds("work-host-editor").is_some());
@@ -238,7 +238,7 @@ fn work_surface_new_host_stays_on_terminal_and_keeps_its_own_draft_through_root_
     ui.update(|_, cx| shell.update(cx, |s, cx| s.close_tab(&session, cx)));
     ui.update(|_, cx| shell.update(cx, |s, cx| s.close_tab(&second, cx)));
     app.quit();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx)));
     assert_eq!(
         ui.update(|_, cx| ResizeLayoutGlobal::vault_aside_width(cx)),
@@ -250,7 +250,7 @@ fn work_surface_new_host_stays_on_terminal_and_keeps_its_own_draft_through_root_
 #[::core::prelude::v1::test]
 fn work_surface_edit_dispatches_device_forms_cancels_and_preserves_concurrent_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let session = ui.update(|_, cx| shell.read(cx).active_tab_id.clone());
     click(&mut ui, "sidebar-group-Lab");
     for (row, close) in [
@@ -382,7 +382,7 @@ fn quick_switcher_host_menu_escape_preserves_the_query_in_both_languages() {
 #[::core::prelude::v1::test]
 fn host_edit_from_switcher_and_tab_menu_uses_the_active_page() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let session = ui.update(|_, cx| shell.read(cx).active_tab_id.clone());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
@@ -411,7 +411,7 @@ fn host_edit_from_switcher_and_tab_menu_uses_the_active_page() {
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, "qs-host-connect");
     ui.update(|_, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             assert!(!s.quick_switcher_open);
             let tab = s.tabs.iter().find(|t| t.id == s.active_tab_id).unwrap();
             assert_eq!(tab.host_id.as_deref(), Some("local"));
@@ -515,7 +515,7 @@ fn host_edit_from_switcher_and_tab_menu_uses_the_active_page() {
 #[::core::prelude::v1::test]
 fn sidebar_group_unmanage_focuses_vault_and_preserves_hosts_and_config() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let config = dir.path().join("config");
     let text = "# keep this comment\nHost edge\n  HostName edge.invalid\n";
     std::fs::write(&config, text).unwrap();

@@ -4,10 +4,12 @@ AWS_LC_SYS_PREBUILT_NASM = { value = "1", force = false }
 
 [profile.dev]
 debug = "line-tables-only"
-incremental = false
+# Reuse local work after an edit. Do not store incremental state for dependencies.
+incremental = true
 
 [profile.dev.package."*"]
 debug = false
+incremental = false
 
 # Opt-in edit/build loop. Inherit dev's diagnostics and manifest package
 # optimizations; don't generate incremental records for external dependencies.

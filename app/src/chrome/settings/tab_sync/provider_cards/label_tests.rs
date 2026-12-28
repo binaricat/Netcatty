@@ -56,7 +56,6 @@ fn restoration_requires_preview_for_the_same_listed_revision() {
     let mut h = GistHistoryModalState {
         request_id: uuid::Uuid::new_v4(),
         credential_slot: String::new(),
-        provider_idx: 0,
         config: build_sync_provider_config("github", &c).unwrap(),
         loading: false,
         revisions: vec![netcatty_transport::sync::GistRevisionSummary {

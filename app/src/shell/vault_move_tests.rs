@@ -8,7 +8,7 @@ fn vault_move_batch_updates_local_managed_source_without_touching_other_protocol
     let file = root.path().join("config");
     let original = "# isolated fixture\nHost preserved\n  HostName previous.invalid\n";
     std::fs::write(&file, original).unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, cx| {
             let v = s.vault_runtime.as_mut().unwrap();
@@ -92,7 +92,7 @@ fn vault_drag_count_badge_tracks_the_original_selection_in_all_views() {
             ("vault-host-card-first", "vault-group-card-Target")
         };
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = offline_window(root.path());
+        let (app, shell, mut ui) = offline_window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -186,7 +186,7 @@ fn vault_drag_count_badge_tracks_the_original_selection_in_all_views() {
 #[::core::prelude::v1::test]
 fn vault_move_batch_writes_only_first_deepest_managed_config() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, cx| {
             let v = s.vault_runtime.as_mut().unwrap();

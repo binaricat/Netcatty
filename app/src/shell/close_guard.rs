@@ -3,8 +3,10 @@
 //! 1:1 port of official `electron/bridges/dirtyEditorGuard.cjs` and
 //! `electron/bridges/windowManager/mainWindow.cjs:574-592,780-873`.
 
+#[cfg(test)]
 use uuid::Uuid;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirtyEditorGuardOutcome {
     Allow,
@@ -12,18 +14,21 @@ pub enum DirtyEditorGuardOutcome {
     VetoTransfers,
 }
 
+#[cfg(test)]
 impl DirtyEditorGuardOutcome {
     pub fn blocks_close(self) -> bool {
         !matches!(self, Self::Allow)
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirtyEditorReplyReason {
     DirtyEditors,
     Transfers,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirtyEditorReply {
     pub sender_id: u64,
@@ -33,6 +38,7 @@ pub struct DirtyEditorReply {
     pub reason: Option<DirtyEditorReplyReason>,
 }
 
+#[cfg(test)]
 /// Pure round-trip state machine matching `queryDirtyEditors` (`dirtyEditorGuard.cjs:39-98`).
 ///
 /// Guarantees:
@@ -50,6 +56,7 @@ pub struct DirtyEditorGuardQuery {
     settled: Option<DirtyEditorGuardOutcome>,
 }
 
+#[cfg(test)]
 impl DirtyEditorGuardQuery {
     pub fn start(expected_sender_id: u64) -> Self {
         Self {
@@ -115,14 +122,6 @@ impl DirtyEditorGuardQuery {
         Some(outcome)
     }
 
-    /// Fail open if target window/renderer is already destroyed/crashed (`dirtyEditorGuard.cjs:43-46`).
-    pub fn fail_open_destroyed(&mut self) -> Option<DirtyEditorGuardOutcome> {
-        if self.settled.is_some() {
-            return None;
-        }
-        self.settled = Some(DirtyEditorGuardOutcome::Allow);
-        Some(DirtyEditorGuardOutcome::Allow)
-    }
 }
 
 /// High-level close orchestration outcome for `NetcattyShell` (`11d1-124`).
@@ -464,18 +463,22 @@ impl MultiWindowDirtyClosePlan {
         self.queue.pop_front()
     }
 
+    #[cfg(test)]
     pub fn cancel(&mut self) {
         self.cancelled = true;
     }
 
+    #[cfg(test)]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.queue.len()
     }
 
+    #[cfg(test)]
     pub fn remaining(&self) -> usize {
         self.queue.len()
     }

@@ -484,7 +484,7 @@ mod tests {
         let pass = std::env::var("NETCATTY_SSH_TEST_PASSWORD").unwrap();
         let target = std::env::var("NETCATTY_VNC_TUNNEL_PROBE_TARGET").unwrap();
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
@@ -547,7 +547,7 @@ mod tests {
     #[ignore = "requires isolated xrdp and TigerVNC listeners on loopback"]
     fn manual_rdp_and_vnc_probes_show_server_results_without_desktop_credentials() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
         let show_logs = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.connection.showLogs");
         let hide_logs = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.connection.hideLogs");

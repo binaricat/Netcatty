@@ -118,7 +118,7 @@ fn quick_wizard_port_edits_switches_and_launch_use_the_same_endpoint() {
 fn quick_wizard_clicks_use_temporary_and_saved_hosts() {
     let root =
         std::env::temp_dir().join(format!("netcatty-quick-wizard-{}", uuid::Uuid::new_v4()));
-    let (mut test, shell, mut ui) = window(&root);
+    let (test, shell, mut ui) = window(&root);
     for save in [false, true] {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -310,7 +310,7 @@ fn native_window_roaming_progress_and_remote_shell(){
     use netcatty_domain::models::{BuiltInHostProtocol,HostAuthMethod,HostProtocol as Stored};
     use netcatty_terminal::backend::SessionStatus;
     let root=std::env::temp_dir().join(format!("netcatty-roaming-window-{}",uuid::Uuid::new_v4()));
-    let (mut test,shell,mut ui)=window(&root);
+    let (test,shell,mut ui)=window(&root);
     let password=std::env::var("NETCATTY_ET_TEST_PASSWORD").unwrap();
     for (protocol,port,bad) in [(BuiltInHostProtocol::Et,24272,false),(BuiltInHostProtocol::Et,24272,true),(BuiltInHostProtocol::Mosh,24274,false),(BuiltInHostProtocol::Mosh,24274,true)]{
         let id=uuid::Uuid::new_v4().to_string();
@@ -369,7 +369,7 @@ fn native_window_roaming_progress_and_remote_shell(){
 #[::core::prelude::v1::test]
 fn switcher_opens_the_shared_wizard_with_warnings_and_clears_them_for_the_next_host() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     ui.update(|w, cx| {
         w.activate_window();
         shell.update(cx, |s, cx| {
@@ -420,7 +420,7 @@ fn switcher_opens_the_shared_wizard_with_warnings_and_clears_them_for_the_next_h
 #[::core::prelude::v1::test]
 fn vault_search_quick_connect_button_enter_warnings_clear_and_switcher_fallback() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         w.activate_window();
         shell.update(cx, |s, cx| {
@@ -467,7 +467,7 @@ fn vault_search_quick_connect_button_enter_warnings_clear_and_switcher_fallback(
         w.render_frame(cx);
     });
     click(&mut ui, "vault-connect-btn");
-    ui.update(|w, cx| {
+    ui.update(|_w, cx| {
         let s = shell.read(cx);
         assert!(s.quick_connect.open);
         assert!(!s.quick_switcher_open);

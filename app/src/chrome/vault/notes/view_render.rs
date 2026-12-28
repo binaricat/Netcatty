@@ -508,7 +508,6 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
     let on_export_all = on_action.clone();
     let on_expand_all = on_action.clone();
     let on_collapse_all = on_action.clone();
-    let on_dismiss_notice = on_action.clone();
     let resize_snap = ResizeLayoutGlobal::snapshot(input_owner, cx);
     if state.export_menu_open && !cx.has_global::<NoteExportBindings>() {
         cx.bind_keys(["escape", "tab", "shift-tab", "enter", "space"]

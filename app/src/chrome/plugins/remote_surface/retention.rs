@@ -128,3 +128,17 @@ impl RetainedPluginViewCache {
         self.entries.is_empty()
     }
 }
+
+#[::core::prelude::v1::test]
+fn retained_instance_preserves_plugin_identity_and_scope() {
+    let mut cache = RetainedPluginViewCache::default();
+    cache.activate(
+        "instance".into(), "author.plugin".into(), "1.0.0".into(), "view".into(),
+        PluginViewStateScope::Window, None, Instant::now(),
+    ).unwrap();
+    let entry = &cache.entries["instance"];
+    assert_eq!(entry.plugin_id, "author.plugin");
+    assert_eq!(entry.plugin_version, "1.0.0");
+    assert_eq!(entry.view_id, "view");
+    assert_eq!(entry.state_scope, PluginViewStateScope::Window);
+}

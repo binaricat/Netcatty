@@ -1,4 +1,4 @@
-"""Build the desktop app or run UI tests with package-scoped incremental compilation."""
+"""Build the desktop app or run UI tests with workspace incremental compilation."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -38,7 +38,7 @@ def has_strip_override():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--no-incremental', action='store_true', help='use the repository dev profile')
+    parser.add_argument('--no-incremental', action='store_true', help='disable incremental compilation for this invocation')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('build', help='build the ordinary development app')
     run = commands.add_parser('run', help='build and launch the development app')
@@ -60,17 +60,13 @@ def main():
             os.environ.setdefault('CMAKE', str(cmake))
         os.environ.setdefault('CMAKE_POLICY_VERSION_MINIMUM', '3.5')
     os.environ.setdefault('CARGO_BUILD_JOBS', '5' if linux else '4')
-    os.environ.setdefault('CARGO_PROFILE_DEV_DEBUG', '0')
-    # Leaving CARGO_INCREMENTAL set would override the package-only profile.
-    incremental = os.environ.pop('CARGO_INCREMENTAL', None) != '0' and not args.no_incremental
     cargo = ['cargo', '+1.100.1']
-    if incremental:
-        cargo.extend(['--config', 'profile.dev.package.netcatty-gpui.incremental=true'])
-        if sys.platform == 'darwin' and args.command in ('build', 'run') and not os.environ.get('CI'):
-            for package in ('netcatty-ui', 'netcatty-chat-ui', 'netcatty-forms', 'netcatty-terminal'):
-                cargo.extend(['--config', f'profile.dev.package.{package}.incremental=true'])
-            if 'CI' not in os.environ and not has_strip_override():
-                cargo.extend(['--config', 'profile.dev.package.netcatty-gpui.strip="none"'])
+    if args.no_incremental:
+        os.environ['CARGO_INCREMENTAL'] = '0'
+    elif (sys.platform == 'darwin' and args.command in ('build', 'run')
+          and os.environ.get('CARGO_INCREMENTAL') != '0' and 'CI' not in os.environ
+          and not has_strip_override()):
+        cargo.extend(['--config', 'profile.dev.package.netcatty-gpui.strip="none"'])
     action = 'test' if args.command == 'test' else 'build'
     cargo.extend([action, '--locked', '-p', 'netcatty-gpui', '--bin', 'netcatty-gpui'])
     if linux or (action == 'test' and args.offline):

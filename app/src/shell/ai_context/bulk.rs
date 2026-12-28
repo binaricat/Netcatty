@@ -138,6 +138,7 @@ where
     Ok(())
 }
 
+#[cfg(test)]
 /// Whether a bulk tool can be satisfied by a remembered permission grant.
 /// Always `false` for `terminal_execute_bulk` and `terminal_start_bulk` (`requiresFreshApproval`).
 pub fn bulk_allows_remembered_grant(tool_name: &str) -> bool {

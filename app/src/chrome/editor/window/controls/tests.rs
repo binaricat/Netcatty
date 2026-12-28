@@ -30,7 +30,7 @@ impl Render for Frame {
 #[::core::prelude::v1::test]
 fn detached_window_controls_switch_icons_and_dispatch_without_duplicates() {
     use EditorWindowControlAction::*;
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let (handle, panel) = app.update(|cx| {
         gpui_kit::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {

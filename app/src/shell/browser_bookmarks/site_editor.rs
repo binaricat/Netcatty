@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(any(test, target_os = "macos"))]
+use crate::chrome::side_panel::state::BrowserRouteStatus;
 use crate::chrome::side_panel::{
-    state::{BookmarkIconDraft, BrowserRouteStatus, SiteIconEditor},
+    state::{BookmarkIconDraft, SiteIconEditor},
     tools::BROWSER_SITE_GLYPH_KEY,
 };
 use netcatty_domain::{browser_bookmarks::icons::SiteIcon, storage::FileVaultStore};
@@ -46,6 +48,7 @@ fn readable_favicon(data: &str) -> bool {
 enum Change {
     Save(uuid::Uuid),
     Reset(String),
+    #[cfg(any(test, target_os = "macos"))]
     Page,
 }
 
@@ -161,6 +164,7 @@ impl NetcattyShell {
         true
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     pub(in crate::shell) fn accept_browser_favicon(
         &mut self,
         image: String,
@@ -248,6 +252,7 @@ impl NetcattyShell {
                     }
                 }
                 match change {
+                    #[cfg(any(test, target_os = "macos"))]
                     Change::Page => {}
                     Change::Save(revision) => {
                         let Some(editor) = panel

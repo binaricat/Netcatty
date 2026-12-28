@@ -53,7 +53,7 @@ fn save_reopen(ui: &mut VisualTestContext, shell: &Entity<NetcattyShell>) -> Hos
 #[::core::prelude::v1::test]
 fn host_inheritance_jump_append_direct_restore_and_change_group() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     let state = |ui: &mut VisualTestContext| {
         ui.update(|w, cx| HostAsideInteractiveState::snapshot(w.window_handle().window_id(), cx))
@@ -105,7 +105,7 @@ fn host_inheritance_jump_append_direct_restore_and_change_group() {
 #[::core::prelude::v1::test]
 fn host_inheritance_proxy_type_keeps_identity() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     scroll_click(&mut ui, "host-aside-open-proxy");
     click(&mut ui, "host-proxy-type");
@@ -122,7 +122,7 @@ fn host_inheritance_proxy_type_keeps_identity() {
 #[::core::prelude::v1::test]
 fn host_inheritance_startup_hint_mode_and_restore() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     ui.update(|w, cx| {
         let field = UiInputRegistry::ensure_textarea(KEY_HOST_STARTUP_CMD, "", "", w, cx);
@@ -155,7 +155,7 @@ fn host_inheritance_startup_hint_mode_and_restore() {
 #[::core::prelude::v1::test]
 fn host_inheritance_clear_companion_identity_creates_separate_credentials() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(
         &mut ui,
         &shell,
@@ -203,7 +203,7 @@ fn host_inheritance_clear_companion_identity_creates_separate_credentials() {
 #[::core::prelude::v1::test]
 fn group_jump_chain_search_reorder_cancel_and_restore_parent() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
@@ -696,7 +696,7 @@ mod roaming_tests;
 #[::core::prelude::v1::test]
 fn host_inheritance_jump_search_matches_visible_fields_and_caps_viewport() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     ui.update(|w, cx| {
         HostAsideInteractiveState::update(w.window_handle().window_id(), cx, |s| {
@@ -737,7 +737,7 @@ fn host_inheritance_jump_search_matches_visible_fields_and_caps_viewport() {
 #[::core::prelude::v1::test]
 fn host_inheritance_proxy_port_alone_can_be_saved_or_reset_before_closing() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     fixture(&mut ui, &shell, json!({}));
     for reset in [true, false] {
         scroll_click(&mut ui, "host-aside-open-proxy");

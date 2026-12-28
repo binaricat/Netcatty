@@ -220,6 +220,7 @@ impl VaultNavSidebarPrefs {
         }
     }
 
+    #[cfg(test)]
     /// Bind an explicit profile-scoped config file (used by isolated tests and profile dirs).
     pub fn bind_storage_path(path: PathBuf, cx: &mut App) {
         if !cx.has_global::<Self>() {
@@ -525,6 +526,7 @@ impl VaultNavSidebarPrefs {
         cx.refresh_windows();
     }
 
+    #[cfg(test)]
     pub fn is_visible(&self, section: VaultNavSection) -> bool {
         if is_locked_vault_nav_id(section.id()) {
             return true;

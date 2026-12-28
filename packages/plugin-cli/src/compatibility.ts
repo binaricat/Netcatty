@@ -1,7 +1,7 @@
 import {
   type PluginManifest,
 } from "@netcatty/plugin-contract";
-import { satisfies, valid, validRange } from "semver";
+import { parse, satisfies, validRange } from "semver";
 
 const DEFAULT_PLUGIN_API_VERSION = "0.1.0-internal.1";
 
@@ -20,12 +20,13 @@ export interface PluginCompatibilityResult {
 }
 
 function checkEngineVersion(
-  label: string,
+  label: "Netcatty" | "plugin API",
   version: string,
   range: string,
   errors: string[],
 ): void {
-  if (valid(version) === null) {
+  const parsed = parse(version);
+  if (parsed === null) {
     errors.push(`Host ${label} version is not valid semver: ${version}`);
     return;
   }
@@ -34,7 +35,13 @@ function checkEngineVersion(
     errors.push(`Plugin ${label} range is not valid semver: ${range}`);
     return;
   }
-  if (!satisfies(version, normalizedRange)) {
+  // Match the desktop host policy without widening the plugin API range.
+  const compatibleRc = label === "Netcatty"
+    && parsed.prerelease.length === 2
+    && parsed.prerelease[0] === "rc"
+    && typeof parsed.prerelease[1] === "number"
+    && satisfies(`${parsed.major}.${parsed.minor}.${parsed.patch}`, normalizedRange);
+  if (!satisfies(parsed, normalizedRange) && !compatibleRc) {
     errors.push(`Host ${label} version ${version} does not satisfy ${range}`);
   }
 }

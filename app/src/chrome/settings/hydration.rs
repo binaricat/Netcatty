@@ -453,7 +453,6 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                 name,
                 api_key,
                 base_url,
-                models,
                 model,
                 enabled,
             });

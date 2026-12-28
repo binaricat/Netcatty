@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(netcatty_recovery)");
     // The independent recovery package can omit only its optional profile fixture tests.
     println!("cargo:rustc-check-cfg=cfg(netcatty_recovery_minimal)");
     println!("cargo:rerun-if-changed=build.rs");
@@ -6,6 +7,24 @@ fn main() {
         compile_windows_version_info();
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Large debug binaries exceed the compact unwind offset limit of
+        // Apple's linker. Rust ships a Mach-O linker alongside the compiler.
+        if std::env::var("PROFILE").as_deref() == Ok("debug")
+            && std::env::var_os("RUSTC_LINKER").is_none()
+        {
+            let rustc = std::env::var_os("RUSTC").unwrap();
+            let host = std::env::var("HOST").unwrap();
+            let output = std::process::Command::new(rustc)
+                .args(["--print", "sysroot"])
+                .output()
+                .expect("read Rust sysroot");
+            let root = String::from_utf8(output.stdout).unwrap();
+            let linker = std::path::Path::new(root.trim())
+                .join("lib/rustlib").join(host).join("bin/gcc-ld/ld64.lld");
+            if linker.is_file() {
+                println!("cargo:rustc-link-arg-bin=netcatty-gpui=-fuse-ld={}", linker.display());
+            }
+        }
         // Mach-O keeps a separate export trie even after stripping symbols.
         // Hide Rust v0 nested and generic functions in the desktop executable.
         // Leave named C/Objective-C entry points and debug symbols intact.

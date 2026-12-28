@@ -1,4 +1,3 @@
-use super::*;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod polling_tests {

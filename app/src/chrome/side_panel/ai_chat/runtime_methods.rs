@@ -212,6 +212,7 @@ impl LiveAiPanelRuntime {
         self.model_picker_providers_view = false;
     }
 
+    #[cfg(test)]
     pub(super) fn enabled_providers(&self) -> Vec<&ConfiguredProvider> {
         self.providers.iter().filter(|p| p.enabled).collect()
     }
@@ -458,20 +459,5 @@ impl LiveAiPanelRuntime {
             self.panel_command_note = None;
         }
     }
-
-    pub(super) fn delete_session(&mut self, session_id: &str) {
-        if let Some(store)=&self.history_store{if let Err(e)=store.delete(session_id){self.panel_command_note=Some(e.to_string());return;}}
-        self.revoke_successful_summary();
-        self.discard_background_reply(session_id);
-        self.external_threads.remove(session_id);
-        self.coordinator.lock().clear_session(session_id);
-        Arc::make_mut(&mut self.sessions).retain(|s| s.id != session_id);
-        if self.active_session_id.as_deref() == Some(session_id) {
-            self.stop_active_stream();
-            self.active_session_id = None;
-            self.reply.messages.clear();
-        }
-    }
-
 
 }

@@ -561,7 +561,7 @@ mod vault_plugin_frame_tests {
 
     impl Render for PluginSurfaceHarness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let ui = to_ui_tokens(&self.tokens);
+            let _ui = to_ui_tokens(&self.tokens);
             div()
                 .size_full()
                 .bg(self.tokens.secondary)

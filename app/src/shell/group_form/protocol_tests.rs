@@ -7,7 +7,7 @@ use netcatty_domain::models::Host;
 #[::core::prelude::v1::test]
 fn four_group_protocol_tabs_save_reopen_and_remove_independently() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, _| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -236,7 +236,7 @@ fn saved_telnet_group_account_reaches_interactive_loopback_login() {
         result.send(()).unwrap();
     });
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -289,7 +289,7 @@ fn saved_telnet_group_account_reaches_interactive_loopback_login() {
 fn group_desktop_form_identities_open_each_real_remote_desktop() {
     use netcatty_domain::models::{BuiltInHostProtocol, HostProtocol as Stored};
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
@@ -415,7 +415,7 @@ fn group_desktop_form_identities_open_each_real_remote_desktop() {
 #[::core::prelude::v1::test]
 fn group_key_picker_toggles_and_uses_or_cancels_native_file_selection() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let selected = root.path().join("test key");
     std::fs::write(&selected, b"ordinary fixture path").unwrap();
     ui.update(|w, cx| {
@@ -477,7 +477,7 @@ fn group_key_picker_toggles_and_uses_or_cancels_native_file_selection() {
 #[::core::prelude::v1::test]
 fn group_identity_suggestion_filters_by_domain_and_limits_password_protocols() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w,cx|shell.update(cx,|s,cx|{
         let vault=s.vault_runtime.as_mut().unwrap();let mut data=vault.payload().clone();
         data.custom_groups=vec!["Root".into(),"Root/Child".into()];
@@ -548,7 +548,7 @@ fn group_identity_suggestion_filters_by_domain_and_limits_password_protocols() {
 #[::core::prelude::v1::test]
 fn group_desktop_passwords_use_inherited_names_and_strip_imported_fields() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();

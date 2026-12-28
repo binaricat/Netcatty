@@ -1,5 +1,6 @@
 """Build, run or UI-test the Windows GPUI app from the workspace root."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,8 +18,8 @@ def main():
         parser.error("Use Cargo directly outside Windows")
 
     cargo = ["cargo", "+1.100.1", command, "--locked", "-p", "netcatty-gpui", "--bin", "netcatty-gpui"]
-    if not options.no_incremental:
-        cargo.extend(["--config", "profile.dev.package.netcatty-gpui.incremental=true"])
+    if options.no_incremental:
+        os.environ["CARGO_INCREMENTAL"] = "0"
     if command == "test":
         cargo.extend(["--features", "ui-tests"])
     return subprocess.call([*cargo, *args], cwd=Path(__file__).resolve().parents[1])

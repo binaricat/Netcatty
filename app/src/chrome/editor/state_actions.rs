@@ -163,45 +163,6 @@ impl CodeEditorState {
                     UnsavedPromptResolution::Cancelled
                 }
             },
-            PendingCloseTarget::OwnedBySftp {
-                session_id,
-                sftp_tab_id,
-                mut remaining_tab_ids,
-            } => match choice {
-                UnsavedChoice::Cancel => UnsavedPromptResolution::Cancelled,
-                UnsavedChoice::Discard => {
-                    let mut closed_ids = Vec::new();
-                    if let Some(first) = remaining_tab_ids.first().cloned() {
-                        self.force_close_tab(&first);
-                        closed_ids.push(first);
-                        remaining_tab_ids.remove(0);
-                    }
-                    if let Some(next_id) = remaining_tab_ids.first().cloned() {
-                        if let Some(t) = self.tabs.iter().find(|t| t.id == next_id) {
-                            self.open_unsaved_prompt(
-                                t.title.clone(),
-                                PendingCloseTarget::OwnedBySftp {
-                                    session_id,
-                                    sftp_tab_id,
-                                    remaining_tab_ids,
-                                },
-                            );
-                        }
-                    }
-                    UnsavedPromptResolution::Discarded { closed_ids }
-                }
-                UnsavedChoice::Save => {
-                    if let Some(first) = remaining_tab_ids.first().cloned() {
-                        if !self.pending_close_after_save.contains(&first) {
-                            self.pending_close_after_save.push(first.clone());
-                        }
-                        if let Some(ticket) = self.begin_save_tab(&first) {
-                            return UnsavedPromptResolution::SavingBeforeClose { ticket };
-                        }
-                    }
-                    UnsavedPromptResolution::Cancelled
-                }
-            },
         }
     }
 

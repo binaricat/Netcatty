@@ -300,6 +300,7 @@ impl TotpEngine {
         prompt_regexes(pattern).is_some()
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn unsupported_prompt_syntax(pattern: &str) -> bool {
         let pattern = pattern.trim();
         pattern.encode_utf16().count() <= MAX_PROMPT_PATTERN_LENGTH

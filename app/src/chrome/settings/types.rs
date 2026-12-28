@@ -87,6 +87,7 @@ impl SettingsTab {
         }
     }
 
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         crate::chrome::i18n::Messages::for_locale("en").text(self.label_key())
     }
@@ -230,7 +231,6 @@ pub struct LocalAiProvider {
     pub name: String,
     pub api_key: String,
     pub base_url: String,
-    pub models: Vec<String>,
     pub model: String,
     pub enabled: bool,
 }
@@ -240,7 +240,6 @@ pub struct ExternalAgentConfig {
     pub source: Option<serde_json::Value>,
     pub id: String,
     pub name: String,
-    pub description: String,
     pub cli_path: String,
     pub cli_args: String,
     pub enabled: bool,
@@ -277,7 +276,6 @@ impl ExternalAgentConfig {
         Some(Self {
             id: id.to_owned(),
             name: row["name"].as_str().unwrap_or(id).into(),
-            description: row["description"].as_str().unwrap_or_default().into(),
             cli_path: command.into(),
             cli_args: Self::stored_arguments(row),
             enabled: row["enabled"].as_bool().unwrap_or(false),
@@ -321,12 +319,11 @@ impl ExternalAgentConfig {
     }
 }
 
-pub(super) fn managed_agent(id: &str, name: &str, description: &str) -> ExternalAgentConfig {
+pub(super) fn managed_agent(id: &str, name: &str) -> ExternalAgentConfig {
     ExternalAgentConfig {
         source: None,
         id: id.to_owned(),
         name: name.to_owned(),
-        description: description.to_owned(),
         cli_path: id.to_owned(),
         cli_args: String::new(),
         enabled: false,
@@ -338,15 +335,15 @@ pub(super) fn managed_agent(id: &str, name: &str, description: &str) -> External
 
 pub(crate) fn default_external_agents() -> Vec<ExternalAgentConfig> {
     vec![
-        managed_agent("codex", "Codex CLI", "Connect a local OpenAI Codex CLI runtime for autonomous terminal tasks."),
-        managed_agent("claude", "Claude Code", "Connect a local Claude Code CLI installation via ACP / stdio bridge."),
-        managed_agent("copilot", "GitHub Copilot CLI", "Use GitHub Copilot CLI as an external coding and shell assistant."),
-        managed_agent("agy", "Antigravity CLI", "Use the Antigravity CLI as an external coding assistant."),
-        managed_agent("cursor", "Cursor CLI", "Use the Cursor CLI as an external coding assistant."),
-        managed_agent("opencode", "OpenCode", "Use the OpenCode CLI as an external coding assistant."),
-        managed_agent("grok", "Grok", "Use the Grok CLI as an external coding assistant."),
-        managed_agent("codebuddy", "CodeBuddy", "Use CodeBuddy Code as an external coding assistant."),
-        managed_agent("mimo", "MiMo", "Use MiMo Code as an external coding assistant."),
+        managed_agent("codex", "Codex CLI"),
+        managed_agent("claude", "Claude Code"),
+        managed_agent("copilot", "GitHub Copilot CLI"),
+        managed_agent("agy", "Antigravity CLI"),
+        managed_agent("cursor", "Cursor CLI"),
+        managed_agent("opencode", "OpenCode"),
+        managed_agent("grok", "Grok"),
+        managed_agent("codebuddy", "CodeBuddy"),
+        managed_agent("mimo", "MiMo"),
     ]
 }
 
@@ -515,13 +512,7 @@ pub struct SettingsState {
     pub github_download_epoch: u64,
     pub plugin_market: crate::chrome::settings::plugin_market_actions::PluginMarketUiState,
     pub cli_codex: netcatty_domain::cli_runtime::CodexCard,
-    pub claude_env: std::collections::BTreeMap<String, String>,
-    pub cursor_auth_mode: netcatty_domain::cli_runtime::CursorAuthMode,
-    pub cursor_api_key: String,
     pub grok_runtime: String,
-    pub opencode_version: String,
-    pub codebuddy_internet: String,
-    pub codebuddy_env: String,
     pub plugins: Vec<LocalPluginItem>,
 
     // Appearance (theme, palette, accent, opacity, frosted glass, language & UI font
@@ -674,7 +665,6 @@ pub struct SettingsState {
     pub ai_providers: Vec<LocalAiProvider>,
     pub ai_editing_provider_id: Option<String>,
     pub ai_provider_editor_open: bool,
-    pub ai_provider_editor_type: &'static str,
     pub ai_provider_editor_error: Option<String>,
     pub ai_external_agents: Vec<ExternalAgentConfig>,
     pub ai_agent_probe_generation: u64,
@@ -812,7 +802,6 @@ pub struct SettingsState {
 pub struct GistHistoryModalState {
     pub(crate) request_id: uuid::Uuid,
     pub(crate) credential_slot: String,
-    pub provider_idx: usize,
     pub config: SyncProviderConfig,
     pub loading: bool,
     pub revisions: Vec<netcatty_transport::sync::GistRevisionSummary>,

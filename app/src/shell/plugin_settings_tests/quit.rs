@@ -6,7 +6,7 @@ fn quit_stops_the_notification_listener_even_if_a_window_is_still_referenced() {
     let hub = ToastHub::global();
     let other = hub.subscribe();
     let root = tempfile::tempdir().unwrap();
-    let (app, shell, mut ui) = window(root.path());
+    let (app, shell, ui) = window(root.path());
     ui.run_until_parked();
     assert_eq!(hub.listener_count(), 2);
     app.quit();
@@ -22,7 +22,7 @@ fn quit_during_a_notification_timeout_leaves_other_listeners_and_toasts_intact()
     let hub = ToastHub::global();
     let other = hub.subscribe();
     let root = tempfile::tempdir().unwrap();
-    let (app, shell, mut ui) = window(root.path());
+    let (app, shell, ui) = window(root.path());
     let item = hub.push(
         crate::chrome::overlays::ToastKind::Info,
         "pending",

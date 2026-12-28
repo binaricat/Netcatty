@@ -71,6 +71,7 @@ impl NetcattyShell {
         if cx.has_global::<HostEncodingPreference>() {
             return;
         }
+        #[cfg(target_os = "macos")]
         let root = runtime.root_dir().to_owned();
         let stored = Rc::new(RefCell::new(
             runtime.local_ui::<Encodings>(ENCODINGS).unwrap_or_default(),

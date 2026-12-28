@@ -135,44 +135,6 @@ impl CodeEditorState {
         removed
     }
 
-    /// Begin closing all tabs owned by an SFTP session/tab (`editorTabStore.ts:316-350`, `sftp-113`):
-    /// closes clean tabs immediately; stops and opens `UnsavedChangesDialog` on the first dirty tab.
-    pub fn begin_confirm_close_by_owner(
-        &mut self,
-        session_id: Option<&str>,
-        sftp_tab_id: Option<&str>,
-    ) -> CloseRequestOutcome {
-        let owned = self.tabs_by_owner(session_id, sftp_tab_id);
-        let mut remaining_dirty = Vec::new();
-        for id in owned {
-            let is_dirty = self.tabs.iter().find(|t| t.id == id).is_some_and(EditorTab::is_dirty);
-            if is_dirty {
-                remaining_dirty.push(id);
-            } else {
-                self.force_close_tab(&id);
-            }
-        }
-        if let Some(first_dirty_id) = remaining_dirty.first().cloned() {
-            let file_name = self
-                .tabs
-                .iter()
-                .find(|t| t.id == first_dirty_id)
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            self.open_unsaved_prompt(
-                file_name.clone(),
-                PendingCloseTarget::OwnedBySftp {
-                    session_id: session_id.map(str::to_string),
-                    sftp_tab_id: sftp_tab_id.map(str::to_string),
-                    remaining_tab_ids: remaining_dirty,
-                },
-            );
-            CloseRequestOutcome::PromptOpened { file_name }
-        } else {
-            CloseRequestOutcome::Closed
-        }
-    }
-
     /// Close a tab unconditionally and release its save coordinator (`sftp-115`).
     pub fn force_close_tab(&mut self, tab_id: &str) -> bool {
         let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) else {

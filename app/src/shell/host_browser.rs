@@ -9,6 +9,7 @@ mod route_tests;
 mod route_live_tests;
 use presentation::Presentation;
 use crate::chrome::side_panel::state::{BrowserRouteStatus, HostBrowserPanelState};
+#[cfg(any(test, target_os = "macos"))]
 use netcatty_transport::host_browser::HostBrowserWebState;
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ const FORWARDED_BROWSER_PANEL: &str = "terminal-popup-browser-panel";
 #[derive(Default)]
 pub(super) struct BrowserRuntime {
     pages: HashMap<String, BrowserPage>,
+    #[cfg(target_os = "macos")]
     sites: netcatty_transport::host_browser::BrowserSiteSession,
     shown: Option<String>,
     pub(super) focus_page: Option<String>,
@@ -44,7 +46,9 @@ struct BrowserPage {
     icon_policy: Option<uuid::Uuid>,
     last_error: Option<String>,
     url: String,
+    #[cfg(target_os = "macos")]
     host_view: Option<usize>,
+    #[cfg(target_os = "macos")]
     bounds: Option<gpui_kit::Bounds<Pixels>>,
 }
 
@@ -600,6 +604,7 @@ impl NetcattyShell {
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn apply_snapshot(panel: &mut HostBrowserPanelState, state: HostBrowserWebState) -> bool {
     let Some(tab) = panel.active_tab_mut() else {
         return false;
@@ -620,6 +625,7 @@ fn apply_snapshot(panel: &mut HostBrowserPanelState, state: HostBrowserWebState)
 
 // WebKit retains its last error between polls. Closing the message should
 // not make it reappear, but a later failure with the same text must show.
+#[cfg(any(test, target_os = "macos"))]
 fn report_browser_error(
     panel: &mut HostBrowserPanelState,
     previous: &mut Option<String>,

@@ -371,7 +371,7 @@ mod tests {
         let a = VaultRuntime::open_in_dir(root.join("a"), true).unwrap();
         let alias = VaultRuntime::open_in_dir(root.join("b/../a"), true).unwrap();
         let b = VaultRuntime::open_in_dir(root.join("b"), true).unwrap();
-        let mut app = TestAppContext::single();
+        let app = TestAppContext::single();
         app.update(|cx| {
             TokioRuntime::init(cx);
             let primary = SavedForwardRuntime::for_vault(Some(&a), cx).entity_id();

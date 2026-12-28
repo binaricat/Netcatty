@@ -111,7 +111,7 @@ fn saved_host_proxy_picker_uses_only_selected_local_http_proxy_and_keychain_iden
         }
     });
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
     ui.update(|w,cx|shell.update(cx,|s,cx|{
@@ -323,7 +323,7 @@ fn saved_host_proxy_picker_uses_only_selected_local_http_proxy_and_keychain_iden
 #[::core::prelude::v1::test]
 fn host_proxy_edits_inherit_remove_and_validate_real_panel() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w,cx|shell.update(cx,|s,cx|{
         let vault=s.vault_runtime.as_mut().unwrap();let mut payload=vault.payload().clone();
         for (id,identity) in [("group-relay",None),("stale-account",Some("removed"))] {
@@ -388,7 +388,7 @@ fn host_proxy_edits_inherit_remove_and_validate_real_panel() {
 #[::core::prelude::v1::test]
 fn host_proxy_password_rotation_and_clear_replace_the_saved_secret() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         let host = Host {
             id: "relay-rotation".into(),

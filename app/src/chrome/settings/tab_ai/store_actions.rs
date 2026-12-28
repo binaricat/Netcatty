@@ -166,32 +166,6 @@ pub(super) fn ensure_ai_store_hydrated(view: &SettingsWindowView, entity_id: Ent
     });
 }
 
-/// Window-level outside-click popover dismissal hook.
-pub(in crate::chrome::settings) fn close_popovers(
-    this: &mut SettingsWindowView,
-    cx: &mut Context<SettingsWindowView>,
-) -> bool {
-    let entity_id = cx.entity_id();
-    let changed = with_ai_store(entity_id, |store| {
-        let mut c = false;
-        if let Some(ed) = store.editor.as_mut() {
-            if ed.discovery.is_open {
-                ed.discovery.is_open = false;
-                c = true;
-            }
-            if ed.show_icon_picker {
-                ed.show_icon_picker = false;
-                c = true;
-            }
-        }
-        c
-    });
-    if changed {
-        let _ = this;
-    }
-    changed
-}
-
 pub(super) fn open_external_https_url(url: &str) {
     if !url.starts_with("https://") {
         return;

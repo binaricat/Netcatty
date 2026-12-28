@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 
 // Keep app-private bins out of PATH. A bundle may provide only its own CLI.
+#[cfg(any(all(target_os = "macos", not(any(test, feature = "ui-tests"))), all(test, feature = "ui-tests")))]
 pub(super) fn bundled(root: &Path, key: &str) -> Vec<PathBuf> {
     let names: &[&str] = match key {
         "codex" => &[
@@ -34,7 +35,9 @@ pub(super) fn candidates(dirs: &[PathBuf], key: &str, custom: &str) -> Vec<PathB
     }
     let binary = if key == "cursor" { "cursor-agent" } else { key };
     let file = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
-    let mut paths: Vec<_> = dirs.iter().map(|d| d.join(&file)).collect();
+    let paths: Vec<_> = dirs.iter().map(|d| d.join(&file)).collect();
+    #[cfg(any(all(target_os = "macos", not(any(test, feature = "ui-tests"))), all(test, feature = "ui-tests")))]
+    let mut paths = paths;
     #[cfg(all(target_os = "macos", not(any(test, feature = "ui-tests"))))]
     {
         if let Some(home) = dirs::home_dir() {

@@ -18,6 +18,7 @@ pub(crate) mod domain;
 pub(crate) mod gpu_badge;
 pub(crate) mod polling;
 pub(crate) mod port_forward_quick;
+#[cfg(test)]
 pub(crate) mod process_cache;
 pub(crate) mod telemetry;
 #[cfg(all(test, feature = "ui-tests"))]
@@ -35,7 +36,7 @@ use gpui_kit::*;
 use netcatty_forms::{NcInput, NcInputSize};
 use netcatty_ui::prelude::{NcPopover, RADIUS_MD, RADIUS_SM};
 
-use crate::chrome::protocol_visuals::{AMBER_500, EMERALD_500, ROSE_500, SKY_500};
+use crate::chrome::protocol_visuals::{AMBER_500, EMERALD_500, ROSE_500};
 use crate::theme::{MONO_FONT_FAMILY, NetcattyTokens};
 use crate::ui_bridge::{UiInputRegistry, to_ui_tokens};
 

@@ -217,7 +217,7 @@ mod locale_interaction_tests;
 mod sftp_entries;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -226,11 +226,12 @@ use std::time::Instant;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netcatty_domain::models::{
-    KeyType as DomainKeyType,
-};
+#[cfg(test)]
+use netcatty_domain::models::KeyType as DomainKeyType;
+#[cfg(test)]
+use netcatty_terminal::TerminalConfig;
 use netcatty_terminal::{
-    SplitDirection as TermSplitDirection, TerminalConfig, TerminalToolbarItem,
+    SplitDirection as TermSplitDirection, TerminalToolbarItem,
     TerminalViewCallbacks,
 };
 use netcatty_transport::host_browser::{HostBrowserTunnel, NativeHostBrowser};
@@ -251,12 +252,11 @@ use crate::chrome::overlays::{
     AppLockFocusHandles, AppLockGateInput, AppLockOverlayState, AppLockReason, AppLockUnlockError,
     DEFAULT_APP_LOCK_IDLE_TIMEOUT_MIN, HostContextMenuState, OverlayAction, QuickConnectState,
     QuickControlsState, QuickSwitcherItem, ToastHub, TopBarPopover, TopTabContextKind,
-    TopTabContextMenuState, build_quick_switcher_items, is_app_lock_text_edit_shortcut,
+    TopTabContextMenuState, is_app_lock_text_edit_shortcut,
     next_app_lock_focus_index, normalize_app_lock_timeout_minutes, render_app_lock_overlay,
     render_external_mcp_approvals_host, render_host_context_menu, render_quick_connect_wizard,
     render_quick_controls_popover, render_quick_switcher, render_sync_status_popover,
-    render_tab_overflow_popover, render_toast_stack, render_top_tab_context_menu,
-    should_auto_lock_for_idle, should_render_app_lock_gate_children, toast_error, toast_info,
+    render_tab_overflow_popover, render_toast_stack, render_top_tab_context_menu, should_render_app_lock_gate_children, toast_error, toast_info,
     toast_success, ExternalMcpApprovalDecision, PendingExternalMcpApproval,
 };
 use crate::chrome::remote_desktop_pane::RemoteDesktopAction;
@@ -273,7 +273,7 @@ use crate::chrome::side_panel::{
 use crate::chrome::terminal_pane::TerminalTopbarAction;
 use crate::chrome::top_tabs::{EDITOR_TAB_ID_PREFIX, EditorTopTabItem, TopTabsAction};
 use crate::chrome::vault::aside::{
-    HostAsideInteractiveState, HostAsideSubPanel, HostAsideView, KEY_HOST_CONNECT_TIMEOUT,
+    HostAsideInteractiveState, HostAsideSubPanel, HostAsideView,
     LocalShellAsideView, render_vault_delete_confirm_dialog,
 };
 use crate::ui_bridge::{

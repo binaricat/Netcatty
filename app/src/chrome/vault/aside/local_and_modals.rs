@@ -801,6 +801,7 @@ pub struct VaultDeleteConfirmDialogProps {
 }
 
 impl VaultDeleteConfirmDialogProps {
+    #[cfg(test)]
     pub fn should_allow_dismiss(&self) -> bool {
         !self.disabled
     }

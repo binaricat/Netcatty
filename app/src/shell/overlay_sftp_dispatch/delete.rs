@@ -188,7 +188,7 @@ fn delete_denials_are_unwrapped_once_and_distinct_details_stay_in_order() {
 fn delete_cancel_after_denial_reopens_without_error_or_automatic_retry() {
     use crate::runtime::sftp_runtime::pause_tests::{DeleteDirectory, Target};
     use crate::shell::ui_test_support::{click, offline_window, wait};
-    use gpui_kit::test::TestWindowExt;
+
 
     let root = tempfile::tempdir().unwrap();
     let (app, shell, mut ui) = offline_window(root.path());

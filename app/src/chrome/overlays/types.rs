@@ -131,7 +131,6 @@ pub enum QuickConnectStep {
     #[default]
     Protocol,
     Username,
-    KnownHost,
     Auth,
 }
 
@@ -382,7 +381,6 @@ impl QuickConnectState {
         match self.step {
             QuickConnectStep::Protocol => !effective_host.is_empty(),
             QuickConnectStep::Username => !username.trim().is_empty(),
-            QuickConnectStep::KnownHost => true,
             QuickConnectStep::Auth => {
                 if selected_identity.is_some() && self.protocol != HostProtocol::Telnet {
                     return usable_identity;
@@ -420,7 +418,7 @@ impl QuickConnectState {
                 }
                 false
             }
-            QuickConnectStep::Username | QuickConnectStep::KnownHost => {
+            QuickConnectStep::Username => {
                 self.step = QuickConnectStep::Auth;
                 false
             }
@@ -435,7 +433,6 @@ impl QuickConnectState {
         self.step = match self.step {
             QuickConnectStep::Protocol => QuickConnectStep::Protocol,
             QuickConnectStep::Username => QuickConnectStep::Protocol,
-            QuickConnectStep::KnownHost => QuickConnectStep::Username,
             QuickConnectStep::Auth => {
                 if self.protocol == HostProtocol::Vnc {
                     QuickConnectStep::Protocol
@@ -623,7 +620,6 @@ pub enum OverlayAction {
     TransferCommand(super::super::sftp::global_center::Command, Option<String>),
     TransferConflict(super::super::sftp::state::SftpAction),
     ClearTransferHistory,
-    OpenSftpView,
     // Cloud Sync popover (`SyncStatusButton.tsx`)
     SyncNow,
     StopSync,

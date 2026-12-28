@@ -84,12 +84,14 @@ pub(crate) fn media_command(tool: &str) -> Command {
             }
         })
         .unwrap_or_else(|| PathBuf::from(executable));
-    let mut cmd = Command::new(binary);
+    let cmd = Command::new(binary);
     #[cfg(windows)]
-    {
+    let cmd = {
+        let mut cmd = cmd;
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
-    }
+        cmd
+    };
     cmd
 }
 

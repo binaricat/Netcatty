@@ -1,7 +1,6 @@
 use super::*;
 use crate::theme::NetcattyTokens;
 use crate::ui_bridge::to_ui_tokens;
-use netcatty_forms::NcInput;
 use netcatty_ui::prelude::{NcButton, NcButtonVariant, NcDialog};
 
 pub(super) struct NameDialog {

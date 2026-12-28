@@ -98,7 +98,7 @@ fn close_during_real_ssh_handshake_removes_the_tab_before_late_server_reply() {
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let id = store(&shell, &mut ui, listener.local_addr().unwrap().port());
     let (tab, session) = open(&shell, &mut ui, &id);
     listener.set_nonblocking(true).unwrap();
@@ -133,7 +133,7 @@ fn close_during_real_ssh_handshake_removes_the_tab_before_late_server_reply() {
 #[ignore = "requires the isolated loopback SSH fixture"]
 fn saved_ssh_host_cancels_trust_and_password_then_uses_credentials_only_once() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
     let id = store(&shell, &mut ui, 22222);
@@ -226,7 +226,7 @@ fn saved_ssh_host_cancels_trust_and_password_then_uses_credentials_only_once() {
 #[ignore = "requires the isolated loopback SSH fixture"]
 fn rejected_saved_and_typed_ssh_passwords_show_retry_and_keep_the_original_saved_value() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let id = store(&shell, &mut ui, 22222);
     let saved_password = "unusable-test-fixture-credential";
@@ -370,7 +370,7 @@ fn unavailable_saved_credential_asks_before_any_socket_in_terminal_and_host_test
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let id = store(&shell, &mut ui, listener.local_addr().unwrap().port());
     store_previous_device_password(&shell, &mut ui, &id);
     let (tab, session) = open(&shell, &mut ui, &id);
@@ -445,7 +445,7 @@ fn unavailable_saved_credential_asks_before_any_socket_in_terminal_and_host_test
 #[ignore = "requires the isolated loopback SSH fixture"]
 fn portable_ssh_password_reentry_authenticates_once_without_overwriting_the_old_value() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let id = store(&shell, &mut ui, 22222);
     store_previous_device_password(&shell, &mut ui, &id);
@@ -546,7 +546,7 @@ fn real_ssh_agent_uses_only_the_group_selected_public_key() {
             .unwrap()
             .success());
     }
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
     let id = "group-selected-agent";
@@ -685,7 +685,7 @@ fn type_command(ui: &mut VisualTestContext, text: &str) {
 fn saved_host_password_is_used_only_after_manual_confirmation_on_real_su() {
 
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let port = std::env::var("NETCATTY_SU_TEST_PORT")
         .unwrap()
@@ -926,7 +926,7 @@ fn password_assist_settings_select_all_three_modes_and_reopen_without_resetting_
     let mut seed = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
     seed.update_settings(|s| s.terminal_settings.password_prompt_assist = "picker".to_string())
         .unwrap();
-    let (mut app, shell, mut main) = window(dir.path());
+    let (app, shell, mut main) = window(dir.path());
     let handle = main.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.open_settings(w, cx);
@@ -972,7 +972,7 @@ fn group_form_credentials_authenticate_a_saved_child_on_real_openssh() {
     use crate::chrome::vault::aside::{group_protocols::{SSH_PASS,AUTH},KEY_GROUP_USER,KEY_GROUP_PORT};
     use crate::shell::ui_test_support::scroll_click;
     let root=tempfile::tempdir().unwrap();
-    let (mut app,shell,mut ui)=window(root.path());
+    let (app,shell,mut ui)=window(root.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let port=std::env::var("NETCATTY_SU_TEST_PORT").unwrap();
     let password=std::env::var("NETCATTY_SU_TEST_PASSWORD").unwrap();
@@ -1083,7 +1083,7 @@ fn credential_owner_uses_the_dialed_host_and_rejects_a_group_port_edited_during_
     let profile = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let group = "Operations";
     let config = |port| GroupConfig {
         path: group.into(),
@@ -1147,7 +1147,7 @@ fn credential_owner_uses_the_dialed_host_and_rejects_a_group_port_edited_during_
 fn saving_an_inherited_jump_login_updates_only_its_saved_host() {
     use netcatty_domain::models::{GroupConfig, HostChainConfig};
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
     let password = std::env::var("NETCATTY_SSH_TEST_PASSWORD").unwrap();
     let hop = Host {

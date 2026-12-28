@@ -61,7 +61,7 @@ fn card_focus(edit: bool, fail: bool) {
         "id": "focus", "label": "Focus", "protocol": "telnet",
         "hostname": "127.0.0.1", "port": port, "telnetPort": port,
     })).unwrap()).unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     if edit {
         for action in [VaultAction::EditHost("focus".into()), VaultAction::CloseAside] {
             ui.update(|w, cx| {
@@ -116,7 +116,7 @@ fn toolbar_encoding_switch_updates_telnet_auto_login_on_the_live_connection() {
         "hostname": "127.0.0.1", "port": port, "telnetPort": port, "charset": "GBK",
         "telnetUsername": "测试户", "telnetPassword": "口令甲",
     })).unwrap()).unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let session = activate(&mut ui, &shell, "vault-host-card-encoded-telnet");
     let mut peer = None;
     wait(&mut ui, "saved Telnet host attaches to the real TCP socket", |ui| {
@@ -1991,7 +1991,7 @@ fn host_editor_timestamps_update_existing_telnet_panes_after_save() {
         "protocol": "telnet", "port": port, "telnetPort": port
     })).unwrap()).unwrap();
 
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let first = activate(&mut ui, &shell, "vault-host-card-clock-telnet");
     let receive = |ui: &mut VisualTestContext, session: &Entity<TerminalSessionEntity>| {
         let mut peer = None;

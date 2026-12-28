@@ -1,8 +1,10 @@
 //! OS auto-launch registration and `--hidden` cold-start helper (`SET-05`).
 
 use std::ffi::OsStr;
+#[cfg(any(test, target_os = "linux"))]
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, target_os = "linux"))]
 const DESKTOP_FILENAME: &str = "netcatty.desktop";
 
 /// Returns `true` when the process was launched with `--hidden` (e.g. from OS autostart).
@@ -10,6 +12,7 @@ pub fn started_hidden(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> bool
     args.into_iter().any(|a| a.as_ref() == "--hidden")
 }
 
+#[cfg(any(test, target_os = "linux"))]
 /// Format an XDG `.desktop` autostart entry launching `<exe> --hidden`.
 pub fn desktop_entry_content(exe: &Path) -> Result<String, String> {
     let path = exe
@@ -33,6 +36,7 @@ pub fn desktop_entry_content(exe: &Path) -> Result<String, String> {
     ))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 /// Resolve the XDG autostart directory (`${XDG_CONFIG_HOME:-$HOME/.config}/autostart`).
 pub fn autostart_dir_with_env(
     xdg_config_home: Option<&OsStr>,
@@ -45,6 +49,7 @@ pub fn autostart_dir_with_env(
     Some(base.join("autostart"))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn entry_enabled(dir: &Path, exe: &Path) -> Result<bool, String> {
     let path = dir.join(DESKTOP_FILENAME);
     let metadata = match std::fs::symlink_metadata(&path) {
@@ -62,6 +67,7 @@ fn entry_enabled(dir: &Path, exe: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 /// Idempotently write or remove `netcatty.desktop` inside `autostart_dir`.
 pub fn set_auto_launch_in_dir(
     autostart_dir: &Path,
@@ -91,7 +97,7 @@ const UNSUPPORTED: &str = "Login startup is unavailable for this installation";
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 mod macos;
 #[cfg(windows)]
 mod windows;

@@ -52,6 +52,7 @@ fn desktop_sync_waits_only_for_unverified_independent_connections() {
     assert_eq!(list(&settings).len(), 2);
 }
 
+#[cfg(test)]
 pub fn remember<T: Serialize>(
     settings: &mut SettingsRuntime,
     vault: &VaultRuntime,

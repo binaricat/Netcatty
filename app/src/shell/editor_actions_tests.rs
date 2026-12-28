@@ -79,7 +79,7 @@ fn scp_editor_only_offers_local_copies_in_the_loaded_encoding() {
     std::fs::create_dir(&dir).unwrap();
     let file = dir.join("latin.txt");
     std::fs::write(&file, b"caf\xe9\r\n").unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|_, cx| shell.update(cx, |s, cx| {
         s.set_active_tab_id(SFTP_TAB_ID.into());
         let owner = s.sftp_state.left.active_tab_mut().unwrap();
@@ -173,7 +173,7 @@ fn scp_editor_only_offers_local_copies_in_the_loaded_encoding() {
 #[::core::prelude::v1::test]
 fn copy_result_follows_the_request_even_after_switching_documents() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let dest = root.path().join("snapshot");
     let request = ui.update(|_, cx| shell.update(cx, |s, cx| {
         s.editor_state.open_file("a".into(), "/a".into(), "remote".into(), "first".into());
@@ -205,7 +205,7 @@ fn copy_result_follows_the_request_even_after_switching_documents() {
 #[::core::prelude::v1::test]
 fn remote_editor_copy_never_replaces_a_file_or_marks_the_source_saved() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, _| {
             s.set_active_tab_id(SFTP_TAB_ID.into());
@@ -299,7 +299,7 @@ fn close_dirty_editor(keep_session: bool) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("notes.txt");
     std::fs::write(&file, "\u{feff}from disk\r\n").unwrap();
-    let (mut test, shell, mut ui) = window(&root);
+    let (test, shell, mut ui) = window(&root);
     ui.update(|_, cx| {
         shell.update(cx, |s, cx| {
             s.set_active_tab_id(SFTP_TAB_ID.into());
@@ -541,7 +541,7 @@ fn close_dirty_editor(keep_session: bool) {
     }
     ui.update(|_, cx| shell.read(cx).persist_session_tabs(cx));
     test.quit();
-    let (mut reopened, shell, ui) = super::super::ui_test_support::offline_window(&root);
+    let (reopened, shell, ui) = super::super::ui_test_support::offline_window(&root);
     ui.read(|cx| {
         let s = shell.read(cx);
         assert!(s.editor_state.tabs.is_empty());

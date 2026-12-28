@@ -1,8 +1,5 @@
 use super::*;
 
-pub const DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_ENABLED: bool = false;
-pub const DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB: SidePanelTool = SidePanelTool::Scripts;
-
 /// 1:1 port of `detectVendorFromSshVersion` (`domain/sshServerVendor.mjs`).
 pub fn detect_vendor_from_ssh_version(software_version: Option<&str>) -> &'static str {
     let raw = software_version.unwrap_or("").trim();
@@ -343,6 +340,7 @@ pub fn move_side_panel_tab_map<T: Clone>(
     }
 }
 
+#[cfg(test)]
 /// 1:1 port of `moveSidePanelTabSet` (`domain/workspaceSidePanelTabRemap.ts:142-173`).
 pub fn move_side_panel_tab_set(
     source: &HashSet<String>,
@@ -476,12 +474,14 @@ pub fn resolve_side_panel_toggle_intent(
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiSidePanelToggleIntent {
     CloseTerminalSidePanel,
     OpenAi,
 }
 
+#[cfg(test)]
 /// 1:1 port of `resolveAiSidePanelToggleIntent` (`application/state/resolveAiSidePanelToggleIntent.ts`).
 pub fn resolve_ai_side_panel_toggle_intent(
     active_panel: Option<&DomainSidePanelTool>,
@@ -496,6 +496,7 @@ pub fn resolve_ai_side_panel_toggle_intent(
     }
 }
 
+#[cfg(test)]
 /// 1:1 port of `resolveScriptsSidePanelShortcutIntent` (`components/TerminalLayer.tsx`).
 pub fn resolve_scripts_side_panel_shortcut_intent(
     active_panel: Option<&DomainSidePanelTool>,
@@ -592,14 +593,6 @@ impl SidePanelLiveStore {
         }
         self.current = next;
         true
-    }
-
-    pub fn snapshot(&self, enabled: bool) -> SidePanelLiveSnapshot {
-        if enabled {
-            self.current.clone()
-        } else {
-            SidePanelLiveSnapshot::default()
-        }
     }
 
     /// Retains tab's last snapshot across reveal gaps (`sidePanelLiveTabIsolation.test.ts`).
