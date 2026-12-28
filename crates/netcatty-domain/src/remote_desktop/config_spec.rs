@@ -197,6 +197,34 @@ pub fn sanitize_rdp_config(config: &RdpConfig) -> Option<RdpConfig> {
         out.remote_application_program = Some(s);
         any = true;
     }
+    if let Some(s) = trim_non_empty(config.remote_application_cmdline.as_deref()) {
+        out.remote_application_cmdline = Some(s);
+        any = true;
+    }
+    if let Some(s) = trim_non_empty(config.remote_application_name.as_deref()) {
+        out.remote_application_name = Some(s);
+        any = true;
+    }
+    if let Some(s) = trim_non_empty(config.remote_application_file.as_deref()) {
+        out.remote_application_file = Some(s);
+        any = true;
+    }
+    if let Some(s) = trim_non_empty(config.remote_application_icon.as_deref()) {
+        out.remote_application_icon = Some(s);
+        any = true;
+    }
+    if let Some(v) = config.remote_application_expand_cmdline {
+        out.remote_application_expand_cmdline = Some(v);
+        any = true;
+    }
+    if let Some(v) = config.remote_application_expand_working_dir {
+        out.remote_application_expand_working_dir = Some(v);
+        any = true;
+    }
+    if let Some(v) = config.disable_remote_app_caps_check {
+        out.disable_remote_app_caps_check = Some(v);
+        any = true;
+    }
 
     // Never retain plaintext `password`, `sharedFolders`, `localDrives`, or unknown `extras`.
     out.extras.clear();
@@ -244,6 +272,13 @@ pub fn normalize_rdp_config(config: Option<&RdpConfig>) -> RdpConfig {
         if s.shell_working_dir.is_some() { out.shell_working_dir = s.shell_working_dir; }
         if s.remote_application_mode.is_some() { out.remote_application_mode = s.remote_application_mode; }
         if s.remote_application_program.is_some() { out.remote_application_program = s.remote_application_program; }
+        if s.remote_application_cmdline.is_some() { out.remote_application_cmdline = s.remote_application_cmdline; }
+        if s.remote_application_name.is_some() { out.remote_application_name = s.remote_application_name; }
+        if s.remote_application_file.is_some() { out.remote_application_file = s.remote_application_file; }
+        if s.remote_application_icon.is_some() { out.remote_application_icon = s.remote_application_icon; }
+        if s.remote_application_expand_cmdline.is_some() { out.remote_application_expand_cmdline = s.remote_application_expand_cmdline; }
+        if s.remote_application_expand_working_dir.is_some() { out.remote_application_expand_working_dir = s.remote_application_expand_working_dir; }
+        if s.disable_remote_app_caps_check.is_some() { out.disable_remote_app_caps_check = s.disable_remote_app_caps_check; }
     }
     out
 }

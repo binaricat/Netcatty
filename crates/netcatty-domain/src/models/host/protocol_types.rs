@@ -443,6 +443,20 @@ pub struct RdpConfig {
     pub remote_application_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_application_program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_cmdline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_expand_cmdline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_application_expand_working_dir: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_remote_app_caps_check: Option<bool>,
     #[serde(flatten)]
     pub extras: BTreeMap<String, Value>,
 }

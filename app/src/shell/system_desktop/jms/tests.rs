@@ -137,3 +137,68 @@ fn jms_system_dispatch_waits_for_unlock_and_releases_private_files() {
     }
     assert!(rx.try_recv().is_err());
 }
+
+#[::core::prelude::v1::test]
+fn jms_system_handoff_preserves_remote_app_fields_and_keeps_exclusions() {
+    let payload = serde_json::json!({
+        "protocol": "rdp",
+        "token": {"id": "tok-app", "value": "example-token"},
+        "file": {
+            "name": "remoteapp.rdp",
+            "content": concat!(
+                "full address:s:jms.example.com:33890\r\n",
+                "username:s:alice|tok-app\r\n",
+                "password 51:b:example-token\r\n",
+                "redirectdrives:i:1\r\n",
+                "gatewayhostname:s:other.invalid\r\n",
+                "authentication level:i:0\r\n",
+                "alternate shell:s:example\r\n",
+                "remoteapplicationmode:i:1\r\n",
+                "remoteapplicationprogram:s:||chrome\r\n",
+                "remoteapplicationcmdline:s:--app-token=abc123\r\n",
+                "remoteapplicationname:s:Chrome\r\n",
+                "remoteapplicationfile:s:C:\\Apps\\chrome.exe\r\n",
+                "remoteapplicationicon:s:C:\\Apps\\chrome.ico\r\n",
+                "remoteapplicationexpandcmdline:i:1\r\n",
+                "remoteapplicationexpandworkingdir:i:0\r\n",
+                "disableremoteappcapscheck:i:1\r\n",
+            )
+        }
+    });
+    let url = format!(
+        "jms://{}",
+        base64::engine::general_purpose::STANDARD.encode(payload.to_string())
+    );
+    let target = parse_jms_deep_link(&url).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let opener: Opener = Arc::new(move |p| {
+        tx.send(std::fs::read_to_string(p)?).unwrap();
+        Ok(())
+    });
+    let _dir = handoff(target, root.path(), &opener, CancellationToken::new()).unwrap();
+    let data = rx.recv().unwrap();
+    for field in [
+        "remoteapplicationmode:i:1",
+        "remoteapplicationprogram:s:||chrome",
+        "remoteapplicationcmdline:s:--app-token=abc123",
+        "remoteapplicationname:s:Chrome",
+        r"remoteapplicationfile:s:C:\Apps\chrome.exe",
+        r"remoteapplicationicon:s:C:\Apps\chrome.ico",
+        "remoteapplicationexpandcmdline:i:1",
+        "remoteapplicationexpandworkingdir:i:0",
+        "disableremoteappcapscheck:i:1",
+    ] {
+        assert!(data.lines().any(|l| l == field), "missing {field}");
+    }
+    for key in [
+        "password",
+        "example-token",
+        "gatewayhostname",
+        "redirectdrives",
+        "alternate shell",
+        "authentication level",
+    ] {
+        assert!(!data.contains(key), "unexpected {key}");
+    }
+}

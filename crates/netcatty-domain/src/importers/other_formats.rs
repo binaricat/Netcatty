@@ -609,6 +609,14 @@ impl VaultImporter for RdpFileImporter {
             shell_working_dir: rdp.and_then(|r| r.shell_working_dir.clone()),
             remote_application_mode: rdp.and_then(|r| r.remote_application_mode),
             remote_application_program: rdp.and_then(|r| r.remote_application_program.clone()),
+            remote_application_cmdline: rdp.and_then(|r| r.remote_application_cmdline.clone()),
+            remote_application_name: rdp.and_then(|r| r.remote_application_name.clone()),
+            remote_application_file: rdp.and_then(|r| r.remote_application_file.clone()),
+            remote_application_icon: rdp.and_then(|r| r.remote_application_icon.clone()),
+            remote_application_expand_cmdline: rdp.and_then(|r| r.remote_application_expand_cmdline),
+            remote_application_expand_working_dir: rdp
+                .and_then(|r| r.remote_application_expand_working_dir),
+            disable_remote_app_caps_check: rdp.and_then(|r| r.disable_remote_app_caps_check),
         };
         Ok(crate::remote_desktop::generate_rdp_file_content(&spec))
     }

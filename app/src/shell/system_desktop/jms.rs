@@ -18,8 +18,10 @@ impl SystemDesktopClients {
 }
 
 // A deep link is untrusted even when the user has enabled the handler. Build one
-// canonical destination, excluding raw password properties, gateways, local
-// device redirection, shell commands and certificate/security overrides.
+// canonical destination with display, audio/clipboard, load-balancing, and
+// RemoteApp launch properties, excluding raw password properties, gateways,
+// local device redirection, alternate shell commands, and certificate/security
+// overrides.
 fn handoff(
     target: JmsDeepLinkTarget,
     root: &Path,
@@ -44,6 +46,11 @@ fn handoff(
                 Some(target.username.as_str()),
                 target.domain.as_deref(),
                 config.load_balance_info.as_deref(),
+                config.remote_application_program.as_deref(),
+                config.remote_application_cmdline.as_deref(),
+                config.remote_application_name.as_deref(),
+                config.remote_application_file.as_deref(),
+                config.remote_application_icon.as_deref(),
                 Some(host)
             ]
             .into_iter()
@@ -69,6 +76,15 @@ fn handoff(
         clipboard_sync: config.clipboard_sync,
         audio_enabled: config.audio_enabled,
         load_balance_info: config.load_balance_info,
+        remote_application_mode: config.remote_application_mode,
+        remote_application_program: config.remote_application_program,
+        remote_application_cmdline: config.remote_application_cmdline,
+        remote_application_name: config.remote_application_name,
+        remote_application_file: config.remote_application_file,
+        remote_application_icon: config.remote_application_icon,
+        remote_application_expand_cmdline: config.remote_application_expand_cmdline,
+        remote_application_expand_working_dir: config.remote_application_expand_working_dir,
+        disable_remote_app_caps_check: config.disable_remote_app_caps_check,
         ..Default::default()
     };
     let mut builder = tempfile::Builder::new();

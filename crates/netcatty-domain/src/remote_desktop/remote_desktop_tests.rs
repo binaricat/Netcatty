@@ -288,6 +288,130 @@ mod tests {
         assert!(emitted.contains("audiomode:i:2\r\n"));
         assert!(emitted.contains("enablecredsspsupport:i:0\r\n"));
         assert!(emitted.contains("authentication level:i:0\r\n"));
+        assert!(!emitted.contains("remoteapplication"));
+        assert!(!emitted.contains("disableremoteappcapscheck"));
+    }
+
+    #[test]
+    fn rdp_file_round_trips_remote_app_properties_and_omits_them_for_normal_rdp() {
+        let raw = concat!(
+            "full address:s:jms.example.com:33890\r\n",
+            "username:s:alice|token-id\r\n",
+            "remoteapplicationmode:i:1\r\n",
+            "remoteapplicationprogram:s:||chrome\r\n",
+            "remoteapplicationcmdline:s:--app=https://intranet.example --profile=work\r\n",
+            "remoteapplicationname:s:Chrome Browser\r\n",
+            "remoteapplicationfile:s:C:\\Program Files\\Chrome\\chrome.exe\r\n",
+            "remoteapplicationicon:s:C:\\Program Files\\Chrome\\chrome.ico\r\n",
+            "remoteapplicationexpandcmdline:i:1\r\n",
+            "remoteapplicationexpandworkingdir:i:0\r\n",
+            "disableremoteappcapscheck:i:1\r\n",
+        );
+
+        let parsed = parse_rdp_file(raw);
+        assert_eq!(parsed.remote_application_mode, Some(true));
+        assert_eq!(parsed.remote_application_program.as_deref(), Some("||chrome"));
+        assert_eq!(
+            parsed.remote_application_cmdline.as_deref(),
+            Some("--app=https://intranet.example --profile=work")
+        );
+        assert_eq!(parsed.remote_application_name.as_deref(), Some("Chrome Browser"));
+        assert_eq!(
+            parsed.remote_application_file.as_deref(),
+            Some(r"C:\Program Files\Chrome\chrome.exe")
+        );
+        assert_eq!(
+            parsed.remote_application_icon.as_deref(),
+            Some(r"C:\Program Files\Chrome\chrome.ico")
+        );
+        assert_eq!(parsed.remote_application_expand_cmdline, Some(true));
+        assert_eq!(parsed.remote_application_expand_working_dir, Some(false));
+        assert_eq!(parsed.disable_remote_app_caps_check, Some(true));
+
+        let cfg = parsed_rdp_file_to_rdp_config(&parsed);
+        assert_eq!(cfg.remote_application_mode, Some(true));
+        assert_eq!(cfg.remote_application_program.as_deref(), Some("||chrome"));
+        assert_eq!(
+            cfg.remote_application_cmdline.as_deref(),
+            Some("--app=https://intranet.example --profile=work")
+        );
+        assert_eq!(cfg.remote_application_name.as_deref(), Some("Chrome Browser"));
+        assert_eq!(
+            cfg.remote_application_file.as_deref(),
+            Some(r"C:\Program Files\Chrome\chrome.exe")
+        );
+        assert_eq!(
+            cfg.remote_application_icon.as_deref(),
+            Some(r"C:\Program Files\Chrome\chrome.ico")
+        );
+        assert_eq!(cfg.remote_application_expand_cmdline, Some(true));
+        assert_eq!(cfg.remote_application_expand_working_dir, Some(false));
+        assert_eq!(cfg.disable_remote_app_caps_check, Some(true));
+
+        let normalized = normalize_rdp_config(Some(&cfg));
+        assert_eq!(normalized.remote_application_cmdline, cfg.remote_application_cmdline);
+        assert_eq!(normalized.remote_application_name, cfg.remote_application_name);
+        assert_eq!(normalized.remote_application_file, cfg.remote_application_file);
+        assert_eq!(normalized.remote_application_icon, cfg.remote_application_icon);
+        assert_eq!(normalized.remote_application_expand_cmdline, Some(true));
+        assert_eq!(normalized.remote_application_expand_working_dir, Some(false));
+        assert_eq!(normalized.disable_remote_app_caps_check, Some(true));
+
+        let json_val = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            json_val["remoteApplicationCmdline"],
+            "--app=https://intranet.example --profile=work"
+        );
+        assert_eq!(json_val["remoteApplicationName"], "Chrome Browser");
+        assert_eq!(
+            json_val["remoteApplicationFile"],
+            r"C:\Program Files\Chrome\chrome.exe"
+        );
+        assert_eq!(
+            json_val["remoteApplicationIcon"],
+            r"C:\Program Files\Chrome\chrome.ico"
+        );
+        assert_eq!(json_val["remoteApplicationExpandCmdline"], true);
+        assert_eq!(json_val["remoteApplicationExpandWorkingDir"], false);
+        assert_eq!(json_val["disableRemoteAppCapsCheck"], true);
+
+        let emitted = generate_rdp_file_content(&GenerateRdpFileSpec {
+            hostname: parsed.hostname.clone(),
+            port: Some(parsed.port),
+            username: Some(parsed.username.clone()),
+            remote_application_mode: normalized.remote_application_mode,
+            remote_application_program: normalized.remote_application_program,
+            remote_application_cmdline: normalized.remote_application_cmdline,
+            remote_application_name: normalized.remote_application_name,
+            remote_application_file: normalized.remote_application_file,
+            remote_application_icon: normalized.remote_application_icon,
+            remote_application_expand_cmdline: normalized.remote_application_expand_cmdline,
+            remote_application_expand_working_dir: normalized.remote_application_expand_working_dir,
+            disable_remote_app_caps_check: normalized.disable_remote_app_caps_check,
+            ..Default::default()
+        });
+        for expected in [
+            "remoteapplicationmode:i:1\r\n",
+            "remoteapplicationprogram:s:||chrome\r\n",
+            "remoteapplicationcmdline:s:--app=https://intranet.example --profile=work\r\n",
+            "remoteapplicationname:s:Chrome Browser\r\n",
+            "remoteapplicationfile:s:C:\\Program Files\\Chrome\\chrome.exe\r\n",
+            "remoteapplicationicon:s:C:\\Program Files\\Chrome\\chrome.ico\r\n",
+            "remoteapplicationexpandcmdline:i:1\r\n",
+            "remoteapplicationexpandworkingdir:i:0\r\n",
+            "disableremoteappcapscheck:i:1\r\n",
+        ] {
+            assert!(emitted.contains(expected), "missing {expected} in:\n{emitted}");
+        }
+
+        let normal = generate_rdp_file_content(&GenerateRdpFileSpec {
+            hostname: "win.example.com".into(),
+            port: Some(3389),
+            username: Some("alice".into()),
+            ..Default::default()
+        });
+        assert!(!normal.contains("remoteapplication"));
+        assert!(!normal.contains("disableremoteappcapscheck"));
     }
 
     #[test]
