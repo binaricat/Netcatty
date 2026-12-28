@@ -1669,7 +1669,7 @@ async fn ssh05_passphrase_stale_purge_and_remember_outcome_events() {
         use_ssh_agent: false,
         keys: vec![SshKeyMaterial {
             key_id: Some("vault-key-42".into()),
-            label: "encrypted-key".into(),
+            label: "work-key".into(),
             private_key_pem: Some(encrypted_pem),
             private_key_path: Some(std::path::PathBuf::from("/tmp/mock_id_ed25519")),
             certificate_openssh: None,

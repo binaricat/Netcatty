@@ -51,6 +51,7 @@ des = { version = "0.9", features = ["zeroize"] }
 num-bigint = "0.4"
 notify.workspace = true
 parking_lot.workspace = true
+pkcs8 = { version = "0.11", features = ["pem", "encryption"] }
 portable-pty.workspace = true
 regex.workspace = true
 reqwest.workspace = true

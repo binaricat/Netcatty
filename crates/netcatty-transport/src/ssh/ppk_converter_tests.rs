@@ -409,3 +409,31 @@ fn traditional_rsa_pem_uses_dek_info_and_retries_only_unlock_failures() {
         Err(PrivateKeyNormalizeError::Unsupported(_))
     ));
 }
+
+#[test]
+fn pkcs8_passphrase_follows_the_key_after_pem_repair() {
+    let key: ssh_key::PrivateKey = ssh_key::private::Ed25519Keypair::from_seed(&[42; 32]).into();
+    let mut encrypted = Vec::new();
+    russh::keys::encode_pkcs8_pem_encrypted(&key, b"fixture", 2048, &mut encrypted).unwrap();
+    let encrypted = String::from_utf8(encrypted).unwrap().replace('\n', "\\n");
+    assert!(matches!(
+        normalize_private_key_for_ssh(&encrypted, None),
+        Err(PrivateKeyNormalizeError::Passphrase(_))
+    ));
+    let (pem, pass) = normalize_private_key_for_ssh(&encrypted, Some("fixture")).unwrap();
+    let decoded = russh::keys::decode_secret_key(&pem, pass.as_deref()).unwrap();
+    assert_eq!(decoded.public_key(), key.public_key());
+
+    let mut plain = Vec::new();
+    russh::keys::encode_pkcs8_pem(&key, &mut plain).unwrap();
+    let plain = String::from_utf8(plain).unwrap();
+    let (pem, pass) = normalize_private_key_for_ssh(&plain, Some("stale")).unwrap();
+    assert!(pass.is_none());
+    assert_eq!(russh::keys::decode_secret_key(&pem, None).unwrap().public_key(), key.public_key());
+
+    let invalid = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMAA=\n-----END ENCRYPTED PRIVATE KEY-----";
+    assert!(!matches!(
+        normalize_private_key_for_ssh(invalid, None),
+        Err(PrivateKeyNormalizeError::Passphrase(_))
+    ));
+}
