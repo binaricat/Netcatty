@@ -3,6 +3,7 @@ use gpui_kit::component::WindowExt as _;
 
 impl Render for NetcattyShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_cwd_probe_policy_cache(cx);
         #[cfg(target_os = "macos")]
         self.vault_idle.observe(self.active_tab_id == VAULT_TAB_ID, window, cx);
         if self.active_tab_id == VAULT_TAB_ID && self.vault_nav_section == VaultNavSection::KnownHosts {

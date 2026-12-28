@@ -305,6 +305,34 @@ impl NetcattyShell {
         tabs
     }
 
+    pub(super) fn refresh_cwd_probe_policy_cache(&mut self, cx: &App) {
+        if self.cwd_probe_policies.is_empty() {
+            return;
+        }
+        let want = self.should_probe_command_cwd(cx);
+        for (id, entity) in self.workspace_controller.sessions.session_entities() {
+            let Some(cell) = self.cwd_probe_policies.get(&id) else {
+                continue;
+            };
+            let protocol = entity.read(cx).protocol.clone();
+            let value = if protocol == "ssh" {
+                if self.ssh_accepts_directory_probe(&id) {
+                    Some(want)
+                } else {
+                    None
+                }
+            } else if protocol == "local" {
+                Some(want)
+            } else {
+                continue;
+            };
+            cell.set(value);
+        }
+        self.cwd_probe_policies.retain(|id, _| {
+            self.workspace_controller.sessions.get_session(id).is_some()
+        });
+    }
+
     pub(super) fn bind_terminal_transport(
         &mut self,
         tab: &WorkTabItem,
@@ -313,14 +341,14 @@ impl NetcattyShell {
         cx: &mut Context<Self>,
     ) {
         if entity.read(cx).protocol == "ssh" {
-            let owner = cx.weak_entity();
-            let id = session_id.to_owned();
-            entity.update(cx, |terminal, _| terminal.set_remote_cwd_probe_policy(move |cx| {
-                let owner = owner.upgrade()?;
-                let shell = owner.read(cx);
-                if !shell.ssh_accepts_directory_probe(&id) { return None; }
-                Some(shell.should_probe_command_cwd(cx))
-            }));
+            let initial = if self.ssh_accepts_directory_probe(session_id) {
+                Some(self.should_probe_command_cwd(cx))
+            } else {
+                None
+            };
+            let cell = std::rc::Rc::new(std::cell::Cell::new(initial));
+            self.cwd_probe_policies.insert(session_id.to_owned(), cell.clone());
+            entity.update(cx, |terminal, _| terminal.set_remote_cwd_probe_policy(move |_| cell.get()));
         } else if matches!(entity.read(cx).protocol.as_str(), "mosh" | "et") {
             let invalidates_cwd = self.workspace_controller.sessions.session_launch_spec(session_id)
                 .and_then(TerminalLaunchSpec::ssh_config)
@@ -332,10 +360,9 @@ impl NetcattyShell {
         if entity.read(cx).protocol == "local" {
             // The engine checks the resolved executable on every attempt, including
             // implicit platform defaults and a changed shell on reconnect.
-            let owner = cx.weak_entity();
-            entity.update(cx, |s, _| s.enable_local_cwd_probe(move |cx| {
-                owner.upgrade().is_some_and(|shell| shell.read(cx).should_probe_command_cwd(cx))
-            }));
+            let cell = std::rc::Rc::new(std::cell::Cell::new(Some(self.should_probe_command_cwd(cx))));
+            self.cwd_probe_policies.insert(session_id.to_owned(), cell.clone());
+            entity.update(cx, |s, _| s.enable_local_cwd_probe(move |_| cell.get().unwrap_or(false)));
             if let Some(host) = &tab.host_id {
                 self.bind_local_startup(entity, session_id, host, cx);
             }

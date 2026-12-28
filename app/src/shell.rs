@@ -643,6 +643,10 @@ pub struct NetcattyShell {
     terminal_screen_exports:std::collections::HashSet<String>,
     paste_confirmation: Option<(gpui_kit::WeakEntity<netcatty_terminal::TerminalView>,u64)>,
     script_library: script_library::ScriptLibrary,
+    /// Last directory-probe policy per session. Terminal command submission reads
+    /// this cache instead of borrowing NetcattyShell, which panics while the shell
+    /// is already being updated (script library click).
+    cwd_probe_policies: HashMap<String, std::rc::Rc<std::cell::Cell<Option<bool>>>>,
     quick_script_editor: Option<quick_script_editor::QuickScriptEditor>,
     #[allow(dead_code)]
     script_triggers: Arc<ScriptTriggerEngine>,
