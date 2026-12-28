@@ -44,6 +44,10 @@ ironrdp-core = { version = "0.3.1" }
 ironrdp-tokio = { version = "0.12.0", features = ["reqwest"] }
 x509-cert = "0.2"
 md5 = "0.8"
+# Read-only compatibility with traditional OpenSSL RSA PEM. Same versions as russh.
+pem-aes = { package = "aes", version = "0.9", features = ["zeroize"] }
+pem-cbc = { package = "cbc", version = "0.2", features = ["zeroize"] }
+des = { version = "0.9", features = ["zeroize"] }
 num-bigint = "0.4"
 notify.workspace = true
 parking_lot.workspace = true

@@ -574,7 +574,12 @@ pub(super) async fn try_auth_key_material(
             match ppk_converter::normalize_private_key_for_ssh(raw, passphrase) {
                 Ok(pair) => pair,
                 Err(ppk_converter::PrivateKeyNormalizeError::Passphrase(msg)) => {
-                    return Err(TransportError::Auth(format!("ERR_PPK_PASSPHRASE: {msg}")));
+                    let code = if ppk_converter::is_ppk_private_key(raw) {
+                        "ERR_PPK_PASSPHRASE"
+                    } else {
+                        "ERR_PRIVATE_KEY_PASSPHRASE"
+                    };
+                    return Err(TransportError::Auth(format!("{code}: {msg}")));
                 }
                 Err(ppk_converter::PrivateKeyNormalizeError::Unsupported(msg)) => {
                     return Err(TransportError::Auth(format!(

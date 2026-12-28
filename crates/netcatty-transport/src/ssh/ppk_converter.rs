@@ -12,6 +12,9 @@ use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+#[path = "legacy_rsa_pem.rs"]
+mod legacy_rsa_pem;
+
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 type HmacSha1 = Hmac<Sha1>;
 type HmacSha256 = Hmac<Sha256>;
@@ -659,6 +662,7 @@ pub fn repair_malformed_pem(text: &str) -> Option<Zeroizing<String>> {
 
 /// Normalize private key text for SSH authentication (`privateKeyNormalizer.cjs`, `11b2-145`):
 /// - Transparently converts PuTTY PPK v2/v3 keys into unencrypted OpenSSH PEM.
+/// - Unlocks traditional RSA PEM using the cipher in its DEK-Info header.
 /// - Repairs mangled PEM blocks (literal `\n`, collapsed spaces, indented lines).
 /// - Strips UTF-8 BOM and normalizes CRLF/CR line endings on PEM keys.
 /// - Rejects public-only keys or non-key garbage without echoing raw key content.
@@ -666,7 +670,7 @@ pub fn normalize_private_key_for_ssh(
     key_text: &str,
     passphrase: Option<&str>,
 ) -> Result<(Zeroizing<String>, Option<String>), PrivateKeyNormalizeError> {
-    let cleaned = strip_bom_and_normalize_lf(key_text);
+    let cleaned = Zeroizing::new(strip_bom_and_normalize_lf(key_text));
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Err(PrivateKeyNormalizeError::Invalid(
@@ -699,6 +703,10 @@ pub fn normalize_private_key_for_ssh(
         return Err(PrivateKeyNormalizeError::Invalid(
             "Unrecognized private key format (expected OpenSSH/PEM or PuTTY PPK)".into(),
         ));
+    }
+
+    if legacy_rsa_pem::has_headers(trimmed) {
+        return legacy_rsa_pem::unlock(trimmed, passphrase).map(|pem| (pem, None));
     }
 
     if russh::keys::decode_secret_key(trimmed, passphrase).is_err() {
