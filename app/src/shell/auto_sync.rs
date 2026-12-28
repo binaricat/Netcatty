@@ -40,6 +40,36 @@ pub(super) struct Preferences {
 }
 
 impl NetcattyShell {
+    pub(super) fn restore_sync_session(&self, cx: &mut Context<Self>) {
+        let lock = self.app_lock_runtime.read(cx);
+        if self.window_role != ShellWindowRole::Primary || self.app_locked || lock.is_locked() {
+            return;
+        }
+        let epoch = lock.version();
+        let Ok(runtime) = self.sync_runtime.clone().try_lock_owned() else { return };
+        if !runtime.can_restore_session() { return; }
+
+        // Never install a result that crossed an app lock or outlived the window.
+        let task = cx.background_executor().spawn(async move {
+            let candidate = runtime.prepare_session();
+            (runtime, candidate)
+        });
+        cx.spawn(async move |this, cx| {
+            let (mut runtime, candidate) = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                let lock = shell.app_lock_runtime.read(cx);
+                if !shell.app_locked && !lock.is_locked() && lock.version() == epoch {
+                    if let Some(candidate) = candidate {
+                        runtime.restore_session(candidate);
+                    }
+                }
+                drop(runtime);
+                shell.request_visible_sync_check();
+                cx.refresh_windows();
+            });
+        }).detach();
+    }
+
     pub(super) fn request_visible_sync_check(&self) {
         if crate::upgrade_pending() || self.app_locked || self.sync_recovery.is_some()
             || !self.auto_sync_prefs.as_ref().is_some_and(|p| p.connected && p.auto && p.restore_until.is_none())

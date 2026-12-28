@@ -60,6 +60,7 @@ impl SyncRuntime {
         self.state.pending_conflict = None;
         self.state.sync_state = SyncState::Idle;
 
+        self.forget_locked()?;
         let mut prepared = false;
         let mut history_changed = false;
         let result = vault.clear_local_collections(|| {

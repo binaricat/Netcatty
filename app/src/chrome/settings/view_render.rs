@@ -91,6 +91,7 @@ impl Render for SettingsWindowView {
         } else { self.cursor_form = None; }
         let unlocked = self.sync_runtime.try_lock().ok().map(|rt| {
             let st = rt.state();
+            self.state.sync_master_key_configured = st.master_key_config.is_some();
             let webdav = !self.migration.initialized
                 && self.state.sync_providers.iter().any(|p| p.id == "webdav" && p.connected);
             self.state.sync_webdav_key_pending = webdav && rt.pending_webdav_version().is_some();

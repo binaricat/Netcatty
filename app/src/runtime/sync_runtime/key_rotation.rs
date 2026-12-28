@@ -231,6 +231,7 @@ impl SyncRuntime {
         self.bump_security_generation();
         self.state.security_state = SecurityState::Unlocked;
         self.unlocked = Some((next.clone(), zeroize::Zeroizing::new(new_password.to_owned())));
+        self.remember_locked(new_password);
         Ok(next)
     }
 }

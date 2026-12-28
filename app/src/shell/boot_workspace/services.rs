@@ -83,6 +83,7 @@ impl NetcattyShell {
         if !primary {
             return;
         }
+        self.restore_sync_session(cx);
         let mcp = netcatty_transport::external_mcp_loopback::shared();
         if let Some(settings) = &mut self.settings_runtime {
             if let Err(error) = settings.restore_external_mcp(|current| {
