@@ -9,6 +9,30 @@ fn valid_address(value: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@' | '\\'))
 }
 
+// The Electron UI stores an empty destination on SOCKS rules. The native
+// representation has no fixed destination. Strip only these sentinels and
+// discard the previous process's live projection before decoding the rule.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(in crate::storage::desktop) fn transfer_same_profile(
+    payload: &mut SyncPayload,
+    mut rows: Vec<Value>,
+    confirm_start: impl FnOnce(usize) -> bool,
+) -> usize {
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        row.remove("status");
+        row.remove("error");
+        if row.get("type").is_some_and(|kind| kind == "dynamic") {
+            if row.get("remoteHost").is_some_and(|host| host == "") {
+                row.remove("remoteHost");
+            }
+            if row.get("remotePort").is_some_and(|port| port == 0) {
+                row.remove("remotePort");
+            }
+        }
+    }
+    transfer(payload, rows, confirm_start)
+}
+
 pub(in crate::storage::desktop) fn transfer(
     payload: &mut SyncPayload,
     rows: Vec<Value>,
@@ -44,7 +68,7 @@ pub(in crate::storage::desktop) fn transfer(
         .iter()
         .filter(|rule| rule.auto_start == Some(true))
         .count();
-    if active > 0 && !confirm_start(active) {
+    if active > 0 && (rules.len() != total || !confirm_start(active)) {
         for rule in &mut rules {
             if rule.auto_start == Some(true) {
                 rule.auto_start = Some(false);

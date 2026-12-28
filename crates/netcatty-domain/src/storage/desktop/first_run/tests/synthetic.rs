@@ -158,7 +158,6 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
         let db = root.join("Local Storage/leveldb");
         ensure_private_dir(&db);
         write_private_file(&db.join("LOCK"), &[]);
-        write_private_file(&db.join("CURRENT"), b"MANIFEST-000001\n");
         write_private_file(
             &db.join("MANIFEST-000001"),
             &fragment(b"\x01\x1aleveldb.BytewiseComparator\x02\x02"),
@@ -170,6 +169,11 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
                 panic!("unexpected connection")
             })
         };
+        assert!(import().is_err());
+        assert!(!store.vault_file_path().exists());
+        assert!(!native.join(SETTINGS_FILE_NAME).exists());
+        assert!(!native.join(health::RECEIPT).exists());
+        write_private_file(&db.join("CURRENT"), b"MANIFEST-000001\n");
         write_private_file(&log, &hosts_log("missing"));
         for _ in 0..2 {
             assert!(import().is_err());
@@ -182,6 +186,10 @@ fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
         let idb = root.join("IndexedDB/app_netcatty_0.indexeddb.leveldb");
         ensure_private_dir(&idb);
         write_private_file(&idb.join("LOCK"), &[]);
+        assert!(import().is_err());
+        assert!(!store.vault_file_path().exists());
+        assert!(!native.join(SETTINGS_FILE_NAME).exists());
+        assert!(!native.join(health::RECEIPT).exists());
         write_private_file(&idb.join("CURRENT"), b"MANIFEST-000001\n");
         write_private_file(
             &idb.join("MANIFEST-000001"),
@@ -312,7 +320,7 @@ fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and
     });
     let hosts = json!([
         {"id": "jump", "label": "Jump", "hostname": "jump.invalid", "username": "ops", "port": 22},
-        {"id": "app", "label": "App 🐈", "hostname": "app.invalid", "group": "Prod", "hostChain": {"hostIds": ["jump"]}, "proxyProfileId": "gw"}
+        {"id": "app", "label": "App 🐈", "hostname": "app.invalid", "sftpSudo": true, "group": "Prod", "hostChain": {"hostIds": ["jump"]}, "proxyProfileId": "gw"}
     ]);
     let proxies = json!([
         {"id": "gw", "label": "Gateway", "createdAt": 1, "config": {"type": "socks5", "host": "proxy.invalid", "port": 1080}}
@@ -321,7 +329,9 @@ fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and
         {"path": "Prod", "username": "deploy", "port": 2222}
     ]);
     let forwards = json!([
-        {"id": "pf-1", "label": "DB", "type": "local", "bindAddress": "127.0.0.1", "localPort": 15432, "remoteHost": "db.invalid", "remotePort": 5432, "hostId": "app", "createdAt": 1, "autoStart": false, "autoReconnect": false, "status": "active", "error": "old"}
+        {"id": "pf-1", "label": "DB", "type": "local", "bindAddress": "127.0.0.1", "localPort": 15432, "remoteHost": "db.invalid", "remotePort": 5432, "hostId": "app", "createdAt": 1, "autoStart": false, "autoReconnect": false, "status": "active", "error": "old"},
+        {"id":"pf-2","label":"SOCKS","type":"dynamic","bindAddress":"127.0.0.1","localPort":18181,
+         "remoteHost":"","hostId":"app","createdAt":2,"autoStart":false,"autoReconnect":false,"status":"inactive"}
     ]);
 
     let custom_theme_s = custom_theme.to_string();
@@ -451,6 +461,11 @@ fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and
     assert_eq!(reloaded.payload.notes[0].extras["futureField"]["keep"], true);
     assert_eq!(reloaded.payload.snippets[0].command, "echo {{env}} && uptime");
     assert_eq!(reloaded.payload.hosts[1].label, "App Edited 🐈");
+    assert_eq!(reloaded.payload.hosts[1].sftp_sudo, Some(true));
+    let socks = &reloaded.payload.port_forwarding_rules[1];
+    assert_eq!(socks.host_id.as_deref(), Some("app"));
+    assert_eq!(socks.remote_host, None);
+    assert_eq!(socks.auto_start, Some(false));
 
     // 4. On Linux, downgrade-export Vault collections to Electron LevelDB and read back cleanly
     #[cfg(target_os = "linux")]

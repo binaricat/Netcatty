@@ -26,7 +26,7 @@ const MAX_ROW: usize = 8 << 20;
 // A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
 // aggregate read, inflated-byte and node limits across all databases.
 const MAX_CHAT: usize = 32 << 20;
-const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
+pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
 
 fn ensure(valid: bool) -> Result<()> {
     valid.then_some(()).ok_or(())

@@ -211,8 +211,19 @@ impl FileVaultStore {
         if !fresh()? {
             return Ok(None);
         }
+        let has_indexed_db = root.join(indexed_db::PATH).try_exists().map_err(|_| invalid())?;
+        if has_indexed_db && !indexed_db::exists(root) {
+            return Err(invalid());
+        }
         let current = root.join("Local Storage/leveldb/CURRENT");
         if !current.try_exists().map_err(|_| invalid())? {
+            // An incomplete database is not a fresh install. Do not let a
+            // normal boot (or a bookmarks-only import) mask a later retry.
+            if root.join("Local Storage/leveldb").try_exists().map_err(|_| invalid())?
+                || has_indexed_db
+            {
+                return Err(invalid());
+            }
             if authorization.is_some() {
                 // A missing CURRENT must not turn an incomplete database into a
                 // successful bookmarks-only import. Recheck before publication.
@@ -337,7 +348,7 @@ impl FileVaultStore {
         }
         terminal::seed_host_preferences(&data.db, &snapshot.payload.hosts, &mut envelope)?;
         credentials::validate_same_profile(&snapshot.payload)?;
-        report.skipped_forwards = address_book::forwards::transfer(
+        report.skipped_forwards = address_book::forwards::transfer_same_profile(
             &mut snapshot.payload,
             records("netcatty_port_forwarding_v1")?,
             confirm_start,
