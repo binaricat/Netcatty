@@ -125,7 +125,16 @@ jobs:
         with:
           node-version: 24
       - if: runner.os == 'Linux'
-        run: bash scripts/packaging/linux-deps.sh
+        run: |
+          case "$TARGET_ID:$RUNNER_ARCH:$(uname -m)" in
+            linux-x64:X64:x86_64|linux-arm64:ARM64:aarch64) ;;
+            *) echo 'Linux package requires a matching native runner' >&2; exit 1 ;;
+          esac
+          bash scripts/packaging/linux-deps.sh
+          sudo apt-get install -y cpio
+          docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile
+          test "$(bash scripts/packaging/linux-builder.sh uname -m)" = "$(uname -m)"
+          echo 'LINUX_ABI=el8-' >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
         run: |
           command -v nasm || brew install nasm
@@ -146,8 +155,10 @@ jobs:
           path: |
             resources/media
             target/media-tools/*/recording-tools-source.tar
-          key: media-v1-${{ matrix.target }}-${{ hashFiles('scripts/prepare-recording-tools.py') }}
-      - if: steps.media.outputs.cache-hit != 'true' && runner.os != 'Windows'
+          key: media-v1-${{ env.LINUX_ABI }}${{ matrix.target }}-${{ hashFiles('scripts/prepare-recording-tools.py') }}
+      - if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: bash scripts/packaging/linux-builder.sh python3.11 scripts/prepare-recording-tools.py --resources resources
+      - if: steps.media.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: python3 scripts/prepare-recording-tools.py --resources resources
       - if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
@@ -172,10 +183,10 @@ jobs:
           path: |
             ~/.cargo/registry
             target/release
-          key: native-v2-${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: native-v2-${{ env.LINUX_ABI }}${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
           restore-keys: |
-            native-v2-${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
-            native-v1-${{ matrix.target }}-
+            native-v2-${{ env.LINUX_ABI }}${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
+            native-v1-${{ env.LINUX_ABI }}${{ matrix.target }}-
       - name: Compile native desktop
         env:
           VITE_SYNC_GITHUB_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GITHUB_CLIENT_ID || '' }}
@@ -190,7 +201,9 @@ jobs:
           extra=()
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
           if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
+          compiler=(cargo "+$RUST_TOOLCHAIN")
+          if [[ "$RUNNER_OS" == Linux ]]; then compiler=(bash scripts/packaging/linux-builder.sh cargo); fi
+          "${compiler[@]}" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
       - name: Compile independent macOS recovery launcher
         if: runner.os == 'macOS'
         run: |
@@ -244,6 +257,19 @@ jobs:
           bash scripts/packaging/mac.sh "${args[@]}"
       - if: runner.os == 'Linux'
         run: bash scripts/packaging/linux.sh
+      - name: Verify native RPM entry and loader on glibc 2.28
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/packages:ro" almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 bash -eu -c '
+            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
+            test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+            test "$(readlink -f /usr/bin/netcatty)" = /usr/lib/netcatty/netcatty
+            export LD_BIND_NOW=1
+            PATH="" /usr/bin/netcatty --check-bundled-assets
+            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
+              PATH="" "$tool" -version >/dev/null
+            done
+          '
       - name: Verify installation without Linux build dependencies
         if: runner.os == 'Linux'
         run: |
