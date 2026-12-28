@@ -1163,6 +1163,7 @@
   "cloudSync.provider.pluginUnavailable": "同步服务不可用，请启用原插件并检查其权限。",
   "cloudSync.provider.preview": "预览",
   "cloudSync.provider.pull": "拉取并合并",
+  "cloudSync.webdav.targetAppeared": "此路径已有 WebDAV 快照，未覆盖。请先点“拉取并合并”，核对数据后再上传。",
   "cloudSync.provider.push": "上传快照",
   "cloudSync.provider.saveFailed": "无法保存同步连接。",
   "cloudSync.provider.snapshotFile": "快照文件名",

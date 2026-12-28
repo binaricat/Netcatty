@@ -24,6 +24,11 @@ pub struct WebDavCondition {
 }
 
 impl WebDavCondition {
+    /// Only a missing target permits an If-None-Match: * create.
+    pub fn is_create(&self) -> bool {
+        self.existing.is_none() && !self.no_etag_fallback && self.gist_revision.is_none()
+    }
+
     pub(super) fn http(target: String, existing: Option<(String, usize)>) -> Self {
         Self { target, existing, gist_revision: None, no_etag_fallback: false }
     }
@@ -554,7 +559,13 @@ impl CloudSyncService for WebDavSyncProvider {
         }
         let body = serde_json::to_vec(file)
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
-        self.check_conditional_put(&target, condition.existing.is_some()).await?;
+        self.check_conditional_put(&target, condition.existing.is_some()).await.map_err(|error| {
+            if condition.is_create() {
+                TransportError::WebDavCreateProbe(error.to_string())
+            } else {
+                error
+            }
+        })?;
         let put = self.client.put(&target).header(CONTENT_TYPE, "application/json");
         let request = match &condition.existing {
             Some((etag, len)) => put.header("If-Match", etag).body(pad_body_to_at_least(&body, *len)),
@@ -699,4 +710,3 @@ impl CloudSyncService for WebDavSyncProvider {
 // ---------------------------------------------------------------------------
 // 3. S3 / S3-Compatible Sync Provider (AWS SigV4)
 // ---------------------------------------------------------------------------
-

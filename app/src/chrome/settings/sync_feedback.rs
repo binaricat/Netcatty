@@ -47,6 +47,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.task.changed",
         "cloudSync.task.unverifiedDrive",
         "cloudSync.webdav.validation.conditionalPut",
+        "cloudSync.webdav.targetAppeared",
         "cloudSync.task.connectionChanged",
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",

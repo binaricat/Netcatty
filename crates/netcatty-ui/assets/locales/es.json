@@ -1163,6 +1163,7 @@
   "cloudSync.provider.pluginUnavailable": "Proveedor no disponible. Activa el complemento original y revisa sus permisos.",
   "cloudSync.provider.preview": "Vista previa",
   "cloudSync.provider.pull": "Descargar y combinar",
+  "cloudSync.webdav.targetAppeared": "Ya hay una copia de WebDAV en esta ruta. No se sobrescribió. Selecciona «Descargar y combinar» y revisa los datos antes de subirlos.",
   "cloudSync.provider.push": "Subir instantánea",
   "cloudSync.provider.saveFailed": "No se pudo guardar la conexión de sincronización.",
   "cloudSync.provider.snapshotFile": "Nombre del archivo de instantánea",
