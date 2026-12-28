@@ -671,8 +671,10 @@ impl LiveAiPanelRuntime {
         session.messages = reply.messages;
         session.updated_at = chrono::Utc::now().timestamp_millis();
         if let Some(store) = &self.history_store {
-            if let Err(error) = session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
-                crate::chrome::overlays::toast_error(error, Some("Catty".into()));
+            match session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
+                Ok(Some(warning)) => { crate::chrome::overlays::toast_warning(warning, Some("Catty".into())); }
+                Ok(None) => {}
+                Err(error) => { crate::chrome::overlays::toast_error(error, Some("Catty".into())); }
             }
         }
     }

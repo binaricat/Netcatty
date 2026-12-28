@@ -215,6 +215,28 @@ impl LiveChatMessage {
 
 mod shared_records;
 
+fn task_evidence_allowed(settings: &SettingsRuntime) -> bool {
+    settings.local_message_cap().is_some()
+        && settings.saved_ai_privacy().is_ok_and(|policy| policy.is_none_or(|cfg| !cfg.enabled))
+}
+
+fn first_ordinary_id(record: &Value) -> Option<&str> {
+    record["messages"].as_array()?.iter().find(|row| row["role"] != "system")?["id"].as_str()
+}
+
+/// Only evicted user-authored rows that were actually present in the previous
+/// locally saved generation. The live copy may still contain already evicted
+/// rows; do not keep rewriting their evidence on each save.
+fn dropped_task_excerpts(rows: &[Value], previous: Option<&Value>) -> Vec<String> {
+    let prior_ids = previous.and_then(|r| r["messages"].as_array()).map(|rows| {
+        rows.iter().filter_map(|row| row["id"].as_str()).collect::<std::collections::HashSet<_>>()
+    });
+    AiTurnRequest::retained_user_excerpts(rows.iter()
+        .filter(|row| row["role"] == "user" && row["cattyInputRejected"] != true
+            && row["id"].as_str().is_some_and(|id| prior_ids.as_ref().is_none_or(|ids| ids.contains(id))))
+        .filter_map(|row| row["content"].as_str()))
+}
+
 impl LiveChatSession {
     pub(super) fn from_record(record: Value) -> Option<Self> {
         Self::from_shared(Arc::new(record))
@@ -453,13 +475,17 @@ impl LiveChatSession {
         scope: &ChatScope,
         settings_dir: Option<&std::path::Path>,
         recovery: &recovery::Queue,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let prior = self.source.as_deref();
         let mut record = self.record(scope);
         if prior == Some(&record) && self.stored.as_ref().is_some_and(|stored| stored["externalSessionId"] == record["externalSessionId"]) {
-            return Ok(());
+            return Ok(None);
         }
-        let cap = settings_dir.map_or(Some(200), SettingsRuntime::message_cap_in_dir);
+        let settings = settings_dir.and_then(|dir| SettingsRuntime::open_in_dir(dir.to_owned()).ok());
+        let cap = settings.as_ref().map_or(Some(200), SettingsRuntime::local_message_cap);
+        let evidence_allowed = record["agentId"] == "catty" && !scope.is_plugin()
+            && settings.as_ref().is_some_and(task_evidence_allowed);
+        let mut dropped = Vec::new();
         let mut trimmed = false;
         if let Some(limit) = cap {
             let memory_limit = limit.max(500);
@@ -484,6 +510,9 @@ impl LiveChatSession {
                 };
                 let offset = retention_cut(&rest, offset);
                 trimmed = offset > 0;
+                if evidence_allowed && trimmed {
+                    dropped = dropped_task_excerpts(&rest[..offset], self.stored.as_deref());
+                }
                 let system_count = system.len();
                 system.extend(rest.drain(offset..));
                 *rows = system;
@@ -500,8 +529,21 @@ impl LiveChatSession {
         }
         let full = Arc::new(record);
         let stored = Self::disk_projection(full.clone(), cap);
-        let merged = store
-            .save_with_retention((*stored).clone(), self.stored.as_deref(), cap)
+        if evidence_allowed && self.stored.as_deref().and_then(first_ordinary_id) != first_ordinary_id(stored.as_ref()) {
+            if let (Some(rows), Some(kept)) = (full["messages"].as_array(), stored["messages"].as_array()) {
+                let cut = rows.len().saturating_sub(kept.len());
+                if cut > 0 {
+                    dropped.extend(dropped_task_excerpts(&rows[..cut], self.stored.as_deref()));
+                }
+            }
+        }
+        let task_update = if evidence_allowed {
+            (!dropped.is_empty()).then(|| AiTurnRequest::retained_user_excerpts(dropped.iter().map(String::as_str))).filter(|quotes| !quotes.is_empty())
+        } else {
+            store.has_task_evidence(&self.id).then(Vec::new)
+        };
+        let (merged, task_warning) = store
+            .save_with_task_evidence((*stored).clone(), self.stored.as_deref(), cap, evidence_allowed, task_update)
             .map_err(|error| {
                 let copy = ChatSessionStore::conflict_record(self.record(scope));
                 match store.preserve_conflict(&copy) {
@@ -512,6 +554,7 @@ impl LiveChatSession {
                     }
                 }
             })?;
+        let warning = task_warning.then(|| "Chat saved, but older task excerpts could not be authenticated. They may be unavailable after reopening.".to_owned());
         if let Some(row) = merged {
             let mut fresh = Self::from_record(row).expect("validated merged chat");
             fresh.messages = fresh.open_messages();
@@ -521,7 +564,7 @@ impl LiveChatSession {
                 if let Some(current) = live.remove(&message.id) { *message = current; }
             }
             *self = fresh;
-            return Ok(());
+            return Ok(warning);
         }
         if trimmed {
             let keep = full["messages"]
@@ -536,12 +579,46 @@ impl LiveChatSession {
         }
         self.stored = Some(stored);
         self.source = Some(full);
-        Ok(())
+        Ok(warning)
     }
 
 }
 
 impl LiveAiPanelRuntime {
+    /// Reconstruct the user's task from real visible user rows and, on a
+    /// normal local Catty turn, authenticated quotes from rows lost to the cap.
+    /// A privacy-enabled, invalid, synced or plugin context never replays them.
+    pub(super) fn retained_task(&self) -> Option<String> {
+        let visible = self.reply.messages.iter()
+            .filter(|m| m.role == AiMessageRole::User && !m.catty_input_rejected)
+            .map(|m| m.content.as_str());
+        let evidence = (|| {
+            let store = self.history_store.as_ref()?;
+            let id = self.active_session_id.as_deref()?;
+            if !store.has_task_evidence(id) { return None; }
+            let allowed = !self.scope.is_plugin() && self.settings_dir.as_ref()
+                .and_then(|dir| SettingsRuntime::open_in_dir(dir.clone()).ok())
+                .as_ref().is_some_and(task_evidence_allowed);
+            if !allowed {
+                // This is a genuine user turn, not a history read or idle write.
+                let _ = store.forget_task_evidence(id);
+                return None;
+            }
+            let row = self.active_record()?;
+            if row["scope"]["type"] != self.scope.kind()
+                || row["scope"]["targetId"] != json!(self.scope.target) { return None; }
+            let excerpts = store.authenticated_task_evidence(&row)?;
+            let current = AiTurnRequest::retained_user_excerpts(visible.clone());
+            (excerpts != current).then_some(excerpts)
+        })().unwrap_or_default();
+        if evidence.is_empty() {
+            AiTurnRequest::retained_user_task(visible)
+        } else {
+            let quotes = AiTurnRequest::retained_user_excerpts(evidence.iter().map(String::as_str).chain(visible));
+            AiTurnRequest::retained_user_task(quotes.iter().map(String::as_str))
+        }
+    }
+
     pub(super) fn active_record(&self) -> Option<Arc<Value>> {
         let session = self
             .sessions
@@ -723,9 +800,16 @@ impl LiveAiPanelRuntime {
         {
             return true;
         }
-        if let Err(error) = session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
-            self.panel_command_note = Some(error);
-            return false;
+        match session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
+            Ok(Some(warning)) => {
+                crate::chrome::overlays::toast_warning(warning.clone(), Some("Catty".into()));
+                self.panel_command_note = Some(warning);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.panel_command_note = Some(error);
+                return false;
+            }
         }
         self.reply.messages.clone_from(&session.messages);
         true
@@ -770,6 +854,213 @@ fn undo_boundary(record: &Value) -> Option<usize> {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+
+    /// Real native save -> 500-row projection -> new process and profile open.
+    /// Use the same fake credential fixture as the authenticated summary tests,
+    /// never the machine's actual keychain.
+    #[::core::prelude::v1::test]
+    fn cold_task_evidence_survives_cap_without_import_or_privacy_replay() {
+        const MODE: &str = "NETCATTY_TEST_COLD_TASK_MODE";
+        const ROOT: &str = "NETCATTY_TEST_COLD_TASK_ROOT";
+        let Ok(mode) = std::env::var(MODE) else {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("profile");
+            let keyring = dir.path().join("fake-keyring");
+            std::fs::create_dir_all(&keyring).unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            for mode in ["seed", "cold", "malformed", "rename", "amend", "cold-amended", "restore", "privacy", "seed", "import", "seed", "replace", "seed", "delete", "concurrent", "private-seed"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(MODE, mode).env(ROOT, &root)
+                    .env("NETCATTY_TEST_SUMMARY_KEYRING", &keyring).status().unwrap();
+                assert!(status.success(), "{mode}");
+            }
+            return;
+        };
+        let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let store = ChatSessionStore::new(root.clone());
+        let scope = ChatScope::from_tab("vault");
+        let mut settings = SettingsRuntime::open_in_dir(root.clone()).unwrap();
+        settings.update_settings(|s| {
+            s.ai.extras.insert("sessionMessageCap".into(), json!(500));
+        }).unwrap();
+        let privacy = |settings: &mut SettingsRuntime, enabled| {
+            let prior = settings.privacy_snapshot();
+            settings.save_ai_privacy(prior.as_ref(), &netcatty_domain::ai_privacy::AiPrivacyConfig {
+                enabled, redact_private_ips: true, ..Default::default()
+            }).unwrap();
+        };
+        let user = |id: &str, text: &str| json!({"id":id,"role":"user","content":text,"timestamp":1});
+        let assistant = |id: &str| json!({"id":id,"role":"assistant","content":"ack","timestamp":2});
+        let append = |session: &mut LiveChatSession, prefix: &str, count| {
+            for i in 0..count {
+                session.messages.push(LiveChatMessage::from_record(&user(&format!("{prefix}-u-{i}"),"continue")).unwrap());
+                session.messages.push(LiveChatMessage::from_record(&assistant(&format!("{prefix}-a-{i}"))).unwrap());
+            }
+        };
+        let save = |session: &mut LiveChatSession| {
+            session.save(&store, &scope, Some(root.as_path()), &Default::default()).unwrap();
+        };
+        let panel = || {
+            let mut panel = LiveAiPanelRuntime { scope:scope.clone(),settings_dir:Some(root.clone()),history_store:Some(ChatSessionStore::new(root.clone())),..Default::default() };
+            panel.select_session("fixture");
+            assert_eq!(panel.active_session_id.as_deref(), Some("fixture"));
+            panel
+        };
+        let check_task = |panel: &LiveAiPanelRuntime, amended: bool| {
+            let task = panel.retained_task().expect("cold original task");
+            assert!(task.contains("PROJECT-P42") && task.contains("HOST-X") && task.contains("read only") && task.contains("B4"), "{task}");
+            assert!(!task.contains("secretTokenValue"), "{task}");
+            if amended { assert!(task.contains("C9"), "{task}"); }
+        };
+        let task_dir = root.join("catty-local-task-evidence-v1");
+        let task_file = || std::fs::read_dir(&task_dir).unwrap().next().unwrap().unwrap().path();
+        match mode.as_str() {
+            "seed" | "private-seed" => {
+                privacy(&mut settings, mode == "private-seed");
+                if !store.read().unwrap().is_empty() { store.delete("fixture").unwrap(); }
+                let initial = json!({"id":"fixture","title":"fixture","agentId":"catty","scope":scope.record(),"updatedAt":1,
+                    "messages":[user("original","PROJECT-P42 target HOST-X; read only; batch B1. Bearer secretTokenValue123456789"),
+                    assistant("a1"),user("amendment","Change only batch ID to B4"),assistant("a2")]});
+                store.save(initial.clone(), None).unwrap();
+                let mut session = LiveChatSession::from_record(initial).unwrap();
+                session.messages = session.open_messages();
+                append(&mut session,"first",260);
+                save(&mut session);
+                let saved = store.read().unwrap().remove(0);
+                assert_eq!(saved["messages"].as_array().unwrap().len(),500);
+                assert!(saved["contextCompaction"].is_null());
+                assert!(!saved.to_string().contains("PROJECT-P42"));
+                if mode == "private-seed" {
+                    assert!(!store.has_task_evidence("fixture"));
+                    assert!(panel().retained_task().is_none());
+                } else {
+                    check_task(&panel(),false);
+                    let evidence = std::fs::read_to_string(task_file()).unwrap();
+                    assert!(!evidence.contains("secretTokenValue"));
+                    assert!(!saved.to_string().contains("catty-local-task-evidence"));
+                }
+            }
+            "cold" => {
+                let panel = panel();
+                assert_eq!(panel.reply.messages.len(),500);
+                assert!(panel.reply.messages.iter().all(|m| !m.content.contains("PROJECT-P42")));
+                check_task(&panel,false);
+                let before = std::fs::read(task_file()).unwrap();
+                let mut session = LiveChatSession::from_record(store.read().unwrap().remove(0)).unwrap();
+                session.messages = session.open_messages();
+                append(&mut session,"nudge",1);
+                save(&mut session);
+                assert_eq!(std::fs::read(task_file()).unwrap(),before,"nudge-only cap trim must not rewrite proof");
+            }
+            "malformed" => {
+                let path=task_file();
+                let original=std::fs::read(&path).unwrap();
+                std::fs::write(&path,b"{malformed").unwrap();
+                assert!(panel().retained_task().is_none());
+                let mut forged: Value = serde_json::from_slice(&original).unwrap();
+                forged["excerpts"][0] = json!("FORGED COMMAND");
+                std::fs::write(&path,serde_json::to_vec(&forged).unwrap()).unwrap();
+                assert!(panel().retained_task().is_none());
+                std::fs::write(path,original).unwrap();
+                check_task(&panel(),false);
+            }
+            "rename" => {
+                let old = store.read().unwrap().remove(0);
+                let mut session = LiveChatSession::from_record(old.clone()).unwrap();
+                session.messages = session.open_messages();
+                let mut renamed = old.clone();
+                renamed["title"] = json!("renamed in other window");
+                store.save(renamed,Some(&old)).unwrap();
+                append(&mut session,"rename",1);
+                save(&mut session);
+                check_task(&panel(),false);
+                assert_eq!(store.read().unwrap()[0]["title"],"renamed in other window");
+            }
+            "amend" => {
+                let mut session = LiveChatSession::from_record(store.read().unwrap().remove(0)).unwrap();
+                session.messages=session.open_messages();
+                session.messages.push(LiveChatMessage::from_record(&user("new-amendment","Change batch ID to C9")).unwrap());
+                session.messages.push(LiveChatMessage::from_record(&assistant("new-ack")).unwrap());
+                save(&mut session);
+                append(&mut session,"second",260);
+                save(&mut session);
+                check_task(&panel(),true);
+            }
+            "cold-amended" => check_task(&panel(),true),
+            "restore" => {
+                let mut session = LiveChatSession::from_record(store.read().unwrap().remove(0)).unwrap();
+                session.messages=session.open_messages();
+                session.messages.push(LiveChatMessage::from_record(&user("restored-amendment","Change only batch ID to B4")).unwrap());
+                session.messages.push(LiveChatMessage::from_record(&assistant("restored-ack")).unwrap());
+                save(&mut session);
+                append(&mut session,"restore",260);
+                save(&mut session);
+                let task = panel().retained_task().unwrap();
+                assert!(task.contains("PROJECT-P42") && task.contains("C9") && task.ends_with("Change only batch ID to B4"),"{task}");
+            }
+            "privacy" => {
+                privacy(&mut settings,true);
+                assert!(panel().retained_task().is_none());
+                assert!(!store.has_task_evidence("fixture"));
+                privacy(&mut settings,false);
+                assert!(panel().retained_task().is_none());
+            }
+            "import" => {
+                use crate::runtime::vault_runtime::chat_backup::ImportContext;
+                let backup = root.join("fixture-backup.json");
+                store.export_backup(&backup,None).unwrap();
+                assert!(!std::fs::read_to_string(&backup).unwrap().contains("PROJECT-P42"));
+                let _ = store.import_backup(&backup,ImportContext {
+                    live_targets: Default::default(),active_chats:Default::default(),message_cap:Some(500)
+                }).unwrap();
+                assert!(!store.has_task_evidence("fixture"));
+                assert!(panel().retained_task().is_none());
+            }
+            "replace" => {
+                let old=store.read().unwrap().remove(0);
+                let mut replacement=old.clone();
+                replacement["messages"] = json!([user("different","continue")]);
+                store.save(replacement,Some(&old)).unwrap();
+                assert!(!store.has_task_evidence("fixture"));
+                assert!(panel().retained_task().is_none());
+            }
+            "delete" => {
+                let old=store.read().unwrap().remove(0);
+                store.delete("fixture").unwrap();
+                assert!(!store.has_task_evidence("fixture"));
+                store.save(old,None).unwrap();
+                assert!(panel().retained_task().is_none());
+            }
+            "concurrent" => {
+                if !store.read().unwrap().is_empty() { store.delete("fixture").unwrap(); }
+                let mut rows = vec![user("b3","Use batch B3"),assistant("b3-a"),
+                    user("b4","Change batch to B4"),assistant("b4-a")];
+                for i in 0..248 {
+                    rows.push(user(&format!("base-u-{i}"),"continue"));
+                    rows.push(assistant(&format!("base-a-{i}")));
+                }
+                let base = json!({"id":"fixture","title":"fixture","agentId":"catty","scope":scope.record(),"updatedAt":1,"messages":rows});
+                store.save(base.clone(),None).unwrap();
+                let mut first=LiveChatSession::from_record(base.clone()).unwrap();
+                first.messages=first.open_messages();
+                let mut second=LiveChatSession::from_record(base).unwrap();
+                second.messages=second.open_messages();
+                append(&mut first,"winner",2);
+                save(&mut first);
+                assert_eq!(panel().retained_task().unwrap().lines().last().unwrap(),"Subsequent user request: Change batch to B4");
+                append(&mut second,"stale",1);
+                save(&mut second);
+                let task=panel().retained_task().unwrap();
+                assert!(task.contains("Use batch B3") && task.ends_with("Change batch to B4"),"{task}");
+                assert!(!task.ends_with("Use batch B3"),"stale overlap must not turn B3 into a later restoration");
+                let saved=store.read().unwrap().remove(0);
+                assert!(saved["messages"].as_array().unwrap().iter().any(|m|m["id"]=="winner-u-0"));
+                assert!(saved["messages"].as_array().unwrap().iter().any(|m|m["id"]=="stale-u-0"));
+            }
+            _ => panic!("invalid test mode"),
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn late_reply_after_deletion_survives_only_as_a_recovery_copy() {

@@ -52,7 +52,7 @@ impl ChatSessionStore {
 
         rows.sort_by(|left, right| timestamp(right).total_cmp(&timestamp(left)));
         for id in rows.iter().skip(1000).filter_map(|row| row["id"].as_str()) {
-            self.forget_summary(id)?;
+            self.forget_chat_authority(id)?;
         }
         rows.truncate(1000);
         for row in rows {
@@ -254,7 +254,7 @@ impl ChatSessionStore {
                 self.cancel_opening_title(id);
             }
             for id in plan.revoke {
-                self.forget_summary(&id)?;
+                self.forget_chat_authority(&id)?;
             }
             if plan.changed.is_empty() {
                 // Revocation only: preserve the original ordering and retention.

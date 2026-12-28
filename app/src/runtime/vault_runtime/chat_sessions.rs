@@ -108,7 +108,7 @@ impl ChatSessionStore {
             original["updatedAt"] = branch["updatedAt"].clone();
             rows.insert(0, original);
             if let Some(id) = branch["id"].as_str() {
-                self.forget_summary(id)?;
+                self.forget_chat_authority(id)?;
             }
             rows.insert(0, branch);
             if let Some(limit) = cap {
@@ -187,14 +187,35 @@ impl ChatSessionStore {
     }
     pub(crate) fn save_with_retention(
         &self,
-        mut record: Value,
+        record: Value,
         expected: Option<&Value>,
         cap: Option<usize>,
     ) -> Result<Option<Value>, DomainError> {
+        let replacement = expected.is_some_and(|old| {
+            match (old["messages"].as_array(), record["messages"].as_array()) {
+                (Some(before),Some(after)) => !after.starts_with(before),
+                _ => true,
+            }
+        });
+        self.save_with_task_evidence(record, expected, cap, false, replacement.then(Vec::new)).map(|(merged,_)| merged)
+    }
+
+    /// `task_update`: None leaves existing evidence untouched, empty revokes
+    /// it, nonempty contains only freshly evicted authoritative user quotes.
+    pub(crate) fn save_with_task_evidence(
+        &self,
+        mut record: Value,
+        expected: Option<&Value>,
+        cap: Option<usize>,
+        task_capture: bool,
+        mut task_update: Option<Vec<String>>,
+    ) -> Result<(Option<Value>, bool), DomainError> {
         if let Some(limit) = cap {
             netcatty_catty_core::retain_messages(&mut record, limit);
         }
         let mut merged = None;
+        let mut pending_task = None;
+        let mut task_warning = false;
         let id = record["id"].clone();
         let conflict = || DomainError::Storage("Chat conflict. Reopen History and review before retrying.".into());
         self.edit_chats(|latest| {
@@ -205,8 +226,25 @@ impl ChatSessionStore {
                 if Some(&*row) == expected {
                     *row = record
                 } else {
-                    *row = concurrent::merge(expected.ok_or_else(conflict)?, row, &record, cap)
+                    let combined = concurrent::merge(expected.ok_or_else(conflict)?, row, &record, cap)
                         .ok_or_else(conflict)?;
+                    if task_capture {
+                        // The losing window's local projection may include
+                        // requests already evicted by the winner. Compare
+                        // the actual latest accepted lineage with the actual
+                        // merged retention boundary, never append stale
+                        // overlapping quote text as a newer restoration.
+                        let kept: std::collections::HashSet<_> = combined["messages"].as_array()
+                            .into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
+                        let evicted = netcatty_transport::AiTurnRequest::retained_user_excerpts(
+                            row["messages"].as_array().into_iter().flatten()
+                                .filter(|m| m["role"] == "user" && m["cattyInputRejected"] != true
+                                    && m["id"].as_str().is_some_and(|id| !kept.contains(id)))
+                                .filter_map(|m| m["content"].as_str())
+                        );
+                        task_update = (!evicted.is_empty()).then_some(evicted);
+                    }
+                    *row = combined;
                     merged = Some(row.clone());
                 }
             } else if expected.is_none() {
@@ -222,14 +260,30 @@ impl ChatSessionStore {
                 if merged.as_ref().is_some_and(|value| value != saved) {return Err(conflict());}
             }
             if let Some(key) = id.as_str() {
-                if expected.is_none() || expected.is_some_and(|old| old["contextCompaction"].is_object()
+                if expected.is_none() {
+                    self.forget_chat_authority(key)?;
+                } else if expected.is_some_and(|old| old["contextCompaction"].is_object()
                     && netcatty_catty_core::stored_summary_digest(old) != rows.iter().find(|r|r["id"] == id).and_then(netcatty_catty_core::stored_summary_digest)) {
                     self.forget_summary(key)?;
+                }
+                if let Some(saved) = rows.iter().find(|r| r["id"] == id) {
+                    let scope_changed = expected.is_some_and(|old| old["scope"] != saved["scope"] || old["agentId"] != saved["agentId"]);
+                    if scope_changed || task_update.as_ref().is_some_and(Vec::is_empty) {
+                        self.forget_task_evidence(key)?;
+                    } else if let Some(excerpts) = task_update.as_deref() {
+                        match self.stage_task_evidence(saved, excerpts) {
+                            Ok(proof) => pending_task = proof,
+                            Err(()) => task_warning = true,
+                        }
+                    }
                 }
             }
             Ok(())
         })?;
-        Ok(merged)
+        if let Some(proof) = pending_task {
+            task_warning |= !super::chat_proof::publish_task_evidence(proof);
+        }
+        Ok((merged,task_warning))
     }
     pub(crate) fn merge_cloud_histories(
         &self,
