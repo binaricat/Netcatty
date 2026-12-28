@@ -32,7 +32,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci && npm test
+      - run: npm ci --userconfig=.github/scripts/ci.npmrc && npm test
       - run: python3 scripts/test_stage_native_app.py && python3 scripts/test_package_macos_dmg.py
       - run: python3 scripts/test_macos_handoff.py
       - run: python3 -m unittest discover -s scripts/packaging -p 'test*.py'
