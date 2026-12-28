@@ -195,6 +195,8 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 }
                 "password" | "telnetPassword" => v == "" || v.as_str().is_some_and(|s| s.starts_with("enc:v1:")),
                 "startupCommand" => v == "",
+                "keywordHighlightEnabled" => !group && v.is_boolean(),
+                "keywordHighlightRules" => !group && v.is_array(),
                 "rdpConfig" => desktop_options(v, true),
                 "vncConfig" => desktop_options(v, false),
                 "id"
@@ -230,8 +232,6 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 | "sshInputCompatibility"
                 | "showLineTimestamps"
                 | "disableDynamicTabTitle"
-                | "keywordHighlightEnabled"
-                | "keywordHighlightRules"
                 | "pinned"
                 | "lastConnectedAt" => !group,
                 "sftpSudo" | "externalEditorShellIntegration" => !group && v == false,

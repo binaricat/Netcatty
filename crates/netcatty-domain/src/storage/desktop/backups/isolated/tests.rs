@@ -122,6 +122,14 @@ fn rejects_incomplete_graph_and_unreviewed_fields_as_a_unit() {
         *bad.pointer_mut(pointer).unwrap() = "missing".into();
         assert!(validate(&bad).is_err(), "{pointer}");
     }
+    for (key, value) in [
+        ("keywordHighlightEnabled", json!("true")),
+        ("keywordHighlightRules", json!({"id": "r1"})),
+    ] {
+        let mut bad = fixture();
+        bad["hosts"][1][key] = value;
+        assert!(validate(&bad).is_err(), "{key}");
+    }
     let mut bad = fixture();
     bad["hosts"][1]["futureSecret"] = "unsupported".into();
     assert!(validate(&bad).is_err());
