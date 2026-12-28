@@ -64,7 +64,11 @@ impl Connection {
             let modes = rdp_connection_modes(cfg.security, cfg.windows_tls)?;
             let mut last = String::new();
             let mut negotiated = None;
+            let mut standard_only = false;
             for requested in modes {
+                if standard_only && requested != RDP_PROTO_STANDARD {
+                    continue;
+                }
                 let _ = handshake
                     .try_send(RemoteDesktopEvent::Stage("Negotiating RDP security".into()));
                 let dial = std::time::Instant::now();
@@ -144,15 +148,13 @@ impl Connection {
                                 && reason.ends_with(", but server selected STANDARD_RDP_SECURITY"))
                         {
                             return Err(TransportError::Protocol(
-                                "Server selected Standard RDP instead of TLS or NLA. Connection stopped before login.".into(),
+                                "Server requires Standard RDP instead of TLS or NLA. Connection stopped before login. Select Standard RDP explicitly to use legacy encryption.".into(),
                             ));
                         }
-                        if !matches!(
-                            e.kind(),
-                            ironrdp_connector::ConnectorErrorKind::Negotiation(_)
-                        ) {
+                        let ironrdp_connector::ConnectorErrorKind::Negotiation(failure) = e.kind() else {
                             return Err(session_error(e));
-                        }
+                        };
+                        standard_only = failure.code() == ironrdp_pdu::nego::FailureCode::SSL_NOT_ALLOWED_BY_SERVER;
                         last = e.to_string();
                     }
                 }
@@ -166,6 +168,23 @@ impl Connection {
                 _ => return Err(session_error("Missing RDP security negotiation")),
             };
             check_windows_tls_selection(cfg.windows_tls, selected)?;
+            // Negotiation alone never authorizes sending a password via Standard
+            // Security. Ask again on every reconnect and broker handover.
+            if selected == RDP_PROTO_STANDARD && cfg.security != RdpSecurityMode::StandardRdp {
+                if !interactive {
+                    return Err(session_error("Standard RDP requires approval. Connection stopped before login."));
+                }
+                let (respond, answer) = async_channel::bounded(1);
+                tokio::time::timeout(Duration::from_secs(60), async {
+                    handshake.send(RemoteDesktopEvent::StandardSecurityPrompt {
+                        hostname: cfg.hostname.clone(), port: cfg.port, respond,
+                    }).await.map_err(|_| TransportError::Cancelled)?;
+                    match answer.recv().await {
+                        Ok(true) => Ok(()),
+                        _ => Err(TransportError::Cancelled),
+                    }
+                }).await.map_err(|_| TransportError::Timeout("Standard RDP approval".into()))??;
+            }
             let (tcp, remaining) = plain.into_inner();
             let (io, public_key): (Box<dyn Io>, Vec<u8>) = if selected == RDP_PROTO_STANDARD {
                 (Box::new(tcp), Vec::new())
@@ -362,6 +381,48 @@ mod tests {
         sspi::credssp::{NStatusCode, TsRequest},
         ConnectorError, ConnectorErrorKind as Kind,
     };
+
+    #[test]
+    fn standard_gcc_requires_encryption_before_client_info() {
+        use ironrdp_connector::{encode_x224_packet, Sequence};
+        use ironrdp_pdu::{mcs, nego::SecurityProtocol};
+        for (protocol, methods) in [(RDP_PROTO_STANDARD, 0x1b), (RDP_PROTO_TLS, 0)] {
+            let config = settings(&RdpConfig { color_depth: Some(16), ..Default::default() }, protocol);
+            let mut connector = ClientConnector::new(config, "127.0.0.1:3389".parse().unwrap());
+            connector.state = ClientConnectorState::BasicSettingsExchangeSendInitial {
+                selected_protocol: SecurityProtocol::from_bits_retain(protocol),
+            };
+            let mut out = ironrdp_core::WriteBuf::new();
+            connector.step_no_input(&mut out).unwrap();
+            let request = ironrdp_core::decode::<mcs::ConnectInitial>(&out.filled()[7..]).unwrap();
+            let blocks = request.conference_create_request.gcc_blocks();
+            assert_eq!(blocks.security.encryption_methods.bits(), methods);
+            assert_eq!(blocks.core.optional_data.high_color_depth, Some(gcc::HighColorDepth::Rgb565Bpp16));
+
+            let blocks = gcc::ServerGccBlocks {
+                core: gcc::ServerCoreData { version: gcc::RdpVersion::V5_PLUS, optional_data: Default::default() },
+                network: gcc::ServerNetworkData { channel_ids: vec![], io_channel: 1003 },
+                security: gcc::ServerSecurityData::no_security(),
+                message_channel: None,
+                multi_transport_channel: None,
+            };
+            let response = mcs::ConnectResponse {
+                conference_create_response: gcc::ConferenceCreateResponse::new(1001, blocks).unwrap(),
+                called_connect_id: 0,
+                domain_parameters: mcs::DomainParameters::min(),
+            };
+            let mut wire = ironrdp_core::WriteBuf::new();
+            encode_x224_packet(&response, &mut wire).unwrap();
+            out.clear();
+            let step = connector.step(wire.filled(), None, &mut out);
+            if protocol == RDP_PROTO_STANDARD {
+                assert!(step.unwrap_err().to_string().contains("Standard RDP encryption"));
+                assert!(out.filled().is_empty());
+            } else {
+                step.unwrap();
+            }
+        }
+    }
 
     #[test]
     fn rsa_key_exchange_retry_classifier_matches_expected_tls_errors() {

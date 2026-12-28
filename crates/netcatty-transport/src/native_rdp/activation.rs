@@ -15,11 +15,53 @@ const MAX_DEFERRED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Pending {
+    security: Option<ironrdp_pdu::crypto::standard_rdp::StandardRdpSecurity>,
     packets: std::collections::VecDeque<Packet>,
     bytes: usize,
 }
 
 impl Pending {
+    pub(super) fn label(&self, protocol: u32) -> Option<&'static str> {
+        use gcc::EncryptionMethod as Method;
+        Some(match protocol {
+            RDP_PROTO_STANDARD => match self.security.as_ref()?.info().encryption_method {
+                Method::BIT_128 => "Standard RDP · RC4-128",
+                Method::BIT_56 => "Standard RDP · RC4-56",
+                Method::BIT_40 => "Standard RDP · RC4-40",
+                Method::FIPS => "Standard RDP · FIPS",
+                _ => return None,
+            },
+            RDP_PROTO_TLS => "TLS",
+            RDP_PROTO_HYBRID_NLA | 8 => "TLS / NLA",
+            4 => "RDSTLS",
+            _ => return None,
+        })
+    }
+
+    // Decrypt in wire order, before classifying or deferring packets. Replaying
+    // a queued packet must not advance the stream cipher a second time.
+    pub(super) fn decode(&mut self, packet: Packet) -> Result<Packet, TransportError> {
+        let Some(security) = &mut self.security else {
+            return Ok(packet);
+        };
+        let plain = security.decrypt_frame(&packet.1).map_err(session_error)?;
+        Ok((packet.0, BytesMut::from(plain.as_slice())))
+    }
+
+    pub(super) async fn write(
+        &mut self,
+        writer: &mut impl FramedWrite,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        if let Some(security) = &mut self.security {
+            let wire = security.encrypt_frames(data).map_err(session_error)?;
+            writer.write_all(&wire).await?;
+        } else {
+            writer.write_all(data).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn pop(&mut self) -> Option<Packet> {
         let packet = self.packets.pop_front()?;
         self.bytes -= packet.1.len();
@@ -100,17 +142,37 @@ pub(super) async fn finish(
         connector.mark_credssp_as_done();
     }
     loop {
+        if let Some(outcome) = connector.state.take_outcome() {
+            return Ok((outcome, pending));
+        }
+        buf.clear();
+        if connector.config.enable_standard_rdp_security
+            && matches!(
+                connector.state,
+                ClientConnectorState::SecureSettingsExchange { .. }
+            )
+        {
+            pending.security = Some(
+                connector
+                    .start_standard_security(&mut buf)
+                    .map_err(activation_error)?,
+            );
+            framed.write_all(buf.filled()).await?;
+            buf.clear();
+        }
         if connector.should_perform_multitransport() {
             // Same TCP-only policy as ironrdp_tokio::connect_finalize.
-            ironrdp_tokio::complete_multitransport(
-                &mut connector,
-                framed,
-                ironrdp_connector::MultitransportResult::Failure(
-                    ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu::E_ABORT,
-                ),
-            )
-            .await
-            .map_err(activation_error)?;
+            let written = connector
+                .complete_multitransport(
+                    ironrdp_connector::MultitransportResult::Failure(
+                        ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu::E_ABORT,
+                    ),
+                    &mut buf,
+                )
+                .map_err(activation_error)?;
+            if written.size().is_some() {
+                pending.write(framed, buf.filled()).await?;
+            }
             continue;
         }
         // Brokers can start RDPDR before Demand Active. The bootstrapping
@@ -127,8 +189,10 @@ pub(super) async fn finish(
             } => Some((connection_activation.io_channel_id(), true)),
             _ => None,
         };
-        if let Some((channel, finalizing)) = phase.filter(|_| connector.next_pdu_hint().is_some()) {
-            let packet = framed.read_pdu().await?;
+        let written = if let Some((channel, finalizing)) =
+            phase.filter(|_| connector.next_pdu_hint().is_some())
+        {
+            let packet = pending.decode(framed.read_pdu().await?)?;
             let bytes = if matches!(packet.0, Action::X224)
                 && ironrdp_pdu::mcs::decode_send_data_indication(&packet.1).is_ok_and(|m| {
                     m.channel_id != channel
@@ -143,20 +207,32 @@ pub(super) async fn finish(
             } else {
                 continue;
             };
-            buf.clear();
-            let written = connector
-                .step(&bytes, framed.last_read_at(), &mut buf)
-                .map_err(activation_error)?;
-            if written.size().is_some() {
-                framed.write_all(buf.filled()).await?;
+            connector.step(&bytes, framed.last_read_at(), &mut buf)
+        } else if pending.security.is_some() && connector.next_pdu_hint().is_some() {
+            let (action, bytes) = pending.decode(framed.read_pdu().await?)?;
+            if matches!(action, Action::FastPath) {
+                pending.accept((action, bytes), 0, false)?;
+                continue;
             }
+            connector.step(&bytes, framed.last_read_at(), &mut buf)
+        } else if pending.security.is_some() {
+            connector.step_no_input(&mut buf)
         } else {
-            ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf)
-                .await
-                .map_err(activation_error)?;
+            let waiting_for_settings = matches!(connector.state, ClientConnectorState::BasicSettingsExchangeWaitResponse { .. });
+            let step = ironrdp_tokio::single_sequence_step_read(framed, &mut connector, &mut buf).await;
+            if let Err(error) = &step {
+                if waiting_for_settings && std::error::Error::source(error)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+                {
+                    return Err(session_error("RDP server closed the connection during basic settings exchange (MCS Connect-Response)"));
+                }
+            }
+            step
         }
-        if let Some(outcome) = connector.state.take_outcome() {
-            return Ok((outcome, pending));
+        .map_err(activation_error)?;
+        if written.size().is_some() {
+            pending.write(framed, buf.filled()).await?;
         }
     }
 }

@@ -630,10 +630,15 @@ where
                     )
             } else if status == SessionStatus::Connected {
                 let emerald = gpui_kit::Hsla::from(rgb(0x00bc7d));
-                div().debug_selector(|| "terminal-connection-status-connected".into())
+                let negotiated = host_probe && protocol == "rdp";
+                div().debug_selector(move || if negotiated { "host-probe-rdp-negotiated" } else { "terminal-connection-status-connected" }.into())
                     .flex().items_start().gap(px(8.)).text_size(px(11.)).text_color(emerald)
                     .child(div().mt(px(6.4)).size(px(6.)).flex_shrink_0().rounded_full().bg(emerald))
-                    .child(div().min_w_0().line_height(px(20.)).child(messages.text("terminal.progress.connected")))
+                    .child(div().min_w_0().line_height(px(20.)).child(messages.text(if negotiated {
+                        "terminal.progress.rdpNegotiated"
+                    } else {
+                        "terminal.progress.connected"
+                    })))
             } else {
                 let msg = error.unwrap_or_else(|| messages.text("terminal.progress.disconnected")).to_owned();
                 div().debug_selector(|| "terminal-connection-status-disconnected".into())
@@ -766,4 +771,3 @@ where
     })
     .into_any_element()
 }
-

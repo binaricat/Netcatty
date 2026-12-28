@@ -467,8 +467,10 @@ pub(super) fn render_disconnected_overlay<V: 'static>(
                                 }),
                         )
                         .child(
-                            display_error
-                                .unwrap_or_else(|| rd_messages.text("remoteDesktop.disconnected.title").to_string()),
+                            div().flex_1().min_w_0().whitespace_normal().line_height(px(17.))
+                                .child(display_error.unwrap_or_else(|| {
+                                    rd_messages.text("remoteDesktop.disconnected.title").to_string()
+                                })),
                         ),
                 )
                 // Footer actions: Open in System Client + Credentials + Reconnect

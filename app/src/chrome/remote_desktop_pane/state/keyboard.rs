@@ -55,6 +55,34 @@ impl ReleasedInputs {
     }
 }
 
+// Read the GUI thread's key state before enqueuing the associated input.
+// macOS has a numeric keypad but no Num Lock toggle (as in rdpLockKeys.ts).
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn sync_canvas_locks(id: &str, _window: &Window, cx: &mut App) -> Option<RemoteDesktopAction> {
+    let ui = cx.global_mut::<RemoteDesktopUiGlobal>().sessions.get_mut(id)?;
+    if !ui.is_rdp || ui.view_only {
+        return None;
+    }
+    #[cfg(windows)]
+    let (caps, num, scroll) = {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
+        let toggled = |key: u16| unsafe { GetKeyState(i32::from(key)) & 1 != 0 };
+        (toggled(VK_CAPITAL), toggled(VK_NUMLOCK), toggled(VK_SCROLL))
+    };
+    #[cfg(target_os = "macos")]
+    let (caps, num, scroll) = (_window.capslock().on, true, false);
+    let locks = (caps, num, scroll);
+    (ui.synced_locks.replace(locks) != Some(locks))
+        .then_some(RemoteDesktopAction::LockKeys { caps, num, scroll })
+}
+
+// Linux GPUI exposes only Caps Lock. Synchronize replaces every lock, so
+// preserve the remote states and forward individual lock key presses instead.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn sync_canvas_locks(_: &str, _: &Window, _: &mut App) -> Option<RemoteDesktopAction> {
+    None
+}
+
 // Focus changes can hide modifier transitions from the canvas, and takeover
 // releases keys before the click. Reconcile after both, before the button.
 pub(crate) fn reconcile_canvas_modifiers(
@@ -137,6 +165,7 @@ impl RemoteDesktopSessionUi {
     }
 
     pub(super) fn drain_inputs(&mut self) -> ReleasedInputs {
+        self.synced_locks = None;
         self.vnc_keydowns.clear();
         ReleasedInputs {
             keys: self.pressed_keys.drain().collect(),

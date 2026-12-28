@@ -350,6 +350,8 @@ pub fn gpui_key_to_rdp_scancode(key: &str) -> Option<u16> {
         "alt" | "option" => Some(ALT_LEFT),
         "space" | " " => Some(SPACE),
         "capslock" => Some(CAPS_LOCK),
+        "numlock" => Some(NUM_LOCK),
+        "scrolllock" => Some(SCROLL_LOCK),
         "f1" => Some(F1),
         "f2" => Some(F2),
         "f3" => Some(F3),

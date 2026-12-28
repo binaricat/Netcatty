@@ -38,15 +38,17 @@ impl ClientLicenseInfo {
 
     pub fn from_server_license_request(
         license_request: &ServerLicenseRequest,
+        fallback_server_public_key: Option<&[u8]>,
         client_random: &[u8],
         premaster_secret: &[u8],
         hardware_data: [u32; 4],
         license_info: Vec<u8>,
     ) -> Result<(Self, LicenseEncryptionData), ServerLicenseError> {
-        let public_key = license_request.get_public_key()?
+        let license_public_key = license_request.get_public_key()?;
+        let public_key = license_public_key.as_deref().or(fallback_server_public_key)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
                                           "attempted to retrieve the server public key from a server license request message that does not have a certificate"))?;
-        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, &public_key)?;
+        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, public_key)?;
 
         let master_secret = compute_master_secret(
             premaster_secret,

@@ -9,6 +9,7 @@ pub enum DesktopInput {
     Pointer(u16, u16, u8),
     Wheel { x: u16, y: u16, buttons: u8, vertical: bool, units: i16 },
     Key(u32, bool, Option<char>),
+    LockKeys { caps: bool, num: bool, scroll: bool },
     Clipboard(String),
     ClipboardFiles(Vec<String>),
     Layout(Vec<netcatty_transport::types::DesktopMonitor>),

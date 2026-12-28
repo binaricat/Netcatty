@@ -1469,6 +1469,32 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
     Some(c)
 }
 
+// Remote desktops need both edges of lock keys. They are not text input:
+// bypass compose and software repeat, and leave other modifiers to XKB.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn lock_key_input(
+    keysym: Keysym,
+    modifiers: gpui::Modifiers,
+    pressed: bool,
+) -> Option<gpui::PlatformInput> {
+    let key = match keysym {
+        Keysym::Caps_Lock => "capslock",
+        Keysym::Num_Lock => "numlock",
+        Keysym::Scroll_Lock => "scrolllock",
+        _ => return None,
+    };
+    let keystroke = gpui::Keystroke { modifiers, key: key.into(), key_char: None };
+    Some(if pressed {
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        })
+    } else {
+        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+    })
+}
+
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn keystroke_from_xkb(
     state: &State,

@@ -1,5 +1,6 @@
 use super::*;
 mod desktop;
+pub(super) use desktop::desktop_probe_options;
 mod login;
 #[cfg(all(test, feature = "ui-tests"))]
 mod draft_password_tests;

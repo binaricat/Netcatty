@@ -127,8 +127,16 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
     let last_error = live_snapshot.and_then(|s| s.last_error.as_deref());
     let ai_state = get_ai_control_state(&session_id);
     let telemetry = get_remote_desktop_telemetry(&session_id);
+    // RDP negotiation precedes the first RTT sample. A reconnect can use a
+    // different security protocol than the previous session's telemetry.
+    if is_rdp && effective_status == SessionStatus::Connected {
+        session_ui.rdp_security = live_snapshot.and_then(|s| s.security_label);
+        session_ui.encrypted = matches!(session_ui.rdp_security, Some("TLS" | "TLS / NLA" | "RDSTLS"));
+    }
     if effective_status == SessionStatus::Connected && telemetry.rtt_ms.is_some() {
-        session_ui.encrypted = telemetry.tls;
+        if !is_rdp {
+            session_ui.encrypted = telemetry.tls;
+        }
         session_ui.tunneled = telemetry.ssh_tunnel;
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -204,6 +212,50 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
         .unwrap_or_else(|| cx.focus_handle());
     let pane_focus_click = pane_focus_handle.clone();
     let live_frame = live_snapshot.and_then(|s| s.render_image.clone());
+
+    // Replace the canvas and its input handlers, including on broker handover.
+    if let Some(prompt) = live_snapshot.and_then(|s| s.pending_standard.as_ref()) {
+        let messages = netcatty_ui::i18n::Messages::current(cx);
+        let ui = ui_tokens.security_surface();
+        let colors = tokens.security_surface();
+        let escape = prompt.clone();
+        let cancel = prompt.clone();
+        let proceed = prompt.clone();
+        let endpoint = if prompt.hostname.contains(':') {
+            format!("[{}]:{}", prompt.hostname, prompt.port)
+        } else {
+            format!("{}:{}", prompt.hostname, prompt.port)
+        };
+        return div()
+            .id("rd-standard-approval")
+            .track_focus(&pane_focus_handle)
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&pane_focus_click, cx))
+            .capture_key_down(move |ev, w, cx| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    escape.decide(false);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            .flex_1().min_w_0().h_full().overflow_y_scroll().p(px(16.))
+            .flex().flex_col().items_center().bg(rgb(REMOTE_DESKTOP_PANE_BG_HEX))
+            .child(div().mt_auto().mb_auto().w_full().max_w(px(444.)).flex_shrink_0()
+                .flex().flex_col().gap(px(14.)).p(px(20.)).rounded(px(12.))
+                .bg(colors.background).text_color(colors.foreground)
+                .child(div().flex().items_center().gap(px(8.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(Icon::new(IconName::ShieldAlert).text_color(ui.amber()))
+                    .child(messages.text("remoteDesktop.rdp.standardTitle")))
+                .child(div().text_size(px(13.)).child(endpoint))
+                .child(div().text_size(px(13.)).line_height(px(19.)).whitespace_normal()
+                    .child(messages.text("remoteDesktop.rdp.standardWarning")))
+                .child(div().flex().flex_wrap().justify_end().gap(px(8.))
+                    .child(NcButton::new("rd-standard-cancel", &ui)
+                        .variant(NcButtonVariant::Default).label(messages.text("common.cancel"))
+                        .on_click(move |_, _, _| cancel.decide(false)))
+                    .child(NcButton::new("rd-standard-once", &ui)
+                        .variant(NcButtonVariant::Outline).label(messages.text("remoteDesktop.rdp.standardOnce"))
+                        .on_click(move |_, _, _| proceed.decide(true)))));
+    }
 
     div()
         .id("remote-desktop-pane")
@@ -321,23 +373,41 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
             cx,
         ))
         // Optional RemoteApp program mode notice banner (`rdplug-022`)
-        .when_some(session_ui.remote_app_program.clone(), |this, prog| {
+        .when(session_ui.show_remote_app_notice, |this| {
+            let messages = netcatty_ui::i18n::Messages::current(cx);
+            let open = on_action.clone();
+            let sid = session_id.clone();
             this.child(
                 div()
                     .w_full()
+                    .flex_none()
                     .px(px(12.0))
                     .py(px(4.0))
                     .border_b_1()
                     .border_color(rgb(BLUE_500).alpha(0.25))
-                    .bg(rgb(BLUE_500).alpha(0.10))
+                    .bg(tokens.background)
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(BLUE_400))
+                    .text_color(tokens.foreground)
                     .child(Icon::new(IconName::AppWindow).size(px(12.0)))
-                    .child(format!("RemoteApp mode: {prog}")),
+                    .child(div().flex_1().min_w_0().child(messages.text("remoteDesktop.rdp.remoteAppNotice")))
+                    .child(NcButton::new("rd-remoteapp-system", &ui_tokens)
+                        .variant(NcButtonVariant::Outline)
+                        .size(NcButtonSize::Xs)
+                        .label(messages.text("remoteDesktop.toolbar.openSystemRdp"))
+                        .on_click(cx.listener(move |v, _, w, cx| open(v, RemoteDesktopAction::OpenSystem, w, cx))))
+                    .child(NcButton::new("rd-remoteapp-dismiss", &ui_tokens)
+                        .variant(NcButtonVariant::Ghost)
+                        .size(NcButtonSize::IconXs)
+                        .icon(IconName::X)
+                        .accessibility_label(messages.text("common.close"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            mutate_session_ui(&sid, cx, |s| s.show_remote_app_notice = false);
+                            cx.notify();
+                        }))),
             )
         })
         // 2. Live RGBA/BGRA framebuffer + overlays (Snip < AI < Connecting/Disconnected < Cert)
@@ -523,4 +593,3 @@ pub(super) fn format_remote_desktop_endpoint(
 // ============================================================================
 // Toolbar Renderer (`RemoteDesktopToolbar.tsx`)
 // ============================================================================
-

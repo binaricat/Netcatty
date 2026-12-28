@@ -1160,13 +1160,17 @@ impl X11Client {
 
                 let keystroke = {
                     let code = event.detail.into();
-                    let mut keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
                     let keysym = key_event_state.key_get_one_sym(code);
-
+                    if let Some(input) = crate::linux::lock_key_input(keysym, modifiers, true) {
+                        drop(state);
+                        window.handle_input(input);
+                        return Some(());
+                    }
                     if keysym.is_modifier_key() {
                         return Some(());
                     }
 
+                    let mut keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
                     if let Some(mut compose_state) = state.compose_state.take() {
                         compose_state.feed(keysym);
                         match compose_state.status() {
@@ -1223,14 +1227,17 @@ impl X11Client {
 
                 let keystroke = {
                     let code = event.detail.into();
-                    let keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
                     let keysym = key_event_state.key_get_one_sym(code);
-
+                    if let Some(input) = crate::linux::lock_key_input(keysym, modifiers, false) {
+                        drop(state);
+                        window.handle_input(input);
+                        return Some(());
+                    }
                     if keysym.is_modifier_key() {
                         return Some(());
                     }
 
-                    keystroke
+                    keystroke_from_xkb(&key_event_state, modifiers, code)
                 };
                 drop(state);
                 window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));

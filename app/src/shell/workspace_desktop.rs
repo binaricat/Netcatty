@@ -63,6 +63,7 @@ impl Render for DesktopSurface {
                         && matches!(
                             action,
                             RemoteDesktopAction::KeyPress { pressed: true, .. }
+                                | RemoteDesktopAction::LockKeys { .. }
                                 | RemoteDesktopAction::SyncClipboardOnFocus
                                 | RemoteDesktopAction::SendCtrlAltDel
                                 | RemoteDesktopAction::SyncClipboard

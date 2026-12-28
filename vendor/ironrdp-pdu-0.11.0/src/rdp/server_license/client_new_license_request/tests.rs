@@ -325,6 +325,7 @@ fn client_new_license_request_creates_correctly() {
         LicensePdu::ServerLicenseRequest(license_request) => {
             let (client_new_license_request, encryption_data) = ClientNewLicenseRequest::from_server_license_request(
                 license_request,
+                None,
                 CLIENT_RANDOM_BUFFER.as_ref(),
                 PREMASTER_SECRET_BUFFER.as_ref(),
                 CLIENT_USERNAME,

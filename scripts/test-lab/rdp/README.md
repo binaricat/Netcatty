@@ -1,5 +1,13 @@
 # 本机 RDP 实验台
 
+## Standard High、TLS 和 NLA 的登录与重连
+
+在有本地 Docker 和 `nsenter` 网络命名空间权限的 Linux 环境运行
+`cargo test --locked -p netcatty-transport --test rdp_desktop_echo --no-run`。
+用输出中的可执行文件路径分别运行 `bash scripts/test-lab/rdp/echo-lab.sh rdp <路径>`、
+`bash scripts/test-lab/rdp/echo-lab.sh tls <路径>` 和 `bash scripts/test-lab/rdp/echo-lab.sh nla <路径>`。
+脚本构建镜像后，在禁网容器的回环接口上使用一次性账户。只有看到点击输入 `a` 的画面、重连后保留 `a`、再点击输入 `b` 得到 `ab` 的对应颜色才算通过。Standard 还要确认两次均为 High 和 RC4-128，TLS 与 NLA 均要核对证书指纹。
+
 ### 11d3.3 Linux 目录映射（默认关闭）
 
 默认台保持 `rdpdr=false`。Linux 用 `cargo test --offline --locked -p netcatty-transport --lib -- rdpdr` 复验 IronRDP 0.9.0 协商、设备公告和移除、请求解码、应答、根目录普通文件枚举、偏移读写、只读拒写、关闭与撤销后旧句柄失效以及跨会话隔离。

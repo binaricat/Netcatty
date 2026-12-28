@@ -63,6 +63,65 @@ async fn unexpected_standard_selection_stops_before_login_without_redial() {
 }
 
 #[tokio::test]
+async fn auto_standard_requires_a_fresh_decision_before_gcc_even_if_cert_checks_are_off() {
+    for decision in [Some(false), None, Some(true)] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cfg = RdpConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            username: "fixture".into(),
+            password: Some("synthetic".into()),
+            accept_invalid_certs: true,
+            ..Default::default()
+        };
+        let (tx, rx) = async_channel::unbounded();
+        let server = async {
+            let (mut first, _) = listener.accept().await.unwrap();
+            request(&mut first).await;
+            first.write_all(&reply(3, 2)).await.unwrap();
+            let (mut standard, _) = listener.accept().await.unwrap();
+            request(&mut standard).await;
+            standard.write_all(&reply(2, 0)).await.unwrap();
+            loop {
+                if let RemoteDesktopEvent::StandardSecurityPrompt {
+                    hostname,
+                    port: target,
+                    respond,
+                } = rx.recv().await.unwrap()
+                {
+                    assert_eq!((hostname.as_str(), target), ("127.0.0.1", port));
+                    if let Some(accept) = decision {
+                        respond.send(accept).await.unwrap();
+                    }
+                    break;
+                }
+            }
+            if decision == Some(true) {
+                let gcc = request(&mut standard).await;
+                assert!(gcc.windows(8).any(|w| w == [2, 0xc0, 12, 0, 0x1b, 0, 0, 0]));
+            } else {
+                assert_eq!(standard.read(&mut [0]).await.unwrap(), 0);
+            }
+        };
+        let (_, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, RdpSession::connect_with_handshake_events(cfg, tx))
+        })
+        .await
+        .unwrap();
+        let error = result.err().expect("server stopped before activation");
+        if decision == Some(true) {
+            assert!(
+                error.to_string().contains("MCS Connect-Response"),
+                "{error}"
+            );
+        } else {
+            assert!(matches!(error, TransportError::Cancelled));
+        }
+    }
+}
+
+#[tokio::test]
 async fn desktop_probe_names_negotiation_rejections_without_sending_credentials() {
     for (code, name) in [
         (1, "SSL_REQUIRED_BY_SERVER"),

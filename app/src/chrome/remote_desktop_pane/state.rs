@@ -255,10 +255,10 @@ pub(super) struct RemoteDesktopSessionUi {
     pub(super) fullscreen_hover_reveal: bool,
     pub(super) tunneled: bool,
     pub(super) encrypted: bool,
-    pub(super) legacy_security_badge: Option<String>,
+    pub(super) rdp_security: Option<&'static str>,
     pub(super) supports_dynamic_resize: bool,
     pub(super) supports_xvp: bool,
-    pub(super) remote_app_program: Option<String>,
+    pub(super) show_remote_app_notice: bool,
     pub(super) stage_message: String,
     pub(super) open_popover: Option<RemoteDesktopToolbarPopover>,
     // Auth dialog
@@ -293,6 +293,7 @@ pub(super) struct RemoteDesktopSessionUi {
     pub(super) dialog_focus: Option<FocusHandle>,
     // Input tracking
     pub(super) pressed_keys: HashSet<u32>,
+    pub(super) synced_locks: Option<(bool, bool, bool)>,
     vnc_keydowns: HashMap<String, u32>,
     pub(super) buttons_mask: Rc<Cell<u8>>,
     pub(super) wheel_accum_y: Rc<Cell<f32>>,
@@ -354,10 +355,10 @@ impl RemoteDesktopSessionUi {
             fullscreen_hover_reveal: false,
             tunneled: false,
             encrypted: false,
-            legacy_security_badge: None,
+            rdp_security: None,
             supports_dynamic_resize: false,
             supports_xvp: false,
-            remote_app_program: None,
+            show_remote_app_notice: false,
             stage_message: "Initializing connection...".to_string(),
             open_popover: None,
             auth_dialog_open: false,
@@ -385,6 +386,7 @@ impl RemoteDesktopSessionUi {
             canvas_focus: None,
             dialog_focus: None,
             pressed_keys: HashSet::new(),
+            synced_locks: None,
             vnc_keydowns: HashMap::new(),
             buttons_mask: Rc::new(Cell::new(0)),
             wheel_accum_y: Rc::new(Cell::new(0.0)),
@@ -537,6 +539,7 @@ pub(crate) fn prompt_credentials(id: &str, error: Option<String>, cx: &mut App) 
 pub(crate) fn prepare_reconnect(id: &str, cx: &mut App) {
     mutate_session_ui(id, cx, |s| {
         s.grab = KeyboardGrab::Local;
+        s.synced_locks = None;
         s.connection_intent = ConnectionIntent::Active;
         s.auth_error = None;
     });
@@ -564,6 +567,14 @@ pub fn initialize_host_settings(
                 s.scaling_mode=match r.resolution_mode.unwrap_or(R::Dynamic){R::Dynamic=>ScalingMode::DynamicResize,R::Fit=>ScalingMode::Fit,R::Fixed=>ScalingMode::ActualSize};
                 s.fixed_resolution=r.width.zip(r.height).map(|(w,h)|(w.clamp(200,8192) as u16,h.clamp(200,8192) as u16));
                 s.ignore_cert_errors=r.ignore_cert_errors.unwrap_or(false);
+                s.show_remote_app_notice = r.remote_application_mode == Some(true);
+                use netcatty_domain::models::RdpMultiMonitorMode as Saved;
+                s.multi_monitor_mode = match r.multi_monitor_mode {
+                    Some(Saved::Dual) => RdpMultiMonitorMode::Dual,
+                    Some(Saved::AllLocal) => RdpMultiMonitorMode::AllLocal,
+                    _ => RdpMultiMonitorMode::Single,
+                };
+                s.layout_selected = s.multi_monitor_mode != RdpMultiMonitorMode::Single;
                 s.clipboard_sync=r.clipboard_sync.unwrap_or(true);
                 s.clipboard_files_enabled=r.clipboard_files_enabled.unwrap_or(true);
                 s.audio_enabled=r.audio_enabled.unwrap_or(true);
@@ -877,4 +888,3 @@ pub(super) fn emit_special_key_id<V: 'static>(
 // ============================================================================
 // Main Pane Renderer (`RemoteDesktopPane.tsx`)
 // ============================================================================
-

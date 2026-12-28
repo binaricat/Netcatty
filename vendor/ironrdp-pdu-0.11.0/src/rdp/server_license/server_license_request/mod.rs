@@ -215,6 +215,25 @@ impl ServerCertificate {
 
     const FIXED_PART_SIZE: usize = CERT_VERSION_FIELD_SIZE;
 
+    /// Extracts the DER public key from a Server Security Data certificate.
+    pub fn get_server_security_public_key(&self) -> Result<Vec<u8>, ServerLicenseError> {
+        use pkcs1::der::Encode as _;
+
+        if let CertificateType::Proprietary(certificate) = &self.certificate {
+            // MCS proprietary RSA integers are little-endian and the modulus includes eight padding bytes.
+            let mut modulus = certificate.public_key.modulus.clone();
+            modulus.truncate(modulus.len().saturating_sub(8));
+            modulus.reverse();
+            let public_exponent = certificate.public_key.public_exponent.to_be_bytes();
+            return Ok(pkcs1::RsaPublicKey {
+                modulus: pkcs1::UintRef::new(&modulus)?,
+                public_exponent: pkcs1::UintRef::new(&public_exponent)?,
+            }
+            .to_der()?);
+        }
+        self.get_public_key()
+    }
+
     pub fn get_public_key(&self) -> Result<Vec<u8>, ServerLicenseError> {
         use pkcs1::der::Encode as _;
         use x509_cert::der::Decode as _;

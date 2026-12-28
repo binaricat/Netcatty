@@ -1,6 +1,11 @@
 use super::*;
 mod cursor;
 
+fn is_sync_lock(key: &str) -> bool {
+    (cfg!(any(windows, target_os = "macos")) && key.eq_ignore_ascii_case("capslock"))
+        || (cfg!(windows) && (key.eq_ignore_ascii_case("numlock") || key.eq_ignore_ascii_case("scrolllock")))
+}
+
 pub(super) fn render_toolbar_divider(color: Hsla) -> impl IntoElement {
     div()
         .w(px(1.0))
@@ -432,6 +437,12 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
             if view_only || !modifiers_focus.is_focused(w) {
                 return;
             }
+            let m = event.modifiers;
+            if !vnc && status == SessionStatus::Connected && !(m.control || m.alt || m.platform) {
+                if let Some(action) = sync_canvas_locks(&modifiers_tab, w, cx) {
+                    modifiers_view(v, action, w, cx);
+                }
+            }
             for action in reconcile_canvas_modifiers(&modifiers_tab, event.modifiers, cx) {
                 modifiers_view(v, action, w, cx);
             }
@@ -446,6 +457,17 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 return;
             }
             let m = ev.keystroke.modifiers;
+            if !vnc && status == SessionStatus::Connected {
+                let lock = is_sync_lock(&ev.keystroke.key);
+                if !lock || !(m.control || m.alt || m.platform) {
+                    if let Some(action) = sync_canvas_locks(&sid_kd, w, cx) {
+                        on_kd(v, action, w, cx);
+                    }
+                    // Bare lock keys use Synchronize only. Sending their scan
+                    // codes too would toggle the state a second time.
+                    if lock { return; }
+                }
+            }
             if allow_auto_clipboard_push && (m.control || m.platform) && ev.keystroke.key.eq_ignore_ascii_case("v") {
                 on_kd(v, RemoteDesktopAction::SyncClipboardOnFocus, w, cx);
             }
@@ -533,6 +555,15 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                     keys_grabbed,
                 );
                 if let Some(code) = release {
+                    // Only a modified lock-key chord has a press to release.
+                    if is_sync_lock(&ev.keystroke.key) && !remote_key_held(&sid_ku, code, cx) {
+                        if status == SessionStatus::Connected {
+                            if let Some(action) = sync_canvas_locks(&sid_ku, w, cx) {
+                                on_ku(v, action, w, cx);
+                            }
+                        }
+                        return;
+                    }
                     mutate_session_ui(&sid_ku, cx, |s| {
                         s.pressed_keys.remove(&code);
                     });
@@ -695,4 +726,3 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
 // ============================================================================
 // 3-Way TOFU Certificate Dialog (`RemoteDesktopCertDialog.tsx`)
 // ============================================================================
-
