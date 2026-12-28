@@ -1,0 +1,108 @@
+name: Intel cross benchmark
+on:
+  push:
+    branches: [perf/intel-cross-cache]
+permissions:
+  contents: read
+jobs:
+  compile-intel:
+    if: github.actor == 'binaricat' && github.repository == 'binaricat/Netcatty'
+    name: compile-darwin-x64-on-arm64
+    runs-on: macos-15
+    timeout-minutes: 150
+    outputs:
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_NET_RETRY: '6'
+      RELEASE_BUILD: 'false'
+      RUST_TOOLCHAIN: '1.100.1'
+      NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set isolated patch successor version
+        if: inputs.lab_successor
+        run: python3 scripts/test-lab/bump-native-successor-version.py
+      - name: Prepare Intel cross toolchain
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          sysctl hw.logicalcpu hw.memsize
+          command -v nasm || brew install nasm
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin
+      # The native matrix no longer selects Intel. Let its native-v2-darwin-x64
+      # entry expire without restoring or refreshing it. Never save release builds.
+      - id: intel-key
+        if: >-
+          github.repository == 'binaricat/Netcatty' &&
+          (github.ref == 'refs/heads/perf/intel-cross-cache' || env.RELEASE_BUILD == 'true') &&
+          !inputs.lab_successor && !inputs.native_successor_lab_source
+        env:
+          INPUTS_HASH: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+        run: |
+          set -euo pipefail
+          sdk=$( { xcodebuild -version; xcrun --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)
+          echo "key=bench-intel-v1-aarch64-apple-darwin-x86_64-apple-darwin-$RUST_TOOLCHAIN-$sdk-release-lto$CARGO_PROFILE_RELEASE_LTO-cgu$CARGO_PROFILE_RELEASE_CODEGEN_UNITS-default-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+      - id: intel-cache
+        if: steps.intel-key.outputs.key != ''
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/intel-deps.tar.zst
+          key: ${{ steps.intel-key.outputs.key }}
+      - name: Restore Intel Cargo dependencies
+        if: steps.intel-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          zstd -dc "$RUNNER_TEMP/intel-deps.tar.zst" | tar -xf -
+      - name: Compile Intel desktop on Apple Silicon
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
+      - name: Compile Intel recovery launcher on Apple Silicon
+        run: |
+          extra=()
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
+      - name: Upload non-release Cargo timing reports
+        if: success() && env.RELEASE_BUILD != 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cargo-timings-darwin-x64
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record exact Intel binary provenance
+        run: |
+          mkdir intel-handoff
+          cp target/x86_64-apple-darwin/release/{netcatty-gpui,macos_recovery} intel-handoff/
+          python3 scripts/packaging/intel-handoff.py create intel-handoff
+      - run: python3 scripts/packaging/intel-handoff.py verify intel-handoff
+      - id: handoff
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: internal-intel-binaries-${{ github.run_attempt }}
+          path: intel-handoff/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Stage Intel dependency cache
+        id: snapshot
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/perf/intel-cross-cache' &&
+          env.RELEASE_BUILD != 'true' && steps.intel-key.outputs.key != '' &&
+          steps.intel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: bash scripts/packaging/intel-cache.sh
+      - uses: actions/cache/save@v6.1.0
+        if: steps.snapshot.outputs.ready == 'true'
+        with:
+          path: ${{ runner.temp }}/intel-deps.tar.zst
+          key: ${{ steps.intel-key.outputs.key }}
+
