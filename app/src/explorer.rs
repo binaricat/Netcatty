@@ -6,8 +6,12 @@ mod menu;
 mod registry;
 pub(crate) mod requests;
 
+#[cfg(windows)]
 use crate::shell::NetcattyShell;
-use gpui_kit::{App, Entity, Global};
+use gpui_kit::{App, Global};
+#[cfg(windows)]
+use gpui_kit::Entity;
+#[cfg(windows)]
 use requests::Request;
 use std::path::PathBuf;
 
@@ -57,6 +61,7 @@ fn initialize_menu(
     });
 }
 
+#[cfg(windows)]
 pub(crate) struct Launch {
     first: Vec<Request>,
     inbox: Option<inbox::Inbox>,
@@ -90,6 +95,7 @@ pub(crate) fn start() -> Option<Launch> {
     Some(Launch { first, inbox })
 }
 
+#[cfg(windows)]
 impl Launch {
     #[cfg(windows)]
     pub(crate) fn init(&self, cx: &mut App) {

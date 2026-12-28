@@ -1,6 +1,5 @@
 use super::*;
 use crate::shell::ui_test_support::{scroll_click, window};
-use gpui_kit::test::TestWindowExt;
 use netcatty_domain::models::HostAlgorithmOverrides;
 use netcatty_transport::ssh_algorithms::Category;
 use serde_json::json;
@@ -8,7 +7,7 @@ use serde_json::json;
 #[::core::prelude::v1::test]
 fn ssh_algorithms_clicked_in_host_and_group_survive_reopen_and_reach_ssh() {
     let temp = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(temp.path());
+    let (app, shell, mut ui) = window(temp.path());
     let upstream: HostAlgorithmOverrides = serde_json::from_value(json!({
         "cipher":["aes128-ctr"],"serverHostKey":["ssh-ed25519"],"compress":["none"]
     }))

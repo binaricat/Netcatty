@@ -7,7 +7,7 @@ use netcatty_domain::models::{GroupConfig, Identity};
 fn login_method_menu_reselects_without_overriding_group_and_keeps_inherited_username_when_detaching(
 ) {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     ui.update(|w,cx|{shell.update(cx,|s,cx|{
         let identity: Identity=serde_json::from_value(serde_json::json!({
             "id":"group-user","label":"Lab user","username":"group-account","authMethod":"key","keyId":"lab-key","created":0
@@ -80,7 +80,7 @@ fn login_method_menu_reselects_without_overriding_group_and_keeps_inherited_user
 #[::core::prelude::v1::test]
 fn saved_host_identity_typing_filters_to_six_and_clear_restores_manual_login() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w,cx|{shell.update(cx,|s,cx|{
         let host=Host{id:"identity-window".into(),label:"Choose saved login".into(),hostname:"127.0.0.1".into(),auth_policy_version:Some(1),..Default::default()};
         s.insert_host_in_group(crate::runtime::vault_runtime::domain_host_to_ui(&host),"");

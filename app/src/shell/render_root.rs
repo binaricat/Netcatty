@@ -303,7 +303,7 @@ impl NetcattyShell {
                 }
             }))
             .capture_key_down(cx.listener(|this, _, _, cx| this.record_lock_activity(cx)))
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| this.record_lock_activity(cx)))
+            .on_scroll(cx.listener(|this, _, _, cx| this.record_lock_activity(cx)))
             .child(Self::layout_resize_events(cx))
             .on_action(cx.listener(Self::on_toggle_quick_switcher))
             .on_action(cx.listener(Self::on_open_settings_action))

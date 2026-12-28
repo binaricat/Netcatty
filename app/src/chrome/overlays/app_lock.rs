@@ -153,15 +153,6 @@ pub fn get_app_lock_error_message_key(error: Option<AppLockUnlockError>) -> Opti
     }
 }
 
-/// English display copy corresponding to `get_app_lock_error_message_key`.
-pub fn get_app_lock_error_message(error: Option<AppLockUnlockError>) -> Option<&'static str> {
-    match error {
-        Some(AppLockUnlockError::Empty) => Some("Please enter your password."),
-        Some(AppLockUnlockError::Incorrect) => Some("Incorrect password. Please try again."),
-        None => None,
-    }
-}
-
 /// Input for `should_render_app_lock_gate_children` (`components/AppLockGate.tsx:45-56`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppLockGateInput {
@@ -189,6 +180,7 @@ pub fn should_render_app_lock_gate_children(input: AppLockGateInput) -> bool {
     true
 }
 
+#[cfg(test)]
 /// Official `shouldNotifyAppLockGateRendererReady` (`components/AppLockGate.tsx:63-68`).
 pub fn should_notify_app_lock_gate_renderer_ready(
     notify_renderer_ready: bool,
@@ -197,6 +189,7 @@ pub fn should_notify_app_lock_gate_renderer_ready(
     notify_renderer_ready && render_children
 }
 
+#[cfg(test)]
 /// Official `shouldReportAppLockGateRendererReady` (`components/AppLockGate.tsx:75-81`).
 pub fn should_report_app_lock_gate_renderer_ready(
     notify_renderer_ready: bool,
@@ -207,11 +200,13 @@ pub fn should_report_app_lock_gate_renderer_ready(
         && content_mounted
 }
 
+#[cfg(test)]
 /// Official `shouldDeferExternalActionWhileAppLocked` (`components/AppLockGate.tsx:98-102`).
 pub fn should_defer_external_action_while_app_locked(locked: bool) -> bool {
     locked
 }
 
+#[cfg(test)]
 /// Pure idle-timeout predicate (`application/state/useAppLockState.ts`):
 /// returns `true` when App Lock is enabled, currently unlocked, timeout > 0 minutes,
 /// and elapsed idle seconds have reached `timeout_minutes * 60`.

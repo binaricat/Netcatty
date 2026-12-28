@@ -22,15 +22,13 @@ pub const SIDE_PANEL_HEIGHT_KEY: &str = "netcatty_side_panel_height";
 pub const DEFAULT_SIDE_PANEL_WIDTH: f32 = 420.0;
 pub const DEFAULT_SIDE_PANEL_HEIGHT: f32 = 360.0;
 
-pub const DEFAULT_SIDE_PANEL_SIZE: f32 = DEFAULT_SIDE_PANEL_WIDTH;
-pub const MIN_SIDE_PANEL_SIZE: f32 = TERMINAL_SIDE_PANEL_MIN_WIDTH;
-pub const MAX_SIDE_PANEL_SIZE: f32 = TERMINAL_SIDE_PANEL_MAX_WIDTH;
 pub const SIDE_PANEL_TOOLBAR_HEIGHT: f32 = TERMINAL_SIDE_PANEL_TOOLBAR_HEIGHT;
 pub const SIDE_PANEL_PANE_HEADER_HEIGHT: f32 = 28.0;
 /// Shared inner header height token (`components/terminalLayer/terminalSidePanelChrome.ts`: `h-8 shrink-0`).
 #[allow(dead_code)]
 pub const SIDE_PANEL_INNER_HEADER_HEIGHT: f32 = 32.0;
 
+#[cfg(test)]
 /// Compute available horizontal surface width after subtracting fixed sibling panels (e.g. Focus Sidebar).
 pub fn get_terminal_side_panel_available_width(
     terminal_layer_width: f32,
@@ -78,6 +76,7 @@ pub fn get_terminal_side_panel_max_shown_tools(panel_width: f32) -> usize {
     raw.max(1)
 }
 
+#[cfg(test)]
 /// Compute available vertical surface height after subtracting fixed siblings (e.g. Compose Bar).
 pub fn get_terminal_side_panel_available_height(
     terminal_layer_height: f32,
@@ -114,6 +113,7 @@ pub fn clamp_terminal_side_panel_height(
     height.clamp(minimum_height, maximum_height)
 }
 
+#[cfg(test)]
 /// 1:1 port of `getTerminalSidePanelShellWidth` (`TerminalLayerSidePanelSection.tsx:540-557`).
 pub fn get_terminal_side_panel_shell_width(
     active_side_panel_tab: Option<&DomainSidePanelTool>,
@@ -423,6 +423,7 @@ pub fn fit_terminal_side_panel_tabs(
     (final_shown, final_collapsed)
 }
 
+#[cfg(test)]
 /// Legacy compatibility helper wrapping `fit_terminal_side_panel_tabs` for built-in tools.
 pub fn partition_side_panel_tools(
     all: &[SidePanelTool],

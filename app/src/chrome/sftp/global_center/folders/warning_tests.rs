@@ -33,7 +33,7 @@ fn settle(ui: &mut VisualTestContext) {
 
 #[::core::prelude::v1::test]
 fn transfer_warning_copy_and_keyboard_tooltip() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     app.update(gpui_kit::init);
     let (handle, page) = app.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {

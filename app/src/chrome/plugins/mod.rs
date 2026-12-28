@@ -28,24 +28,18 @@ use crate::chrome::protocol_visuals::{AMBER_500, ROSE_500, SKY_500};
 // Host-Rendered UI Policy Limits (`docs/plugin-platform/host-rendered-ui.md`)
 // ============================================================================
 
-/// Maximum total nodes allowed in a single validated plugin remote-DOM tree.
-pub const PLUGIN_UI_MAX_NODES: usize = 4_096;
-/// Maximum nesting depth of a plugin remote-DOM tree.
-pub const PLUGIN_UI_MAX_DEPTH: usize = 32;
-/// Maximum text + attributes payload size per tree or mutation batch (1 MiB).
-pub const PLUGIN_UI_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
-/// Maximum mutations per single batch.
-pub const PLUGIN_UI_MAX_MUTATIONS_PER_BATCH: usize = 4_096;
-/// Maximum sanitized CSS stylesheet size per surface (128 KiB).
-pub const PLUGIN_UI_MAX_CSS_BYTES: usize = 128 * 1024;
+#[cfg(test)]
 /// Maximum remote-DOM tree updates accepted per second per instance.
 pub const PLUGIN_UI_MAX_UPDATES_PER_SEC: usize = 120;
+#[cfg(test)]
 /// Maximum retained host-drawn view instances per window.
 pub const PLUGIN_UI_MAX_RETAINED_INSTANCES: usize = 16;
+#[cfg(test)]
 /// Idle eviction TTL for hidden retained plugin view instances (5 minutes).
 pub const PLUGIN_UI_IDLE_TTL_SECS: u64 = 300;
 /// Maximum serialized UTF-8 size of `context.views.open({ params })` (16 KiB).
 pub const PLUGIN_UI_MAX_ACTIVATE_PARAMS_BYTES: usize = 16 * 1024;
+#[cfg(test)]
 /// `asset:` image decoder source limit (512 KiB).
 pub const PLUGIN_ASSET_MAX_SOURCE_BYTES: usize = 512 * 1024;
 /// `asset:` image decoder max output edge (2048 px).
@@ -62,18 +56,7 @@ pub const Z_PLUGIN_VIEW: usize = 5;
 pub const Z_PLUGIN_POPOVER: usize = Z_POPOVER;
 pub const Z_HOST_SECURITY_DIALOG: usize = Z_DIALOG + 5;
 
-/// Semantic host CSS custom properties forwarded to plugin surfaces
-/// (`docs/plugin-platform/host-rendered-ui.md:40-42`).
-pub const PLUGIN_THEME_TOKEN_NAMES: [&str; 7] = [
-    "--background",
-    "--foreground",
-    "--muted",
-    "--muted-foreground",
-    "--border",
-    "--primary",
-    "--primary-foreground",
-];
-
+#[cfg(test)]
 /// The six supported custom-page host locations (`docs/plugin-platform/host-rendered-ui.md:11-12`).
 /// Note: `settings` is explicitly NOT a custom view location (settings use `PluginSettingsForm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,6 +69,7 @@ pub enum PluginViewLocation {
     Modal,
 }
 
+#[cfg(test)]
 impl PluginViewLocation {
     pub const ALL: [Self; 6] = [
         Self::VaultPage,
@@ -108,17 +92,6 @@ impl PluginViewLocation {
         }
     }
 
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::VaultPage => "vault-page",
-            Self::TerminalSidebar => "terminal-sidebar",
-            Self::Tab => "tab",
-            Self::Aside => "aside",
-            Self::Panel => "panel",
-            Self::Modal => "modal",
-        }
-    }
-
     /// Permission scope gating `context.views.open({ viewId })`.
     pub const fn required_permission(self) -> &'static str {
         match self {
@@ -129,6 +102,7 @@ impl PluginViewLocation {
     }
 }
 
+#[cfg(test)]
 /// View state scope isolating persistent plugin view state across placements/tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PluginViewStateScope {
@@ -152,7 +126,6 @@ pub enum PluginViewBadgeTone {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginViewBadgeVariant {
-    Inline,
     Overlay,
     CompactOverlay,
 }
@@ -227,7 +200,7 @@ pub fn render_plugin_view_badge(
     let Some(label) = format_plugin_view_badge_label(badge) else {
         // Dot-only badge
         let size = match variant {
-            PluginViewBadgeVariant::Inline | PluginViewBadgeVariant::Overlay => 8.0,
+            PluginViewBadgeVariant::Overlay => 8.0,
             PluginViewBadgeVariant::CompactOverlay => 6.0,
         };
         let mut el = div()
@@ -246,7 +219,6 @@ pub fn render_plugin_view_badge(
     };
 
     let (min_w, h, px_pad, text_sz) = match variant {
-        PluginViewBadgeVariant::Inline => (18.0, 18.0, 6.0, 10.0),
         PluginViewBadgeVariant::Overlay => (15.0, 15.0, 4.0, 9.0),
         PluginViewBadgeVariant::CompactOverlay => (13.0, 13.0, 2.0, 8.0),
     };

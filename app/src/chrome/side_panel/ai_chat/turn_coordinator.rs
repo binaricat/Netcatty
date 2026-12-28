@@ -138,6 +138,7 @@ impl TurnCoordinator {
         self.session_state.get(chat_session_id)
     }
 
+    #[cfg(test)]
     pub(super) fn is_busy(&self, chat_session_id: &str) -> bool {
         self.turns.is_busy(chat_session_id)
     }
@@ -306,11 +307,6 @@ impl TurnCoordinator {
         self.traces.events(chat_session_id)
     }
 
-    pub(super) fn clear_session(&mut self, chat_session_id: &str) {
-        self.traces.clear_session(chat_session_id);
-        self.session_state.clear_session(chat_session_id);
-        self.tool_call_meta.remove(chat_session_id);
-    }
 }
 
 /// Await active turn settlement for `chat_session_id` up to `timeout` (`06c-016`, `10g-077`).

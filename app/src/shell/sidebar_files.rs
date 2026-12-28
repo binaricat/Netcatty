@@ -40,10 +40,6 @@ pub(super) struct SidebarFiles {
     pub(super) tabs: HashMap<String, Listing>,
 }
 impl SidebarFiles {
-    pub(super) fn permits_shared_file_channel(&self, id: &str) -> bool {
-        self.tabs.get(id).is_some_and(|listing| listing.allow_terminal_paths)
-    }
-
     /// Hold this listing across async work, including transfer preflight before a
     /// transfer row, transport lease or external-editor watcher exists.
     pub(super) fn hold_for_operation(&self, key: &str) -> Option<Arc<()>> {

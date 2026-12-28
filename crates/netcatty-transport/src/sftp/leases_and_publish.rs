@@ -393,6 +393,7 @@ pub fn publish_local_file_exclusive(
     }
 
     let mut input = std::fs::File::open(source)?;
+    #[cfg(unix)]
     let src_meta = input.metadata()?;
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(TransportError::Cancelled);

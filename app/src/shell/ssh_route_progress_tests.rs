@@ -235,7 +235,7 @@ fn check_route(failure: Failure) {
     let jump = proxy_and_jump || matches!(failure, Failure::Forwarding | Failure::GatewayAuth);
     let socks_proxy = matches!(failure, Failure::SocksPartial | Failure::SocksRefused);
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let rt = ui.read(TokioRuntime::handle);
     let ready = Arc::new(AtomicBool::new(false));
     let (target, server) = rt.block_on(ssh(Peer {
@@ -465,7 +465,7 @@ fn first_gateways_own_proxy_takes_precedence_over_the_targets_proxy() {
 fn ssh_host_keepalive_override_survives_a_silent_peer_while_global_policy_expires() {
     use netcatty_transport::ssh::{InMemoryHostKeyStore, SshClientConnection};
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     let rt = ui.read(TokioRuntime::handle);
     let (target, server) = rt.block_on(ssh(Peer {
         reject_login: false,

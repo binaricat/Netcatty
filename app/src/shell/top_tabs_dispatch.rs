@@ -10,7 +10,6 @@ impl NetcattyShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input_owner = window.window_handle().window_id();
         self.tab_context_menu = None;
         self.host_context_menu = None;
         match action {
@@ -520,10 +519,6 @@ impl NetcattyShell {
                     self.sftp_state.forget_transfers(&ids);
                     self.transfer_expanded.retain(|id| !ids.contains(id));
                 }
-            }
-            OverlayAction::OpenSftpView => {
-                self.top_bar_popover = None;
-                self.set_active_tab_id(SFTP_TAB_ID.to_string());
             }
             OverlayAction::StopSync => {
                 if let Some(settings) = &self.settings_runtime {

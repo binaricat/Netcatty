@@ -283,18 +283,12 @@ impl ProviderConfig {
 
     pub fn to_local_summary(&self) -> LocalAiProvider {
         let model = self.default_model.clone().unwrap_or_default();
-        let models = if model.is_empty() {
-            Vec::new()
-        } else {
-            vec![model.clone()]
-        };
         LocalAiProvider {
             id: self.id.clone(),
             provider_type: self.provider_id.as_str().to_string(),
             name: self.name.clone(),
             api_key: self.api_key.clone().unwrap_or_default(),
             base_url: self.base_url.clone().unwrap_or_default(),
-            models,
             model,
             enabled: self.enabled,
         }

@@ -117,6 +117,7 @@ pub fn check_bundled_assets() -> Result<usize> {
     Ok(paths.len())
 }
 
+#[cfg(test)]
 /// Collect all bundled TTF font binaries ready for `cx.text_system().add_fonts(...)`.
 pub fn bundled_font_bytes() -> Result<Vec<Cow<'static, [u8]>>> {
     let mut fonts = Vec::with_capacity(BUNDLED_FONT_PATHS.len());

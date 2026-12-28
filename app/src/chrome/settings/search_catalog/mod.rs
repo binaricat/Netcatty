@@ -12,16 +12,11 @@ pub enum SettingsPlatform {
 
 impl SettingsPlatform {
     pub const fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        {
+        if cfg!(target_os = "macos") {
             Self::Mac
-        }
-        #[cfg(target_os = "windows")]
-        {
+        } else if cfg!(windows) {
             Self::Win
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
+        } else {
             Self::Linux
         }
     }

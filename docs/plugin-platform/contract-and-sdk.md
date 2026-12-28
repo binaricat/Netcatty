@@ -156,6 +156,11 @@ expressions; plugin code never evaluates or injects them into native UI.
 
 ## Compatibility and feature negotiation
 
+For `engines.netcatty`, a release candidate matches its own version or the
+corresponding stable version. For example, a host at `2.0.1-rc.2` accepts a
+plugin targeting `2.0.1` or `2.0.1-rc.2`. This applies only to the host
+version. The plugin API must independently satisfy `engines.api`.
+
 Both `engines.netcatty` and `engines.api` are node-semver ranges. Schema
 validation rejects unsafe range characters, while the semantic validator uses
 the complete node-semver grammar. An exact API version is a valid range, but

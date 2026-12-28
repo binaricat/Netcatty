@@ -8,7 +8,7 @@ use netcatty_transport::{MoshConfig, SshConnectConfig};
 #[::core::prelude::v1::test]
 fn mosh_terminal_resolves_ssh_config_and_projects_browser_route() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     app.background_executor.allow_parking();
 
     ui.update(|w, cx| {

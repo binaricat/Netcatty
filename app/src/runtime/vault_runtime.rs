@@ -29,8 +29,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+#[cfg(test)]
+use netcatty_domain::importers::CsvImporter;
 use netcatty_domain::importers::{
-    parse_openssh_known_hosts, CsvImporter, FinalShellImporter, ImportFormat, MobaXtermImporter,
+    parse_openssh_known_hosts, FinalShellImporter, ImportFormat, MobaXtermImporter,
     NetcattyJsonImporter, OpenSshConfigImporter, PuttyRegImporter, RdpFileImporter,
     SecureCrtImporter, VaultImportResult, VaultImporter,
 };

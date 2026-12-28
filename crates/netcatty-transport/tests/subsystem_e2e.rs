@@ -25,7 +25,7 @@ use netcatty_transport::remote_desktop::{
 };
 use netcatty_transport::sync::{GithubGistSyncProvider, S3SyncProvider, WebDavSyncProvider};
 use netcatty_transport::traits::{
-    AiService, CloudSyncService, PluginHostService, RemoteDesktopSession,
+    AiService, CloudSyncService, PluginHostService,
 };
 use netcatty_transport::types::{
     AiMessage, AiPermissionMode, AiProviderKind, AiStreamChunk, AiToolSpec, AiTurnRequest,

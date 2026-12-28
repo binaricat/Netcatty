@@ -145,7 +145,7 @@ mod tests {
             ui.run_until_parked();
         };
         let profile = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut main) = window(profile.path());
+        let (app, shell, mut main) = window(profile.path());
         let handle = main.update(|w,cx| shell.update(cx, |s,cx| {
             s.open_settings(w,cx);
             s.settings_window(cx).unwrap()
@@ -214,7 +214,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn native_local_exit_records_each_attempt_and_click_only_focuses_until_enter() {
         let profile = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(profile.path());
+        let (app, shell, mut ui) = window(profile.path());
         let (id, terminal) = ui.update(|_, cx| shell.update(cx, |s,cx| {
             s.start_local_tab(Some(netcatty_transport::LocalShellInfo {
                 id: "sh".into(), name: "Local shell".into(), path: "/bin/sh".into(),
@@ -346,7 +346,7 @@ mod tests {
     #[ignore = "requires isolated SSH server"]
     fn native_default_ssh_retries_network_loss_excludes_shell_logout_and_cancel() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let rt = ui.update(|_, cx| TokioRuntime::handle(cx));
         let listener = rt
             .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))

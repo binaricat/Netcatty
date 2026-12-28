@@ -48,6 +48,7 @@ pub struct ToolOutputHandle {
     pub total_chars: usize,
     pub stored_chars: usize,
     pub source_truncated: bool,
+    #[cfg(test)]
     #[serde(skip)]
     pub preview: String,
     pub stored_at: u64,
@@ -78,6 +79,7 @@ pub struct StoreToolOutputInput {
     pub capability_id: String,
     pub content: RedactedModelOutput,
     pub session_id: Option<String>,
+    #[cfg(test)]
     pub preview_chars: Option<usize>,
 }
 
@@ -164,6 +166,7 @@ impl LifecycleDenySet {
     }
 }
 
+#[cfg(test)]
 pub const LARGE_USER_INPUT_THRESHOLD: usize = 25_000;
 pub const LARGE_USER_INPUT_HEAD_CHARS: usize = 12_000;
 pub const LARGE_USER_INPUT_TAIL_CHARS: usize = 4_000;
@@ -260,6 +263,7 @@ impl ToolOutputStoreInner {
 }
 
 impl ToolOutputStore {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::with_optional_disk_root(None)
     }
@@ -374,6 +378,7 @@ impl ToolOutputStore {
             total_chars,
             stored_chars: content.len(),
             source_truncated: content.len() < total_chars,
+            #[cfg(test)]
             preview: text(&content[..boundary(&content, input.preview_chars.unwrap_or(240))]),
             stored_at: now,
             accessed_at: now,
@@ -401,6 +406,7 @@ impl ToolOutputStore {
         }
     }
 
+    #[cfg(test)]
     /// Compatibility for fixed-threshold callers. Never replace the input
     /// with a partial preview if its complete model-visible copy cannot be saved.
     pub fn fit_large_user_input_for_model(&self, chat: &str, input: &str) -> String {
@@ -441,7 +447,9 @@ impl ToolOutputStore {
             .into_iter().find(|text| text.len() < safe.len() && fits(text))?;
         let saved = self.store_with_id(StoreToolOutputInput {
             chat_session_id: chat.to_owned(), capability_id: "user_input".into(),
-            session_id: None, content: RedactedModelOutput(safe), preview_chars: Some(240),
+            session_id: None, content: RedactedModelOutput(safe),
+            #[cfg(test)]
+            preview_chars: Some(240),
         }, Some(handle_id))?;
         let current = self.get(chat, &saved.id)?;
         if current.source_truncated || current.stored_chars != units || current.total_chars != units { return None; }
@@ -499,6 +507,7 @@ impl ToolOutputStore {
         }
     }
 
+    #[cfg(test)]
     pub fn prune_terminal_session(&self, chat: &str, terminal: &str) {
         let mut inner = self.inner.lock();
         inner.denied.add(Some(chat), Some(terminal));

@@ -5,7 +5,7 @@ use super::*;
 use crate::chrome::vault::aside::*;
 use netcatty_domain::models::{
     Host, HostAuthMethod, HostChainConfig, HostTotpConfig,
-    ProxyConfig, ProxyType, RdpResolutionMode, RdpSecurityMode,
+    ProxyConfig, ProxyType,
 };
 use std::collections::BTreeMap;
 

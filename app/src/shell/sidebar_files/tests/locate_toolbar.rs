@@ -20,7 +20,7 @@ fn sidebar_toolbar_locates_confirmed_local_path_and_copies_from_overflow() {
             });
         })
         .unwrap();
-    let (mut app, shell, mut ui) = window(&profile);
+    let (app, shell, mut ui) = window(&profile);
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.sftp_controller.register_session(

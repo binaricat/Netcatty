@@ -562,7 +562,7 @@ mod tests {
         };
         let root =
             std::env::temp_dir().join(format!("netcatty-rdp-window-{}", uuid::Uuid::new_v4()));
-        let (mut test, shell, mut ui) = window(&root);
+        let (test, shell, mut ui) = window(&root);
         for (protocol, env_port, fallback) in [
             (BuiltInHostProtocol::Rdp, "NETCATTY_RDP_TEST_PORT", 13389),
             (BuiltInHostProtocol::Vnc, "NETCATTY_VNC_TEST_PORT", 15900),

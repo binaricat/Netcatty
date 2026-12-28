@@ -671,7 +671,7 @@ pub(super) fn attach_system_tab_lower_sections(
                             &tokens,
                             messages.text("settings.system.diagnostics.export"),
                             Some(IconName::Download),
-                            move |this, _, cx| {
+                            move |this, _, _cx| {
                                 this.refresh_temp_dir_metrics();
                                 this.refresh_crash_logs();
                                 let out_dir = this.state.temp_dir_path.clone();

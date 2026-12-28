@@ -184,7 +184,7 @@ fn generated_key_draft_survives_failed_write_and_retries_once() {
 fn keychain_identity_create_edit_reload_and_confirm_delete() {
     let root =
         std::env::temp_dir().join(format!("netcatty-keychain-id-{}", uuid::Uuid::new_v4()));
-    let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(&root);
+    let (app, shell, mut ui) = super::super::ui_test_support::offline_window(&root);
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let action =
@@ -426,7 +426,7 @@ fn notes_import_picker_keeps_target_and_skips_only_unsupported_files() {
 #[::core::prelude::v1::test]
 fn notes_empty_folder_and_group_context_menu_subfolder_and_inline_rename() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w, cx| {
         w.activate_window();
         shell.update(cx, |s, cx| {
@@ -536,7 +536,7 @@ fn notes_empty_folder_and_group_context_menu_subfolder_and_inline_rename() {
 #[::core::prelude::v1::test]
 fn notes_outline_click_tracks_active_heading_and_scrolls_editor() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     let mut md = String::from("# Top Heading\n\n");
     for i in 1..=55 {
         md.push_str(&format!("Paragraph line {i} with operational details.\n\n"));
@@ -690,7 +690,7 @@ fn notes_outline_click_tracks_active_heading_and_scrolls_editor() {
 #[::core::prelude::v1::test]
 fn notes_first_checkbox_press_routes_undo_to_body() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     let source = "Intro beta\n\n- [ ] first\n- [X] second\n\n\nEnd\n";
     let id = ui.update(|w, cx| {
         w.activate_window();
@@ -742,7 +742,7 @@ fn notes_first_checkbox_press_routes_undo_to_body() {
 #[::core::prelude::v1::test]
 fn notes_language_menu_preserves_mixed_fences_and_requires_refocus() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     let source = "```rust\nalpha\n```\n\nMiddle\n\n```js\nsecond β\n```\n\n> ```sql\n> quoted\n> ```";
     let id = ui.update(|w, cx| {
         w.activate_window();
@@ -807,7 +807,7 @@ fn notes_language_menu_preserves_mixed_fences_and_requires_refocus() {
 #[::core::prelude::v1::test]
 fn notes_inline_host_picker_and_clickable_host_and_external_links() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     let external_urls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let external_rec = std::sync::Arc::clone(&external_urls);
 

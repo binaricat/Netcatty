@@ -352,7 +352,7 @@ impl SyncRuntime {
     }
 
     pub fn unlock_master_key(&mut self, password: &str) -> Result<DerivedMasterKey, DomainError> {
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
         if self.desktop_pending { return Err(DomainError::DecryptionFailed); }
         let configured = self.state.master_key_config.is_some();
         // Reopening the gate after another process synced reloads its committed replica.

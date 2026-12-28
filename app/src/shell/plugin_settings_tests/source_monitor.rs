@@ -332,7 +332,7 @@ fn exercise(case: Case) {
                         host
                     }).collect();
                     s.groups.push(HostGroup {
-                        name: "Large".into(), path: "Large".into(), default_expanded: false, hosts,
+                        name: "Large".into(), path: "Large".into(),  hosts,
                     });
                 }
                 cx.notify();

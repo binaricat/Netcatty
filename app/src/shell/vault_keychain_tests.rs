@@ -598,7 +598,7 @@ fn keychain_external_drop_copies_first_file_only_and_escape_discards_the_draft()
     ui.simulate_resize(gpui_kit::size(px(1400.), px(1320.)));
     click(&mut ui, "vault-nav-keys");
     click(&mut ui, "keychain-import-btn");
-    ui.update(|w, cx| w.activate_window());
+    ui.update(|w, _cx| w.activate_window());
     frame(&mut ui);
     let position = ui.debug_bounds("keychain-import-drop").unwrap().center();
     ui.simulate_event(FileDropEvent::Entered {

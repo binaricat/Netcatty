@@ -570,7 +570,7 @@ fn notes_copy_rejects_a_stale_clipboard_after_success() {
     let scheduler = std::sync::Arc::new(test_scheduler::TestScheduler::new(
         test_scheduler::TestSchedulerConfig::with_seed(0),
     ));
-    let mut app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
+    let app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
     app.update(|cx| {
         let actions = cx.new(|_| Actions::default());
         cx.write_to_clipboard(ClipboardItem::new_string("previous".to_owned()));

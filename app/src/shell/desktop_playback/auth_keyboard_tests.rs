@@ -33,7 +33,7 @@ fn exercise_rdp_prompt(host_id: &str, card: &'static str, cancel: &str, submit: 
             ..Default::default()
         })
         .unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     app.update(bind_global_keybindings);
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, card);
@@ -126,7 +126,7 @@ fn desktop_auth_labels_focus_the_matching_field_and_reopening_masks_the_password
             ..Default::default()
         })
         .unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     app.update(bind_global_keybindings);
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, "vault-host-card-rdp-labels");

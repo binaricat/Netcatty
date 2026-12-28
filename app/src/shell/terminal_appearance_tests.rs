@@ -33,7 +33,7 @@ fn wait(
 #[::core::prelude::v1::test]
 fn completion_profile_tracks_each_session_and_resets_unknown_hosts() {
     use netcatty_terminal::{RecordingByteSink, TerminalConfig, TerminalSessionEntity};
-    let mut test = gpui_kit::TestAppContext::single();
+    let test = gpui_kit::TestAppContext::single();
     test.update(|cx| {
         gpui_kit::init(cx);
         let [a, b] = ["a", "b"].map(|id| cx.new(|cx| {

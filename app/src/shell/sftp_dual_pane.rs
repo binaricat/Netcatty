@@ -99,19 +99,6 @@ impl NetcattyShell {
         Some(config)
     }
 
-    pub(super) fn sftp_ssh_source(
-        &self,
-        host: &HostEntry,
-        terminal_tab: &str,
-        cx: &App,
-    ) -> Option<(
-        netcatty_transport::SshConnectConfig,
-        Option<Arc<netcatty_transport::ssh::SshClientConnection>>,
-        bool,
-    )> {
-        self.sftp_ssh_source_for_session(host, terminal_tab, None, cx)
-    }
-
     pub(super) fn sftp_ssh_source_for_session(
         &self,
         host: &HostEntry,
@@ -446,7 +433,7 @@ mod tests {
     #[ignore = "requires the isolated SSH fixture on 127.0.0.1:22222"]
     fn repeated_host_menu_sftp_reuses_only_the_same_live_endpoint() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let host = Host {
             id: "lab".into(),
             hostname: "127.0.0.1".into(),

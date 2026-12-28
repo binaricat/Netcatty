@@ -68,7 +68,7 @@ class SelectTargetsTest(unittest.TestCase):
         step = workflow.split("- name: Compile Intel desktop on Apple Silicon", 1)[1]
         script = step.split("run: |", 1)[1].split("\n      - ", 1)[0]
         # macOS ships Bash 3.2, where nounset rejects an empty array expansion.
-        base = ["+test", "build", "--locked", "--release", "--target", "x86_64-apple-darwin",
+        base = ["scripts/packaging/r2_cache.py", "cargo", "+test", "build", "--locked", "--release", "--target", "x86_64-apple-darwin",
                 "-p", "netcatty-gpui", "--bin", "netcatty-gpui"]
         for release, lab, extra in [
             ("true", "false", []),
@@ -77,7 +77,7 @@ class SelectTargetsTest(unittest.TestCase):
         ]:
             with self.subTest(release=release, lab=lab):
                 result = subprocess.run(
-                    ["/bin/bash", "-c", 'cargo() { printf "%s\\n" "$@"; }\n' + script],
+                    ["/bin/bash", "-c", 'python3() { printf "%s\\n" "$@"; }\n' + script],
                     env={"RELEASE_BUILD": release, "NATIVE_SUCCESSOR_LAB_SOURCE": lab,
                          "RUST_TOOLCHAIN": "test", "VITE_SYNC_GITHUB_CLIENT_ID": "test",
                          "VITE_SYNC_GOOGLE_CLIENT_ID": "test", "VITE_SYNC_GOOGLE_CLIENT_SECRET": "test",
@@ -99,7 +99,7 @@ class SelectTargetsTest(unittest.TestCase):
                 sections[key] = []
             elif line.startswith("    ") and sections:
                 sections[key].append(line.strip())
-        self.assertIn("if: \"!inputs.retry_publish_run\"", sections["select-targets"])
+        self.assertIn("!inputs.retry_publish_run", "\n".join(sections["select-targets"]))
         self.assertIn("needs: select-targets", sections["build"])
         self.assertIn("needs: select-targets", sections["compile-intel"])
         self.assertIn("needs: [select-targets, compile-intel]", sections["package-intel"])
@@ -116,10 +116,10 @@ class SelectTargetsTest(unittest.TestCase):
         self.assertNotIn("native-v2-", "\n".join(
             line for line in sections["compile-intel"] if line.startswith("key:")))
         self.assertIn("github.repository == 'binaricat/Netcatty'", intel)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", intel)
+        self.assertIn("github.ref == 'refs/heads/main'", intel)
         self.assertIn("env.RELEASE_BUILD != 'true' && steps.intel-key.outputs.key != ''", intel)
         self.assertIn("if: steps.snapshot.outputs.ready == 'true'", intel)
-        self.assertIn("hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml')", intel)
+        self.assertIn("needs.select-targets.outputs.dependency_key", intel)
         order = ["actions/cache/restore@", "Compile Intel desktop", "Compile Intel recovery",
                  "intel-handoff.py create", "bash scripts/packaging/intel-cache.sh",
                  "actions/cache/save@"]

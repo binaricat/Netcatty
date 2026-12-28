@@ -54,6 +54,7 @@ impl Default for NotesPanelState {
     }
 }
 
+#[cfg(test)]
 pub const NOTES_QUICK_INSERTS: &[(&str, &str)] = &[
     (
         "Checklist",

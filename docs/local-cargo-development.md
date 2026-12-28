@@ -1,12 +1,26 @@
-# Faster local Cargo development (opt-in)
+# Local Cargo development
 
-The official Rust toolchain remains `cargo +1.100.1`. These options are for
-local edits, checks, tests and previews only. Plain Cargo/dev commands,
-release profiles, release packaging, signatures and CI are unchanged.
+Use Rust 1.100.1. Ordinary development builds, checks and tests reuse
+incremental compilation for workspace members. External dependencies keep
+their compiled outputs without extra incremental data. Run the same command
+in the same worktree after edits to keep that data warm.
 
-## Recommended: repeat edits in one worktree
+```sh
+cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
+```
 
-From a checkout with the normal native build prerequisites:
+The Unix and Windows launchers share the workspace profile. Their
+`--no-incremental` option disables incremental compilation for one invocation.
+CI uses fresh runners, caches compiled dependencies and disables incremental
+data. On macOS, local debug builds use the Mach-O linker packaged with Rust
+when available. A custom Cargo linker takes precedence. Release builds keep
+the platform linker and their existing optimization settings.
+
+## Optional isolated build directory
+
+Use this wrapper when you want a separate set of outputs for the current checkout.
+Switching from the ordinary commands starts a fresh build in that directory.
 
 ```sh
 python3 scripts/dev-cargo-fast.py check

@@ -476,7 +476,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn mixed_top_tabs_follow_each_drop_edge_shortcuts_overflow_and_dirty_close() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let a = local(&mut ui, &shell);
         let b = local(&mut ui, &shell);
         let path = root.path().join("visible-order.txt");
@@ -556,7 +556,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn mixed_top_tabs_check_running_shell_before_files_and_retain_a_cancelled_editors_owner() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let a = local(&mut ui, &shell);
         let b = local(&mut ui, &shell);
         let path = root.path().join("owned.txt");
@@ -674,7 +674,7 @@ mod tests {
         let mut vault = VaultRuntime::open_in_dir(root.path().to_owned(), true).unwrap();
         vault.record_connection_log(serde_json::from_value(serde_json::json!({"id":"session","hostId":"sample","hostLabel":"recording","hostname":"local","username":"user","protocol":"ssh","startTime":1740000000000_i64,"localUsername":"user","localHostname":"local","saved":true,"terminalData":"recorded line\r\n"})).unwrap()).unwrap();
         drop(vault);
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.simulate_resize(size(px(1450.), px(900.)));
         let workspace = local(&mut ui, &shell);
         ui.update(|w, cx| {
@@ -762,7 +762,7 @@ mod tests {
             vault.record_connection_log(serde_json::from_value(serde_json::json!({"id":format!("record-{i}"),"hostId":"a","hostLabel":"Recorded terminal","hostname":"terminal","username":"user","protocol":"ssh","startTime":1740000000000_i64+i,"localUsername":"user","localHostname":"local","saved":true,"terminalData":"recorded line\r\n"})).unwrap()).unwrap();
         }
         drop(vault);
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.simulate_resize(size(px(960.), px(800.)));
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {

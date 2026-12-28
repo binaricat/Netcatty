@@ -37,7 +37,6 @@ pub(super) fn set(view: &mut SettingsWindowView, page: &str) {
     s.gist_history = (preview || page == "sync-cloud-history").then(|| GistHistoryModalState {
         request_id: uuid::Uuid::new_v4(),
         credential_slot: String::new(),
-        provider_idx: 0,
         config: SyncProviderConfig::GithubGist {
             token: String::new(),
             gist_id: None,

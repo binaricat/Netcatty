@@ -77,7 +77,7 @@ mod ui_tests {
         let mut cfg = test_scheduler::TestSchedulerConfig::with_seed(0);
         cfg.randomize_order = false;
         let scheduler = Arc::new(test_scheduler::TestScheduler::new(cfg));
-        let mut app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
+        let app = TestAppContext::build(TestDispatcher::from_scheduler(scheduler), None);
         let (handle, panel) = app.update(|cx| {
             gpui_kit::init(cx);
             crate::ui_bridge::UiInputRegistry::init(cx);

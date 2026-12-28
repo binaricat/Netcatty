@@ -67,6 +67,7 @@ fn latest(root: &Path) -> Option<Vec<Value>> {
     None
 }
 
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 pub(super) fn recover(
     data: &Desktop,

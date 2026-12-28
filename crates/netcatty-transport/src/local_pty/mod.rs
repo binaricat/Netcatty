@@ -1,6 +1,7 @@
 //! Local PTY (`portable-pty`), OS shell discovery, CWD/Git probing,
 //! and `mosh-client` / Eternal Terminal (`et`) PTY wrappers.
 
+#[cfg(not(windows))]
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

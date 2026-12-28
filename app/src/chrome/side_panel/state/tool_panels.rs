@@ -126,6 +126,7 @@ impl Default for SftpPanelState {
 }
 
 impl SftpPanelState {
+    #[cfg(test)]
     /// Open a new independent sidebar tab preserving the current tab's `cwd`.
     pub fn add_sidebar_tab(&mut self, label: impl Into<String>, host_id: Option<String>) -> String {
         self.sync_active_tab_cwd();
@@ -143,6 +144,7 @@ impl SftpPanelState {
         id
     }
 
+    #[cfg(test)]
     /// Switch active sidebar tab while preserving each tab's `cwd`.
     pub fn select_sidebar_tab(&mut self, tab_id: &str) -> bool {
         if tab_id == self.active_sidebar_tab_id {
@@ -159,6 +161,7 @@ impl SftpPanelState {
         }
     }
 
+    #[cfg(test)]
     /// Close a sidebar tab (keeping at least one tab open) and restore neighbor `cwd`.
     pub fn close_sidebar_tab(&mut self, tab_id: &str) -> bool {
         if self.sidebar_tabs.len() <= 1 {
@@ -178,6 +181,7 @@ impl SftpPanelState {
         true
     }
 
+    #[cfg(test)]
     fn sync_active_tab_cwd(&mut self) {
         if let Some(cur) = self
             .sidebar_tabs

@@ -781,7 +781,7 @@ mod tests {
         assert!(vault.load_secret("host:password:one").unwrap().is_none());
         secrets.locked.store(true,Ordering::Relaxed);
         let retained=domain_host_to_ui(vault.find_domain_host("three").unwrap());
-        let group=HostGroup{path:String::new(),name:String::new(),default_expanded:true,hosts:vec![retained]};
+        let group=HostGroup{path:String::new(),name:String::new(),hosts:vec![retained]};
         assert!(vault.sync_from_ui_host_groups(&[group]).is_err());
         assert!(vault.find_domain_host("two").is_none());
         assert_eq!(vault.snapshot().pending_host_password_deletions,["two"]);

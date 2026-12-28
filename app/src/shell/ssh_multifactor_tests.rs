@@ -204,7 +204,7 @@ impl server::Handler for ChallengeServer {
 #[::core::prelude::v1::test]
 fn native_ssh_keyboard_interactive_custom_automatic_and_manual_authenticator() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
     let rt = ui.update(|_, cx| TokioRuntime::handle(cx));
     for (auto,first_password) in [(false,false),(true,false),(true,true)] {
         let (tx, rx) = async_channel::unbounded();
@@ -409,7 +409,7 @@ fn native_ssh_choose_certificate_then_reopen_with_the_signed_key() {
         Certificate, HashAlg, LineEnding, PrivateKey,
     };
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let rt = ui.update(|_, cx| TokioRuntime::handle(cx));
     let listener = rt
         .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
@@ -574,7 +574,7 @@ fn native_ssh_choose_certificate_then_reopen_with_the_signed_key() {
 #[::core::prelude::v1::test]
 fn ssh_server_disconnecting_during_a_challenge_retires_the_form_and_retry_starts_fresh() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = super::ui_test_support::offline_window(profile.path());
+    let (app, shell, mut ui) = super::ui_test_support::offline_window(profile.path());
     let rt = ui.read(TokioRuntime::handle);
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1",0))).unwrap();
     let port = listener.local_addr().unwrap().port();

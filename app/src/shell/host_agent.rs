@@ -185,7 +185,7 @@ mod tests {
         let stalled = sockets.path().join("stalled");
         let _silent = UnixListener::bind(&stalled).unwrap();
         let absent = sockets.path().join("missing");
-        let (mut app, shell, mut ui) = window(profile.path());
+        let (app, shell, mut ui) = window(profile.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 for (id, path, forward) in [

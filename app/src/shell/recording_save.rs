@@ -383,7 +383,7 @@ mod tests {
         let storage =
             std::env::temp_dir().join(format!("nct-record-save-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&storage).unwrap();
-        let (mut app, shell, mut ui) = window(&storage);
+        let (app, shell, mut ui) = window(&storage);
         let show = |ui: &mut VisualTestContext| {
             ui.update(|w, cx| {
                 shell.update(cx, |s, cx| {
@@ -599,7 +599,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn live_pty_password_prompts_record_per_session_without_plaintext() {
         use netcatty_transport::script_runner::{steps_to_code, ScriptLanguage};
-        use netcatty_terminal::TerminalByteSink;
+
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

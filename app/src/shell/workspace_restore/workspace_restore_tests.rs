@@ -1520,7 +1520,7 @@ while os.read(0, 128): pass
     #[::core::prelude::v1::test]
     fn missing_host_restore_preserves_network_device_flag() {
         let dir = tempfile::tempdir().unwrap();
-        let (app, shell, mut ui) = window(dir.path());
+        let (app, shell, ui) = window(dir.path());
         ui.read(|cx| {
             let s = shell.read(cx);
             let mut pane = SessionRestoreTab {

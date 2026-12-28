@@ -70,7 +70,7 @@ fn expired_sftp_approval_cancels_the_gate_and_cannot_be_accepted_later() {
         },
     );
     assert!(rt.reply.approvals.contains_key(id));
-    let mut app = gpui_kit::TestAppContext::single();
+    let app = gpui_kit::TestAppContext::single();
     assert!(!app.update(|cx| rt.check_sftp_approval("chat", "step", id, AiAgentKind::Catty, cx)));
     assert!(cancel.is_cancelled());
     assert!(rt.reply.approvals.is_empty());

@@ -62,24 +62,6 @@ pub(super) fn decode_pem_body_bytes(pem: &str) -> Option<Vec<u8>> {
     decode_base64_bytes(&body)
 }
 
-pub(super) fn read_ssh_string(bytes: &[u8], offset: usize) -> Option<(&[u8], usize)> {
-    if offset + 4 > bytes.len() {
-        return None;
-    }
-    let len = u32::from_be_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ]) as usize;
-    let start = offset + 4;
-    let end = start.checked_add(len)?;
-    if end > bytes.len() {
-        return None;
-    }
-    Some((&bytes[start..end], end))
-}
-
 pub(super) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }

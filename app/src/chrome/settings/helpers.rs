@@ -56,6 +56,7 @@ pub fn parse_hex_or_hsl_to_token(raw: &str) -> Option<String> {
     Some(format!("{h:.1} {:.1}% {:.1}%", s * 100.0, l * 100.0))
 }
 
+#[cfg(test)]
 /// Parse comma- or newline-separated AI model IDs into a deduplicated list.
 pub fn parse_models_csv(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -118,26 +119,24 @@ pub fn app_lock_timeout_minutes_from_str(raw: &str) -> Option<u32> {
 pub enum AppLockChangeError {
     EmptyCurrent,
     EmptyNext,
-    TooShort,
     Mismatch,
     Incorrect,
+    #[cfg(test)]
     Locked,
+    #[cfg(test)]
     Unsupported,
-    Unavailable,
-    Failed,
 }
 
 pub fn map_app_lock_change_error(err: AppLockChangeError) -> &'static str {
     match err {
         AppLockChangeError::EmptyCurrent => "Enter your current master password.",
         AppLockChangeError::EmptyNext => "Enter a new master password.",
-        AppLockChangeError::TooShort => "Password must be at least 4 characters long.",
         AppLockChangeError::Mismatch => "Passwords do not match.",
         AppLockChangeError::Incorrect => "Current master password is incorrect.",
+        #[cfg(test)]
         AppLockChangeError::Locked => "Unlock the app before changing system unlock settings.",
-        AppLockChangeError::Unsupported
-        | AppLockChangeError::Unavailable
-        | AppLockChangeError::Failed => "System unlock is unavailable on this device.",
+        #[cfg(test)]
+        AppLockChangeError::Unsupported => "System unlock is unavailable on this device.",
     }
 }
 
@@ -186,6 +185,7 @@ pub fn validate_app_lock_change_typed(
     }
 }
 
+#[cfg(test)]
 /// Validate App Lock password setup / change / disable inputs.
 pub fn validate_app_lock_change(
     mode: AppLockDialogMode,

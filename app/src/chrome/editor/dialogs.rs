@@ -42,19 +42,13 @@ pub enum PendingCloseTarget {
     AllTabs { remaining_tab_ids: Vec<String> },
     /// Closing a single detached `EditorWindowPage` tab.
     DetachedTab(String),
-    /// Closing all dirty tabs owned by an SFTP session/tab (`confirmCloseByOwner`).
-    OwnedBySftp {
-        session_id: Option<String>,
-        sftp_tab_id: Option<String>,
-        remaining_tab_ids: Vec<String>,
-    },
 }
 
 impl PendingCloseTarget {
     pub(crate) fn current_tab_id(&self) -> Option<&str> {
         match self {
             Self::Tab(id) | Self::DetachedTab(id) | Self::ReloadTab(id) => Some(id),
-            Self::OwnedBySftp { remaining_tab_ids, .. } | Self::AllTabs { remaining_tab_ids } => {
+            Self::AllTabs { remaining_tab_ids } => {
                 remaining_tab_ids.first().map(String::as_str)
             }
             Self::Modal => None,

@@ -35,7 +35,7 @@ fn rejected_vnc_prompts_once_and_manual_retry_can_drop_saved_username() {
         socket.write_all(reason).unwrap();
         listener
     });
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     app.update(bind_global_keybindings);
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, "vault-host-card-retry-vnc");

@@ -750,7 +750,7 @@ mod tests {
         let groups = vec![HostGroup {
             path: "Production".into(),
             name: "Production".into(),
-            default_expanded: true,
+
             hosts: vec![
                 make_host("h1", "prod-eu-01", "10.0.0.1", &["prod", "eu"]),
                 make_host("h2", "prod-us-01", "10.0.0.2", &["prod", "us"]),

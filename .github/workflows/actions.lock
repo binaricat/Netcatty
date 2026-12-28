@@ -19,17 +19,25 @@ workflows:
     '.github/workflows/issue-format.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/github-script@v9.0.0'
+    '.github/workflows/nix-package.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.2.0'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/plumber.yml':
         - 'actions/checkout@v7.0.1'
         - 'getplumber/plumber@v0.7.40'
+    '.github/workflows/sccache-cleanup.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/spam-comments.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/github-script@v9.0.0'
     '.github/workflows/star-history.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/test.yml':
+        - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
+        - 'actions/upload-artifact@v7.0.2'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'

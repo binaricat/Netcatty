@@ -97,16 +97,6 @@ impl Default for SftpColumnVisibility {
 }
 
 impl SftpColumnVisibility {
-    pub fn is_visible(self, key: SftpColumnKey) -> bool {
-        match key {
-            SftpColumnKey::Name => true,
-            SftpColumnKey::Modified => self.modified,
-            SftpColumnKey::Size => self.size,
-            SftpColumnKey::Type => self.file_type,
-            SftpColumnKey::Owner => self.owner,
-        }
-    }
-
     pub fn toggle(&mut self, key: SftpColumnKey) {
         match key {
             SftpColumnKey::Name => {}
@@ -131,6 +121,7 @@ pub fn normalize_sftp_column_visibility(value: Option<&serde_json::Value>) -> Sf
     }
 }
 
+#[cfg(test)]
 pub fn build_sftp_column_template(
     column_widths: &ColumnWidths,
     visible_columns: SftpColumnVisibility,

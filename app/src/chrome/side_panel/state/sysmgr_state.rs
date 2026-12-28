@@ -199,7 +199,6 @@ pub enum SystemSessionState {
     NoSession,
     Connecting,
     Unsupported,
-    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,20 +210,6 @@ pub enum SystemDockerContainerOp {
     Unpause,
     Kill,
     Remove,
-}
-
-impl SystemDockerContainerOp {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-            Self::Pause => "pause",
-            Self::Unpause => "unpause",
-            Self::Kill => "kill",
-            Self::Remove => "rm",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,32 +352,12 @@ pub enum DockerSubTab {
     Images,
 }
 
-impl DockerSubTab {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Containers => "Containers",
-            Self::Images => "Images",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockerFilter {
     All,
     Running,
     Stopped,
     Paused,
-}
-
-impl DockerFilter {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Running => "Running",
-            Self::Stopped => "Stopped",
-            Self::Paused => "Paused",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

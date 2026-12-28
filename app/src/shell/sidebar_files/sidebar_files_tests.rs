@@ -69,7 +69,7 @@ pub(in crate::shell) mod tests {
 
     #[::core::prelude::v1::test]
     fn pending_terminal_drop_queue_waits_for_focus_and_rejects_retargeted_sessions() {
-        use netcatty_terminal::{SplitDropHint, SplitDropPosition};
+
 
         let root = tempfile::tempdir().unwrap();
         let (app, shell, mut ui) = window(root.path());
@@ -376,7 +376,7 @@ pub(in crate::shell) mod tests {
         }
         std::fs::write(home.join("documents/notes.txt"), b"sidebar source\n").unwrap();
         std::fs::write(from.join("upload.txt"), b"picked file\n").unwrap();
-        let (mut app, shell, mut ui) = window(&root.path().join("profile"));
+        let (app, shell, mut ui) = window(&root.path().join("profile"));
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.sftp_controller.register_session(
@@ -574,7 +574,7 @@ pub(in crate::shell) mod tests {
         use netcatty_transport::sftp::ActiveFileProtocol;
         let force_scp = std::env::var("NETCATTY_SSH_TEST_FILE_PROTOCOL").is_ok_and(|value| value == "scp");
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let host = Host {

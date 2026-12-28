@@ -4,7 +4,6 @@ use super::*;
 pub(super) enum BadgeTone {
     Success,
     Warning,
-    Info,
     Muted,
 }
 
@@ -16,10 +15,6 @@ pub(super) fn status_badge(label: impl Into<SharedString>, tone: BadgeTone, toke
         }
         BadgeTone::Warning => {
             let c: Hsla = rgb(AMBER_500).into();
-            (c.alpha(0.14), c)
-        }
-        BadgeTone::Info => {
-            let c: Hsla = rgb(SKY_500).into();
             (c.alpha(0.14), c)
         }
         BadgeTone::Muted => (tokens.secondary, tokens.muted_foreground),
@@ -42,7 +37,6 @@ pub(super) fn status_badge(label: impl Into<SharedString>, tone: BadgeTone, toke
 pub(super) enum RoundBtnTone {
     Default,
     Accent,
-    Danger,
 }
 
 pub(super) fn round_icon_btn(
@@ -65,10 +59,6 @@ pub(super) fn round_icon_btn(
             tokens.primary.alpha(0.22),
             tokens.primary,
         ),
-        RoundBtnTone::Danger => {
-            let rose: Hsla = rgb(ROSE_500).into();
-            (rose.alpha(0.10), rose, rose.alpha(0.22), rose)
-        }
     };
 
     div()

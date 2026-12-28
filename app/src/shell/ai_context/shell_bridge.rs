@@ -162,6 +162,7 @@ pub(crate) fn specs() -> Vec<AiToolSpec> {
 }
 
 impl NetcattyShell {
+    #[cfg(test)]
     pub(crate) fn handle_ai_host_open(&mut self, args: &Value, cx: &mut Context<Self>) -> Value {
         self.open_host_for_chat(args, false, cx)
     }
@@ -871,7 +872,6 @@ mod host_open_tests {
                         Some("popup-1".into()),
                         Some(sid.clone()),
                         tab_id.clone(),
-                        "Popup Host".into(),
                         true,
                         None,
                     )

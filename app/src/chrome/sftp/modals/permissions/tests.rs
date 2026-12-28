@@ -45,7 +45,7 @@ impl Render for Panel {
 
 #[::core::prelude::v1::test]
 fn permissions_dialog_truncates_name_and_keeps_matrix_and_live_preview_in_view() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let (handle, panel) = app.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(Messages::for_locale("en"));

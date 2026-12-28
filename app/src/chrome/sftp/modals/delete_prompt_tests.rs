@@ -58,7 +58,7 @@ mod interaction {
 
     #[::core::prelude::v1::test]
     fn delete_confirmation_stacks_on_narrow_windows_and_retries_remaining_file() {
-        let mut app = TestAppContext::single();
+        let app = TestAppContext::single();
         let (handle, panel) = app.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(netcatty_ui::i18n::Messages::for_locale("en"));
@@ -137,7 +137,7 @@ mod long_paths {
 
     #[::core::prelude::v1::test]
     fn delete_confirmation_long_metadata_wraps_and_retry_error_is_reachable() {
-        let mut app = TestAppContext::single();
+        let app = TestAppContext::single();
         let (handle, preview) = app.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(netcatty_ui::i18n::Messages::for_locale("en"));

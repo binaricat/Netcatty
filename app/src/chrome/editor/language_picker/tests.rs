@@ -33,7 +33,7 @@ fn click(ui: &mut VisualTestContext, label: &'static str) {
 
 #[::core::prelude::v1::test]
 fn language_picker_uses_labels_and_ids_resets_scroll_and_selects_hovered_row() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let (handle, toolbar) = app.update(|cx| {
         gpui_kit::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {

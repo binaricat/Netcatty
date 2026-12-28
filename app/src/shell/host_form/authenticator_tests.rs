@@ -6,7 +6,7 @@ use gpui_kit::test::TestWindowExt;
 #[::core::prelude::v1::test]
 fn host_authenticator_switch_and_replacement_survive_reopen() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(profile.path());
+    let (app, shell, mut ui) = offline_window(profile.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let host = Host {
@@ -93,7 +93,7 @@ fn host_authenticator_switch_and_replacement_survive_reopen() {
     scroll_click(&mut ui, "host-aside-save-check");
     let vault = ui.read(|cx| shell.read(cx).vault_runtime.as_ref().unwrap().reopen().unwrap());
     app.quit();
-    let (mut reopened, shell, mut ui) = offline_window_with_vault(profile.path(), vault.reopen().unwrap());
+    let (reopened, shell, mut ui) = offline_window_with_vault(profile.path(), vault.reopen().unwrap());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.open_edit_host_aside("totp-editor", w, cx);
@@ -144,7 +144,7 @@ fn host_authenticator_switch_and_replacement_survive_reopen() {
 #[::core::prelude::v1::test]
 fn authenticator_keyboard_preview_cancel_and_host_switch_keep_drafts_separate() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
         w.render_frame(cx);
@@ -235,7 +235,7 @@ fn authenticator_keyboard_preview_cancel_and_host_switch_keep_drafts_separate() 
 #[::core::prelude::v1::test]
 fn authenticator_selects_decodes_and_reselects_qr_without_crossing_editors() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let picture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../scripts/test-lab/fixtures/authenticator-qr.png");
     let blank = profile.path().join("blank.png");

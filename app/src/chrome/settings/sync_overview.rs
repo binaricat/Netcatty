@@ -1,6 +1,6 @@
 use super::{CloudProviderState, SettingsState, SettingsWindowView, SyncProviderCredentials};
 use crate::chrome::overlays::SyncPopoverSummary;
-use crate::gpui::{App, AppContext, Context, Global};
+use crate::gpui::{App, Context, Global};
 use crate::runtime::sync_runtime::stop;
 use crate::runtime::{
     cloud_connections::{self, Connection},

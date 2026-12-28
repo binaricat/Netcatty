@@ -18,7 +18,6 @@ pub const KEY_RENAME_GROUP_INPUT: &str = "vault-dialog.rename_group";
 pub struct VaultQuickConnectOverlay {
     pub target: QuickConnectTarget,
     pub warnings: Vec<String>,
-    pub raw_input: String,
 }
 
 #[derive(Debug, Clone)]
@@ -95,20 +94,7 @@ impl VaultUiOverlayState {
         cx.refresh_windows();
     }
 
-    pub fn open_quick_connect(input_owner: gpui_kit::WindowId, raw_input: &str, cx: &mut App) {
-        let parsed = parse_quick_connect_input_with_warnings(raw_input);
-        let Some(target) = parsed.target else {
-            return;
-        };
-        Self::update(input_owner, cx, |s| {
-            s.quick_connect = Some(VaultQuickConnectOverlay {
-                target,
-                warnings: parsed.warnings,
-                raw_input: raw_input.trim().to_string(),
-            });
-        });
-    }
-
+    #[cfg(test)]
     pub fn open_rename_group(target_path: String, window: &mut Window, cx: &mut App) {
         let input_owner = window.window_handle().window_id();
         let leaf = target_path

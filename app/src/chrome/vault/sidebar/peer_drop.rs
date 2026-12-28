@@ -133,9 +133,12 @@ fn destination(window: &Window, at: Point<Pixels>) -> Option<impl Fn(&Window) ->
 #[cfg(any(target_os = "linux", test))]
 mod x11 {
     use super::*;
+    #[cfg(target_os = "linux")]
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[cfg(target_os = "linux")]
     use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
 
+    #[cfg(target_os = "linux")]
     fn xid(window: &Window) -> Option<u32> {
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
@@ -143,6 +146,7 @@ mod x11 {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn destination(window: &Window, at: Point<Pixels>) -> Option<impl Fn(&Window) -> Option<Point<Pixels>>> {
         let source = xid(window)?;
         let x = (f32::from(at.x) * window.scale_factor()).round() as i16;
@@ -158,6 +162,7 @@ mod x11 {
         Some(move |other: &Window| local(&path, xid(other)?, other.scale_factor()))
     }
 
+    #[cfg(target_os = "linux")]
     fn path_at(conn: &impl Connection, mut parent: u32, source: u32, x: i16, y: i16) -> Option<Vec<(u32, i16, i16)>> {
         // Follow the topmost child through WM frames. Never select a covered
         // peer just because its rectangle contains the release position.

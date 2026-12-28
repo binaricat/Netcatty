@@ -10,7 +10,7 @@ fn notes_sidebar_localizes_empty_tree_and_no_matches() {
     use super::ui_test_support::click;
     use crate::chrome::side_panel::state::SidePanelTool;
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(dir.path());
+    let (app, shell, mut ui) = window(dir.path());
     ui.update(|w, cx| {
         w.activate_window();
         shell.update(cx, |s, cx| {
@@ -98,7 +98,7 @@ fn vault_reads_saved_language_at_launch_and_updates_existing_labels() {
         .update_settings(|s| s.ui_language = "zh-TW".into())
         .unwrap();
     drop(persisted);
-    let (mut test, shell, mut ui) = window(&root);
+    let (test, shell, mut ui) = window(&root);
     ui.update(|w, cx| w.render_frame(cx));
     assert!(ui.debug_bounds("vault-nav-label-主機").is_some());
     ui.update(|_, cx| {

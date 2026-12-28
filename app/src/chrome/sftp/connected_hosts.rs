@@ -84,6 +84,7 @@ pub fn sftp_host_endpoints_equal(a: &HostEntry, b: &HostEntry) -> bool {
     a.hostname == b.hostname && a.username == b.username && port_a == port_b
 }
 
+#[cfg(test)]
 /// Compare only picker-relevant session fields positionally.
 pub fn sftp_picker_sessions_equal(
     prev: &[SftpPickerSessionFields],
@@ -146,11 +147,7 @@ pub fn list_sftp_connected_hosts(
     out
 }
 
-/// Return the live terminal session id that SFTP should try before fresh auth.
-pub fn sftp_source_session_id_for_host(source_session_id: Option<&str>) -> Option<&str> {
-    source_session_id.filter(|id| !id.is_empty())
-}
-
+#[cfg(test)]
 /// Resolve a reusable live terminal session id for transfer-pool / SFTP opens.
 pub fn resolve_sftp_transfer_source_session_id(
     sessions: &[SftpPickerSessionFields],

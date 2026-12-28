@@ -5,7 +5,7 @@ use gpui_kit::test::TestWindowExt;
 #[::core::prelude::v1::test]
 fn telnet_encoding_inherits_overrides_and_resets_on_reopen() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let id = "telnet-encoding-test";
     ui.update(|w,cx| shell.update(cx,|s,cx|{
         let v=s.vault_runtime.as_mut().unwrap();

@@ -1,17 +1,24 @@
 //! AppKit asks before GPUI's non-cancellable `on_app_quit` observers run.
 use super::*;
 use crate::chrome::editor::{CodeEditorState, EditorTabPlacement, PendingCloseTarget};
+#[cfg(not(test))]
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2_app_kit::{NSApplication, NSApplicationTerminateReply as Reply};
+use objc2_app_kit::NSApplication;
+#[cfg(not(test))]
+use objc2_app_kit::NSApplicationTerminateReply as Reply;
 use objc2_foundation::MainThreadMarker;
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
+#[cfg(not(test))]
+use std::cell::OnceCell;
 
 thread_local! {
+    #[cfg(not(test))]
     static REQUESTS: OnceCell<async_channel::Sender<TrayEvent>> = const { OnceCell::new() };
     static APPROVED: Cell<bool> = const { Cell::new(false) };
 }
 
 // Do not re-enter GPUI while AppKit is delivering a native window event.
+#[cfg(not(test))]
 fn enqueue(event: TrayEvent) {
     REQUESTS.with(|slot| {
         if let Some(events) = slot.get() {
@@ -20,15 +27,18 @@ fn enqueue(event: TrayEvent) {
     });
 }
 
+#[cfg(not(test))]
 extern "C-unwind" fn reopen(_: &AnyObject, _: Sel, _: &NSApplication, _: Bool) -> Bool {
     enqueue(TrayEvent::Main);
     Bool::YES
 }
 
+#[cfg(not(test))]
 extern "C-unwind" fn did_hide(_: &AnyObject, _: Sel, _: &objc2_foundation::NSNotification) {
     enqueue(TrayEvent::Hidden);
 }
 
+#[cfg(not(test))]
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> Reply {
     if APPROVED.replace(false) {
         return Reply::TerminateNow;
@@ -37,6 +47,7 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) 
     Reply::TerminateCancel
 }
 
+#[cfg(not(test))]
 pub(super) fn install(events: async_channel::Sender<TrayEvent>) {
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
     let delegate = app.delegate().expect("GPUI application delegate");
@@ -227,7 +238,7 @@ mod tests {
         use crate::chrome::overlays::{ToastHub, ToastKind};
         use crate::shell::ui_test_support::{offline_window, wait};
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = offline_window(root.path());
+        let (app, shell, mut ui) = offline_window(root.path());
         let main = ui.update(|window, _| window.window_handle());
         app.update(|cx| {
             super::super::install(main, shell.clone(), cx);

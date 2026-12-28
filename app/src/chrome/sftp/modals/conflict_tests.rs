@@ -41,7 +41,7 @@ impl Render for ConflictPreview {
 
 #[::core::prelude::v1::test]
 fn conflict_cards_and_split_footer_follow_the_small_window_breakpoint() {
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(Messages::for_locale("en"));

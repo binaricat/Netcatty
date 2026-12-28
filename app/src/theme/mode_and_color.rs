@@ -72,13 +72,6 @@ impl ThemeModePreference {
         }
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Light => "Light",
-            Self::System => "System",
-            Self::Dark => "Dark",
-        }
-    }
 }
 
 /// Resolved effective mode (`light` | `dark`).
@@ -244,7 +237,7 @@ pub(super) fn gtk_settings_ini_paths() -> Vec<PathBuf> {
     paths
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
 pub fn parse_theme_name_mode(theme_name: &str) -> Option<ResolvedThemeMode> {
     let trimmed = theme_name.trim().trim_matches(|c| c == '\'' || c == '"');
     if trimmed.is_empty() {
@@ -261,7 +254,7 @@ pub fn parse_theme_name_mode(theme_name: &str) -> Option<ResolvedThemeMode> {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
 pub fn parse_gtk_ini_mode(content: &str) -> Option<ResolvedThemeMode> {
     let mut theme_name_fallback = None;
     for raw_line in content.lines() {
@@ -416,22 +409,6 @@ pub fn resolve_readable_foreground_for_hsl<'a>(background_hsl: &str, fallback: &
     } else {
         "0 0% 0%"
     }
-}
-
-/// Composite `fg` at `fg_alpha` over `bg` with 8-bit channels, mirroring Chromium's `bg-x/NN` over an opaque backdrop.
-pub fn composite_u8(fg: Hsla, bg: Hsla, fg_alpha: f32) -> Hsla {
-    let a = fg_alpha.clamp(0.0, 1.0);
-    let f: Rgba = fg.into();
-    let b: Rgba = bg.into();
-    let q = |v: f32| (v * 255.0).round();
-    let blend = |fc: f32, bc: f32| ((q(fc) * a + q(bc) * (1.0 - a)).round()) / 255.0;
-    Rgba {
-        r: blend(f.r, b.r),
-        g: blend(f.g, b.g),
-        b: blend(f.b, b.b),
-        a: 1.0,
-    }
-    .into()
 }
 
 /// Mix two colors in sRGB space, mirroring CSS `color-mix(in srgb, fg pct%, bg)`.

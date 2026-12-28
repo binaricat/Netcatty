@@ -1,6 +1,17 @@
 name: test
 on:
   workflow_call:
+    secrets:
+      SCCACHE_R2_ENDPOINT:
+        required: false
+      SCCACHE_R2_READ_ACCESS_KEY_ID:
+        required: false
+      SCCACHE_R2_READ_SECRET_ACCESS_KEY:
+        required: false
+      SCCACHE_R2_WRITE_ACCESS_KEY_ID:
+        required: false
+      SCCACHE_R2_WRITE_SECRET_ACCESS_KEY:
+        required: false
   pull_request:
   push:
     branches: [main]
@@ -10,8 +21,7 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  test:
-    name: lint-and-test
+  tools:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -22,13 +32,69 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci && npm test
+      - run: npm ci --userconfig=.github/scripts/ci.npmrc && npm test
       - run: python3 scripts/test_stage_native_app.py && python3 scripts/test_package_macos_dmg.py
       - run: python3 scripts/test_macos_handoff.py
       - run: python3 -m unittest discover -s scripts/packaging -p 'test*.py'
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: deps
+        run: |
+          key=$(python3 scripts/packaging/dependency_key.py)
+          echo "key=check-linux-x64-1.100.1-$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            target/debug/build
+            !target/debug/build/netcatty-*
+          key: ${{ steps.deps.outputs.key }}
+          restore-keys: check-linux-x64-1.100.1-
       - run: bash scripts/packaging/linux-deps.sh
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - run: cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core -p netcatty-catty-core
+      - name: Test native libraries
+        env:
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
+          SCCACHE_S3_RW_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+          SCCACHE_R2_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID || secrets.SCCACHE_R2_READ_ACCESS_KEY_ID }}
+          SCCACHE_R2_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_READ_SECRET_ACCESS_KEY }}
+        run: python3 scripts/packaging/r2_cache.py cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core -p netcatty-catty-core
+      - name: Summarize compiler cache
+        if: always()
+        continue-on-error: true
+        run: python3 scripts/packaging/r2_cache.py --summary
+      - name: Save compiler access times
+        if: always() && hashFiles('target/sccache-usage.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sccache-usage-test-linux-${{ github.run_attempt }}
+          path: target/sccache-usage.json
+          retention-days: 30
       - run: cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      - uses: actions/cache/save@v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            target/debug/build
+            !target/debug/build/netcatty-*
+          key: ${{ steps.deps.outputs.key }}
+  test:
+    name: lint-and-test
+    needs: [tools, native]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.tools.result }}" = success && test "${{ needs.native.result }}" = success

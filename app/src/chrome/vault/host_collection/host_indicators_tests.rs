@@ -40,7 +40,6 @@ impl Render for Harness {
             path: "Lab".into(),
             name: "Lab".into(),
             hosts: vec![],
-            default_expanded: true,
         }];
         let config = [GroupConfig {
             path: "Lab".into(),

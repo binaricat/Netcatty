@@ -80,7 +80,7 @@ mod interaction_tests {
         std::fs::write(remote.join("child/nested"), b"nested").unwrap();
         std::fs::write(local.join("upload"), b"upload contents").unwrap();
         std::fs::write(local.join("folder/file"), b"inside folder").unwrap();
-        let mut test = TestAppContext::single();
+        let test = TestAppContext::single();
         let (window, shell) = test.update(|cx| {
             gpui_kit::init(cx);
             UiInputRegistry::init(cx);
@@ -304,7 +304,7 @@ mod interaction_tests {
         std::fs::write(src.join("from-pane.txt "), "cross-pane bytes").unwrap();
         let from_os = root.path().join("os.txt");
         std::fs::write(&from_os, "system drag").unwrap();
-        let (mut app, shell, mut ui) =
+        let (app, shell, mut ui) =
             crate::shell::ui_test_support::offline_window(&root.path().join("profile"));
         ui.update(|_, cx| {
             shell.update(cx, |s, cx| {
@@ -579,7 +579,7 @@ mod interaction_tests {
     #[::core::prelude::v1::test]
     fn pane_disconnect_dirty_guard_and_tree_status_rows_and_menus() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = crate::shell::ui_test_support::window(root.path());
+        let (app, shell, mut ui) = crate::shell::ui_test_support::window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.select_tab(SFTP_TAB_ID.into(), w, cx);
@@ -759,7 +759,7 @@ mod interaction_tests {
     #[::core::prelude::v1::test]
     fn side_panel_isolates_per_tab_state_and_renders_two_row_sftp_and_queue() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = crate::shell::ui_test_support::window(root.path());
+        let (app, shell, mut ui) = crate::shell::ui_test_support::window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 // Open two local tabs cleanly and verify History + Scripts state isolate per tab.

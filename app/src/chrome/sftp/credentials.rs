@@ -218,6 +218,7 @@ impl super::state::SftpWorkspaceState {
                 _ => None,
             })
     }
+    #[cfg(test)]
     pub fn request_credentials(&mut self, side: SftpPaneSide, host_id: String, prompt: AuthPrompt) {
         self.request_connection_credentials(None, side, host_id, prompt);
     }

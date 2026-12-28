@@ -224,7 +224,7 @@ fn serial_duplicate_edits_metadata_without_touching_original() {
         ..Default::default()
     };
     ui.update(|w, cx| {
-        shell.update(cx, |s, cx| {
+        shell.update(cx, |s, _cx| {
             s.vault_runtime.as_mut().unwrap().upsert_host(original.clone()).unwrap();
             s.refresh_named_rows();
         });
@@ -280,7 +280,7 @@ fn serial_duplicate_edits_metadata_without_touching_original() {
 #[::core::prelude::v1::test]
 fn group_parent_picker_filters_descendants_refreshes_inheritance_and_moves_children() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
     ui.update(|w,cx| shell.update(cx,|s,cx| {
         let vault = s.vault_runtime.as_mut().unwrap();
         let mut payload = vault.payload().clone();

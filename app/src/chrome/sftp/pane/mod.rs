@@ -8,24 +8,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_forms::NcInputSize;
 use netcatty_ui::prelude::{
-    NcBadge, NcBadgeVariant, NcButton, NcButtonSize, NcButtonVariant, NcPopover,
+    NcButton, NcButtonSize, NcButtonVariant, NcPopover,
     RADIUS_MD, RADIUS_SM,
 };
 
-use crate::chrome::protocol_visuals::{EMERALD_400, SKY_400};
 use crate::chrome::sftp::SftpBoundInput;
 use crate::chrome::sftp::host_picker::render_host_picker;
 use crate::chrome::sftp::column_layout::{ColumnWidths, SftpColumnKey};
-use crate::chrome::sftp::connected_hosts::{SftpConnectedHostEntry, sftp_host_endpoints_equal};
+use crate::chrome::sftp::connected_hosts::SftpConnectedHostEntry;
 use crate::chrome::sftp::state::{
     HostPickerEntry, SFTP_COLUMN_HEADER_HEIGHT, SFTP_FOCUS_INDICATOR_SIZE, SFTP_TAB_BAR_HEIGHT,
     SFTP_TOOLBAR_HEIGHT, SFTP_TOOLBAR_ROW_HEIGHT, SFTP_TREE_INDENT_STEP, SFTP_TREE_ROW_HEIGHT,
     SftpAction, SftpEncoding, SftpEntryKind, SftpFileEntry, SftpListDensity, SftpPaneSide,
-    SftpPaneState, SftpPopover, SftpSortField, SftpSortOrder, SftpSwitchTarget, SftpTabState,
-    SftpViewMode, SftpVisibleRow, SftpWorkspaceState, format_byte_size,
+    SftpPaneState, SftpPopover, SftpSortField, SftpSortOrder, SftpTabState,
+    SftpViewMode, SftpVisibleRow, SftpWorkspaceState,
     format_bytes, format_file_size, get_selected_transfer_sources, join_posix_path,
 };
-use crate::model::{HostEntry, HostProtocol};
+use crate::model::HostEntry;
 use crate::theme::{MONO_FONT_FAMILY, NetcattyTokens};
 use crate::ui_bridge::to_ui_tokens;
 

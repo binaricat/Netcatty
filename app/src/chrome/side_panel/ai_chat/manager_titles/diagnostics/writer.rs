@@ -59,12 +59,14 @@ pub(super) fn append(root: &Path, line: &str, limit: u64) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let dir = root.join("diagnostics");
-    let mut mkdir = fs::DirBuilder::new();
+    let mkdir = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let mkdir = {
+        let mut mkdir = mkdir;
         use std::os::unix::fs::DirBuilderExt;
         mkdir.mode(0o700);
-    }
+        mkdir
+    };
     if let Err(error) = mkdir.create(&dir) {
         if error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error);

@@ -70,7 +70,7 @@ pub(crate) mod staged_resume;
 pub(crate) mod background_events;
 
 pub use types::*;
-pub use external_edit::{convert_entry, format_entry_summary, map_ui_encoding};
+pub use external_edit::{convert_entry, map_ui_encoding};
 #[allow(unused_imports)]
 use self::types::*;
 

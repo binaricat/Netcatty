@@ -6,7 +6,7 @@ pub(super) fn build_host_top_cards<V: 'static>(
     ui: UiTokens,
     aside: &HostAsideView<'_>,
     draft: &HostAsideInteractiveState,
-    primary: HostProtocol,
+    _primary: HostProtocol,
     tab: HostProtocol,
     enabled: &[HostProtocol],
     tab_enabled: bool,
@@ -14,7 +14,7 @@ pub(super) fn build_host_top_cards<V: 'static>(
     is_remote_desktop: bool,
     companion: bool,
     port_row_label: &'static str,
-    effective_primary: HostProtocol,
+    _effective_primary: HostProtocol,
     on_action: impl Fn(&mut V, VaultAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> (NcSectionCard, NcSectionCard, NcSectionCard, NcSectionCard, usize, netcatty_domain::models::GroupConfig) {

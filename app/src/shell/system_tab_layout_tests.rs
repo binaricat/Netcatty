@@ -36,7 +36,7 @@ impl Render for Fixture {
 }
 
 fn fixture(root: &std::path::Path) -> (TestAppContext, Entity<NetcattyShell>, VisualTestContext) {
-    let (mut app, shell, _main) = offline_window(root);
+    let (app, shell, _main) = offline_window(root);
     app.update(|cx| {
         shell.update(cx, |s, _| {
             s.side_panel_state.system.capabilities = Some(

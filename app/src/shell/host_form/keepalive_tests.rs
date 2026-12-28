@@ -22,7 +22,7 @@ fn edit(ui: &mut VisualTestContext, id: &'static str, text: &str) {
 fn host_jump_order_and_timeouts_survive_switching_and_reopening() {
     use crate::shell::ui_test_support::{click, offline_window};
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(root.path());
+    let (app, shell, mut ui) = offline_window(root.path());
     ui.update(|_, cx| shell.update(cx, |s, _| {
         let vault = s.vault_runtime.as_mut().unwrap();
         for id in ["target", "east", "west"] {
@@ -86,7 +86,7 @@ fn host_jump_order_and_timeouts_survive_switching_and_reopening() {
 #[::core::prelude::v1::test]
 fn settings_and_host_keepalive_reach_the_next_ssh_connection() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut main) = window(profile.path());
+    let (app, shell, mut main) = window(profile.path());
     let handle = main.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.open_settings(w, cx);

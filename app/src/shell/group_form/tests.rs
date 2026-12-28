@@ -23,7 +23,7 @@ fn repaired_note_ids_survive_host_move_and_rebind_on_reopen() {
     assert_eq!(notes[0].id, "duplicate");
     assert_ne!(notes[1].id, notes[0].id);
     for (group, user, port) in [("Old", "before", 2201), ("New", "after", 2202)] {
-        let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
+        let (app, shell, mut ui) = super::super::ui_test_support::offline_window(root.path());
         ui.update(|_, cx| shell.update(cx, |s, _| {
             let host = s.resolved_session_host("", "moving").unwrap();
             assert_eq!(host.username, user);
@@ -64,7 +64,7 @@ fn root_group_dialog_matches_default_size_and_cancel_keeps_vault_clean() {
 #[::core::prelude::v1::test]
 fn new_subgroup_dialog_keeps_parent_and_creates_on_enter() {
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| shell.update(cx, |s, cx| {
         let vault = s.vault_runtime.as_mut().unwrap();
         vault.create_group("Ops").unwrap();
@@ -104,9 +104,9 @@ fn new_subgroup_dialog_keeps_parent_and_creates_on_enter() {
 fn edit_group_from_list_moves_descendants_and_changes_their_real_connection_config() {
     let root =
         std::env::temp_dir().join(format!("netcatty-group-edit-{}", uuid::Uuid::new_v4()));
-    let (mut app, shell, mut ui) = window(&root);
-    ui.update(|w, cx| {
-        shell.update(cx, |s, cx| {
+    let (app, shell, mut ui) = window(&root);
+    ui.update(|_w, cx| {
+        shell.update(cx, |s, _cx| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut payload = vault.payload().clone();
             payload.custom_groups = vec![
@@ -286,8 +286,8 @@ fn edit_group_from_list_moves_descendants_and_changes_their_real_connection_conf
 fn group_context_delete_retains_hosts_until_explicitly_selected() {
     let root =
         std::env::temp_dir().join(format!("netcatty-group-context-{}", uuid::Uuid::new_v4()));
-    let (mut app, shell, mut ui) = window(&root);
-    ui.update(|w,cx|shell.update(cx,|s,cx|{
+    let (app, shell, mut ui) = window(&root);
+    ui.update(|_w,cx|shell.update(cx,|s,_cx|{
         let v=s.vault_runtime.as_mut().unwrap();
         let mut p=v.payload().clone();
         p.custom_groups=vec!["Keep".into(),"Remove".into(),"Remove/Child".into()];
@@ -363,7 +363,7 @@ fn group_context_delete_retains_hosts_until_explicitly_selected() {
 fn rename_group_dialog_validates_cascades_subtree_and_updates_selected_path() {
     use crate::chrome::vault::{VaultUiOverlayState, KEY_RENAME_GROUP_INPUT};
     let root = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let vault = s.vault_runtime.as_mut().unwrap();

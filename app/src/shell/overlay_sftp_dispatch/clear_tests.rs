@@ -1,4 +1,3 @@
-use super::*;
 use crate::shell::ui_test_support::{click, offline_window};
 use serde_json::json;
 

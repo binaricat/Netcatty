@@ -282,7 +282,7 @@ pub(super) fn render_provider_card(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let Some(item) = this.state.sync_providers.get_mut(idx) else { return; };
                                         match build_sync_provider_config(&item.id, &item.creds) {
-                                            Ok(cfg) => this.open_gist_history(idx, cfg, cx),
+                                            Ok(cfg) => this.open_gist_history(cfg, cx),
                                             Err(msg) => {
                                                 item.last_error = Some(msg);
                                                 cx.notify();

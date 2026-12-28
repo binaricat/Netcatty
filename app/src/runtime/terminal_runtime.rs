@@ -45,7 +45,7 @@ use netcatty_transport::ssh::boot_epoch::{
     BootEpochSession, ClaimSlotResult, DisplacedGuard, SessionBootEpochRegistry,
 };
 use netcatty_transport::ssh::{
-    HostKeyStore, InMemoryHostKeyStore, NetCpuSample, SshClientConnection, SshTransport,
+    HostKeyStore, InMemoryHostKeyStore, SshClientConnection, SshTransport,
 };
 use netcatty_transport::telnet::TelnetTransport;
 use netcatty_transport::traits::LoginStartup;
@@ -71,7 +71,7 @@ mod manager_transport;
 pub use launch_spec::*;
 pub use adapter::LiveTerminalAdapter;
 pub use mapping_and_slot::{
-    bridge_auth_prompt, map_connection_progress, map_connection_stage, map_server_stats,
+    bridge_auth_prompt, map_connection_progress, map_server_stats,
     map_session_status,
 };
 #[allow(unused_imports)]

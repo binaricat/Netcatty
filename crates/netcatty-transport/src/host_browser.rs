@@ -4,6 +4,7 @@
 //! with macOS 14+ `WKWebsiteDataStore.proxyConfigurations` (`nw_proxy_config_create_socksv5`)
 //! routing internal remote-host web apps through the host's live `russh` SOCKS5 tunnel.
 
+#[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;

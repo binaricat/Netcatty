@@ -724,6 +724,7 @@ pub(super) fn discover_unix_shells(listed:&str,default:Option<&str>)->Vec<LocalS
     shells
 }
 
+#[cfg(any(test, not(windows)))]
 pub(super) fn friendly_shell_name(base: &str) -> String {
     match base {
         "zsh" => "Zsh".into(),
@@ -740,6 +741,7 @@ pub(super) fn friendly_shell_name(base: &str) -> String {
     }
 }
 
+#[cfg(any(test, not(windows)))]
 pub(super) fn default_shell_args(base: &str) -> Vec<String> {
     match base {
         "zsh" | "bash" | "fish" | "sh" | "ksh" => vec!["-l".into()],
@@ -814,6 +816,7 @@ pub(super) async fn lsof_cwd(binary: &str, pid: u32) -> Option<String> {
     }).await.ok()?
 }
 
+#[cfg(any(test, not(windows)))]
 pub(super) fn parse_lsof_cwd(output: &str) -> Option<String> {
     let mut is_directory = true;
     let mut path = None;

@@ -226,7 +226,7 @@ fn release_check_settings_only_warn_on_install_with_dirty_main_editor() {
     scroll_click(&mut ui, "sys-install-update");
     ui.run_until_parked();
     ui.update(|w, cx| {
-        view.update(cx, |view, cx| {
+        view.update(cx, |view, _cx| {
             let update = &view.state.update_download;
             assert_eq!(update.phase, UpdatePhase::Error);
             assert!(!update.installing);

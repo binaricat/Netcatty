@@ -69,8 +69,7 @@ use netcatty_chat_ui::ai::{
     AiSessionSummary as UiSessionSummary, AiThinkingBlockProps, AiTokenUsage, AiToolCallCardProps,
     AiToolCallStatus, ai_activity_group, ai_composer_shell,
     ai_error_banner, ai_markdown_reply, ai_panel_header, ai_recent_empty_state,
-    ai_session_history_drawer, ai_shimmer_text, ai_streaming_dots, ai_thinking_block,
-    ai_tool_call_card, ai_tool_call_group, ai_user_bubble,
+    ai_session_history_drawer, ai_shimmer_text, ai_streaming_dots, ai_thinking_block, ai_tool_call_group, ai_user_bubble,
     format_composer_thinking_label, parse_system_slash_command,
     resolve_composer_enter_selection, should_submit_prompt_input,
 };

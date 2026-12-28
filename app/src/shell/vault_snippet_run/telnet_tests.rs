@@ -1,6 +1,5 @@
 use super::*;
 use crate::shell::ui_test_support::{wait, window};
-use gpui_kit::test::TestWindowExt;
 use std::io::{Read, Write};
 
 #[::core::prelude::v1::test]

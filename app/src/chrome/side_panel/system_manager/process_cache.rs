@@ -106,5 +106,7 @@ mod tests {
 
         cache.invalidate("sess-extra-0");
         assert!(cache.get("sess-extra-0").is_none());
+        cache.retain_sessions(&Default::default());
+        assert!(cache.is_empty());
     }
 }

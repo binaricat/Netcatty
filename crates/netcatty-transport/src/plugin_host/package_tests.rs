@@ -115,3 +115,23 @@ fn negotiates_required_vs_optional_features_cleanly() {
     });
     assert!(negotiate_features(&req_dir, no_dir_supported).is_err());
 }
+
+#[test]
+fn release_candidate_plugin_compatibility_checks_the_host_and_api_separately() {
+    let accepts = |host: &str, range: &str, api: &str| {
+        let manifest = json!({
+            "version": "1.0.0",
+            "engines": {"netcatty": range, "api": api}
+        });
+        check_engines_for_host(&manifest, host).is_ok()
+    };
+    let api = "0.1.0-internal.1";
+    assert!(accepts("2.0.1-rc.2", ">=0.0.0", api));
+    assert!(accepts("2.0.1-rc.2", "2.0.1", api));
+    assert!(accepts("2.0.1-rc.2", "2.0.1-rc.2", api));
+    assert!(!accepts("2.0.1-rc.2", ">=2.0.2", api));
+    assert!(!accepts("2.0.1-rc.2", "<2.0.1", api));
+    assert!(!accepts("2.0.1-rc.2", ">=0.0.0", "0.1.0"));
+    assert!(!accepts("2.0.1-beta.1", ">=0.0.0", api));
+    assert!(!accepts("2.0.1", "2.0.1-rc.2", api));
+}

@@ -190,7 +190,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn vnc_host_and_companion_blur_and_save_resolve_display_or_inherit() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, _| w.activate_window());
         for companion in [false, true] {
             for inherited in [None, Some(5917)] {
@@ -311,7 +311,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn vnc_group_blur_restores_last_valid_port_and_empty_removes_override() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         ui.update(|w, _| w.activate_window());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {

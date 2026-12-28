@@ -289,7 +289,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn sidebar_root_menu_only_opens_on_blank_space_and_creates_an_ungrouped_host() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(dir.path());
+        let (app, shell, mut ui) = window(dir.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 let vault = s.vault_runtime.as_mut().unwrap();
@@ -353,7 +353,7 @@ mod tests {
     fn sidebar_mouse_drag_hover_customization_and_reopen() {
         use super::super::ui_test_support::drag;
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(dir.path());
+        let (app, shell, mut ui) = window(dir.path());
         ui.update(|w, _| w.activate_window());
         ui.run_until_parked();
         ui.update(|w, cx| {
@@ -497,7 +497,7 @@ mod tests {
         ui.update(|_, cx| shell.update(cx, |s, cx| s.close_tab(&sid, cx)));
         ui.run_until_parked();
         app.quit();
-        let (mut reopened, shell, mut ui) = window(dir.path());
+        let (reopened, shell, mut ui) = window(dir.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.on_new_local_shell_action(&NewLocalShellAction, w, cx)
@@ -520,7 +520,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn terminal_tree_nests_filters_and_edits_without_leaving_session() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(dir.path());
+        let (app, shell, mut ui) = window(dir.path());
         ui.update(|w, _| w.activate_window());
         ui.run_until_parked();
         ui.update(|w, cx| {
@@ -702,7 +702,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn inline_host_and_group_names_commit_cancel_and_keep_descendants() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = super::super::ui_test_support::offline_window(dir.path());
+        let (app, shell, mut ui) = super::super::ui_test_support::offline_window(dir.path());
         ui.update(|window, _| window.activate_window());
         ui.run_until_parked();
         ui.update(|w, cx| {

@@ -269,7 +269,7 @@ mod ui_tests {
         let source = nested.join("source");
         let target = nested.join("connection closed");
         std::fs::write(&source, b"original").unwrap();
-        let (mut test, shell, mut ui) = offline_window(root.path());
+        let (test, shell, mut ui) = offline_window(root.path());
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.set_active_tab_id(SFTP_TAB_ID.to_owned());
@@ -327,7 +327,7 @@ mod ui_tests {
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("untitled.txt");
         std::fs::write(&path, b"keep until confirmed").unwrap();
-        let (mut test, shell, mut ui) = window(&root);
+        let (test, shell, mut ui) = window(&root);
         ui.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.set_active_tab_id(SFTP_TAB_ID.to_owned());

@@ -111,6 +111,13 @@ mod tests {
         // 2. AI tool approval card decision round-trip
         let (tx, rx) = async_channel::bounded(1);
         ctrl.register_ai_approval("tc-1".into(), "terminal_execute".into(), "{}".into(), tx);
+        {
+            let pending = ctrl.pending_ai_approvals.read();
+            let call = &pending["tc-1"];
+            assert_eq!(call.tool_call_id, "tc-1");
+            assert_eq!(call.tool_name, "terminal_execute");
+            assert_eq!(call.arguments_json, "{}");
+        }
         assert!(ctrl.decide_ai_approval("tc-1", true));
         assert!(rx.recv().await.unwrap());
 

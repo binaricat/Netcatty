@@ -80,20 +80,6 @@ impl VaultNavSection {
         Self::Logs,
     ];
 
-    /// Official English strings from `application/i18n/locales/en/core.ts`.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Hosts => "Hosts",
-            Self::Keychain => "Keychain",
-            Self::Proxies => "Proxies",
-            Self::PortForwarding => "Port Forwarding",
-            Self::Scripts => "Scripts",
-            Self::Notes => "Notes",
-            Self::KnownHosts => "Known Hosts",
-            Self::Logs => "Logs",
-        }
-    }
-
     pub const fn id(self) -> &'static str {
         match self {
             Self::Hosts => "hosts",
@@ -344,7 +330,6 @@ impl HostEntry {
 pub struct HostGroup {
     pub path: String,
     pub name: String,
-    pub default_expanded: bool,
     pub hosts: Vec<HostEntry>,
 }
 
@@ -396,7 +381,7 @@ pub fn sample_host_groups() -> Vec<HostGroup> {
         HostGroup {
             path: "Production".into(),
             name: "Production".into(),
-            default_expanded: true,
+
             hosts: vec![
                 HostEntry {
                     group: None,
@@ -460,7 +445,7 @@ pub fn sample_host_groups() -> Vec<HostGroup> {
         HostGroup {
             path: "Staging".into(),
             name: "Staging".into(),
-            default_expanded: true,
+
             hosts: vec![
                 HostEntry {
                     group: None,
@@ -505,7 +490,7 @@ pub fn sample_host_groups() -> Vec<HostGroup> {
         HostGroup {
             path: "Homelab".into(),
             name: "Homelab".into(),
-            default_expanded: false,
+
             hosts: vec![
                 HostEntry {
                     group: None,

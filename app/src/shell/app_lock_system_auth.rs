@@ -6,19 +6,11 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemAuthPlatform {
+    #[cfg(any(test, target_os = "macos"))]
     Darwin,
+    #[cfg(test)]
     Win32,
     Unsupported,
-}
-
-impl SystemAuthPlatform {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Darwin => "darwin",
-            Self::Win32 => "win32",
-            Self::Unsupported => "unsupported",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +24,7 @@ pub struct SystemAuthStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemAuthError {
+    #[cfg(any(test, target_os = "macos"))]
     Cancelled,
     Unavailable,
     Unsupported,
@@ -45,6 +38,7 @@ pub enum SystemAuthError {
 impl SystemAuthError {
     pub fn as_str(self) -> &'static str {
         match self {
+            #[cfg(any(test, target_os = "macos"))]
             Self::Cancelled => "cancelled",
             Self::Unavailable => "unavailable",
             Self::Unsupported => "unsupported",
@@ -91,6 +85,7 @@ pub fn unsupported_status() -> SystemAuthStatus {
 }
 
 /// Official `normalizeSystemAuthStatus(input, platform)` (`appLockSystemAuthBridge.cjs:29-40`).
+#[cfg(any(test, target_os = "macos"))]
 pub fn normalize_system_auth_status(
     supported: bool,
     available: bool,
@@ -102,6 +97,7 @@ pub fn normalize_system_auth_status(
     }
     let label = match platform {
         SystemAuthPlatform::Darwin => Some("Touch ID".to_owned()),
+        #[cfg(test)]
         SystemAuthPlatform::Win32 => Some("Windows Hello".to_owned()),
         SystemAuthPlatform::Unsupported => None,
     };
@@ -114,6 +110,7 @@ pub fn normalize_system_auth_status(
     }
 }
 
+#[cfg(test)]
 /// Official `normalizeSystemAuthUnlockResult(input)` (`appLockSystemAuthBridge.cjs:42-54`).
 pub fn normalize_system_auth_unlock_result(
     ok: bool,

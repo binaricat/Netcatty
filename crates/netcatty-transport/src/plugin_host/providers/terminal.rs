@@ -12,33 +12,47 @@
 //! Explicitly keeps `terminal.interceptor.input` and `terminal.interceptor.output`
 //! rejected as `TransportError::Unsupported` for ordinary browser plugins.
 
+#[cfg(test)]
 mod validation;
 
+#[cfg(test)]
 pub use validation::{
     assert_bounded_json, normalize_deadline_ms,
     normalize_terminal_session_event, normalize_terminal_session_snapshot,
     validate_provider_ok_result, validate_provider_payload,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::{HashSet};
+#[cfg(test)]
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
+#[cfg(test)]
 use async_trait::async_trait;
+#[cfg(test)]
 use parking_lot::Mutex;
+#[cfg(test)]
 use serde_json::{json, Value};
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 use super::HostProvider;
 use crate::plugin_host::package::invalid;
 use crate::types::TransportError;
 
+#[cfg(test)]
 pub const MAX_PROVIDER_JSON_BYTES: usize = 128 * 1024;
 pub const MAX_TERMINAL_PROVIDERS_PER_REQUEST: usize = 32;
+#[cfg(test)]
 pub const DEFAULT_PROVIDER_DEADLINE_MS: u64 = 1_500;
+#[cfg(test)]
 pub const MAX_PROVIDER_DEADLINE_MS: u64 = 300_000;
 const MAX_PREFERRED_PROVIDER_IDS: usize = 256;
 
+#[cfg(test)]
 pub const TERMINAL_PROVIDER_KINDS: [&str; 9] = [
     "terminal.completion",
     "terminal.decoration",
@@ -51,6 +65,7 @@ pub const TERMINAL_PROVIDER_KINDS: [&str; 9] = [
     "terminal.theme",
 ];
 
+#[cfg(test)]
 pub const TERMINAL_THEME_COLOR_KEYS: [&str; 20] = [
     "background",
     "foreground",
@@ -133,6 +148,7 @@ impl TerminalProviderKind {
         }
     }
 
+    #[cfg(test)]
     pub const fn operation(self) -> &'static str {
         match self {
             Self::Completion => "provideCompletions",
@@ -191,6 +207,7 @@ pub fn sort_providers_by_priority(
     Ok(())
 }
 
+#[cfg(test)]
 /// Runtime activation identity pinned across snapshot notification and `provider.invoke`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeIdentity {
@@ -201,6 +218,7 @@ pub struct RuntimeIdentity {
     pub security_principal: String,
 }
 
+#[cfg(test)]
 impl RuntimeIdentity {
     pub fn validate(&self) -> Result<(), TransportError> {
         if self.plugin_id.is_empty()
@@ -217,6 +235,7 @@ impl RuntimeIdentity {
     }
 }
 
+#[cfg(test)]
 /// Provider invocation response status matching Electron `ProviderResult`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalProviderOutcome {
@@ -242,6 +261,7 @@ pub enum TerminalProviderOutcome {
     },
 }
 
+#[cfg(test)]
 /// Abstract runtime bridge so `TerminalProviderDispatcher` stays testable without QJS
 /// and plugs cleanly into QJS `provider.invoke` + `plugin.terminal.event`.
 #[async_trait]
@@ -268,6 +288,7 @@ pub trait TerminalProviderRuntimeAdapter: Send + Sync {
     ) -> Result<Value, TransportError>;
 }
 
+#[cfg(test)]
 /// Coordinates terminal provider dispatch, deadline enforcement, `snapshot` pre-delivery,
 /// `requestId` / `RuntimeIdentity` verification, and lifecycle authorization pruning.
 pub struct TerminalProviderDispatcher {
@@ -275,6 +296,7 @@ pub struct TerminalProviderDispatcher {
     lifecycle_auths: Mutex<HashMap<(String, String), RuntimeIdentity>>,
 }
 
+#[cfg(test)]
 impl TerminalProviderDispatcher {
     pub fn new(adapter: Arc<dyn TerminalProviderRuntimeAdapter>) -> Self {
         Self {

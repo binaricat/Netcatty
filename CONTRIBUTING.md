@@ -49,6 +49,12 @@ cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
 
 ## Build and test
 
+Ordinary Cargo commands reuse local compilation after edits. See
+[local development](docs/local-cargo-development.md) for isolated builds.
+Set `CARGO_BUILD_WARNINGS=deny` to reproduce the CI warning policy locally.
+Fix new diagnostics at their source. Keep platform-specific code on the
+platforms that use it and test fixtures in tests.
+
 ```bash
 cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
 cargo +1.100.1 test --locked -p netcatty-sftp-core -p netcatty-upload-plan

@@ -59,7 +59,7 @@ use parking_lot::RwLock;
 
 use crate::chrome::distro_avatar::{AvatarSize, render_distro_badge};
 use crate::chrome::protocol_visuals::{
-    AMBER_400, AMBER_500, BLUE_400, BLUE_500, EMERALD_400, EMERALD_500, ROSE_500, SKY_400,
+    AMBER_400, AMBER_500, BLUE_500, EMERALD_400, EMERALD_500, ROSE_500, SKY_400,
     TEAL_500, render_protocol_badge, render_protocol_icon,
 };
 use crate::model::{HostEntry, HostProtocol, SessionStatus, TERMINAL_TOPBAR_HEIGHT, WorkTabItem};

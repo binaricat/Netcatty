@@ -503,7 +503,11 @@ mod tests {
                     },
                 );
             }
-            assert_eq!(reg.dispose_editor(&eid), 4);
+            let first = format!("{eid}:act-1");
+            assert!(reg.unregister(&first));
+            assert!(!reg.unregister(&first));
+            assert!(!reg.press(Some(&eid), 1));
+            assert_eq!(reg.dispose_editor(&eid), 3);
         }
         assert_eq!(reg.dispose_editor("editor:beta"), 4);
         assert!(reg.is_empty());

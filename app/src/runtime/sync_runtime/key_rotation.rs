@@ -242,9 +242,9 @@ impl SyncRuntime {
     }
 }
 
-fn sync_directory(path: &Path) -> Result<(), DomainError> {
+fn sync_directory(_path: &Path) -> Result<(), DomainError> {
     #[cfg(unix)]
-    File::open(path)
+    File::open(_path)
         .and_then(|f| f.sync_all())
         .map_err(storage)?;
     Ok(())

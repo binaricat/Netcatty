@@ -24,7 +24,7 @@ fn global_hotkey_rebind_preserves_last_working_chord() {
     let root = tempfile::tempdir().unwrap();
     let saved = || SettingsRuntime::open_in_dir(root.path().into()).unwrap()
         .settings().extras["systemPrefs"].clone();
-    let (mut app, shell, mut ui) = window(root.path());
+    let (app, shell, mut ui) = window(root.path());
     let busy = Arc::new(AtomicBool::new(false));
     let handle = ui.update(|w, cx| shell.update(cx, |s, cx| {
         cx.set_global(GlobalHotkeyManager::with_backend(Box::new(Backend(busy.clone()))));
@@ -186,7 +186,7 @@ fn mac_shortcut_conflicts_are_read_only_until_rerecorded_or_reset() {
             })).unwrap();
         }).unwrap();
     }
-    let (mut app, shell, mut ui) = window(root);
+    let (app, shell, mut ui) = window(root);
     let read = || std::fs::read(root.join("settings.json")).unwrap();
     let before = read();
     let handle = ui.update(|w, cx| shell.update(cx, |s, cx| {
@@ -385,7 +385,7 @@ fn set01_all_twelve_configurable_app_and_tab_shortcuts_respect_rebinds_and_disab
             s.terminal_settings.local_shell_args = vec!["/D".into(), "/Q".into()];
         }
     }).unwrap();
-    let (mut app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
     let settle_close = |ui: &mut VisualTestContext| {
         super::ui_test_support::wait(ui, "local process probe", |ui| {
             ui.read(|cx| !shell.read(cx).checking_busy_tabs)

@@ -38,6 +38,7 @@ fn identity(app: &Path) -> io::Result<String> {
     Ok(format!("{version} {hash}\n"))
 }
 
+#[cfg(any(test, netcatty_recovery))]
 pub(crate) fn record_build(dir: &Path, app: &Path) -> io::Result<()> {
     write_receipt(dir, &identity(app)?)
 }
@@ -64,6 +65,7 @@ pub(crate) fn require_build(dir: &Path, app: &Path) -> io::Result<()> {
 
 // Keep the last successful generation recognizable after retiring its state,
 // including if the following installation fails before publishing a snapshot.
+#[cfg(netcatty_recovery)]
 pub(crate) fn retain(base: &Path, app: &Path) -> io::Result<()> {
     let state = base.join(".netcatty-upgrade");
     if !directory(&state)? {

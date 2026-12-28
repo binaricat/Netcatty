@@ -346,7 +346,6 @@ mod tests {
             .map(|i| HostGroup {
                 path: format!("{}/{i}", if i % 2 == 0 { "West" } else { "East" }),
                 name: i.to_string(),
-                default_expanded: false,
                 hosts: vec![],
             })
             .collect();

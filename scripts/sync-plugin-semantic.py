@@ -33,6 +33,11 @@ def names(values):
     return " | ".join(map(json.dumps, values))
 
 
+# Name nested object checks so rustfmt does not repeatedly reflow deeply
+# nested closures. Identical shapes share one generated validator.
+object_helpers = {}
+
+
 def predicate(spec, v="v"):
     if "$ref" in spec:
         return {"LayoutProps": f"layout({v})", "JsonValue": "true",
@@ -72,7 +77,9 @@ def predicate(spec, v="v"):
     if kind == "object":
         if spec.get("additionalProperties"):
             return f'{v}.as_object().is_some_and(|m| m.values().all(|v| {predicate(spec["additionalProperties"])}))'
-        return f"{v}.as_object().is_some_and(|m| {object_check(spec)})"
+        check = object_check(spec)
+        name = object_helpers.setdefault(check, f"object_{len(object_helpers)}")
+        return f"{v}.as_object().is_some_and({name})"
     raise ValueError(spec)
 
 
@@ -97,6 +104,8 @@ for name, rule in zip(kinds, rules):
     guard = f'events.iter().all(|e|matches!(e.as_str(),{names(allowed["enum"])}))' if allowed else "events.is_empty()"
     lines.append(f'"{name}" => {guard} && ' + object_check(defs[props["props"]["$ref"].split("/")[-1]]) + ",")
 lines.append("_ => false, } }")
+for check, name in object_helpers.items():
+    lines.append(f"fn {name}(m: &Map<String, Value>) -> bool {{ {check} }}")
 data = subprocess.check_output(["rustfmt", "+stable", "--edition", "2024"], text=True, input="\n".join(lines))
 if args.check:
     if data != OUT.read_text():

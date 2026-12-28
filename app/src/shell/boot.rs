@@ -104,7 +104,7 @@ impl NetcattyShell {
     pub(super) fn with_window_role(
         appearance: Entity<AppearanceStore>,
         vault_runtime: Option<VaultRuntime>,
-        mut settings_runtime: Option<SettingsRuntime>,
+        settings_runtime: Option<SettingsRuntime>,
         window_role: ShellWindowRole,
         shared_lock: Option<Entity<app_lock_runtime::AppLockRuntime>>,
         window: &mut Window,

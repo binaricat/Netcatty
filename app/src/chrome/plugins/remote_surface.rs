@@ -1,8 +1,11 @@
 //! Loading, recovery, positioning and retention for plugin views.
+#[cfg(test)]
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use super::{
     PluginViewStateScope, PLUGIN_ASSET_MAX_PATHS_PER_INSTANCE, PLUGIN_ASSET_MAX_SOURCE_BYTES,
     PLUGIN_ASSET_MAX_TOTAL_BYTES_PER_INSTANCE, PLUGIN_UI_IDLE_TTL_SECS,
@@ -13,14 +16,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 use netcatty_ui::prelude::{NcButton, NcButtonSize, NcButtonVariant, UiTokens, RADIUS_MD};
+#[cfg(test)]
 mod validation;
+#[cfg(test)]
 pub use validation::*;
+#[cfg(test)]
 mod retention;
 #[cfg(test)]
 pub use retention::*;
+#[cfg(test)]
 mod input;
 #[cfg(test)]
 pub use input::*;
+#[cfg(test)]
 mod popover;
 #[cfg(test)]
 pub use popover::*;

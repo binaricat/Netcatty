@@ -17,18 +17,9 @@ impl LiveSidePanelController {
         Ok(service)
     }
 
-    pub fn set_ai_tool_executor(&self, executor: ToolExecutorFn) -> Result<(), TransportError> {
-        self.ai_service()?.set_tool_executor(executor);
-        Ok(())
-    }
-
     pub fn register_mcp_server(&self, cfg: McpServerConfig) -> Result<(), TransportError> {
         self.ai_service()?.register_mcp_server(cfg);
         Ok(())
-    }
-
-    pub async fn list_ai_models(&self, provider_id: &str) -> Result<Vec<AiModelInfo>, TransportError> {
-        self.ai_service()?.list_models(provider_id).await
     }
 
     pub async fn list_mcp_tools(&self) -> Result<Vec<McpToolSpec>, TransportError> {
@@ -42,23 +33,6 @@ impl LiveSidePanelController {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, TransportError> {
         self.ai_service()?.invoke_mcp_tool(server, tool, args).await
-    }
-
-    /// Start a streaming Catty AI turn with cancellation tracking.
-    pub async fn start_ai_turn(
-        &self,
-        request: AiTurnRequest,
-    ) -> Result<async_channel::Receiver<AiStreamChunk>, TransportError> {
-        let service = self.ai_service()?;
-        self.stop_ai_turn();
-        let cancel = CancellationToken::new();
-        *self.active_ai_cancel.write() = Some(cancel.clone());
-        service.stream_turn(request, cancel).await
-    }
-
-    /// Unified stop entry point canceling any in-flight AI turn.
-    pub fn stop_ai_turn(&self) {
-        self.stop_ai_turn_for_session(None);
     }
 
     /// Stop an active AI turn and clear ONLY pending approvals scoped to `chat_session_id`

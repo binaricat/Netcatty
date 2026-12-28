@@ -56,7 +56,6 @@ impl Render for SessionEndpointTooltip {
     }
 }
 
-use crate::ui_bridge::ResizeLayoutGlobal;
 
 /// Prefix for editor top-tab IDs (`active_tab_id = format!("{EDITOR_TAB_ID_PREFIX}{id}")`).
 pub const EDITOR_TAB_ID_PREFIX: &str = "editor:";

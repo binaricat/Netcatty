@@ -392,11 +392,6 @@ pub fn render_quick_connect_wizard<V: 'static>(
                 body = body.child(field(messages.text("quickConnect.rdp.domain"), domain));
             }
         }
-        QuickConnectStep::KnownHost => {
-            if let Some((kind, fingerprint)) = &state.known_host_info {
-                body = body.child(format!("{kind}  {fingerprint}"));
-            }
-        }
         QuickConnectStep::Auth => {
             if state.selected_identity_id.is_some() {
                 let mut panel = div().rounded(px(12.)).p(px(16.)).bg(active.alpha(0.05))

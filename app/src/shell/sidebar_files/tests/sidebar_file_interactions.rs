@@ -197,7 +197,7 @@ fn native_terminal_sidebar_tree_multiselect_context_and_external_drop() {
     ] {
         std::fs::write(path, content).unwrap();
     }
-    let (mut app, shell, mut ui) = window(&root.path().join("profile"));
+    let (app, shell, mut ui) = window(&root.path().join("profile"));
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             s.sftp_controller.register_session(
@@ -410,7 +410,7 @@ fn native_terminal_sidebar_tree_multiselect_context_and_external_drop() {
         std::fs::read(&saved).is_ok_and(|b| b == b"beta")
     });
     assert!(ui.debug_bounds("sp-sftp-entry-a.txt").is_none());
-    let (mut peer_app, peer, mut peer_ui) = window(&root.path().join("profile"));
+    let (peer_app, peer, mut peer_ui) = window(&root.path().join("profile"));
     let mut set_peer_behavior = |behavior: &str| {
         peer_ui.update(|_, cx| {
             peer.update(cx, |s, _| {
@@ -1292,7 +1292,7 @@ fn verify_native_terminal_upload_cancel(keyboard: bool) {
             if data.windows(5).any(|w|w==[0x18;5]){break;}
         }
     });
-    let (mut app,shell,mut ui)=window(root.path());
+    let (app,shell,mut ui)=window(root.path());
     ui.update(|w,cx|shell.update(cx,|s,cx|{
         let host=Host{id:"desk-drop".into(),hostname:"127.0.0.1".into(),port:Some(port),label:"Isolated Telnet".into(),protocol:Some(StoredProtocol::BuiltIn(BuiltInHostProtocol::Telnet)),..Default::default()};
         s.insert_host_in_group(crate::runtime::vault_runtime::domain_host_to_ui(&host),"");
@@ -1345,7 +1345,7 @@ fn native_terminal_zmodem_download_receives_real_sz_and_restores_the_local_shell
     std::fs::write(destination.join("bytes.bin"), b"original").unwrap();
     std::fs::write(destination.join("bytes (1).bin"), b"another file").unwrap();
 
-    let (mut app, shell, mut ui) = window(&root.path().join("profile"));
+    let (app, shell, mut ui) = window(&root.path().join("profile"));
     ui.update(|w, cx| shell.update(cx, |shell, cx| {
         shell.on_new_local_shell_action(&NewLocalShellAction, w, cx);
     }));
@@ -1429,7 +1429,7 @@ fn native_terminal_zmodem_download_and_telnet_login_share_the_same_connection() 
         assert_eq!(&password, b" transfer password \r\n");
         authenticated.send(()).unwrap();
     });
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     ui.update(|w, cx| shell.update(cx, |shell, cx| {
         let host = Host {
             id: "incoming-telnet-file".into(), hostname: "127.0.0.1".into(),
@@ -1516,7 +1516,7 @@ fn native_zmodem_disconnect_during_a_repeated_offer_closes_progress_before_the_p
         socket.shutdown(Shutdown::Both).unwrap();
     });
 
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let terminal = ui.update(|w, cx| shell.update(cx, |shell, cx| {
         let host = Host {
             id: "waiting-file-sender".into(), hostname: "127.0.0.1".into(),
@@ -1550,7 +1550,7 @@ fn native_zmodem_disconnect_during_a_repeated_offer_closes_progress_before_the_p
 #[::core::prelude::v1::test]
 fn native_terminal_picker_tracks_the_session_window_when_settings_take_focus() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let (original, tab, session, settings) = ui.update(|window, cx| shell.update(cx, |shell, cx| {
         shell.on_new_local_shell_action(&NewLocalShellAction, window, cx);
         let original = window.window_handle().window_id();
@@ -1567,7 +1567,7 @@ fn native_terminal_picker_tracks_the_session_window_when_settings_take_focus() {
         assert_eq!(shell.terminal_picker_owner(Some(&session), cx).unwrap().window_id(), original);
             shell.terminal_popups.register(
                 Some("picker-test-popup".into()), Some(session.clone()), tab,
-                "Picker owner fixture".into(), true, Some(settings),
+                true, Some(settings),
             ).unwrap();
             assert_eq!(shell.terminal_picker_owner(Some(&session), cx).unwrap().window_id(), settings.window_id());
             shell.terminal_popups.remove("picker-test-popup");
@@ -1610,7 +1610,7 @@ fn manual_serial_file_pickers_transfer_real_bytes_and_preserve_existing_files() 
         .arg(format!("PTY,raw,echo=0,link={}", peer_port.display()))
         .spawn()
         .unwrap());
-    let (mut app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    let (app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
     until(&mut ui, "two isolated serial devices", |_| {
         app_port.exists() && peer_port.exists()
     });

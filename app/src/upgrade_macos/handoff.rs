@@ -12,16 +12,19 @@ fn id(path: &Path) -> io::Result<String> {
     Ok(format!("{}:{}", m.dev(), m.ino()))
 }
 
+#[cfg(netcatty_recovery)]
 pub(crate) fn record(draft: &Path, app: &Path, next: &Path) -> io::Result<()> {
     record_pair(draft, app, next, false)
 }
 
 // Legacy ShipIt has already replaced the installed bundle. The staged sibling
 // is a verified compatible rescue baseline, not evidence of the overwritten app.
+#[cfg(any(test, netcatty_recovery))]
 pub(crate) fn record_after_replacement(draft: &Path, app: &Path, baseline: &Path) -> io::Result<()> {
     record_pair(draft, app, baseline, true)
 }
 
+#[cfg(any(test, netcatty_recovery))]
 fn record_pair(draft: &Path, app: &Path, next: &Path, swapped: bool) -> io::Result<()> {
     let stage = next.parent().unwrap();
     let name = stage
@@ -105,6 +108,7 @@ fn missing_launcher(app: &Path, fd: Option<i32>) -> io::Result<bool> {
 
 #[path = "manual.rs"]
 pub(crate) mod manual;
+#[cfg(netcatty_recovery)]
 pub(crate) use manual::{fingerprint, record_build};
 
 // Existing native source helpers already publish a swapped handoff and

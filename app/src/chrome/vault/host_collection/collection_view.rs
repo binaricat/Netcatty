@@ -216,7 +216,6 @@ pub fn render_vault_host_collection<V: 'static>(
                     path: format!("{prefix}{name}"),
                     name: name.to_owned(),
                     hosts: Vec::new(),
-                    default_expanded: true,
                 },
                 count,
             )

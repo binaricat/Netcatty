@@ -881,6 +881,7 @@ pub(crate) fn recover_if_offscreen(window: &mut Window, cx: &App) -> Option<Boun
     Some(clamped)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 /// Set or clear X11 `XUrgencyHint` (`1 << 8`) in `WM_HINTS` flags.
 pub(crate) fn build_wm_hints_urgency_flags(existing_flags: u32, urgent: bool) -> u32 {
     const X_URGENCY_HINT: u32 = 1 << 8;

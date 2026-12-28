@@ -10,7 +10,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 
 #[::core::prelude::v1::test]
 fn compose_window_sends_the_visible_draft_and_keeps_passwords_out_of_history() {
-    let mut test = TestAppContext::single();
+    let test = TestAppContext::single();
     let origin = RecordingByteSink::new();
     let peer = RecordingByteSink::new();
     let guard = Arc::new(AtomicBool::new(false));
@@ -119,7 +119,7 @@ fn connecting_card_respects_the_viewport_and_log_button_toggles_on_click() {
         (1000., 1000., "zh-CN", "connection-action-显示日志", "connection-action-隐藏日志", true),
         (1000., 380., "en", "connection-action-Show logs", "connection-action-Hide logs", false),
     ] {
-        let mut app = TestAppContext::single();
+        let app = TestAppContext::single();
         let handle = app.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(netcatty_ui::i18n::Messages::for_locale(locale));
@@ -221,7 +221,7 @@ fn dragging_composer_resizes_other_open_terminals_on_release_and_survives_restar
     use crate::runtime::settings_runtime::SettingsRuntime;
     const KEY: &str = "netcatty_compose_bar_height_v1";
     let dir = std::env::temp_dir().join(format!("nct-compose-height-{}", uuid::Uuid::new_v4()));
-    let mut test = TestAppContext::single();
+    let test = TestAppContext::single();
     let (handle, first, second) = test.update(|cx| {
         gpui_kit::init(cx);
         install_compose_height(&SettingsRuntime::open_in_dir(dir.clone()).unwrap(), cx);
@@ -293,7 +293,7 @@ fn dragging_composer_resizes_other_open_terminals_on_release_and_survives_restar
     test.quit();
     let settings = SettingsRuntime::open_in_dir(dir.clone()).unwrap();
     assert_eq!(settings.settings().extras[KEY].as_f64(), Some(174.));
-    let mut fresh = TestAppContext::single();
+    let fresh = TestAppContext::single();
     fresh.update(|cx| {
         gpui_kit::init(cx);
         install_compose_height(&settings, cx);
@@ -337,7 +337,7 @@ fn dragging_composer_resizes_other_open_terminals_on_release_and_survives_restar
 
 #[::core::prelude::v1::test]
 fn composer_right_click_edits_only_the_draft_and_places_the_menu_inside_the_window() {
-    let mut test = TestAppContext::single();
+    let test = TestAppContext::single();
     let sink = RecordingByteSink::new();
     let (handle, session) = test.update(|cx| {
         gpui_kit::init(cx);
@@ -484,7 +484,7 @@ fn staged_branch_command_in_the_window_preserves_the_original_draft() {
         writes: Mutex::new(vec![]),
         results: Mutex::new(vec![]),
     });
-    let mut test = TestAppContext::single();
+    let test = TestAppContext::single();
     let (handle, session) = test.update(|cx| {
         gpui_kit::init(cx);
         let term = cx.new(|cx| {
@@ -611,7 +611,7 @@ fn worktree_change_reads_coalesce_and_keep_the_visible_counts_until_the_reply() 
         fn resize(&self,_:u16,_:u16){}
         fn close(&self){}
     }
-    let mut app = TestAppContext::single();
+    let app = TestAppContext::single();
     let sink = Arc::new(Sink::default());
     let (handle, session) = app.update(|cx| {
         gpui_kit::init(cx);
@@ -1007,7 +1007,7 @@ fn compose_visibility_syncs_without_copying_drafts_and_reopens_with_the_profile(
 
 #[::core::prelude::v1::test]
 fn compose_repaints_its_background_directory_chip_and_border_on_live_theme_changes() {
-    let mut app=TestAppContext::single();
+    let app=TestAppContext::single();
     let (handle,session)=app.update(|cx|{
         gpui_kit::init(cx);
         let session=cx.new(|cx|TerminalSessionEntity::new("compose-theme","Local","Local","local",RecordingByteSink::new(),None,None,TerminalConfig::default(),cx));

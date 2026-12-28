@@ -1390,7 +1390,7 @@ fn automatic_sync_refreshes_an_applied_download_and_reports_the_failing_mirror()
 fn automatic_sync_recovers_only_after_confirmation_and_sends_settled_changes() {
     use crate::runtime::cloud_connections::{self, Connection, SyncProviderCredentials};
     use crate::runtime::sync_runtime::{SyncProviderConfig,SyncRuntime};
-    use netcatty_domain::{crypto::{CryptoService,WebCryptoCompatibleCrypto},models::SyncPayload};
+    use netcatty_domain::{crypto::WebCryptoCompatibleCrypto,models::SyncPayload};
     use std::time::{Duration,Instant};
     let io=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (endpoint,stored)=io.block_on(crate::runtime::sync_runtime::tests::spawn_mock_gist_server());

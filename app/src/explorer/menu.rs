@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[cfg(windows)]
 pub(super) const ROOTS: [&str; 2] = [
     r"Software\Classes\Directory\shell\Netcatty",
     r"Software\Classes\Directory\Background\shell\Netcatty",

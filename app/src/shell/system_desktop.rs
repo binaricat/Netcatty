@@ -485,7 +485,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn host_menu_and_disconnected_pane_open_configured_system_clients() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let (tx, rx) = mpsc::channel();
         ui.update(|_, cx| {
             shell.update(cx, |s, _| {
@@ -599,10 +599,10 @@ mod tests {
         });
         assert!(!dst.is_empty());
         let root = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(root.path());
+        let (app, shell, mut ui) = window(root.path());
         let (tx, rx) = mpsc::channel();
         ui.update(|_, cx| {
-            shell.update(cx, |s, cx| {
+            shell.update(cx, |s, _cx| {
                 s.system_desktop.opener = Arc::new(move |target| {
                     let url = url::Url::parse(target.to_str().unwrap()).unwrap();
                     assert_eq!(url.host_str(), Some("127.0.0.1"));

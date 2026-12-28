@@ -48,6 +48,7 @@ pub struct SftpBrowseReconnectScheduler {
 }
 
 impl SftpBrowseReconnectScheduler {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -103,6 +104,7 @@ impl SftpBrowseReconnectScheduler {
         self.pending.remove(&(side, tab_id.to_string())).is_some()
     }
 
+    #[cfg(test)]
     pub fn has_pending(&self, side: SftpPaneSide, tab_id: &str) -> bool {
         self.pending.contains_key(&(side, tab_id.to_string()))
     }

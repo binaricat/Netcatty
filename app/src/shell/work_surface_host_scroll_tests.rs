@@ -17,7 +17,7 @@ fn scroll_form(ui: &mut VisualTestContext) {
 #[::core::prelude::v1::test]
 fn work_editor_preserves_scroll_across_root_tabs_and_resets_on_each_request() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = seed_window(dir.path());
+    let (app, shell, mut ui) = seed_window(dir.path());
     let terminal = ui.update(|_, cx| shell.read(cx).active_tab_id.clone());
     click(&mut ui, "sidebar-group-Lab");
     menu(&mut ui, "sidebar-host-server");

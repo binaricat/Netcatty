@@ -109,7 +109,6 @@ impl SshCredentialPickerState {
     }
 }
 
-pub const KEY_SUB_CREATE_GROUP_NAME: &str = "host-aside.sub.group_name";
 pub const KEY_SUB_PROXY_HOST: &str = "host-aside.sub.proxy_host";
 pub const KEY_SUB_PROXY_PORT: &str = "host-aside.sub.proxy_port";
 pub const KEY_SUB_PROXY_USER: &str = "host-aside.sub.proxy_user";
@@ -118,8 +117,6 @@ pub const KEY_SUB_PROXY_CMD: &str = "host-aside.sub.proxy_cmd";
 pub const KEY_SUB_JUMP_NEW: &str = "host-aside.sub.jump_new";
 pub const KEY_SUB_ENV_KEY: &str = "host-aside.sub.env_key";
 pub const KEY_SUB_ENV_VAL: &str = "host-aside.sub.env_val";
-pub const KEY_SUB_THEME_SEARCH: &str = "host-aside.sub.theme_search";
-
 pub const KEY_RDP_PASSWORD:&str="host-aside.rdp-password";
 pub const KEY_VNC_PASSWORD:&str="host-aside.vnc-password";
 pub const KEY_RDP_PORT:&str="host-aside.rdp-port";
@@ -176,7 +173,6 @@ pub const KEY_SERIAL_MODAL_CHARSET: &str = "serial-modal.charset";
 /// Stacked sub-panels reachable from `HostDetailsPanel` (with back arrow navigation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostAsideSubPanel {
-    CreateGroup,
     Proxy,
     JumpChain,
     EnvVars,
@@ -250,13 +246,11 @@ pub fn is_serial_endpoint_path(path: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsideOpenMenu {
+    #[cfg(test)]
     ParentGroup,
-    Tags,
     Identity,
     KeyCert,
-    RdpResolution,
-    RdpColorDepth,
-    TermType,
+    #[cfg(test)]
     LocalShellGroup,
     LocalShellProgram,
     SerialDataBits,
@@ -448,8 +442,6 @@ pub struct HostAsideInteractiveState {
     pub sftp_file_protocol: Option<netcatty_domain::models::SftpFileProtocol>,
     pub sftp_sudo: Option<bool>,
     pub sftp_encoding: Option<netcatty_domain::models::SftpFilenameEncoding>,
-    pub sftp_follow_symlinks: bool,
-    pub sftp_show_hidden: bool,
     // Remote Desktop Options
     pub desktop: desktop_settings::DesktopSettings,
     // Appearance
@@ -463,14 +455,12 @@ pub struct HostAsideInteractiveState {
     // Mosh & EternalTerminal
     pub mosh_enabled: Option<bool>,
     pub et_enabled: Option<bool>,
-    pub et_silent: bool,
     // System SSH Agent & Forwarding & X11
     pub use_system_ssh_agent: bool,
     pub agent_login_edit: AgentLoginEdit,
     pub only_use_configured_keys: bool,
     pub forward_ssh_agent: bool,
     pub x11_forwarding: Option<bool>,
-    pub x11_trusted: bool,
     pub keepalive_override: Option<bool>,
     pub keepalive_activated: bool,
     // Device Type & Algorithms & Terminal Behavior
@@ -484,7 +474,6 @@ pub struct HostAsideInteractiveState {
     pub external_editor_shell_integration: Option<bool>,
     pub ssh_input_compatibility: bool,
     pub(super) ssh_input_compatibility_focus: Option<FocusHandle>,
-    pub term_type: &'static str,
     pub backspace_mode: Option<String>,
     // Jump Chain / Proxy / Env Vars / Startup
     /// Editable effective chain. An explicit empty chain forces direct connections.
@@ -564,8 +553,6 @@ impl Default for HostAsideInteractiveState {
             sftp_file_protocol: None,
             sftp_sudo: None,
             sftp_encoding: None,
-            sftp_follow_symlinks: true,
-            sftp_show_hidden: false,
             desktop: Default::default(),
             charset: None,
             terminal_theme: None,
@@ -576,13 +563,11 @@ impl Default for HostAsideInteractiveState {
             font_size: 14,
             mosh_enabled: None,
             et_enabled: None,
-            et_silent: false,
             use_system_ssh_agent: true,
             agent_login_edit: AgentLoginEdit::Unchanged,
             only_use_configured_keys: false,
             forward_ssh_agent: false,
             x11_forwarding: None,
-            x11_trusted: false,
             keepalive_override: None,
             keepalive_activated: false,
             network_device: None,
@@ -595,7 +580,6 @@ impl Default for HostAsideInteractiveState {
             external_editor_shell_integration: None,
             ssh_input_compatibility: false,
             ssh_input_compatibility_focus: None,
-            term_type: "xterm-256color",
             backspace_mode: None,
             jump_hops: Vec::new(),
             jump_overridden: false,
@@ -745,6 +729,7 @@ impl HostAsideInteractiveState {
     }
 }
 
+#[cfg(test)]
 /// Pure preview helper for `ImportVaultDialog`: runs the real `netcatty-domain`
 /// parser and returns `(hosts_count, groups_count, keys_count)` or an error message.
 pub fn preview_import_counts(

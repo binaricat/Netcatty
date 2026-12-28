@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(frame.width, 4);
         assert_eq!(frame.height, 4);
         assert_eq!(&frame.pixels[..4], &[0x11, 0x22, 0x33, 0xFF]);
-        session.close().await;
+        session.close().await.unwrap();
         server.await.unwrap();
     }
 }

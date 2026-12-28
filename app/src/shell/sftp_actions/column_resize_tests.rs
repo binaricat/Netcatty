@@ -163,7 +163,7 @@ fn hiding_sorted_column_resets_affected_panes_without_losing_width() {
             .modified),
         30.
     );
-    let (_new_app, fresh, mut other) = fixture(root.path(), false);
+    let (_new_app, fresh, other) = fixture(root.path(), false);
     assert_eq!(
         other.read(|cx| fresh
             .read(cx)

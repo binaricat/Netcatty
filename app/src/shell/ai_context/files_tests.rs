@@ -174,7 +174,7 @@ async fn sftp_tools_list_write_read_move_and_transfer_a_local_tree() {
         true
     );
     assert!(execute_sftp_tool(job(controller.clone(), "sftp_list", json!({}))).await["ok"] == false);
-    let mut cancelled = job(controller.clone(), "sftp_write_file", json!({"sessionId": "s", "path": file_path, "content": "late"}));
+    let cancelled = job(controller.clone(), "sftp_write_file", json!({"sessionId": "s", "path": file_path, "content": "late"}));
     cancelled.cancel.cancel();
     let blocked = execute_sftp_tool(cancelled).await;
     assert_eq!(blocked["error"], "Turn stopped.");
@@ -783,7 +783,7 @@ fn external_mcp_clients_isolate_host_open_sessions() {
     use crate::chrome::side_panel::state::AiPermissionMode;
     use crate::shell::ui_test_support::{offline_window, wait};
     use netcatty_domain::models::{BuiltInHostProtocol, Host, HostProtocol};
-    use netcatty_transport::external_mcp_loopback::{shared, ExternalMcpToolDispatcher};
+    use netcatty_transport::external_mcp_loopback::shared;
     if crate::shell::ai_privacy_tests::ran_in_privacy_child() {
         return;
     }

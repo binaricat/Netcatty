@@ -1,6 +1,8 @@
 //! Device-local, explicit grants. Only a matching TLS peer and the same
 //! directory handle identity may re-open a saved share. No vault/sync fields.
-use super::{Access, Denied, PathJailError, RestrictedShare, Session};
+use super::{Access, Denied, PathJailError, Session};
+#[cfg(unix)]
+use super::RestrictedShare;
 use crate::types::RdpConfig;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

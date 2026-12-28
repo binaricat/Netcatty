@@ -395,7 +395,6 @@ pub(super) fn render_sync_status_and_backups(
 impl SettingsWindowView {
     pub(crate) fn open_gist_history(
         &mut self,
-        provider_idx: usize,
         config: crate::runtime::sync_runtime::SyncProviderConfig,
         cx: &mut Context<Self>,
     ) {
@@ -406,7 +405,6 @@ impl SettingsWindowView {
         self.state.gist_history = Some(super::super::GistHistoryModalState {
             request_id,
             credential_slot: connection.credential_slot,
-            provider_idx,
             config: config.clone(),
             loading: true,
             revisions: Vec::new(),

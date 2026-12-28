@@ -9,6 +9,12 @@ fn asset_and_rate_limit_security_policy() {
     assert!(validate_asset_src("data:image/svg+xml;base64,PHN2Zz4=").is_err());
     assert!(validate_asset_src("asset:../secret.png").is_err());
 
+    let mut cache = PluginAssetResourceCache::default();
+    cache.insert("asset:icons/logo.png", vec![1, 2]).unwrap();
+    assert_eq!(cache.get("asset:icons/logo.png"), Some([1, 2].as_slice()));
+    cache.clear();
+    assert!(cache.get("asset:icons/logo.png").is_none());
+
     // 120 updates/sec rate limiter
     let mut rl = PluginSurfaceRateLimiter::default();
     let t0 = Instant::now();
@@ -33,6 +39,10 @@ fn settled_local_input_reconciliation_prevents_stale_clobber() {
         buf.reconcile_text("input-1", "hello world!", 5),
         "hello world!"
     );
+
+    buf.record_local_input("input-1", "unmounted".to_string(), 9);
+    buf.on_node_unmounted("input-1");
+    assert_eq!(buf.reconcile_text("input-1", "new", 1), "new");
 
     buf.record_local_checked("chk-1", true, 2);
     assert!(buf.reconcile_checked("chk-1", false, 1));
@@ -80,6 +90,12 @@ fn retained_view_cache_enforces_16_instances_5min_ttl_and_plugin_teardown() {
     let evicted = cache.evict_expired(t0 + Duration::from_secs(PLUGIN_UI_IDLE_TTL_SECS + 30));
     assert_eq!(evicted, PLUGIN_UI_MAX_RETAINED_INSTANCES);
     assert!(cache.is_empty());
+    cache.activate("global".into(), "plugin".into(), "1".into(), "view".into(),
+        PluginViewStateScope::Global, None, t0).unwrap();
+    cache.set_state("plugin", "view", PluginViewStateScope::Global, serde_json::json!(1));
+    assert_eq!(cache.get_state("plugin", "view", PluginViewStateScope::Global), Some(&serde_json::json!(1)));
+    assert_eq!(cache.get_state("plugin", "view", PluginViewStateScope::Tab), None);
+    assert_eq!(cache.dispose_plugin("plugin"), 1);
 }
 
 #[test]
@@ -101,6 +117,12 @@ fn popover_position_flips_vertically_and_clamps_to_viewport() {
     );
     assert!(pos.flipped_vertical);
     assert!((pos.top - (720.0 - 150.0 - 6.0)).abs() < 0.01);
+
+    for placement in [PopoverPlacement::TopStart, PopoverPlacement::TopEnd, PopoverPlacement::BottomEnd] {
+        let p = compute_popover_position(Some(anchor_bottom), None, (200., 150.), (1000., 800.), placement, 6., 8.);
+        assert!(p.left >= 8. && p.left + 200. <= 992.);
+        assert!(p.top >= 8. && p.top + 150. <= 792.);
+    }
 
     // Cursor clamped inside right edge
     let cpos = compute_popover_position(

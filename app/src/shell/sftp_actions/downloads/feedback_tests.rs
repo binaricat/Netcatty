@@ -1,7 +1,6 @@
 use super::*;
 use crate::chrome::overlays::{ToastHub, ToastKind};
 use crate::shell::ui_test_support::{offline_window, wait};
-use gpui_kit::test::TestWindowExt;
 use netcatty_transport::sftp::LocalFsSession;
 use netcatty_ui::i18n::Messages;
 use std::fs;

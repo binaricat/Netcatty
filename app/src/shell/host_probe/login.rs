@@ -274,7 +274,7 @@ mod tests {
     #[ignore = "requires the local isolated SSH fixture and generated test key"]
     fn live_test_host_inline_login_changed_account_password_or_key_does_not_save() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(dir.path());
+        let (app, shell, mut ui) = window(dir.path());
         let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
         let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
         let password = std::env::var("NETCATTY_SSH_TEST_PASSWORD").unwrap();
@@ -403,7 +403,7 @@ mod tests {
     #[ignore = "requires a loopback SSH server trusting the isolated test user certificate"]
     fn live_host_test_chooses_signed_user_certificate_and_unlocks_key_without_saving() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut app, shell, mut ui) = window(dir.path());
+        let (app, shell, mut ui) = window(dir.path());
         let add_key = crate::shell::ui_test_support::connection_action(&mut ui, "terminal.hostKey.addAndContinue");
         let close_dialog = crate::shell::ui_test_support::connection_action(&mut ui, "common.close");
         let port = std::env::var("NETCATTY_PROBE_CERT_PORT")

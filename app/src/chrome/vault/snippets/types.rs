@@ -12,13 +12,6 @@ pub enum SnippetKind {
 }
 
 impl SnippetKind {
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::Snippet => "Snippet",
-            Self::ScriptJs | Self::ScriptPy => "Automation Script",
-        }
-    }
-
     #[allow(dead_code)]
     pub const fn language_label(self) -> &'static str {
         match self {

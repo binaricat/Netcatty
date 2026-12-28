@@ -35,6 +35,6 @@ mod entry_modals;
 mod confirm_and_transfer_modals;
 
 pub use entry_modals::*;
-pub use confirm_and_transfer_modals::*;
+use confirm_and_transfer_modals::*;
 #[allow(unused_imports)]
 use self::{entry_modals::*, confirm_and_transfer_modals::*};

@@ -67,7 +67,6 @@ pub(crate) struct GitHubDeviceFlowState {
     pub verification_uri: String,
     pub is_polling: bool,
     pub copied: bool,
-    pub error: Option<String>,
     pub client: Arc<GithubDeviceFlowClient>,
 }
 
@@ -150,7 +149,6 @@ impl SettingsWindowView {
                             verification_uri: flow.verification_uri,
                             is_polling: true,
                             copied: false,
-                            error: None,
                             client: client.clone(),
                         });
                         poll_setup = Some((

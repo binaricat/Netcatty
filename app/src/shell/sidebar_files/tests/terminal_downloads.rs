@@ -115,7 +115,7 @@ fn native_zmodem_disconnect_retains_the_complete_file_and_discards_the_partial_f
         drop(sender);
     });
 
-    let (mut app, shell, mut ui) = window(profile.path());
+    let (app, shell, mut ui) = window(profile.path());
     let terminal = activate(
         &mut ui,
         &shell,

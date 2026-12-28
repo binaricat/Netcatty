@@ -23,7 +23,7 @@ fn paused(id: &str) -> SftpTransferItem {
 #[::core::prelude::v1::test]
 fn main_close_checks_unsaved_content_before_pausing_transfers() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(profile.path());
+    let (app, shell, mut ui) = offline_window(profile.path());
     let main = ui.update(|w, _| w.window_handle());
     app.update(|cx| install(main, shell.clone(), cx));
     ui.update(|w, cx| {
@@ -66,7 +66,7 @@ fn main_close_checks_unsaved_content_before_pausing_transfers() {
 #[::core::prelude::v1::test]
 fn window_close_confirmation_cannot_cover_a_replacement_transfer_with_the_same_count() {
     let profile = tempfile::tempdir().unwrap();
-    let (mut app, shell, mut ui) = offline_window(profile.path());
+    let (app, shell, mut ui) = offline_window(profile.path());
     let main = ui.update(|w, _| w.window_handle());
     app.update(|cx| install(main, shell.clone(), cx));
     ui.update(|w, cx| {

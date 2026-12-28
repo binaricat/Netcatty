@@ -600,7 +600,7 @@ fn history_tabs_keep_live_search_and_expanded_command_separate() {
         })
         .unwrap();
     drop(vault);
-    let (mut app, shell, mut ui) = ui_test_support::window(root.path());
+    let (app, shell, mut ui) = ui_test_support::window(root.path());
     ui.update(|_, cx| {
         shell.update(cx, |s, _| {
             for id in ["first", "second"] {

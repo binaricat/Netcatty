@@ -129,7 +129,7 @@ pub(super) fn offline_window_with_vault(
     root: &std::path::Path,
     vault: VaultRuntime,
 ) -> (TestAppContext, Entity<NetcattyShell>, VisualTestContext) {
-    let mut test = test_app();
+    let test = test_app();
     test.update(|cx| cx.set_global(OfflineHome(root.to_owned())));
     window_with_vault(root, test, vault)
 }
@@ -265,9 +265,9 @@ fn offline_vault_start_paint_navigate_quit() {
         }).unwrap();
     }
     drop(vault);
-    let mut test = test_app();
+    let test = test_app();
     test.update(|cx| cx.set_global(OfflineHome(home.clone())));
-    let (mut app, shell, mut ui) = window_with_app(root.path(), test);
+    let (app, shell, mut ui) = window_with_app(root.path(), test);
     app.background_executor.allow_parking();
     ui.update(|w, cx| {
         let s = shell.read(cx);
@@ -315,7 +315,7 @@ pub(super) fn window_with_app(
 
 pub(super) fn window_with_vault(
     root: &std::path::Path,
-    mut test: TestAppContext,
+    test: TestAppContext,
     vault: VaultRuntime,
 ) -> (TestAppContext, Entity<NetcattyShell>, VisualTestContext) {
     let (handle, shell) = test.update(|cx| {

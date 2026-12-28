@@ -328,6 +328,7 @@ pub fn build_system_manager_tabs(
     tabs
 }
 
+#[cfg(test)]
 /// Interactive command popup launch descriptor matching Electron
 /// `components/systemManager/openInteractiveTerminal.ts:29-57` (`sidepanel-779`, `sidepanel-780`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +340,7 @@ pub struct CommandPopupSourceSession {
     pub reuse_connection_from_session_id: Option<String>,
 }
 
+#[cfg(test)]
 /// Returns `true` if `parent_protocol` represents a direct reusable SSH session
 /// (never reusing Mosh, Eternal Terminal, Telnet, Serial, or Local transports).
 pub fn can_reuse_terminal_connection_for_popup(
@@ -355,6 +357,7 @@ pub fn can_reuse_terminal_connection_for_popup(
     )
 }
 
+#[cfg(test)]
 /// Build the source-session config for a System Manager interactive command popup:
 /// forces `protocol = "ssh"`, `mosh_enabled = false`, `et_enabled = false` for
 /// SSH/Mosh/ET/undefined parents so Docker/K8s/Tmux popups always open cleanly

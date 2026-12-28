@@ -235,7 +235,7 @@ impl SyncRuntime {
                 errors.push((&mirror.connection.name, error));
                 continue;
             }
-            let mut refreshed_this_mirror = false;
+            let mut refreshed_this_mirror;
             match mirror.refresh_if_needed(settings, vault, false).await {
                 Ok(did_refresh) => refreshed_this_mirror = did_refresh,
                 Err(error) => {

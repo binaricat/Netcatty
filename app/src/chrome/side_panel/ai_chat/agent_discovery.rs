@@ -171,6 +171,7 @@ impl SearchPaths {
         (first, false)
     }
 
+    #[cfg(any(test, not(windows)))]
     pub(crate) async fn resolve(self, command: &str, custom: &str) -> Option<(String, String)> {
         self.inspect(command, custom).await.0
     }

@@ -477,6 +477,7 @@ pub(super) fn extract_packed_archive_sync(
                 .header()
                 .size()
                 .map_err(|_| TransportError::Protocol("Invalid archive entry size".into()))?;
+            #[cfg(unix)]
             let mode = entry.header().mode().unwrap_or(0o600);
             let mtime = entry
                 .header()

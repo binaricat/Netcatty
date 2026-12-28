@@ -69,7 +69,6 @@ pub struct SidePanelState {
     /// Per-tab isolated SFTP side-panel state & sidebar tabs (`sidepanel-140`, `sidepanel-143`).
     pub tab_sftp_states: HashMap<String, SftpPanelState>,
     /// Warm per-session process list cache (`sidepanel-548`).
-    pub process_cache: super::system_manager::process_cache::ProcessListCache,
     /// Only user-initiated zooms show the transient hint. Restoring a tab does not.
     pub(super) show_magnification_hint: bool,
     pub tab_magnified_pane: HashMap<String, MagnifiedSidePanelPane>,
@@ -160,7 +159,6 @@ impl Default for SidePanelState {
             tab_system_states: HashMap::new(),
             tab_ai_states: HashMap::new(),
             tab_sftp_states: HashMap::new(),
-            process_cache: super::system_manager::process_cache::ProcessListCache::new(),
             show_magnification_hint: false,
             tab_magnified_pane: HashMap::new(),
             tab_last_pane_focus: HashMap::new(),

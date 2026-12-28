@@ -338,6 +338,7 @@ impl PortForwardingState {
         rules
     }
 
+    #[cfg(test)]
     pub(super) fn known_host_choices(&self) -> Vec<String> {
         self.hosts.iter().map(|(id, _)| id.clone()).collect()
     }
