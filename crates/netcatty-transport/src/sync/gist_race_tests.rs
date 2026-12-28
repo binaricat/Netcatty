@@ -95,6 +95,7 @@ async fn gist_concurrent_patch_restores_other_writer_and_returns_conflict() {
                     response(json!({"id":"g1","files":{"netcatty-vault.json":{"content":content}}}))
                 } else if method == "PATCH" && path == "/gists/g1" {
                     let req: Value = serde_json::from_str(&body).unwrap();
+                    assert!(req.get("description").is_none());
                     let content = req["files"]["netcatty-vault.json"]["content"].as_str().unwrap().to_string();
                     let new_version = format!("{:x}", 0xc0 + st.0.len());
                     st.0.insert(0, (new_version.clone(), content));
@@ -121,4 +122,44 @@ async fn gist_concurrent_patch_restores_other_writer_and_returns_conflict() {
     assert_eq!(latest.1, st.2, "concurrent writer content was restored");
     assert!(st.0.iter().any(|(_, content)| content == &serde_json::to_string_pretty(&file(3, "ours")).unwrap()), "our write remains recoverable in history");
     assert_eq!(st.1, 1, "only one initial GET");
+}
+
+#[tokio::test]
+async fn gist_clean_install_finds_electron_backup_and_prefers_existing_native_target() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let legacy = "Netcatty Encrypted Vault (DO NOT EDIT MANUALLY)";
+        let entries = json!([
+            {"id":"other", "description":"unrelated", "files":{"netcatty-vault.json":{}}},
+            {"id":"wrong", "description":legacy, "files":{"unrelated.json":{}}},
+            {"id":"old", "description":legacy, "files":{"netcatty-vault.json":{}}}
+        ]);
+        let mut both = entries.clone();
+        both.as_array_mut().unwrap().push(json!({
+            "id":"native", "description":"Netcatty Encrypted Vault Sync",
+            "files":{"netcatty-vault.json":{}}
+        }));
+        for (path, body) in [
+            ("/gists?per_page=100", entries),
+            ("/gists/old", json!({
+                "id":"old", "history":[{"version":"abc"}],
+                "files":{"netcatty-vault.json":{"content":serde_json::to_string(&file(256, "old")).unwrap()}}
+            })),
+            ("/gists?per_page=100", both),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (head, _) = read_http(&mut stream).await;
+            assert!(head.starts_with(&format!("GET {path} ")));
+            stream.write_all(response(body).as_bytes()).await.unwrap();
+        }
+    });
+    let provider = GithubGistSyncProvider::new("fixture".into(), None, None)
+        .unwrap()
+        .with_api_base(format!("http://{addr}"));
+    let (pulled, condition) = provider.pull_for_write().await.unwrap();
+    assert_eq!(pulled.unwrap().meta.version, 256);
+    assert_eq!(condition.unwrap().gist_revision.as_deref(), Some("abc"));
+    assert_eq!(provider.find_sync_gist().await.unwrap().as_deref(), Some("native"));
+    server.await.unwrap();
 }
