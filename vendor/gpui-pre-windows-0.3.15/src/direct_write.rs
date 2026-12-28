@@ -245,6 +245,23 @@ impl DirectWriteState {
             }
             font_id = select_font(self, font);
         };
+        if font_id.is_none()
+            && let Some(fallbacks) = font.fallbacks.as_ref()
+        {
+            for fallback_family in fallbacks.fallback_list() {
+                if fallback_family.is_empty()
+                    || fallback_family.eq_ignore_ascii_case(font.family.as_ref())
+                {
+                    continue;
+                }
+                let mut candidate = font.clone();
+                candidate.family = SharedString::from(fallback_family.clone());
+                if let Some(resolved) = select_font(self, &candidate) {
+                    font_id = Some(resolved);
+                    break;
+                }
+            }
+        }
         let font_id = font_id?;
         self.font_to_font_id.insert(font.clone(), font_id);
         Some(font_id)
@@ -1899,6 +1916,80 @@ mod tests {
             let names = unsafe { info.font_face.GetFamilyNames()? };
             assert_eq!(super::get_name(names, &"en-US".into())?, expected);
             assert_eq!(state.glyph_for_char(id, ch), Some(glyph.id));
+        }
+        assert!(actual.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_primary_font_uses_configured_fallback_family() -> Result<()> {
+        use gpui::{FontFallbacks, FontRun};
+        use std::borrow::Cow;
+
+        let system = DirectWriteTextSystem::new()?;
+        system.add_fonts(vec![
+            Cow::Borrowed(include_bytes!(
+                "../../../app/assets/fonts/JetBrainsMono-Regular.ttf"
+            )),
+            Cow::Borrowed(include_bytes!(
+                "../../../app/assets/fonts/SarasaMonoSC-Regular.ttf"
+            )),
+            Cow::Borrowed(include_bytes!(
+                "../../../app/assets/fonts/SymbolsNerdFontMono-Regular.ttf"
+            )),
+        ])?;
+
+        let missing = Font {
+            family: "MissingPrimaryFont5053".into(),
+            fallbacks: Some(FontFallbacks::from_fonts(vec![
+                "JetBrains Mono".into(),
+                "Sarasa Mono SC".into(),
+                "Symbols Nerd Font Mono".into(),
+            ])),
+            ..Default::default()
+        };
+        let font_id = system.font_id(&missing)?;
+        let glyph_m = system
+            .glyph_for_char(font_id, 'M')
+            .expect("missing 'M' glyph");
+        let glyph_i = system
+            .glyph_for_char(font_id, 'i')
+            .expect("missing 'i' glyph");
+        let adv_m = system.advance(font_id, glyph_m)?;
+        let adv_i = system.advance(font_id, glyph_i)?;
+        assert_eq!(adv_m.width, adv_i.width);
+
+        let text = "Mi简\u{f120}";
+        let line = system.layout_line(
+            text,
+            px(16.),
+            &[FontRun {
+                len: text.len(),
+                font_id,
+            }],
+        );
+        let state = system.state.read();
+        let primary_names = unsafe { state.fonts[font_id.0].font_face.GetFamilyNames()? };
+        assert_eq!(
+            super::get_name(primary_names, &"en-US".into())?,
+            "JetBrains Mono"
+        );
+        let mut actual = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.font_id, glyph)));
+        for (index, ch) in text.char_indices() {
+            let (id, glyph) = actual.next().expect("missing glyph");
+            let info = &state.fonts[id.0];
+            let expected = match ch {
+                'M' | 'i' => "JetBrains Mono",
+                '\u{f120}' => "Symbols Nerd Font Mono",
+                _ => "Sarasa Mono SC",
+            };
+            assert_eq!(glyph.index, index);
+            assert_ne!(glyph.id.0, 0, "{ch:?}");
+            let names = unsafe { info.font_face.GetFamilyNames()? };
+            assert_eq!(super::get_name(names, &"en-US".into())?, expected);
         }
         assert!(actual.next().is_none());
         Ok(())

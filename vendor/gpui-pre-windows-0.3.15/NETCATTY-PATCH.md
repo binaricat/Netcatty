@@ -22,3 +22,8 @@ On Windows, run the headless regression from the workspace root with
 `cargo test --locked -p gpui-pre-windows --lib deferred_terminal_fonts_replace_cached_fallbacks`.
 It exercises the terminal's two-stage font registration and checks the actual
 faces, private collection, byte indices and glyph IDs for mixed text.
+
+When a requested primary family is absent from both the private and system font
+collections (for example macOS Menlo migrated from Electron settings onto
+Windows), fall back to the first available family in `font.fallbacks` instead
+of returning `None` and letting GPUI drop to the proportional system UI font.
