@@ -55,6 +55,7 @@ impl SyncRuntime {
                     SecurityState::NoKey
                 };
                 return Self {
+                    desktop_pending: false,
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
                     review_snapshot: None,
@@ -99,12 +100,15 @@ impl SyncRuntime {
 
         let mut runtime = Self::empty(checkpoints_dir);
         runtime.history = history::load(&runtime.state.checkpoints_dir);
-        let _ = runtime.persist_state();
+        if state_path.try_exists().unwrap_or(true) || runtime.persist_state().is_err() {
+            runtime.desktop_pending = true;
+        }
         runtime
     }
 
     fn empty(checkpoints_dir: PathBuf) -> Self {
         Self {
+            desktop_pending: false,
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,
@@ -342,6 +346,8 @@ impl SyncRuntime {
 
     pub fn unlock_master_key(&mut self, password: &str) -> Result<DerivedMasterKey, DomainError> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
+        if self.desktop_pending { return Err(DomainError::DecryptionFailed); }
+        let configured = self.state.master_key_config.is_some();
         // Reopening the gate after another process synced reloads its committed replica.
         if let Ok(raw)=fs::read(Self::state_file_path(&self.state.checkpoints_dir)) {
             let saved:PersistedSyncRuntimeState=serde_json::from_slice(&raw).map_err(|e|DomainError::Storage(e.to_string()))?;
@@ -352,6 +358,9 @@ impl SyncRuntime {
                 self.remembered = remembered;
                 self.include_chat_history=chats;
             }
+        }
+        if self.desktop_pending || configured != self.state.master_key_config.is_some() {
+            return Err(DomainError::DecryptionFailed);
         }
         let config = self.state.master_key_config.as_ref();
         let (key, created_config) = if let Some(config) = config {

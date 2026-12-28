@@ -62,8 +62,11 @@ impl Fields {
         if !Self::sealed(text) {
             return Ok(false);
         }
-        if self.load_key(false).is_err() { return Ok(false); }
-        Ok(self.open(text).is_ok_and(|value| !value.is_empty()))
+        Ok(self.open_without_prompt(text).is_ok_and(|value| !value.is_empty()))
+    }
+    pub(super) fn open_without_prompt(&self, text: &str) -> Result<Zeroizing<String>, DomainError> {
+        self.load_key(false)?;
+        self.open(text).map(Zeroizing::new)
     }
     pub(super) fn open(&self, text: &str) -> Result<String, DomainError> {
         let Some(encoded) = text.strip_prefix("enc:v1:") else {

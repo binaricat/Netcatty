@@ -25,6 +25,33 @@ pub fn list(settings: &SettingsRuntime) -> BTreeMap<String, Connection> {
     settings.local_ui(KEY).unwrap_or_default()
 }
 
+/// Imported auto-sync preferences don't authorize a first transfer. Independent
+/// providers can continue, but a replica must never run with a partial roster.
+pub(crate) fn automatic(settings: &SettingsRuntime, replica: bool) -> BTreeMap<String, Connection> {
+    let mut connections = list(settings);
+    if settings.local_ui::<serde_json::Value>("desktopSyncDrafts").is_some() {
+        let total = connections.len();
+        connections.retain(|_, c| c.last_sync_ms.is_some() && c.last_version.is_some());
+        if replica && connections.len() != total { connections.clear(); }
+    }
+    connections
+}
+
+#[test]
+fn desktop_sync_waits_only_for_unverified_independent_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+    settings.update_local_ui::<BTreeMap<String, Connection>>(KEY, |rows| {
+        rows.insert("webdav".into(), Connection::default());
+        rows.insert("s3".into(), Connection { last_sync_ms: Some(42), last_version: Some(7), ..Default::default() });
+    }).unwrap();
+    assert_eq!(automatic(&settings, false).len(), 2);
+    settings.update_local_ui::<serde_json::Value>("desktopSyncDrafts", |v| *v = serde_json::json!({"webdav":{}})).unwrap();
+    assert_eq!(automatic(&settings, false).into_keys().collect::<Vec<_>>(), ["s3"]);
+    assert!(automatic(&settings, true).is_empty());
+    assert_eq!(list(&settings).len(), 2);
+}
+
 pub fn remember<T: Serialize>(
     settings: &mut SettingsRuntime,
     vault: &VaultRuntime,

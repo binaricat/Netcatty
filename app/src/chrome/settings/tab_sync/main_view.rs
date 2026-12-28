@@ -131,6 +131,14 @@ pub(in crate::chrome::settings) fn render_sync_tab(
     let active_sub = view.state.sync_sub_tab;
     let unlocked = view.state.sync_master_key_unlocked;
 
+    if !unlocked && !view.state.sync_master_key_configured {
+        match view.sync_runtime.try_lock() {
+            Err(_) => return div().child(messages.text("systemManager.common.loading")),
+            Ok(rt) if rt.desktop_pending => return div().child(messages.text("cloudSync.unlock.failed")),
+            _ => (),
+        }
+    }
+
     // `CloudSyncSettings.tsx:453-464`: a locked vault prompts once with the Unlock Master Key dialog
     // when a provider is connected or auto-sync is enabled. Electron has no button that opens it.
     if view.state.sync_master_key_configured

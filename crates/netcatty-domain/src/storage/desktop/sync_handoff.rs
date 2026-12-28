@@ -1,0 +1,276 @@
+//! Read only the installed desktop's sync gate. Never import a provider session,
+//! remote revision, merge base or a credential from an exported vault.
+use super::*;
+use crate::models::{MasterKeyConfig, SyncConstants, SyncStorageKeys as Keys};
+use std::io::Read;
+use zeroize::Zeroizing;
+
+const PASSWORD: &str = "netcatty_cloud_sync_master_password_v1";
+
+pub struct DesktopSync {
+    pub config: MasterKeyConfig,
+    pub preferences: Value,
+    pub drafts: Value,
+    pub password: Option<Zeroizing<String>>,
+}
+
+fn config(raw: &str) -> Result<MasterKeyConfig, DomainError> {
+    let key: MasterKeyConfig = serde_json::from_str(raw).map_err(|_| invalid())?;
+    let iterations = key.kdf_iterations.unwrap_or_default();
+    if !BASE64.decode(&key.salt).is_ok_and(|v| v.len() == 32)
+        || !BASE64
+            .decode(&key.verification_hash)
+            .is_ok_and(|v| v.len() == 32)
+        || !match key.kdf.as_str() {
+            SyncConstants::KDF_PBKDF2 => iterations <= 2_000_000,
+            SyncConstants::KDF_ARGON2ID => iterations <= 32,
+            _ => false,
+        }
+    {
+        return Err(invalid());
+    }
+    Ok(key)
+}
+
+fn read(db: &Db, key: &str) -> Option<Value> {
+    serde_json::from_str(&db.read(key).ok()??).ok()
+}
+
+fn preferences(db: &Db) -> Value {
+    let prefs = read(db, Keys::SYNC_PREFERENCES).unwrap_or_default();
+    let old = read(db, Keys::SYNC_CONFIG).unwrap_or_default();
+    let get = |k: &str| prefs.get(k).unwrap_or(&old[k]);
+    let mut result = json!({});
+    if let Some(auto) = get("autoSync").as_bool() {
+        result["autoSyncEnabled"] = auto.into();
+    }
+    if let Some(n) = get("interval").as_u64() {
+        result["autoSyncInterval"] = n.clamp(1, 60).into();
+    }
+    if let Some(strategy @ ("smartMerge" | "smartMergePreserve" | "preferCloud" | "preferLocal")) =
+        get("syncStrategy").as_str()
+    {
+        result["syncStrategy"] = strategy.into();
+    }
+    result
+}
+
+fn drafts(db: &Db) -> Value {
+    let mut drafts = json!({});
+    for (name, key, fields) in [
+        (
+            "webdav",
+            Keys::PROVIDER_WEBDAV,
+            &["endpoint", "authType", "username"][..],
+        ),
+        (
+            "s3",
+            Keys::PROVIDER_S3,
+            &["endpoint", "bucket", "region", "prefix"][..],
+        ),
+    ] {
+        let Some(row) = read(db, key).filter(|v| v["provider"] == name) else {
+            continue;
+        };
+        for field in fields {
+            let Some(text) = row["config"][*field].as_str().filter(|s| {
+                s.len() <= 2048 && !s.starts_with("enc:") && !s.contains(char::is_control)
+            }) else {
+                continue;
+            };
+            if *field == "endpoint"
+                && !url::Url::parse(text).is_ok_and(|u| {
+                    matches!(u.scheme(), "https" | "http")
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                })
+            {
+                continue;
+            }
+            drafts[name][*field] = text.into();
+        }
+        if name == "s3" && row["config"]["forcePathStyle"] == true {
+            drafts[name]["forcePathStyle"] = true.into();
+        }
+    }
+    drafts
+}
+
+fn password(data: &Desktop) -> Option<Zeroizing<String>> {
+    let mut encoded = String::new();
+    indexed_db::open(&data.root.join(PASSWORD))
+        .ok()?
+        .take(65537)
+        .read_to_string(&mut encoded)
+        .ok()?;
+    if encoded.len() > 65536 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sealed = format!("enc:v1:{encoded}");
+        data.fields.open_without_prompt(&sealed).ok()
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let blob = BASE64.decode(encoded).ok()?;
+        first_run::open_sync_password(&data.root, &blob).ok()
+    }
+}
+
+impl DesktopSync {
+    /// Call from the application-lock-checked restore worker only. None is a
+    /// confirmed absence; errors must not expose the new-key form.
+    pub fn load(
+        local: &Path,
+        verifier: Option<&crate::crypto::AppLockVerifier>,
+        source: Option<[u8; 32]>,
+        hosts: &[String],
+    ) -> Result<Option<Self>, DomainError> {
+        if crate::profile_directory::profile_directory().as_deref() != Some(local) {
+            return Err(invalid());
+        }
+        #[cfg(target_os = "macos")]
+        let Some(data) = active(local) else {
+            return Ok(None);
+        };
+        #[cfg(any(windows, target_os = "linux"))]
+        let data = {
+            let root = first_run::electron_root().ok_or_else(invalid)?;
+            if !root
+                .join("Local Storage/leveldb")
+                .try_exists()
+                .map_err(|_| invalid())?
+            {
+                return if source.is_none()
+                    && !root.join(PASSWORD).try_exists().map_err(|_| invalid())?
+                {
+                    Ok(None)
+                } else {
+                    Err(invalid())
+                };
+            }
+            Desktop {
+                db: Db::open(&root)?,
+                root,
+                #[cfg(target_os = "linux")]
+                lock_deadline: None,
+            }
+        };
+        check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
+        let Some(raw) = data.db.read(Keys::MASTER_KEY_CONFIG)? else {
+            return if source.is_none()
+                && !data
+                    .root
+                    .join(PASSWORD)
+                    .try_exists()
+                    .map_err(|_| invalid())?
+            {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        };
+        let config = config(&raw)?;
+        let lock = browser::lock_record(&data.root)?;
+        #[cfg(target_os = "macos")]
+        let trusted = {
+            let _ = hosts;
+            lock["enabled"] == false
+                || (lock["enabled"] == true
+                    && verifier.is_some_and(|v| json!(v) == lock["passwordVerifier"]))
+        };
+        #[cfg(any(windows, target_os = "linux"))]
+        let trusted = {
+            if lock["enabled"] != false
+                && Some(&FileVaultStore::import_verifier(&lock)?) != verifier
+            {
+                return Err(invalid());
+            }
+            // 2.0.0 consumed its first-window receipt. Require a matching
+            // imported host ID before using remembered credentials there.
+            if let Some(hash) = source {
+                if hash != backup_codec::digest(raw.as_bytes()) {
+                    return Err(invalid());
+                }
+                true
+            } else {
+                let ids: std::collections::HashSet<_> = hosts.iter().map(String::as_str).collect();
+                read(&data.db, "netcatty_hosts_v1")
+                    .and_then(|v| {
+                        v.as_array().map(|rows| {
+                            rows.iter().any(|r| {
+                                r["id"]
+                                    .as_str()
+                                    .is_some_and(|id| !id.is_empty() && ids.contains(id))
+                            })
+                        })
+                    })
+                    .unwrap_or(false)
+            }
+        };
+        let password = trusted
+            .then(|| password(&data))
+            .flatten()
+            .filter(|p| !p.is_empty());
+        if browser::lock_record(&data.root)? != lock {
+            return Err(invalid());
+        }
+        Ok(Some(Self {
+            config,
+            preferences: preferences(&data.db),
+            drafts: drafts(&data.db),
+            password,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_gate_and_non_secret_provider_fields_survive() {
+        let root = std::env::temp_dir().join(format!("netcatty-sync-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        db::install_fixture(
+            &root,
+            &[
+                (
+                    Keys::SYNC_PREFERENCES,
+                    r#"{"autoSync":false,"syncStrategy":"preferCloud"}"#,
+                ),
+                (
+                    Keys::SYNC_CONFIG,
+                    r#"{"autoSync":true,"interval":17,"localVersion":9000}"#,
+                ),
+                (
+                    Keys::PROVIDER_WEBDAV,
+                    r#"{"provider":"webdav","status":"connected","config":{"endpoint":"https://example.invalid/dav","username":"alice","password":"never-copy","allowInsecure":true}}"#,
+                ),
+                (
+                    Keys::PROVIDER_S3,
+                    r#"{"provider":"s3","config":{"endpoint":"https://example.invalid/?token=private","secretAccessKey":"secret","bucket":"test"}}"#,
+                ),
+            ],
+        );
+        let db = Db::open(&root).unwrap();
+        assert_eq!(
+            preferences(&db),
+            json!({"autoSyncEnabled":false,"autoSyncInterval":17,"syncStrategy":"preferCloud"})
+        );
+        assert_eq!(
+            drafts(&db),
+            json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice"},"s3":{"bucket":"test"}})
+        );
+        let mut raw = json!({"kdf":"PBKDF2","salt":BASE64.encode([2;32]),"verificationHash":BASE64.encode([3;32]),"createdAt":123,"unknown":true});
+        assert!(config(&raw.to_string()).is_ok());
+        raw["kdfIterations"] = u32::MAX.into();
+        assert!(config(&raw.to_string()).is_err());
+        assert!(config("{}").is_err());
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

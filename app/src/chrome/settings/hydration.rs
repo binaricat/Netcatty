@@ -649,6 +649,28 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
         }
     }
     state.sync_auto_enabled = sr.auto_sync_enabled();
+    if let Some(drafts) = sr.local_ui::<Value>("desktopSyncDrafts") {
+        for provider in state.sync_providers.iter_mut().filter(|p| !p.connected) {
+            let draft = &drafts[&provider.id];
+            let text = |key: &str| draft[key].as_str().unwrap_or_default().to_owned();
+            let creds = &mut provider.creds;
+            match provider.id.as_str() {
+                "webdav" if creds.webdav_url.is_empty() && draft["endpoint"].is_string() => {
+                    creds.webdav_url = text("endpoint");
+                    creds.webdav_username = text("username");
+                    creds.webdav_auth = serde_json::from_value(draft["authType"].clone()).unwrap_or_default();
+                }
+                "s3" if creds.s3_endpoint.is_empty() && draft["endpoint"].is_string() => {
+                    creds.s3_endpoint = text("endpoint");
+                    creds.s3_region = text("region");
+                    creds.s3_bucket = text("bucket");
+                    creds.s3_prefix = draft["prefix"].as_str().map(str::to_owned);
+                    creds.s3_force_path_style = draft["forcePathStyle"] == true;
+                }
+                _ => (),
+            }
+        }
+    }
     if let Some(sp) = s.extras.get("syncPrefs").and_then(Value::as_object) {
         state.sync_chat_history=sp.get("chatHistory").and_then(Value::as_bool).unwrap_or(false);
         if let Some(v) = sp.get("convergentEnabled").and_then(Value::as_bool) {
