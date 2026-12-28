@@ -23,7 +23,7 @@ def validate(run_id):
     path = f"actions/runs/{run_id}"
     run = api(path)
     tag, sha = run["head_branch"], run["head_sha"]
-    parse_tag(tag)
+    _, rc = parse_tag(tag)
     if not (run["event"] == "push" and run["path"] == ".github/workflows/build.yml"
             and run["actor"]["login"] == "binaricat" and run["head_repository"]["full_name"] == REPO
             and run["conclusion"] == "failure" and run["run_attempt"] == 1
@@ -31,7 +31,8 @@ def validate(run_id):
             and api(f"git/ref/tags/{tag}")["object"]["sha"] == sha):
         raise ValueError("Expected the failed original run of an unchanged official release tag")
     jobs = {job["name"]: job for job in api(f"{path}/jobs?per_page=100")["jobs"]}
-    if any(jobs.get(name, {}).get("conclusion") != "success" for name in REQUIRED):
+    required = REQUIRED - {"legacy-mac-metadata"} if rc else REQUIRED
+    if any(jobs.get(name, {}).get("conclusion") != "success" for name in required):
         raise ValueError("Missing a successful package, metadata or test job")
     publish = jobs.get("publish", {})
     if publish.get("conclusion") != "failure" or not any(

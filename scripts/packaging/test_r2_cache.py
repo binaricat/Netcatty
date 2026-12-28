@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -42,11 +43,24 @@ class R2CacheTests(unittest.TestCase):
             self.assertEqual(r2_cache.run(["cargo", "build"]), 0)
             cargo.assert_called_once_with(["cargo", "build"], env={})
 
-    def test_release_and_pull_requests_cannot_select_writer(self):
+    def test_windows_runner_cleans_up_the_executable_after_the_job(self):
+        with tempfile.TemporaryDirectory() as runner, patch.dict(os.environ, RUNNER_TEMP=runner), \
+                patch.object(r2_cache.platform, "system", return_value="Windows"):
+            with r2_cache.cache_directory() as folder:
+                exe = Path(folder) / "sccache.exe"
+                exe.touch()
+            self.assertEqual(exe.parent.parent, Path(runner))
+            self.assertTrue(exe.exists())
+
+    def test_guarded_releases_write_but_pull_requests_cannot_select_writer(self):
         workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
         build = (workflows / "build.yml").read_text()
         test = (workflows / "test.yml").read_text()
-        self.assertIn("github.ref == 'refs/heads/main' && !inputs.sign_mac", build)
+        policy = build.split("      write_r2:", 1)[1].split("      write_cache:", 1)[0]
+        self.assertIn("github.repository == 'binaricat/Netcatty'", policy)
+        self.assertIn("steps.guard.outputs.release == 'true' ||", policy)
+        self.assertIn("github.ref == 'refs/heads/main' && !inputs.sign_mac", policy)
+        self.assertIn("fail-fast: false", build)
         for source, condition, count in [
             (build, "needs.select-targets.outputs.write_r2 == 'true'", 2),
             (test, "github.event_name == 'push' && github.ref == 'refs/heads/main'", 1),

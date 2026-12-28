@@ -72,7 +72,8 @@ class RetentionTests(unittest.TestCase):
                     f"name=netcatty-sccache path={key} range=0- read=56 size=0: read {status}\n")
         key = item("a", 1)["Key"]
         lines = [line(key, 11, "finished"), line(item("b", 2)["Key"], 12, "failed"),
-                 line(key, 13, "finished"), line(".sccache_check", 14, "finished")]
+                 line(key, 13, "finished").replace("]", "\x1b[90m]\x1b[0m"),
+                 line(".sccache_check", 14, "finished")]
         data = r2_cache.observations(lines, "Cache hits 2\nCache misses 1\nCompilations 1\n")
         self.assertEqual(data["used"], {"a" * 64: int(datetime.fromisoformat("2026-12-01T12:00:13Z").timestamp())})
         self.assertIn("66.7%", r2_cache.summary(data))

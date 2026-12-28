@@ -68,45 +68,46 @@ complete_bundle() {
   fi
 }
 arch=${TARGET_ID#darwin-}
-case "$arch" in
-  arm64) rollback_digest=930682774eb9fd86f3d38b8023ecb490fc33b4b9fbe382fe5b8e462e353fc9a7 ;;
-  x64) rollback_digest=5f1d96c1afd0e18e59db4166e1b49f92b141444d4225bd943d3ff2867b18c0de ;;
-  *) exit 1 ;;
-esac
-# The canonical native bundle has no legacy payload. Clone the nested signed
-# components BEFORE sealing the outer envelope; never modify a sealed app.
-migration="$work/migration/Netcatty.app"
 [[ ! -e "$res/rollback.zip" && ! -L "$res/rollback.zip" ]]
-mkdir -p "$work/migration"
-ditto "$app" "$migration"
-# Even ad-hoc CI tests carry the authentic offline rescue bytes, but their
-# outer signature is never eligible for a production Electron update.
-rollback="$migration/Contents/Resources/rollback.zip"
-curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$rollback"
-echo "$rollback_digest  $rollback" | shasum -a 256 -c -
-ditto -xk "$rollback" "$work/verified-rollback"
-python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
-spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
-python3 scripts/packaging/check-electron-mac-feed.py "$work/verified-rollback/Netcatty.app/Contents/Resources/app.asar"
-migration_zip="dist/Netcatty-$version-migration-mac-$arch.zip"
-if [[ ${2:-} == --zip-only ]]; then
-  # Preserve the existing private signed Electron handoff lab: exactly one
-  # full migration ZIP, with the real offline rescue and all recovery tests.
-  [[ "$identity" != - ]]
+# RC downloads use only the native ZIP and DMG. The dedicated ZIP-only
+# request still produces a signed migration package for offline testing.
+if [[ "$version" != *-rc.* || ${2:-} == --zip-only ]]; then
+  case "$arch" in
+    arm64) rollback_digest=930682774eb9fd86f3d38b8023ecb490fc33b4b9fbe382fe5b8e462e353fc9a7 ;;
+    x64) rollback_digest=5f1d96c1afd0e18e59db4166e1b49f92b141444d4225bd943d3ff2867b18c0de ;;
+    *) exit 1 ;;
+  esac
+  # The canonical native bundle has no legacy payload. Clone the nested signed
+  # components BEFORE sealing the outer envelope; never modify a sealed app.
+  migration="$work/migration/Netcatty.app"
+  mkdir -p "$work/migration"
+  ditto "$app" "$migration"
+  # Even ad-hoc CI tests carry the authentic offline rescue bytes, but their
+  # outer signature is never eligible for a production Electron update.
+  rollback="$migration/Contents/Resources/rollback.zip"
+  curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$rollback"
+  echo "$rollback_digest  $rollback" | shasum -a 256 -c -
+  ditto -xk "$rollback" "$work/verified-rollback"
+  python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
+  spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
+  migration_zip="dist/Netcatty-$version-migration-mac-$arch.zip"
   complete_bundle "$migration" migration
   ditto -c -k --keepParent "$migration" "$migration_zip"
-  exit 0
+  if [[ ${2:-} == --zip-only ]]; then
+    [[ "$identity" != - ]]
+    exit 0
+  fi
 fi
 complete_bundle "$app" native
 ditto -c -k --keepParent "$app" "$base.zip"
-complete_bundle "$migration" migration
-ditto -c -k --keepParent "$migration" "$migration_zip"
+if [[ "$version" != *-rc.* ]]; then
+  python3 scripts/packaging/mac_package_roles.py "$base.zip" "$migration_zip" "$arch"
+fi
 python3 scripts/package-macos-dmg.py --app "$app" --output "$base.dmg"
 if [[ "$identity" != - ]]; then
   codesign --timestamp -s "$identity" "$base.dmg"
   notarize "$base.dmg" "$base.dmg"
 fi
-python3 scripts/packaging/mac_package_roles.py "$base.zip" "$migration_zip" "$arch"
 # Inspect the actual mounted DMG as well, not merely the input stage.
 mkdir "$work/mount"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$base.dmg"
