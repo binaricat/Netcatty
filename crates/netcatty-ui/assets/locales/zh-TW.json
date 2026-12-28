@@ -1710,6 +1710,8 @@
   "hostDetails.rdp.domainPlaceholder": "CORP（選填）",
   "hostDetails.rdp.height": "高度",
   "hostDetails.rdp.ignoreCertErrors": "忽略憑證錯誤",
+  "hostDetails.rdp.windowsTls": "此主機使用 Windows TLS (NLA)",
+  "hostDetails.rdp.windowsTlsDesc": "適用於舊版伺服器。需要 TLS 1.2 或更新版本。即使略過提示，憑證也必須受 Windows 信任且與主機名稱相符。",
   "hostDetails.rdp.ignoreCertErrorsDesc": "略過 TLS 憑證信任提示（不建議）",
   "hostDetails.rdp.loadBalanceInfo": "負載平衡資訊 (Load Balance Info)",
   "hostDetails.rdp.loadBalanceInfoPlaceholder": "tsv://MS Terminal Services Plugin.1.Collection",

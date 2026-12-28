@@ -16,6 +16,7 @@ pub(super) fn desktop_probe_options(host: &netcatty_domain::models::Host) -> Pro
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     ProbeOptions {
+        windows_tls: rd.is_some_and(|r| r.windows_tls_enabled()),
         allow_legacy_tls,
         prefer_rsa_key_exchange,
     }
@@ -724,6 +725,7 @@ mod unit_tests {
         assert_eq!(
             desktop_probe_options(&host),
             ProbeOptions {
+                windows_tls: false,
                 allow_legacy_tls: true,
                 prefer_rsa_key_exchange: true,
             }

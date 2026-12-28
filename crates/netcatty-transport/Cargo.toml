@@ -92,6 +92,8 @@ node-semver = "2.2.0"
 cc = "1"
 
 [target.'cfg(windows)'.dependencies]
+native-tls = "0.2.18"
+tokio-native-tls = "0.3.1"
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp"] }
 wait-timeout = "0.2"

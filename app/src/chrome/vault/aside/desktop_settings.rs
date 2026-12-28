@@ -186,7 +186,8 @@ impl DesktopSettings {
                 audio_enabled,
                 clipboard_sync,
                 clipboard_files_enabled,
-                ignore_cert_errors
+                ignore_cert_errors,
+                windows_tls
             );
             edited!(r, rdp, width, height);
             for ((key, _), (previous, target)) in ADVANCED.iter().zip([
@@ -504,6 +505,17 @@ pub fn render(input_owner: gpui_kit::WindowId,
         ],
         |s, v| s.rdp.security_mode = Some(v),
     ));
+    #[cfg(windows)]
+    if matches!(rdp.security_mode, None | Some(RdpSecurityMode::Auto | RdpSecurityMode::Nla)) {
+        rows = rows.child(toggle(input_owner,
+            ui,
+            m,
+            "hostDetails.rdp.windowsTls",
+            "hostDetails.rdp.windowsTlsDesc",
+            rdp.windows_tls.unwrap_or(false),
+            |s, v| s.rdp.windows_tls = Some(v),
+        ));
+    }
     if !standalone {
         rows = rows.child(toggle(input_owner,
             ui,

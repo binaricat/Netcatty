@@ -1710,6 +1710,8 @@
   "hostDetails.rdp.domainPlaceholder": "CORP (optional)",
   "hostDetails.rdp.height": "Height",
   "hostDetails.rdp.ignoreCertErrors": "Ignore Certificate Errors",
+  "hostDetails.rdp.windowsTls": "Use Windows TLS for this host (NLA)",
+  "hostDetails.rdp.windowsTlsDesc": "For older servers. Requires TLS 1.2 or later and a matching certificate trusted by Windows, even if prompts are skipped.",
   "hostDetails.rdp.ignoreCertErrorsDesc": "Skip TLS certificate trust prompts (not recommended)",
   "hostDetails.rdp.loadBalanceInfo": "Load Balance Info",
   "hostDetails.rdp.loadBalanceInfoPlaceholder": "tsv://MS Terminal Services Plugin.1.Collection",

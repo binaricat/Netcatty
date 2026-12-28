@@ -13,6 +13,7 @@ pub enum ProbeProtocol {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProbeOptions {
+    pub windows_tls: bool,
     pub allow_legacy_tls: bool,
     pub prefer_rsa_key_exchange: bool,
 }
@@ -150,6 +151,7 @@ pub async fn probe_with_cancel(
                 Err(err)
                     if !matches!(err, TransportError::Cancelled)
                         && !cancel.is_cancelled()
+                        && !options.windows_tls
                         && !options.prefer_rsa_key_exchange
                         && legacy_tls::is_rsa_key_exchange_retryable_error(&err.to_string())
                         && legacy_tls::is_available() =>
@@ -160,6 +162,7 @@ pub async fn probe_with_cancel(
                     let retry_stream =
                         dial_stream(&route, proxy.as_ref(), host, port, timeout, &cancel).await?;
                     let retry_options = ProbeOptions {
+                        windows_tls: false,
                         allow_legacy_tls: options.allow_legacy_tls,
                         prefer_rsa_key_exchange: true,
                     };
@@ -226,6 +229,12 @@ async fn inspect_tls(
 ) -> Result<(), TransportError> {
     if cancel.is_cancelled() {
         return Err(TransportError::Cancelled);
+    }
+    #[cfg(windows)]
+    if options.windows_tls {
+        let (_, der) = windows_tls::connect(stream, host).await?;
+        report.tls = Some("Windows TLS".into());
+        return populate_cert_info(&der, legacy_tls::format_sha256_fingerprint(&der), report);
     }
     if options.allow_legacy_tls || options.prefer_rsa_key_exchange {
         let tls_stream = tokio::select! {
@@ -319,7 +328,7 @@ async fn rdp(
     if cancel.is_cancelled() {
         return Err(TransportError::Cancelled);
     }
-    let requested = rdp_security_fallback_order(security)[0];
+    let requested = rdp_connection_modes(security, options.windows_tls)?[0];
     let mut req = build_x224_connection_request(requested, "");
     if let Some(info) = load_balance_info
         .map(|s| s.trim_end_matches(['\r', '\n']))
@@ -348,6 +357,7 @@ async fn rdp(
         X224NegotiationOutcome::StandardRdpImplicit => 0,
         X224NegotiationOutcome::FailureCode(code) => return Err(negotiation_failure(code)),
     };
+    check_windows_tls_selection(options.windows_tls, selected)?;
     let name = match selected {
         0 => "Standard RDP",
         1 => "TLS",
