@@ -73,7 +73,8 @@ impl NetcattyShell {
                 let lock = shell.app_lock_runtime.read(cx);
                 if !shell.app_locked && !lock.is_locked() && lock.version() == epoch {
                     if let Some(candidate) = candidate {
-                        runtime.restore_session(candidate);
+                        let profile = shell.settings_runtime.as_mut().zip(shell.vault_runtime.as_ref());
+                        runtime.restore_session(candidate, profile);
                     }
                 }
                 drop(runtime);

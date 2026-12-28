@@ -25,6 +25,46 @@ pub fn list(settings: &SettingsRuntime) -> BTreeMap<String, Connection> {
     settings.local_ui(KEY).unwrap_or_default()
 }
 
+pub(super) fn inherit_webdav(
+    settings: &mut SettingsRuntime,
+    vault: &VaultRuntime,
+    draft: serde_json::Value,
+    password: zeroize::Zeroizing<String>,
+) -> Result<(), DomainError> {
+    if settings.root_dir() != vault.root_dir() {
+        return Err(DomainError::DecryptionFailed);
+    }
+    let creds = SyncProviderCredentials {
+        webdav_url: draft["endpoint"].as_str().ok_or(DomainError::DecryptionFailed)?.into(),
+        webdav_username: draft["username"].as_str().ok_or(DomainError::DecryptionFailed)?.into(),
+        webdav_auth: serde_json::from_value(draft["authType"].clone()).map_err(|_| DomainError::DecryptionFailed)?,
+        webdav_password: password.to_string(),
+        ..Default::default()
+    };
+    let slot = format!("webdav/{}", uuid::Uuid::new_v4());
+    vault.store_cloud_credentials(&slot, &creds)?;
+    let result = settings.try_update_envelope(|disk| {
+        // Check under settings.lock, not against the window's cached copy.
+        if disk.local_ui.contains_key(KEY)
+            || disk.local_ui.get("desktopSyncDrafts").and_then(|d| d.get("webdav")) != Some(&draft)
+        {
+            return Err(DomainError::DecryptionFailed);
+        }
+        let connection = Connection {
+            name: "WebDAV".into(),
+            account: Some(creds.webdav_username),
+            credential_slot: slot.clone(),
+            ..Default::default()
+        };
+        disk.local_ui.insert(KEY.into(), serde_json::json!({"webdav": connection}));
+        Ok(())
+    });
+    if result.is_err() {
+        vault.remove_cloud_credentials(&slot)?;
+    }
+    result.map(|_| ())
+}
+
 /// Imported auto-sync preferences don't authorize a first transfer. Independent
 /// providers can continue, but a replica must never run with a partial roster.
 pub(crate) fn automatic(settings: &SettingsRuntime, replica: bool) -> BTreeMap<String, Connection> {

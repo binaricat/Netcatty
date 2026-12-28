@@ -66,6 +66,16 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
                 creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
             }
+            // Never test a different destination with the prefilled password.
+            if creds.webdav_password == existing.webdav_password
+                && (creds.webdav_url != existing.webdav_url
+                    || creds.webdav_username != existing.webdav_username
+                    || creds.webdav_auth != existing.webdav_auth
+                    || creds.webdav_allow_insecure != existing.webdav_allow_insecure
+                    || creds.webdav_resource_id() != existing.webdav_resource_id())
+            {
+                creds.webdav_password.clear();
+            }
         }
         "s3" => {
             if UiInputRegistry::contains(input_owner, "settings.sync.s3.endpoint", cx) {

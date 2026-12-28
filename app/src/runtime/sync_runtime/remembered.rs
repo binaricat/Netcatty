@@ -1,6 +1,9 @@
 //! Device-only memory for the sync master password. Never include it in sync
 //! state, a vault export, or a cloud payload.
 use super::*;
+use crate::runtime::{
+    cloud_connections, settings_runtime::SettingsRuntime, vault_runtime::VaultRuntime,
+};
 use netcatty_domain::storage::ProfileSecrets;
 use zeroize::Zeroizing;
 
@@ -12,6 +15,7 @@ pub(crate) struct RememberedSession {
     key: DerivedMasterKey,
     password: Zeroizing<String>,
     base: Option<SyncPayload>,
+    webdav: Option<(serde_json::Value, Zeroizing<String>)>,
 }
 
 impl SyncRuntime {
@@ -31,7 +35,6 @@ impl SyncRuntime {
         &mut self,
         hosts: &[String],
     ) -> Result<Option<RememberedSession>, DomainError> {
-        use crate::runtime::settings_runtime::SettingsRuntime;
         use netcatty_domain::storage::DesktopSync;
         let root = self
             .state
@@ -44,7 +47,8 @@ impl SyncRuntime {
             .filter(|_| settings.is_app_lock_configured())
             .cloned();
         let source = settings.local_ui("desktopSyncSource");
-        let handoff = DesktopSync::load(root, verifier.as_ref(), source, hosts)?;
+        let webdav = settings.local_ui("desktopWebDavSource");
+        let handoff = DesktopSync::load(root, verifier.as_ref(), source, webdav, hosts)?;
         self.adopt_desktop(&mut settings, handoff)
     }
 
@@ -90,6 +94,7 @@ impl SyncRuntime {
         {
             return Err(DomainError::DecryptionFailed);
         }
+        let mut webdav = None;
         settings.try_update_envelope(|env| {
             if env
                 .local_ui
@@ -97,6 +102,14 @@ impl SyncRuntime {
                 .is_some_and(|v| !v.as_object().is_some_and(|m| m.is_empty()))
             {
                 return Err(DomainError::DecryptionFailed);
+            }
+            // Even an empty roster can be the result of a deliberate disconnect.
+            if !env.local_ui.contains_key("cloudProviderConnections")
+                && !env.local_ui.contains_key("desktopSyncDrafts")
+            {
+                webdav = handoff
+                    .webdav_password
+                    .map(|p| (handoff.drafts["webdav"].clone(), p));
             }
             env.local_ui
                 .entry("desktopSyncDrafts".into())
@@ -154,6 +167,7 @@ impl SyncRuntime {
             key,
             password,
             base: None,
+            webdav,
         }))
     }
 
@@ -211,12 +225,24 @@ impl SyncRuntime {
             key,
             password,
             base,
+            webdav: None,
         })
     }
 
-    pub(crate) fn restore_session(&mut self, candidate: RememberedSession) {
+    pub(crate) fn restore_session(
+        &mut self,
+        candidate: RememberedSession,
+        profile: Option<(&mut SettingsRuntime, &VaultRuntime)>,
+    ) {
         if !self.can_restore_session() {
             return;
+        }
+        if let (Some((draft, password)), Some((settings, vault))) = (candidate.webdav, profile) {
+            // The shell has rechecked the lock epoch. A missing keychain must
+            // not prevent unlocking the vault or require a startup prompt.
+            if settings.root_dir().join("checkpoints") == self.state.checkpoints_dir {
+                let _ = cloud_connections::inherit_webdav(settings, vault, draft, password);
+            }
         }
         self.state.last_synced_base = candidate.base;
         self.restore_pending_webdav_timestamp(&candidate.password);
@@ -249,8 +275,9 @@ mod tests {
         let source = |password: &str| DesktopSync {
             config: config.clone(),
             preferences: serde_json::json!({"autoSyncEnabled":true,"autoSyncInterval":11}),
-            drafts: serde_json::json!({"webdav":{"endpoint":"https://example.invalid/"}}),
+            drafts: serde_json::json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"digest"}}),
             password: Some(Zeroizing::new(password.to_owned())),
+            webdav_password: Some(Zeroizing::new(" provider fixture ".into())),
         };
         for remembered in [pass, "stale password"] {
             let dir = tempfile::tempdir().unwrap();
@@ -280,7 +307,31 @@ mod tests {
             );
             assert!(crate::runtime::cloud_connections::list(&settings).is_empty());
             if let Some(session) = candidate {
-                rt.restore_session(session);
+                let vault = VaultRuntime::open_in_dir(root.into(), true).unwrap();
+                rt.restore_session(session, Some((&mut settings, &vault)));
+                let mut fresh = SettingsRuntime::open_in_dir(root.into()).unwrap();
+                let slot = &cloud_connections::list(&fresh)["webdav"].credential_slot;
+                let creds = vault
+                    .cloud_credentials::<cloud_connections::SyncProviderCredentials>(slot)
+                    .unwrap()
+                    .unwrap();
+                assert!(creds.webdav_password == " provider fixture ");
+                assert_eq!(
+                    creds.webdav_auth,
+                    netcatty_domain::models::WebDavAuthType::Digest
+                );
+                assert_eq!(creds.webdav_url, "https://example.invalid/dav");
+                assert!(cloud_connections::automatic(&fresh, false).is_empty());
+                assert!(
+                    !fs::read_to_string(root.join("settings.json"))
+                        .unwrap()
+                        .contains("provider fixture")
+                );
+                cloud_connections::disconnect(&mut fresh, &vault, "webdav").unwrap();
+                let mut cold = open(root, system.clone());
+                let session = cold.prepare_session().unwrap();
+                cold.restore_session(session, Some((&mut fresh, &vault)));
+                assert!(cloud_connections::list(&fresh).is_empty());
             }
             let mut next = open(root, system.clone());
             assert_eq!(next.state.master_key_config.as_ref(), Some(&config));
@@ -340,7 +391,7 @@ mod tests {
         let mut next = open(root, system.clone());
         let pending = next.prepare_session().unwrap();
         assert!(next.unlocked_credentials().is_none());
-        next.restore_session(pending);
+        next.restore_session(pending, None);
         assert_eq!(next.state.last_synced_base, Some(base));
         assert!(next.unlocked_credentials().is_some());
         let mut other = open(root, system.clone());
@@ -368,7 +419,7 @@ mod tests {
         assert!(prior.prepare_session().is_none());
         let mut next = open(root, system.clone());
         let pending = next.prepare_session().unwrap();
-        next.restore_session(pending);
+        next.restore_session(pending, None);
         assert!(next.unlocked_credentials().is_some_and(|(_, p)| *p == new));
         next.remembered
             .as_ref()

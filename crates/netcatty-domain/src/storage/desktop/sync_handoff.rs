@@ -1,4 +1,4 @@
-//! Read only the installed desktop's sync gate. Never import a provider session,
+//! Read only the installed desktop's sync gate and bound WebDAV login. Never import a
 //! remote revision, merge base or a credential from an exported vault.
 use super::*;
 use crate::models::{MasterKeyConfig, SyncConstants, SyncStorageKeys as Keys};
@@ -12,6 +12,7 @@ pub struct DesktopSync {
     pub preferences: Value,
     pub drafts: Value,
     pub password: Option<Zeroizing<String>>,
+    pub webdav_password: Option<Zeroizing<String>>,
 }
 
 fn config(raw: &str) -> Result<MasterKeyConfig, DomainError> {
@@ -98,6 +99,41 @@ fn drafts(db: &Db) -> Value {
     drafts
 }
 
+// Electron's password ciphertext does not contain the destination. Require the
+// original connection, including the account label produced by WebDAVAdapter.
+fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
+    let cfg = &row["config"];
+    let endpoint = draft["endpoint"].as_str()?;
+    let user = draft["username"].as_str()?;
+    let url = url::Url::parse(endpoint).ok()?;
+    let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+    let secure = url.scheme() == "https"
+        || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")));
+    if row["provider"] != "webdav"
+        || row["status"] != "connected"
+        || row["resourceId"] != "/netcatty-vault.json"
+        || row["account"]["id"] != host
+        || row["account"]["name"] != format!("{user}@{host}")
+        || !secure
+        || endpoint.contains('\\')
+        || endpoint.trim() != endpoint
+        || user.is_empty()
+        || user.trim() != user
+        || user.contains(':')
+        || cfg["endpoint"] != endpoint
+        || cfg["username"] != user
+        || cfg["authType"] != draft["authType"]
+        || !matches!(cfg["authType"].as_str(), Some("basic" | "digest"))
+        || !matches!(cfg.get("allowInsecure"), None | Some(Value::Bool(false)))
+    {
+        return None;
+    }
+    cfg["password"]
+        .as_str()?
+        .strip_prefix("enc:v1:")
+        .filter(|s| !s.is_empty() && s.len() <= 65536)
+}
+
 fn password(data: &Desktop) -> Option<Zeroizing<String>> {
     let mut encoded = String::new();
     indexed_db::open(&data.root.join(PASSWORD))
@@ -108,6 +144,10 @@ fn password(data: &Desktop) -> Option<Zeroizing<String>> {
     if encoded.len() > 65536 {
         return None;
     }
+    open_secret(data, &encoded)
+}
+
+fn open_secret(data: &Desktop, encoded: &str) -> Option<Zeroizing<String>> {
     #[cfg(target_os = "macos")]
     {
         let sealed = format!("enc:v1:{encoded}");
@@ -127,6 +167,7 @@ impl DesktopSync {
         local: &Path,
         verifier: Option<&crate::crypto::AppLockVerifier>,
         source: Option<[u8; 32]>,
+        webdav_source: Option<[u8; 32]>,
         hosts: &[String],
     ) -> Result<Option<Self>, DomainError> {
         if crate::profile_directory::profile_directory().as_deref() != Some(local) {
@@ -177,7 +218,7 @@ impl DesktopSync {
         let lock = browser::lock_record(&data.root)?;
         #[cfg(target_os = "macos")]
         let trusted = {
-            let _ = hosts;
+            let _ = (hosts, webdav_source);
             lock["enabled"] == false
                 || (lock["enabled"] == true
                     && verifier.is_some_and(|v| json!(v) == lock["passwordVerifier"]))
@@ -215,14 +256,28 @@ impl DesktopSync {
             .then(|| password(&data))
             .flatten()
             .filter(|p| !p.is_empty());
+        let drafts = drafts(&data.db);
+        let webdav_password = password.as_ref().and_then(|_| {
+            let raw = data.db.read(Keys::PROVIDER_WEBDAV).ok()??;
+            // macOS reads the live, attached Desktop. Imported profiles must
+            // match both first-run receipts, never just an overlapping host ID.
+            #[cfg(any(windows, target_os = "linux"))]
+            if source.is_none() || webdav_source != Some(backup_codec::digest(raw.as_bytes())) {
+                return None;
+            }
+            let row = serde_json::from_str(&raw).ok()?;
+            open_secret(&data, webdav_field(&row, &drafts["webdav"])?)
+                .filter(|p| !p.is_empty() && !p.starts_with("enc:"))
+        });
         if browser::lock_record(&data.root)? != lock {
             return Err(invalid());
         }
         Ok(Some(Self {
             config,
             preferences: preferences(&data.db),
-            drafts: drafts(&data.db),
+            drafts,
             password,
+            webdav_password,
         }))
     }
 }
@@ -230,6 +285,36 @@ impl DesktopSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webdav_requires_the_original_connected_account_and_resource() {
+        let draft = json!({"endpoint":"https://example.invalid:8443/a","authType":"basic","username":"alice"});
+        let mut row = json!({
+            "provider":"webdav", "status":"connected", "resourceId":"/netcatty-vault.json",
+            "account":{"id":"example.invalid:8443","name":"alice@example.invalid:8443"},
+            "config": draft
+        });
+        row["config"]["password"] = json!("enc:v1:YWJj");
+        assert!(webdav_field(&row, &draft).is_some());
+        for (path, value) in [
+            ("/status", json!("disconnected")),
+            ("/resourceId", json!("/other")),
+            ("/account/name", json!("bob@example.invalid:8443")),
+            ("/account/id", json!("example.invalid")),
+            ("/config/endpoint", json!("https://example.invalid:8443/b")),
+            ("/config/password", json!("plaintext")),
+            ("/config/authType", json!("token")),
+        ] {
+            let mut changed = row.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(webdav_field(&changed, &draft).is_none(), "{path}");
+        }
+        row["config"]["endpoint"] = json!("http://example.invalid:8443/a");
+        assert!(webdav_field(&row, &row["config"]).is_none());
+        row["config"]["endpoint"] = draft["endpoint"].clone();
+        row["config"]["allowInsecure"] = true.into();
+        assert!(webdav_field(&row, &draft).is_none());
+    }
 
     #[test]
     fn only_the_gate_and_non_secret_provider_fields_survive() {

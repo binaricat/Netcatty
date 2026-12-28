@@ -343,6 +343,10 @@ impl FileVaultStore {
         let mut envelope = Self::recover_preferences(&data.db, &self.root_dir, &mut partial)?;
         if let Ok(Some(raw)) = data.db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG) {
             envelope.local_ui.insert("desktopSyncSource".into(), json!(backup_codec::digest(raw.as_bytes())));
+            // Pin the complete encrypted row, including the path and account, until app unlock.
+            if let Ok(Some(row)) = data.db.read(crate::models::SyncStorageKeys::PROVIDER_WEBDAV) {
+                envelope.local_ui.insert("desktopWebDavSource".into(), json!(backup_codec::digest(row.as_bytes())));
+            }
         }
         if self.device.is_some() {
             envelope.settings.external_mcp_enabled =
