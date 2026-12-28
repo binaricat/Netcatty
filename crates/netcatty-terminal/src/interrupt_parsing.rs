@@ -604,6 +604,7 @@ pub struct InterruptDisplayGate {
     last_chunk_at: Option<std::time::Instant>,
     pending_display_control: String,
     dropped_bytes: usize,
+    pending_interrupt_caret: bool,
 }
 
 impl InterruptDisplayGate {
@@ -616,6 +617,7 @@ impl InterruptDisplayGate {
         self.last_chunk_at = None;
         self.pending_display_control.clear();
         self.dropped_bytes = 0;
+        self.pending_interrupt_caret = false;
     }
 
     pub fn reset(&mut self) {
@@ -623,6 +625,7 @@ impl InterruptDisplayGate {
         self.last_chunk_at = None;
         self.pending_display_control.clear();
         self.dropped_bytes = 0;
+        self.pending_interrupt_caret = false;
     }
 
     pub fn is_armed(&self) -> bool {
@@ -649,6 +652,7 @@ impl InterruptDisplayGate {
         if elapsed_total >= Self::MAX_DRAIN_MS || quiet_elapsed >= Self::QUIET_GAP_MS {
             let pending = std::mem::take(&mut self.pending_display_control);
             self.armed_at = None;
+            self.pending_interrupt_caret = false;
             let finalized =
                 finalize_accepted_text_after_pending_display_control(&pending, text, None);
             self.dropped_bytes = self.dropped_bytes.saturating_add(finalized.dropped_bytes);
@@ -662,8 +666,31 @@ impl InterruptDisplayGate {
             .saturating_add(resolved.dropped_pending_bytes);
         let combined = format!("{}{}", resolved.pending, resolved.text);
 
+        // The PTY echoes `^C` as soon as the line discipline handles SIGINT.
+        // Treat that echo as authoritative: it means stale output has stopped,
+        // even if the shell prompt does not match the prompt heuristics below.
+        if self.pending_interrupt_caret {
+            self.pending_interrupt_caret = false;
+            if resolved.text.starts_with('C') {
+                let restore = extract_terminal_state_restore_controls(&resolved.pending, false, None);
+                self.dropped_bytes = self.dropped_bytes.saturating_add(restore.dropped_bytes);
+                self.armed_at = None;
+                self.pending_display_control.clear();
+                return Some(format!("{}^{}", restore.preserved, resolved.text));
+            }
+        }
+        if let Some(index) = combined.find("^C") {
+            let restore = extract_terminal_state_restore_controls(&combined[..index], false, None);
+            self.dropped_bytes = self.dropped_bytes.saturating_add(restore.dropped_bytes);
+            self.armed_at = None;
+            self.pending_display_control.clear();
+            self.pending_interrupt_caret = false;
+            return Some(format!("{}{}", restore.preserved, &combined[index..]));
+        }
+
         if let Some(prompt_suffix) = get_prompt_candidate_suffix(&combined) {
             self.armed_at = None;
+            self.pending_interrupt_caret = false;
             let before_prompt = &combined[..combined.len().saturating_sub(prompt_suffix.len())];
             let restore = extract_terminal_state_restore_controls(before_prompt, false, None);
             self.dropped_bytes = self.dropped_bytes.saturating_add(restore.dropped_bytes);
@@ -676,6 +703,7 @@ impl InterruptDisplayGate {
         }
 
         let hold = extract_drain_hold(&combined, true, None);
+        self.pending_interrupt_caret = combined.ends_with('^');
         self.pending_display_control = hold.pending;
         self.dropped_bytes = self.dropped_bytes.saturating_add(hold.dropped_bytes);
         (!hold.preserved.is_empty()).then_some(hold.preserved)
@@ -768,5 +796,31 @@ mod tests {
             Some("user@host:~$ ")
         );
         assert_eq!(get_prompt_candidate_suffix("plain log line"), None);
+    }
+
+    #[test]
+    fn interrupt_gate_releases_display_on_caret_echo_with_custom_prompt() {
+        // The PTY echoes `^C` before emitting the shell prompt. Its presence
+        // must end the stale-output drain even when the prompt does not match
+        // the light prompt heuristics (e.g. Starship/Powerlevel10k glyphs).
+        let mut gate = InterruptDisplayGate::default();
+        gate.arm();
+        let accepted = gate.filter_chunk("stale flood line\r\n^C\r\n\x1b[32m❯\x1b[0m ~ ");
+        assert_eq!(
+            accepted.as_deref(),
+            Some("^C\r\n\x1b[32m❯\x1b[0m ~ ")
+        );
+        assert!(!gate.is_armed());
+        assert!(gate.dropped_bytes() > 0);
+    }
+
+    #[test]
+    fn interrupt_gate_releases_display_when_caret_echo_is_split_across_chunks() {
+        let mut gate = InterruptDisplayGate::default();
+        gate.arm();
+        assert_eq!(gate.filter_chunk("stale flood line\r\n^"), None);
+        let accepted = gate.filter_chunk("C\r\n➜  ~ ");
+        assert_eq!(accepted.as_deref(), Some("^C\r\n➜  ~ "));
+        assert!(!gate.is_armed());
     }
 }

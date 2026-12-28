@@ -439,6 +439,15 @@ fn engine_prompt_security_interrupt_gate_and_workspace_broadcast_isolation() {
 }
 
 #[test]
+fn engine_interrupt_gate_shows_prompt_after_caret_echo_without_prompt_match() {
+    let engine = TerminalEngine::new(80, 24, 100);
+    engine.feed_bytes(b"running command...\r\n");
+    engine.arm_interrupt_display_gate("ssh");
+    engine.feed_bytes("stale flood\r\n^C\r\n➜  ~ ".as_bytes());
+    assert_eq!(engine.current_cursor_line_text(), "➜  ~");
+}
+
+#[test]
 fn engine_prompt_detector_and_plugin_completion_provider_gate_work_end_to_end() {
     struct MockPluginProvider {
         available: bool,
