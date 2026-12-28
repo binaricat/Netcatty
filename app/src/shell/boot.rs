@@ -111,7 +111,12 @@ impl NetcattyShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let input_owner = window.window_handle().window_id();
-        if !cx.has_global::<crate::app_icon::ActiveIcon>() {
+        // Detached startup installed defaults without a persistence callback.
+        // Replace them once, without resetting live preferences in later windows.
+        let attaching = settings_runtime.is_some() && cx
+            .try_global::<netcatty_terminal::backend::TerminalSearchPreference>()
+            .is_some_and(|preference| preference.save.is_none());
+        if attaching || !cx.has_global::<crate::app_icon::ActiveIcon>() {
             let saved = settings_runtime.as_ref().and_then(|s| s.settings().extras.get("appearancePrefs"))
                 .and_then(|prefs| prefs.get("appIconVariant")).and_then(|v| v.as_str()).unwrap_or("original");
             crate::app_icon::select(crate::app_icon::resolve(saved), cx);
@@ -134,11 +139,11 @@ impl NetcattyShell {
             });
             (open, save)
         };
-        if !cx.has_global::<netcatty_terminal::backend::TerminalSearchPreference>() {
+        if attaching || !cx.has_global::<netcatty_terminal::backend::TerminalSearchPreference>() {
             let (open, save) = read_visibility("netcatty_terminal_search_open_v1");
             cx.set_global(netcatty_terminal::backend::TerminalSearchPreference { open, save });
         }
-        if !cx.has_global::<netcatty_terminal::backend::TerminalComposePreference>() {
+        if attaching || !cx.has_global::<netcatty_terminal::backend::TerminalComposePreference>() {
             let (open, save) = read_visibility("netcatty_terminal_compose_bar_open_v1");
             cx.set_global(netcatty_terminal::backend::TerminalComposePreference { open, save });
         }
@@ -280,7 +285,7 @@ impl NetcattyShell {
         }));
 
         use crate::chrome::sftp::shortcuts::FileShortcuts;
-        if cx.try_global::<FileShortcuts>().is_none()
+        if attaching || cx.try_global::<FileShortcuts>().is_none()
             || cx.try_global::<netcatty_terminal::input::font_zoom::Bindings>().is_none()
             || cx.try_global::<crate::chrome::top_tabs::shortcuts::NumberShortcuts>().is_none()
         {
@@ -292,12 +297,12 @@ impl NetcattyShell {
             crate::chrome::vault::sidebar::VaultNavSidebarPrefs::apply_desktop_layout(&layout, cx);
         }
         use crate::chrome::top_tabs::RemoveDragArea;
-        if cx.try_global::<RemoveDragArea>().is_none() {
+        if attaching || cx.try_global::<RemoveDragArea>().is_none() {
             Self::publish_tab_drag_area(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);
         }
         subscriptions.push(cx.observe_global::<RemoveDragArea>(|_, cx| cx.notify()));
         use crate::chrome::vault::HostListPreferences;
-        if cx.try_global::<HostListPreferences>().is_none() {
+        if attaching || cx.try_global::<HostListPreferences>().is_none() {
             Self::publish_host_navigation(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);
         }
         subscriptions.push(cx.observe_global::<HostListPreferences>(|this, cx| {

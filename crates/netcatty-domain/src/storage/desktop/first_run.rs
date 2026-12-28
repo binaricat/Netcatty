@@ -238,8 +238,13 @@ impl FileVaultStore {
         if retry && (!matches!(authorized(), Ok(true)) || !root.join("Local Storage/leveldb/CURRENT").is_file()) {
             return Ok(None);
         }
-        let has_indexed_db = root.join(indexed_db::PATH).try_exists().map_err(|_| invalid())?;
+        let has_indexed_db = match root.join(indexed_db::PATH).try_exists() {
+            Ok(exists) => exists,
+            Err(_) if retry => return Ok(None),
+            Err(_) => return Err(invalid()),
+        };
         if has_indexed_db && !indexed_db::exists(root) {
+            if retry { return Ok(None); }
             return Err(invalid());
         }
         let current = root.join("Local Storage/leveldb/CURRENT");
@@ -306,11 +311,18 @@ impl FileVaultStore {
         // A single bounded wait budget for the two databases held by the
         // previous Electron process during its actual AppImage handoff.
         #[cfg(target_os = "linux")]
-        let lock_deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        let lock_deadline = (!retry).then(|| std::time::Instant::now() + std::time::Duration::from_secs(3));
         #[cfg(target_os = "linux")]
-        let (source, rows) = indexed_db::local_storage_until(root, lock_deadline).map_err(|_| invalid())?;
+        let storage = indexed_db::local_storage_until(root, lock_deadline);
         #[cfg(not(target_os = "linux"))]
-        let (source, rows) = indexed_db::local_storage(root).map_err(|_| invalid())?;
+        let storage = indexed_db::local_storage(root);
+        // Only a confirmed native pair can defer an unavailable source. The
+        // native repair journal was checked before this optional read.
+        let (source, rows) = match storage {
+            Ok(pair) => pair,
+            Err(_) if retry => return Ok(None),
+            Err(_) => return Err(invalid()),
+        };
         if rows.is_empty() && !indexed_db::exists(root) && !browser::has_bookmarks(root) {
             return Ok(None);
         }
@@ -323,7 +335,10 @@ impl FileVaultStore {
             #[cfg(target_os = "linux")]
             lock_deadline,
         };
-        check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
+        if let Err(error) = data.db.read(APPLY_IN_PROGRESS).and_then(check_vault_apply) {
+            if retry { return Ok(None); }
+            return Err(error);
+        }
         let mut partial = false;
         let mut envelope = Self::recover_preferences(&data.db, &self.root_dir, &mut partial)?;
         if self.device.is_some() {

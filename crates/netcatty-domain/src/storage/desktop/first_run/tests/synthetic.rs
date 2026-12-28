@@ -468,6 +468,16 @@ fn mixed_collections_preserve_healthy_rows_and_local_edits_across_retry() {
     let before = fs::read(store.vault_file_path()).unwrap();
     assert!(import().is_none());
     assert_eq!(before, fs::read(store.vault_file_path()).unwrap());
+    // The original LevelDB can no longer be opened, but the confirmed
+    // native profile is usable. A pending native journal still takes priority.
+    fs::remove_file(root.join("Local Storage/leveldb/LOCK")).unwrap();
+    assert!(import().is_none());
+    assert!(FileVaultStore::desktop_import_incomplete(&native));
+    assert_eq!(before, fs::read(store.vault_file_path()).unwrap());
+    let journal = native.join(".electron-repair");
+    fs::write(&journal, b"{").unwrap();
+    assert!(store.import_from(&root, VaultSnapshot::default, |_| false).is_err());
+    fs::remove_file(journal).unwrap();
     source(false, true);
     assert!(import().is_none());
     assert!(FileVaultStore::desktop_import_incomplete(&native));
