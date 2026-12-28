@@ -2,7 +2,7 @@ use super::*;
 mod cursor;
 
 fn is_sync_lock(key: &str) -> bool {
-    key.eq_ignore_ascii_case("capslock")
+    (cfg!(any(windows, target_os = "macos")) && key.eq_ignore_ascii_case("capslock"))
         || (cfg!(windows) && (key.eq_ignore_ascii_case("numlock") || key.eq_ignore_ascii_case("scrolllock")))
 }
 
