@@ -343,3 +343,69 @@ fn repairs_malformed_pem_with_escaped_newlines_spaces_and_indentation() {
     assert!(repair_malformed_pem(legacy_enc).is_none());
 }
 
+#[test]
+fn traditional_rsa_pem_uses_dek_info_and_retries_only_unlock_failures() {
+    use pem_cbc::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rsa");
+    let status = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", "", "-f"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let plain = Zeroizing::new(std::fs::read_to_string(path).unwrap());
+    let expected = russh::keys::decode_secret_key(&plain, None).unwrap();
+    let body = Zeroizing::new(
+        plain
+            .lines()
+            .filter(|line| !line.starts_with('-'))
+            .collect::<String>(),
+    );
+    let mut bytes = Zeroizing::new(BASE64.decode(body.as_bytes()).unwrap());
+    let len = bytes.len();
+    bytes.resize(len + 16, 0);
+
+    // Independent compatibility vector from OpenSSL enc -aes-256-cbc -md md5
+    // -S 0102030405060708 -pass pass:fixture-only -P. No static private key.
+    let key =
+        decode_hex("CC8BFFEE1217F049DBA28CC225CCB4AE90D14EA3DD2FE04411934A28AA1CE036").unwrap();
+    let iv = "0102030405060708090A0B0C0D0E0F10";
+    let ct = pem_cbc::Encryptor::<pem_aes::Aes256>::new_from_slices(&key, &decode_hex(iv).unwrap())
+        .unwrap()
+        .encrypt_padded::<Pkcs7>(&mut bytes, len)
+        .unwrap();
+    let pem = format!(
+        "\u{feff}-----BEGIN RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-256-CBC,{iv}\r\n\r\n{}\r\n-----END RSA PRIVATE KEY-----\r\n",
+        BASE64.encode(ct)
+    );
+    for pass in [None, Some("wrong")] {
+        assert!(matches!(
+            normalize_private_key_for_ssh(&pem, pass),
+            Err(PrivateKeyNormalizeError::Passphrase(_))
+        ));
+    }
+    let (normalized, pass) = normalize_private_key_for_ssh(&pem, Some("fixture-only")).unwrap();
+    assert!(pass.is_none());
+    let decoded = russh::keys::decode_secret_key(&normalized, None).unwrap();
+    assert_eq!(
+        decoded.public_key().key_data(),
+        expected.public_key().key_data()
+    );
+    for malformed in [
+        pem.replace(iv, "00"),
+        pem.replace(iv, &"zz".repeat(16)),
+        pem.replace("Proc-Type: 4,ENCRYPTED", ""),
+        pem.replace("-----END RSA PRIVATE KEY-----", ""),
+    ] {
+        assert!(matches!(
+            normalize_private_key_for_ssh(&malformed, None),
+            Err(PrivateKeyNormalizeError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        normalize_private_key_for_ssh(&pem.replace("AES-256-CBC", "UNKNOWN"), None),
+        Err(PrivateKeyNormalizeError::Unsupported(_))
+    ));
+}
