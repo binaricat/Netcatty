@@ -1,5 +1,5 @@
 use super::*;
-use futures::FutureExt;
+use futures::{channel::oneshot, FutureExt};
 use gpui_kit::TestAppContext;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
