@@ -218,6 +218,29 @@ async fn serial_transport_convert_lf_to_crlf_prevents_staircase_and_respects_tog
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn dropping_idle_serial_transport_releases_open_lease_without_explicit_close() {
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .unwrap();
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let transport = SerialTransport::open_with_raw_output(
+        SerialConfig {
+            port_name: pair.master.tty_name().unwrap().to_str().unwrap().into(),
+            ..Default::default()
+        },
+        Some(lock.clone().lock_owned().await),
+    )
+    .unwrap();
+    let events = transport.events();
+    drop(transport);
+    let _lease = tokio::time::timeout(Duration::from_secs(2), lock.lock())
+        .await
+        .expect("idle reader retained serial handles");
+    assert!(events.is_closed());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn serial_config_defaults_and_raw_output_display_normalizes_split_crlf() {
     assert!(SerialConfig::default().convert_lf_to_crlf);
     let parsed: SerialConfig = serde_json::from_str(
