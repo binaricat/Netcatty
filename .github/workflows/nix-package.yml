@@ -66,8 +66,8 @@ jobs:
           # Resolve the exact AppImage executable from the built package's closure.
           mapfile -t extracted < <(nix-store --query --requisites "$(readlink -f result)" | grep -E '/[^/]+-netcatty-[^/]+-extracted$')
           test "${#extracted[@]}" -eq 1
-          test -x "${extracted[0]}/usr/bin/netcatty"
-          echo "NETCATTY_SMOKE_EXE=${extracted[0]}/usr/bin/netcatty" >> "$GITHUB_ENV"
+          test -x "${extracted[0]}/usr/lib/netcatty/netcatty"
+          echo "NETCATTY_SMOKE_EXE=${extracted[0]}/usr/lib/netcatty/netcatty" >> "$GITHUB_ENV"
       - name: Start installed application on an isolated display
         run: |
           timeout 120s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \

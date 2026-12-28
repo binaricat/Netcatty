@@ -47,20 +47,30 @@ def actual_app_pids(launcher, expected_exe):
     return found
 
 
+def client_windows(env):
+    # GPUI's custom chrome need not set WM_CLASS, so enumerate the EWMH
+    # client's actual window IDs instead of using a class or title search.
+    clients = command("xprop", "-root", "_NET_CLIENT_LIST", env=env, check=False)
+    return [str(int(wid, 16)) for wid in re.findall(r"0x[0-9a-f]+", clients, re.I)]
+
+
 def window_for(pid, env):
     windows = command("xdotool", "search", "--onlyvisible", "--pid", str(pid),
                       env=env, check=False)
-    for wid in windows.splitlines():
+    for wid in dict.fromkeys(windows.splitlines() + client_windows(env)):
         if not wid.isdecimal():
             continue
         try:
             owner = command("xdotool", "getwindowpid", wid, env=env).strip()
+            title = command("xdotool", "getwindowname", wid, env=env).strip()
             properties = command("xprop", "-id", wid, "WM_CLASS", "_NET_WM_NAME",
                                  "WM_NAME", "_NET_WM_PID", env=env)
             geometry = command("xwininfo", "-id", wid, env=env)
             width = re.search(r"(?m)^\s*Width:\s*(\d+)", geometry)
             height = re.search(r"(?m)^\s*Height:\s*(\d+)", geometry)
-            if (owner == str(pid) and "netcatty" in properties.lower()
+            # Netcatty sets the custom title to the active view ("Vaults"
+            # for a fresh profile), and may not publish WM_CLASS.
+            if (owner == str(pid) and title.casefold() in {"netcatty", "vaults"}
                     and "Map State: IsViewable" in geometry
                     and width and height and int(width[1]) >= 640 and int(height[1]) >= 400):
                 return wid, properties, geometry
@@ -175,10 +185,8 @@ def main():
                         except (OSError, subprocess.SubprocessError):
                             pass
                     try:
-                        all_windows = command("xdotool", "search", "--onlyvisible", "--class", ".",
-                                              env=env, check=False)
                         metadata = []
-                        for wid in all_windows.splitlines():
+                        for wid in client_windows(env):
                             if wid.isdecimal():
                                 metadata.append(f"Window {wid}:\n" + command(
                                     "xprop", "-id", wid, "WM_CLASS", "WM_NAME",
