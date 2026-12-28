@@ -71,6 +71,11 @@ def verify_channel(path, version, files):
     # The three generators emit this limited YAML shape. Match each row to
     # its bytes, including the old top-level fallback and both Mac CPUs.
     lines = path.read_text(encoding="utf-8-sig").splitlines()
+    if path.name == CHANNELS["win32-x64-release"]:
+        installer = Path(__file__).with_name("windows-version.nsh").read_text()
+        floor, = re.findall(r"^!define NETCATTY_MIN_BUILD (\d+)$", installer, re.MULTILINE)
+        if not lines or lines.pop() != f"minimumSystemVersion: 10.0.{floor}":
+            raise ValueError(f"Incorrect update channel: {path.name}")
     expected = [f"version: {version}", "files:"]
     hashes = []
     for file in files:

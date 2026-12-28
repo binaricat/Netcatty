@@ -46,7 +46,8 @@ class NativeRelease(unittest.TestCase):
         sha = base64.b64encode(release.digest(win / name, "sha512").digest()).decode()
         (win / 'latest.yml').write_text(
             f"version: 2.0.0\nfiles:\n  - url: {name}\n    sha512: {sha}\n    size: {len(name)}\n"
-            f"path: {name}\nsha512: {sha}\nreleaseDate: '2026-12-27T00:00:00Z'\n")
+            f"path: {name}\nsha512: {sha}\nreleaseDate: '2026-12-27T00:00:00Z'\n"
+            "minimumSystemVersion: 10.0.14393\n")
         for directory in self.root.iterdir():
             self.sums(directory)
         mac = runpy.run_path(str(Path(__file__).with_name("legacy-mac-metadata.py")))
@@ -176,6 +177,16 @@ source "$0"
         self.sums(win)
         with self.assertRaisesRegex(ValueError, "channel"):
             self.stage()
+
+    def test_windows_channel_requires_installer_floor(self):
+        win = self.folder("win32-x64")
+        channel = win / "latest.yml"
+        body, floor = channel.read_text().rsplit("minimumSystemVersion:", 1)
+        installer = win / self.assets["win32-x64"][0]
+        for suffix in ("", "minimumSystemVersion: 10.0.14392\n", ("minimumSystemVersion:" + floor) * 2):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "channel"):
+                channel.write_text(body + suffix)
+                release.verify_channel(channel, self.version, [installer])
 
     def test_refuse_changed_package(self):
         (self.folder("linux-x64") / self.assets["linux-x64"][0]).write_bytes(b"changed")

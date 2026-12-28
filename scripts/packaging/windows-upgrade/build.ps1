@@ -171,6 +171,11 @@ if (!$manualOnly) {
     if (!$metadata.Contains($sha512) -or !$metadata.Contains((Split-Path $installer -Leaf)) -or !$metadata.Contains("version: $Version")) {
         throw 'Generated latest.yml does not authenticate the installer'
     }
+    # Electron 1.2.4 checks this before offering an update. NSIS also guards manual installs.
+    $floor = @(Select-String -LiteralPath (Join-Path $PSScriptRoot '../windows-version.nsh') -Pattern '^!define NETCATTY_MIN_BUILD (\d+)$')
+    if ($floor.Count -ne 1 -or $metadata -match '(?m)^minimumSystemVersion:') { throw 'Unexpected Windows version metadata' }
+    $minimum = $floor[0].Matches[0].Groups[1].Value
+    Set-Content -LiteralPath $latest -Encoding utf8 -Value ($metadata.TrimEnd("`r", "`n") + "`nminimumSystemVersion: 10.0.$minimum")
 }
 $signature = (Get-AuthenticodeSignature -FilePath $installer).Status
 if ($RequireSigned -and $signature -ne 'Valid') { throw "Installer signature is not valid: $signature" }

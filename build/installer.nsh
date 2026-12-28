@@ -1,3 +1,5 @@
+!include "${__FILEDIR__}\..\scripts\packaging\windows-version.nsh"
+
 ; An existing Electron updater invokes quitAndInstall(false, true), then passes
 ; --updated --force-run. Complete an explicit in-app restart without leaving
 ; users in a setup wizard; ordinary interactive installs remain assisted.
@@ -6,6 +8,9 @@
     ${andIf} ${isForceRun}
       SetSilent silent
   ${endIf}
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro RequireSupportedWindows
+  !endif
 !macroend
 
 !ifndef BUILD_UNINSTALLER
