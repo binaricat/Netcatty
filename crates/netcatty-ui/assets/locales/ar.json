@@ -3440,7 +3440,7 @@
   "cloudSync.task.refreshed": "تم تحديث جلسة {name}.",
   "cloudSync.task.applyFailed": "تعذّر حفظ البيانات المدمجة محليًا.",
   "cloudSync.task.busy": "المزامنة قيد التنفيذ. حاول بعد انتهائها.",
-  "cloudSync.unlock.desc": "أدخل مفتاحك الرئيسي مرة واحدة لتفعيل المزامنة المشفّرة. سيُخزَّن بأمان باستخدام سلسلة مفاتيح نظام التشغيل.",
+  "cloudSync.unlock.desc": "أدخل مفتاحك الرئيسي لفتح المزامنة المشفّرة. ستحتاج إلى إدخاله مجددًا إذا قفلت المزامنة أو أعدت تشغيل Netcatty.",
   "cloudSync.unlock.placeholder": "أدخل مفتاحك الرئيسي",
   "cloudSync.unlock.empty": "أدخل مفتاحك الرئيسي",
   "cloudSync.unlock.incorrect": "المفتاح الرئيسي غير صحيح",

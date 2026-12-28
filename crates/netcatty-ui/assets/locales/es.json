@@ -1259,7 +1259,7 @@
   "cloudSync.task.refreshed": "Se actualizó la sesión de {name}.",
   "cloudSync.task.applyFailed": "No se pudieron guardar localmente los datos combinados.",
   "cloudSync.task.busy": "Sincronización en curso. Vuelve a intentarlo cuando finalice.",
-  "cloudSync.unlock.desc": "Ingresa tu clave maestra una vez para habilitar la sincronización cifrada. Se almacenará de forma segura usando el keychain de tu sistema operativo.",
+  "cloudSync.unlock.desc": "Ingresa tu clave maestra para desbloquear la sincronización cifrada. Tendrás que volver a ingresarla si bloqueas la sincronización o reinicias Netcatty.",
   "cloudSync.unlock.empty": "Ingresa tu clave maestra",
   "cloudSync.unlock.failed": "No se pudo desbloquear la bóveda",
   "cloudSync.unlock.incorrect": "Clave maestra incorrecta",

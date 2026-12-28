@@ -1259,7 +1259,7 @@
   "cloudSync.task.refreshed": "Refreshed the {name} session.",
   "cloudSync.task.applyFailed": "Could not save the merged data locally.",
   "cloudSync.task.busy": "A sync is in progress. Try again when it finishes.",
-  "cloudSync.unlock.desc": "Enter your master key once to enable encrypted sync. It will be stored securely using your OS keychain.",
+  "cloudSync.unlock.desc": "Enter your master key to unlock encrypted sync. You’ll need it again after locking sync or restarting Netcatty.",
   "cloudSync.unlock.empty": "Please enter your master key",
   "cloudSync.unlock.failed": "Failed to unlock vault",
   "cloudSync.unlock.incorrect": "Incorrect master key",
