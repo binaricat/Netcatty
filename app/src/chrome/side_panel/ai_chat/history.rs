@@ -543,7 +543,7 @@ impl LiveChatSession {
             store.has_task_evidence(&self.id).then(Vec::new)
         };
         let merged = store
-            .save_with_task_evidence((*stored).clone(), self.stored.as_deref(), cap, task_update)
+            .save_with_task_evidence((*stored).clone(), self.stored.as_deref(), cap, evidence_allowed, task_update)
             .map_err(|error| {
                 let copy = ChatSessionStore::conflict_record(self.record(scope));
                 match store.preserve_conflict(&copy) {
@@ -860,7 +860,7 @@ mod retention_tests {
             let keyring = dir.path().join("fake-keyring");
             std::fs::create_dir_all(&keyring).unwrap();
             let name = std::thread::current().name().unwrap().to_owned();
-            for mode in ["seed", "cold", "malformed", "rename", "amend", "cold-amended", "restore", "privacy", "seed", "import", "seed", "replace", "seed", "delete", "private-seed"] {
+            for mode in ["seed", "cold", "malformed", "rename", "amend", "cold-amended", "restore", "privacy", "seed", "import", "seed", "replace", "seed", "delete", "concurrent", "private-seed"] {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", &name, "--nocapture"])
                     .env(MODE, mode).env(ROOT, &root)
@@ -1023,6 +1023,32 @@ mod retention_tests {
                 assert!(!store.has_task_evidence("fixture"));
                 store.save(old,None).unwrap();
                 assert!(panel().retained_task().is_none());
+            }
+            "concurrent" => {
+                if !store.read().unwrap().is_empty() { store.delete("fixture").unwrap(); }
+                let mut rows = vec![user("b3","Use batch B3"),assistant("b3-a"),
+                    user("b4","Change batch to B4"),assistant("b4-a")];
+                for i in 0..248 {
+                    rows.push(user(&format!("base-u-{i}"),"continue"));
+                    rows.push(assistant(&format!("base-a-{i}")));
+                }
+                let base = json!({"id":"fixture","title":"fixture","agentId":"catty","scope":scope.record(),"updatedAt":1,"messages":rows});
+                store.save(base.clone(),None).unwrap();
+                let mut first=LiveChatSession::from_record(base.clone()).unwrap();
+                first.messages=first.open_messages();
+                let mut second=LiveChatSession::from_record(base).unwrap();
+                second.messages=second.open_messages();
+                append(&mut first,"winner",2);
+                save(&mut first);
+                assert_eq!(panel().retained_task().unwrap().lines().last().unwrap(),"Subsequent user request: Change batch to B4");
+                append(&mut second,"stale",1);
+                save(&mut second);
+                let task=panel().retained_task().unwrap();
+                assert!(task.contains("Use batch B3") && task.ends_with("Change batch to B4"),"{task}");
+                assert!(!task.ends_with("Use batch B3"),"stale overlap must not turn B3 into a later restoration");
+                let saved=store.read().unwrap().remove(0);
+                assert!(saved["messages"].as_array().unwrap().iter().any(|m|m["id"]=="winner-u-0"));
+                assert!(saved["messages"].as_array().unwrap().iter().any(|m|m["id"]=="stale-u-0"));
             }
             _ => panic!("invalid test mode"),
         }

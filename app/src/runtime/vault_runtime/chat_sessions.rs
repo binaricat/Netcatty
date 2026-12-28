@@ -197,7 +197,7 @@ impl ChatSessionStore {
                 _ => true,
             }
         });
-        self.save_with_task_evidence(record, expected, cap, replacement.then(Vec::new))
+        self.save_with_task_evidence(record, expected, cap, false, replacement.then(Vec::new))
     }
 
     /// `task_update`: None leaves existing evidence untouched, empty revokes
@@ -207,7 +207,8 @@ impl ChatSessionStore {
         mut record: Value,
         expected: Option<&Value>,
         cap: Option<usize>,
-        task_update: Option<Vec<String>>,
+        task_capture: bool,
+        mut task_update: Option<Vec<String>>,
     ) -> Result<Option<Value>, DomainError> {
         if let Some(limit) = cap {
             netcatty_catty_core::retain_messages(&mut record, limit);
@@ -224,8 +225,25 @@ impl ChatSessionStore {
                 if Some(&*row) == expected {
                     *row = record
                 } else {
-                    *row = concurrent::merge(expected.ok_or_else(conflict)?, row, &record, cap)
+                    let combined = concurrent::merge(expected.ok_or_else(conflict)?, row, &record, cap)
                         .ok_or_else(conflict)?;
+                    if task_capture {
+                        // The losing window's local projection may include
+                        // requests already evicted by the winner. Compare
+                        // the actual latest accepted lineage with the actual
+                        // merged retention boundary, never append stale
+                        // overlapping quote text as a newer restoration.
+                        let kept: std::collections::HashSet<_> = combined["messages"].as_array()
+                            .into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
+                        let evicted = netcatty_transport::AiTurnRequest::retained_user_excerpts(
+                            row["messages"].as_array().into_iter().flatten()
+                                .filter(|m| m["role"] == "user" && m["cattyInputRejected"] != true
+                                    && m["id"].as_str().is_some_and(|id| !kept.contains(id)))
+                                .filter_map(|m| m["content"].as_str())
+                        );
+                        task_update = (!evicted.is_empty()).then_some(evicted);
+                    }
+                    *row = combined;
                     merged = Some(row.clone());
                 }
             } else if expected.is_none() {
