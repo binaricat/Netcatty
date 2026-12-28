@@ -1,3 +1,7 @@
+# Implementation principle
+
+禁止过度防御。按实际需求和具体风险选择最简单的实现。不要为假设场景叠加检查、限制正常操作或无限重试。保留必要的数据保护和安全检查，旧版升级应直接加载原资料。加载失败按软件缺陷处理，禁止用重试按钮或要求用户重试来代替修复。
+
 # Agents Overview
 
 This project is wired around three layers: domain (pure logic), application state (React hooks orchestrating the domain), and UI (components). Use this document as a quick guide for extending or reusing the codebase.

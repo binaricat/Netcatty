@@ -338,8 +338,18 @@ impl FileVaultStore {
         db: &dyn Reader,
         initial: &mut SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
-        preferences::seed_announcements(db, initial)?;
         chat::seed(db, initial)?;
+        // Device preferences have their own defaults. A discarded layout or
+        // appearance option does not mean a vault record is missing.
+        struct Preferences<'a>(&'a dyn Reader);
+        impl Reader for Preferences<'_> {
+            fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+                self.0.read(key)
+            }
+            fn recovering(&self) -> bool { self.0.recovering() }
+        }
+        let db = &Preferences(db);
+        preferences::seed_announcements(db, initial)?;
         display::seed(db, initial)?;
         terminal::seed_toolbar(db, initial)?;
         hosts::seed(db, initial)?;

@@ -3,7 +3,7 @@ use upgrade_macos::handoff::manual::{check, record_build, retain};
 
 #[test]
 #[ignore = "requires signed old and new release copies"]
-fn finder_replacement_never_adopts_unprotected_profiles() {
+fn finder_replacement_preserves_profiles_and_allows_future_updates() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let app = base.join("Netcatty.app");
@@ -39,13 +39,13 @@ fn finder_replacement_never_adopts_unprotected_profiles() {
     check(base, &app).unwrap();
     exchange(&app, &next).unwrap();
     for _ in 0..2 {
-        assert!(check(base, &app).is_err());
+        check(base, &app).unwrap();
         intact();
     }
     fs::remove_file(base.join(".netcatty-signed-build")).unwrap();
     fs::rename(&next, base.join("offline")).unwrap();
-    assert!(check(base, &app).is_err());
-    assert!(!base.join(".netcatty-signed-build").exists());
+    check(base, &app).unwrap();
+    assert!(base.join(".netcatty-signed-build").exists());
     intact();
     let state = base.join(".netcatty-upgrade");
     fs::create_dir_all(state.join("prepared")).unwrap();
@@ -85,10 +85,11 @@ fn finder_replacement_never_adopts_unprotected_profiles() {
     }
     retain(base, &app).unwrap();
     fs::rename(base.join("offline"), &next).unwrap();
-    exchange(&app, &next).unwrap();
-    assert!(check(base, &app).is_err());
+    // A completed update might belong to a different signed build.
+    fs::write(state.join(".netcatty-signed-build"), "previous").unwrap();
+    check(base, &app).unwrap();
     assert!(state.join("healthy").exists());
-    exchange(&app, &next).unwrap();
+    retain(base, &app).unwrap();
     fs::rename(&state, base.join("history")).unwrap();
     check(base, &app).unwrap();
     fs::write(app.join("Contents/Resources/app-update.yml"), b"invalid").unwrap();

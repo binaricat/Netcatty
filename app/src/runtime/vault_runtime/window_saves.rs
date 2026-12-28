@@ -108,7 +108,9 @@ impl VaultRuntime {
             || previous.payload.extras.get("managedSources")!=proposed.payload.extras.get("managedSources");
         let chats_changed=import_chats && previous.payload.ai_sessions!=proposed.payload.ai_sessions;
         previous.clone_from(proposed);
-        if native {
+        // Taking a mutable reference would copy the whole vault even when
+        // every recording is already stored separately.
+        if native && proposed.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
             super::secret_seal::project_connection_logs_for_disk(&mut previous.connection_logs);
         }
         drop(previous);

@@ -509,6 +509,30 @@ mod tests {
                 Ok(())
             }
 
+            async fn pty_request(
+                &mut self,
+                channel: ChannelId,
+                _term: &str,
+                _col_width: u32,
+                _row_height: u32,
+                _pix_width: u32,
+                _pix_height: u32,
+                _modes: &[(russh::Pty, u32)],
+                session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
+            async fn shell_request(
+                &mut self,
+                channel: ChannelId,
+                session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
             async fn exec_request(
                 &mut self,
                 channel: ChannelId,
@@ -607,6 +631,19 @@ mod tests {
             .unwrap(),
         );
 
+        // A connected client alone has no working directory. Both uploads
+        // belong to the same live shell, with ZMODEM bytes driven by the mock.
+        let (tx, rx) = async_channel::unbounded();
+        let shell = netcatty_transport::ssh::SshTransport::open_on_connection(
+            netcatty_transport::types::SshConnectConfig {
+                session_id: "upload".into(),
+                ..Default::default()
+            },
+            Arc::clone(&conn),
+            tx,
+            rx,
+        ).await.unwrap();
+
         let dir = tempfile::tempdir().unwrap();
         let first_dir = dir.path().join("first");
         let second_dir = dir.path().join("second");
@@ -620,7 +657,7 @@ mod tests {
         std::fs::write(&skip_file, b"skip-me").unwrap();
 
         // Part 1: Skip all conflicts -> finishes cleanly with ZFIN / OO, no rm or chmod.
-        let (transport_skip, mut from_client_skip) = MockZmodemTransport::new("s-skip-all");
+        let (transport_skip, mut from_client_skip) = MockZmodemTransport::new(shell.session_id());
         let adapter_skip = LiveTerminalAdapter::new(TokioHandle::current());
         adapter_skip.attach_transport(Arc::clone(&transport_skip) as Arc<dyn TerminalTransport>);
         adapter_skip.attach_ssh_connection(Arc::clone(&conn));
@@ -630,7 +667,7 @@ mod tests {
             &(Arc::clone(&transport_skip) as Arc<dyn TerminalTransport>),
             &CancellationToken::new(),
             Bytes::from(make_zrinit_wire()),
-            Some("s-skip-all".into()),
+            Some(shell.session_id().into()),
         )
         .unwrap();
         job_skip.selection.send(Some(vec![skip_file.clone()])).unwrap();
@@ -678,7 +715,7 @@ mod tests {
 
         // Part 2: Duplicate basenames overwritten, first ZSKIP'd, second accepted -> chmod STILL restores dup.sh 755.
         execs.lock().clear();
-        let (transport2, mut from_client2) = MockZmodemTransport::new("s-dup");
+        let (transport2, mut from_client2) = MockZmodemTransport::new(shell.session_id());
         let adapter2 = LiveTerminalAdapter::new(TokioHandle::current());
         adapter2.attach_transport(Arc::clone(&transport2) as Arc<dyn TerminalTransport>);
         adapter2.attach_ssh_connection(Arc::clone(&conn));
@@ -688,7 +725,7 @@ mod tests {
             &(Arc::clone(&transport2) as Arc<dyn TerminalTransport>),
             &CancellationToken::new(),
             Bytes::from(make_zrinit_wire()),
-            Some("s-dup".into()),
+            Some(shell.session_id().into()),
         )
         .unwrap();
         job2.selection

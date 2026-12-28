@@ -40,8 +40,8 @@ enum RecoveryStop {
 impl std::fmt::Display for RecoveryStop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Restored => "Profiles restored; restart the previous application",
-            Self::AwaitingRollback => "Restore the previous application before retrying",
+            Self::Restored => "Original profiles restored",
+            Self::AwaitingRollback => "Application rollback pending",
         })
     }
 }
@@ -219,8 +219,9 @@ pub(crate) fn exercise_candidate(base: &Path, healthy: bool) {
 pub(crate) enum LaunchFailure {
     Startup,
     UnverifiedBuild,
-    ExistingProfiles,
-    BuildMismatch,
+    MissingProfile,
+    InterruptedRestore,
+    Storage,
     Update,
 }
 

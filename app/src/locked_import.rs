@@ -71,13 +71,7 @@ pub(super) fn show(boot: Boot, fallback: Option<crate::MainWindow>, cx: &mut App
             view.boot = Some(boot);
             view.fallback = fallback;
         }),
-        Err(_) => {
-            // Keep the protected profile detached if the display cannot open the lock.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                cx.update(|cx| crate::migration_recovery::retry(boot, None, None, fallback, cx));
-            }).detach();
-        }
+        Err(_) => crate::profile_failed(),
     }
 }
 
@@ -105,7 +99,7 @@ impl Import {
         let backoff = std::time::Duration::from_millis(250 << self.failures.min(3));
         let previous = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let result = match task.await {
+            let pass = match task.await {
                 Ok(None) => {
                     cx.background_executor().timer(backoff).await;
                     let _ = this.update(cx, |view, cx| {
@@ -116,14 +110,14 @@ impl Import {
                     });
                     return;
                 }
-                Ok(Some(pass)) => Ok(pass),
-                Err(error) => Err(error),
+                Ok(Some(pass)) => pass,
+                Err(_) => crate::profile_failed(),
             };
             let _ = this.update(cx, |view, cx| {
                 if let Some(boot) = view.boot.take() {
                     let fallback = view.fallback.take();
                     cx.defer(move |cx| {
-                        crate::migration_recovery::retry(boot, result.ok(), Some(previous), fallback, cx);
+                        crate::migration_recovery::load(boot, Some(pass), Some(previous), fallback, cx);
                     });
                 }
             });

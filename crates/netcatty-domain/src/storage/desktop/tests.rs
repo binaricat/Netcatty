@@ -158,7 +158,22 @@ fn shared_unresolved_hosts_are_editable_without_changing_electron_connection_tar
 }
 
 #[test]
-fn shared_startup_and_metadata_edits_do_not_request_keychain_access() {
+fn shared_passwords_stay_deferred_until_first_use() {
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let cipher = Fields::new(system.clone()).seal("saved").unwrap();
+    let hosts = json!([{"id":"a","label":"A","hostname":"a.invalid","password":cipher}]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &hosts.to_string())]);
+    let root = f.0.join("native");
+    system.0.store(0, Ordering::SeqCst);
+    let data = Desktop::open(f.0.clone(), &root, system.clone(), system.clone()).unwrap().unwrap();
+    data.validate_upgrade().unwrap();
+    assert_eq!(system.0.load(Ordering::SeqCst), 0);
+    assert_eq!(data.get_secret("host:password:a").unwrap().as_deref(), Some("saved"));
+    assert_eq!(system.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn everyday_shared_proxy_does_not_disappear_when_keychain_requires_authorization() {
     let system = Arc::new(CountStore(AtomicUsize::new(0)));
     let cipher = Fields::new(system.clone()).seal("saved").unwrap();
     system.0.store(0, Ordering::SeqCst);
@@ -180,7 +195,9 @@ fn shared_startup_and_metadata_edits_do_not_request_keychain_access() {
     let data = store.desktop.as_ref().unwrap();
     data.validate_upgrade().unwrap();
     let mut snapshot = store.load_snapshot().unwrap();
-    assert!(snapshot.payload.hosts[1].desktop_execution_error().is_some());
+    assert_eq!(snapshot.payload.hosts[1].desktop_execution_error(), None);
+    assert_eq!(snapshot.payload.proxy_profiles[0].config.password.as_deref(), Some("saved"));
+    assert_eq!(snapshot.payload.hosts[1].proxy_profile_id.as_deref(), Some("p"));
     snapshot.payload.hosts[0].label = "Edited".into();
     store.save_snapshot(&snapshot).unwrap();
     rows[0]["label"] = "Edited".into();
@@ -190,7 +207,7 @@ fn shared_startup_and_metadata_edits_do_not_request_keychain_access() {
     let mut incoming = view["ai"].clone();
     incoming["providers"][0]["name"] = "Edited".into();
     ai::stage(data, &mut view["ai"], incoming.as_object_mut().unwrap(), &mut vec![]).unwrap();
-    assert_eq!(system.0.load(Ordering::SeqCst), 0);
+    assert_eq!(system.0.load(Ordering::SeqCst), 1);
     assert_eq!(data.get_secret("host:password:a").unwrap().as_deref(), Some("saved"));
     assert_eq!(system.0.load(Ordering::SeqCst), 1);
 }
@@ -1039,4 +1056,102 @@ fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
     fs::rename(&vault, &link_target).unwrap();
     std::os::unix::fs::symlink(&link_target, &vault).unwrap();
     assert!(check(true, Some(&root)).is_err());
+}
+
+#[test]
+fn everyday_optional_settings_do_not_disable_sync_and_backups() {
+    let f = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"h","hostname":"db","label":"DB"}]"#),
+        ("netcatty_terminal_side_panel_auto_open_v1", "not-a-boolean"),
+        ("netcatty_term_settings_v1", r#"{"fontSize":"obsolete"}"#),
+    ]);
+    let store = f.store();
+    let data = store.desktop.as_ref().unwrap();
+    FileVaultStore::seed_from_db(data.as_ref(), &mut Default::default()).unwrap();
+    assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), 1);
+    assert!(!data.incomplete.load(Ordering::Acquire));
+    let key = generate_backup_key();
+    let path = store.create_backup_with_settings(
+        "before_restore", 4, &key, BackupVersions::default(), |_| Ok(()),
+    ).unwrap().unwrap();
+    assert!(path.is_file());
+    assert_eq!(store.backup_history().unwrap().len(), 1);
+}
+
+#[test]
+fn everyday_cosmetic_repairs_do_not_disable_sync_and_backups() {
+    let f = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"h","hostname":"db","label":"DB","fontWeight":"normal","iconMode":"old"}]"#),
+        ("netcatty_notes_v1", r#"[{"id":"n","title":"note","content":"text","createdAt":1,"updatedAt":2,"order":"old"}]"#),
+    ]);
+    let store = f.store();
+    let snapshot = store.load_snapshot().unwrap();
+    assert_eq!(snapshot.payload.hosts.len(), 1);
+    assert_eq!(snapshot.payload.notes[0].content, "text");
+    assert!(!store.desktop.as_ref().unwrap().incomplete.load(Ordering::Acquire));
+}
+
+#[test]
+fn everyday_clearing_a_proxy_inherits_the_group_route() {
+    let f = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"h","hostname":"db","label":"DB","proxyProfileId":"","group":"Ops"}]"#),
+        ("netcatty_group_configs_v1", r#"[{"path":"Ops","proxyProfileId":"p"}]"#),
+        ("netcatty_proxy_profiles_v1", r#"[{"id":"p","label":"Proxy","createdAt":1,"config":{"type":"http","host":"proxy","port":8080}}]"#),
+    ]);
+    let store = f.store();
+    let payload = store.load_snapshot().unwrap().payload;
+    let h = &payload.hosts[0];
+    assert_eq!(h.desktop_execution_error(), None);
+    let resolved = crate::host_tree::resolve_effective_host(h, &payload.group_configs, None);
+    assert!(matches!(resolved.effective_proxy, Some(crate::models::ProxySelection::Profile(id)) if id == "p"));
+}
+
+#[test]
+fn everyday_plugin_host_survives_reopening_the_shared_vault() {
+    let f = Fixture::new(&[("netcatty_hosts_v1", r#"[{"id":"p","hostname":"db","label":"DB",
+        "protocol":"plugin:io.example.db","pluginConnection":{"providerId":"io.example.db","configuration":{"database":"app"}}}]"#)]);
+    for _ in 0..2 {
+        let store = f.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        let host = &mut snapshot.payload.hosts[0];
+        assert_eq!(host.desktop_execution_error(), None);
+        assert_eq!(host.plugin_connection.as_ref().unwrap().configuration["database"], "app");
+        host.label = "New label".into();
+        store.save_snapshot(&snapshot).unwrap();
+    }
+}
+
+#[test]
+fn everyday_saved_terminal_survives_reopening_the_shared_vault() {
+    let shell = if cfg!(windows) { "powershell.exe" } else { "/bin/sh" };
+    let rows = json!([{"id":"t","label":"Local","hostname":"localhost","username":"",
+        "protocol":"local","os":std::env::consts::OS,"localShell":shell,"startupCommand":"pwd"}]);
+    let f = Fixture::new(&[("netcatty_hosts_v1", &rows.to_string())]);
+    let store = f.store();
+    let payload = store.load_snapshot().unwrap().payload;
+    let h = &payload.hosts[0];
+    assert_eq!(h.desktop_execution_error(), None);
+    assert_eq!(h.local_shell.as_deref(), Some(shell));
+    assert_eq!(h.startup_command.as_deref(), Some("pwd"));
+}
+
+#[test]
+fn everyday_forwards_keep_saved_startup_without_blocking_other_rules() {
+    let f = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"h","hostname":"db","label":"DB"}]"#),
+        ("netcatty_port_forwarding_v1", r#"[
+            {"id":"a","label":"A","type":"dynamic","hostId":"h","createdAt":1,"localPort":1080,"bindAddress":"127.0.0.1","autoStart":true,"lastUsedAt":"old"},
+            {"id":"b","label":"B","type":"dynamic","hostId":"h","createdAt":2,"localPort":1081,"bindAddress":"127.0.0.1","autoStart":"yes"}
+        ]"#),
+    ]);
+    for _ in 0..2 {
+        let store = f.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        let rules = &snapshot.payload.port_forwarding_rules;
+        assert_eq!(rules[0].auto_start, Some(true));
+        assert!(!rules[1].auto_start.unwrap_or(false));
+        assert!(!store.desktop.as_ref().unwrap().incomplete.load(Ordering::Acquire));
+        snapshot.payload.hosts[0].label = "Updated".into();
+        store.save_snapshot(&snapshot).unwrap();
+    }
 }

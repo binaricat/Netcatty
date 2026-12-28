@@ -192,6 +192,10 @@ impl FileVaultStore {
             }
             return data.validate_upgrade();
         }
+        // A preferences-only Electron profile has no vault to migrate.
+        if !native_successor && INITIAL_SETTINGS.get().is_some_and(|(path, _)| path == &local) {
+            return Ok(());
+        }
         validate_unattached_upgrade(
             &Self::with_dir(local),
             UNATTACHED.get().map(PathBuf::as_path),

@@ -6,32 +6,23 @@ use crate::models::BuiltInHostProtocol;
 
 // Metadata can be dropped independently. Never use a failed full decode as
 // permission to retry without an authentication, routing or execution field.
-pub(super) fn repair_metadata(row: &mut Value, timestamp: Option<&str>) -> bool {
-    let Some(fields) = row.as_object_mut() else {
-        return false;
-    };
-    let before = fields.len();
+pub(super) fn repair_metadata(row: &mut Value, timestamp: Option<&str>) {
+    let Some(fields) = row.as_object_mut() else { return };
     fields.retain(|key, value| {
         (key != "order" && Some(key.as_str()) != timestamp) || value.is_null() || value.is_i64()
     });
-    fields.len() != before
 }
 
+// Only lost records (e.g. a bookmark) make a host incomplete. Normalizing
+// an obsolete presentation setting does not lose a connection.
 pub(super) fn repair_options(row: &mut Value, group: bool) -> bool {
     use serde::Deserialize;
-    let mut repaired = repair_metadata(row, (!group).then_some("lastConnectedAt"));
+    repair_metadata(row, (!group).then_some("lastConnectedAt"));
     if !group {
-        let nonempty = |row: &Value| {
-            row.as_object()
-                .map(|m| m.values().filter(|v| !v.is_null()).count())
-        };
-        let before = nonempty(row);
         crate::models::discard_invalid_icon_values(row);
-        repaired |= before != nonempty(row);
     }
-    let Some(fields) = row.as_object_mut() else {
-        return repaired;
-    };
+    let Some(fields) = row.as_object_mut() else { return false };
+    let mut repaired = false;
     fields.retain(|key, value| {
         let keep = match key.as_str() {
             "tags" if !group => value.as_array_mut().is_some_and(|tags| {
@@ -81,15 +72,10 @@ pub(super) fn repair_options(row: &mut Value, group: bool) -> bool {
                 value.is_boolean()
             }
             "keywordHighlightRules" if !group => value.is_array(),
-            "keywordHighlightEnabled" if !group => {
-                // Retain the inert legacy value, but count it as an incomplete
-                // preference so a retry can pick up the corrected boolean.
-                repaired |= !value.is_boolean();
-                metadata("", value)
-            }
+            "keywordHighlightEnabled" if !group => metadata("", value),
             _ => true,
         };
-        repaired |= !keep;
+        repaired |= !keep && matches!(key.as_str(), "sftpBookmarks" | "tags" | "notes" | "keywordHighlightRules");
         keep
     });
     repaired
@@ -156,7 +142,7 @@ pub(super) fn valid_route(row: &Value, group: bool, proxies: &HashSet<&str>) -> 
         && (row["proxyProfileId"].is_null()
             || row["proxyProfileId"]
                 .as_str()
-                .is_some_and(|id| proxies.contains(id)))
+                .is_some_and(|id| id.is_empty() || proxies.contains(id)))
         && (row["hostChain"].is_null() || row["hostChain"]["hostIds"].is_array())
         && (row["identityFilePaths"].is_null()
             || row["identityFilePaths"].as_array().is_some_and(|paths| {
@@ -233,11 +219,16 @@ pub(super) fn normalize_host(host: &mut Host) -> bool {
     {
         return true; // already checked by local_shell before decoding
     }
-    host.protocol
-        .as_ref()
-        .is_none_or(|p| p.built_in().is_some())
-        && host.plugin_connection.is_none()
-        && host.local_shell.is_none()
+    if let Some(protocol) = host.protocol.as_ref().filter(|p| p.built_in().is_none()) {
+        let Some(config) = host.plugin_connection.as_ref() else { return false };
+        if crate::plugin_connection::sanitize(protocol.as_str(), config.clone()).as_ref() != Some(config) {
+            return false;
+        }
+        crate::plugin_connection::strip_builtin_fields(host);
+    } else if host.plugin_connection.is_some() {
+        return false;
+    }
+    host.local_shell.is_none()
         && host.local_shell_args.is_none()
         && host.local_start_dir.is_none()
         && host

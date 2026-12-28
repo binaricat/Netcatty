@@ -45,19 +45,25 @@ fn launch_failed(reason: upgrade_macos::LaunchFailure) -> ! {
     use upgrade_macos::LaunchFailure;
     let message = match reason {
         LaunchFailure::Startup =>
-            "Netcatty could not check the app or its local files. Check that you can access the app and save files in Application Support, then try again.\n\nNetcatty 无法检查应用或本地文件。请确认你能访问应用并在「应用程序支持」文件夹中保存文件，然后重试。",
+            "Netcatty could not access its application files.\n\nNetcatty 无法访问本机应用文件。",
         LaunchFailure::UnverifiedBuild =>
-            "Netcatty could not verify this copy as an official release. Please use an official download. For local testing, use the development launcher.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。本地测试请通过开发启动器运行。",
-        LaunchFailure::ExistingProfiles =>
-            "Netcatty found existing data and stopped before opening it. Open the version you used previously. To upgrade, use Check for Updates in that version.\n\n检测到已有的 Netcatty 资料，本次启动已停止，未打开这些资料。请打开之前使用的版本。如需升级，请在原版本中选择「检查更新」。",
-        LaunchFailure::BuildMismatch =>
-            "Netcatty could not match this copy to the one previously verified on this Mac. Keep your data folders and open the original copy.\n\n无法确认这份 Netcatty 与本机之前验证过的版本一致。请保留资料文件夹，并打开原来的应用。",
+            "Netcatty could not verify this copy as an official release. Please use an official download.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。",
+        LaunchFailure::MissingProfile => crate::mac_vault_choice::MISSING,
+        LaunchFailure::InterruptedRestore =>
+            "The previous vault restore was interrupted. Netcatty has preserved the original data.\n\n上次恢复资料库时意外中断。Netcatty 已保留原资料。",
+        LaunchFailure::Storage =>
+            "Netcatty could not open the local vault or settings. No empty vault was substituted.\n\nNetcatty 无法读取本地资料库或设置，未用空资料库替换原资料。",
         LaunchFailure::Update => upgrade_failed(),
     };
     show_startup_error(message)
 }
 
-#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+#[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+fn profile_failed() -> ! {
+    show_startup_error("Netcatty could not open the local vault or settings.\n\nNetcatty 无法读取本地资料库或设置。")
+}
+
+#[cfg(not(feature = "ui-tests"))]
 fn show_startup_error(message: &str) -> ! {
     rfd::MessageDialog::new().set_title("Netcatty")
         .set_description(message)
@@ -65,9 +71,9 @@ fn show_startup_error(message: &str) -> ! {
     std::process::exit(1)
 }
 
-#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+#[cfg(not(feature = "ui-tests"))]
 fn upgrade_failed() -> ! {
-    show_startup_error("Netcatty could not complete the update. Quit Netcatty and use the saved recovery launcher before retrying. If the updater was interrupted before a recovery launcher was created, or the app was manually replaced, keep both profile folders and all hidden recovery files. Obtain the exact previous signed version from an official source (Electron 1.2.4 if that was your previous version). Do not downgrade a healthy GPUI installation or delete the transaction directory.\n更新未完成，请退出 Netcatty 并使用已保存的恢复启动器后再重试。若更新在创建恢复启动器前中断，或手动覆盖了程序，请保留两个资料目录及所有隐藏恢复文件，从官方渠道获取原签名版本（若此前为 Electron 1.2.4，请获取 1.2.4）。勿降级已健康安装的 GPUI，也勿删除更新事务目录。")
+    show_startup_error("The update was interrupted. Netcatty has stopped to allow recovery. Keep the application and its recovery files.\n\n更新中断，Netcatty 已停止本次启动以便恢复。请保留应用和恢复文件。")
 }
 
 use gpui_kit::*;

@@ -55,14 +55,15 @@ impl Fields {
     }
     // Inline secrets are needed by the model. If macOS would ask for access,
     // keep the original row sealed and exclude its dependent routes for now.
-    pub(super) fn readable(&self, text: &str) -> Result<bool, DomainError> {
-        if !text.starts_with("enc:") {
-            return Ok(true);
+    // Share the system authorization across all inline fields in this import,
+    // including a denial. Password slots are opened only when actually used.
+    pub(super) fn inline_reader(&self) -> impl FnMut(&str) -> bool + '_ {
+        let mut authorized = None;
+        move |text| {
+            !text.starts_with("enc:") || (Self::sealed(text)
+                && *authorized.get_or_insert_with(|| self.key().is_ok())
+                && self.open(text).map(Zeroizing::new).is_ok_and(|value| !value.is_empty()))
         }
-        if !Self::sealed(text) {
-            return Ok(false);
-        }
-        Ok(self.open_without_prompt(text).is_ok_and(|value| !value.is_empty()))
     }
     pub(super) fn open_without_prompt(&self, text: &str) -> Result<Zeroizing<String>, DomainError> {
         self.load_key(false)?;

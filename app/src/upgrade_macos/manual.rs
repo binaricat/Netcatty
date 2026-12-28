@@ -1,5 +1,5 @@
-//! Finder never invokes ShipIt. A packaged launch may open existing profiles
-//! only for the recorded signed build, or via the supervised transaction.
+//! Only an update in progress needs the exact build staged by the installer.
+//! Ordinary signed replacements take a backup before opening existing data.
 use super::*;
 use std::process::Command;
 
@@ -47,7 +47,7 @@ fn write_receipt(dir: &Path, value: &str) -> io::Result<()> {
     receipt.write_all(value.as_bytes())?;
     receipt.as_file().sync_all()?;
     receipt
-        .persist_noclobber(dir.join(BUILD))
+        .persist(dir.join(BUILD))
         .map_err(|e| e.error)?;
     flush(dir)
 }
@@ -90,31 +90,71 @@ pub(crate) fn check(base: &Path, app: &Path) -> Result<(), LaunchFailure> {
 
 pub(crate) fn check_launch(base: &Path, app: &Path, fd: Option<i32>) -> Result<(), LaunchFailure> {
     let state = base.join(".netcatty-upgrade");
-    if !directory(&state)? {
-        if base.join(BUILD).try_exists()? {
-            return require_build(base, app).map_err(|_| LaunchFailure::BuildMismatch);
-        }
-        for name in PROFILES {
-            if directory(&base.join(name))? {
-                return Err(LaunchFailure::ExistingProfiles);
-            }
-        }
-        let value = identity(app).map_err(|_| LaunchFailure::UnverifiedBuild)?;
-        return write_receipt(base, &value).map_err(LaunchFailure::from);
+    let receipt_dir = if !directory(&state)? {
+        base
+    } else if directory(&state.join("healthy"))? {
+        &state
+    } else {
+        require_build(&state, app).map_err(|_| LaunchFailure::Update)?;
+        return check_update(&state, app, fd).map_err(|_| LaunchFailure::Update);
+    };
+    let current = identity(app).map_err(|_| LaunchFailure::UnverifiedBuild)?;
+    accept_signed_build(base, receipt_dir, &current)
+}
+
+pub(super) fn check_development(state: &Path) -> Result<(), LaunchFailure> {
+    if directory(state)? && !directory(&state.join("healthy"))? {
+        return Err(LaunchFailure::Update);
     }
-    // A completed update leaves its receipt in the healthy generation.
-    require_build(&state, app).map_err(|_| {
-        if matches!(directory(&state.join("healthy")), Ok(true)) {
-            LaunchFailure::BuildMismatch
-        } else {
-            LaunchFailure::Update
+    Ok(())
+}
+
+fn accept_signed_build(base: &Path, receipt_dir: &Path, current: &str) -> Result<(), LaunchFailure> {
+    if fs::read_to_string(receipt_dir.join(BUILD)).as_deref().ok() == Some(current) {
+        return Ok(());
+    }
+    // The manual copy is supplemental. Its failure must not lock the user
+    // out of a readable vault or erase the previous backup.
+    if let Err(error) = backup_profiles(base) {
+        eprintln!("Netcatty could not create a manual upgrade backup: {error}");
+    }
+    write_receipt(receipt_dir, current)?;
+    Ok(())
+}
+
+// Copy before opening either store. macOS cp uses copy-on-write clones where
+// available and copies symlinks as links, including Electron's singleton links.
+fn backup_profiles(base: &Path) -> io::Result<()> {
+    let mut sources = Vec::new();
+    for name in PROFILES {
+        let source = base.join(name);
+        if directory(&source)? {
+            sources.push(source);
         }
-    })?;
-    check_update(&state, app, fd).map_err(|_| LaunchFailure::Update)
+    }
+    if sources.is_empty() {
+        return Ok(());
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let backup = tempfile::Builder::new()
+        .prefix("Netcatty Backup ")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(base)?;
+    if !Command::new("/bin/cp")
+        .arg("-cRP")
+        .args(sources)
+        .arg(backup.path())
+        .status()?
+        .success()
+    {
+        return Err(Error::other("Could not copy Netcatty profiles"));
+    }
+    let _ = backup.keep();
+    Ok(())
 }
 
 fn check_update(state: &Path, app: &Path, fd: Option<i32>) -> io::Result<()> {
-    if directory(&state.join("healthy"))? || directory(&state.join("committing"))? {
+    if directory(&state.join("committing"))? {
         return Ok(());
     }
     if directory(&state.join("prepared"))? && !missing_launcher(app, fd)? {
@@ -148,54 +188,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unverified_first_launch_never_adopts_profiles_or_records_a_build() {
+    fn signed_replacements_back_up_once_per_change_and_preserve_live_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let backups = || fs::read_dir(base).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("Netcatty Backup "))
+            .map(|e| e.path()).collect::<Vec<_>>();
+        for name in PROFILES {
+            fs::create_dir(base.join(name)).unwrap();
+            fs::write(base.join(name).join("data"), "old").unwrap();
+        }
+        for (index, build) in ["2.0.0 stable", "2.0.1 rc1", "2.0.1 rc2", "2.0.1 final"].iter().enumerate() {
+            accept_signed_build(base, base, build).unwrap();
+            accept_signed_build(base, base, build).unwrap();
+            assert_eq!(backups().len(), index + 1);
+            for name in PROFILES {
+                assert_eq!(fs::read_to_string(base.join(name).join("data")).unwrap(), "old");
+            }
+        }
+        for name in PROFILES {
+            fs::write(base.join(name).join("data"), "edited").unwrap();
+            for backup in backups() {
+                assert_eq!(fs::read_to_string(backup.join(name).join("data")).unwrap(), "old");
+            }
+        }
+    }
+
+    #[test]
+    fn development_can_open_a_completed_upgrade_without_replacing_its_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join(".netcatty-upgrade");
+        check_development(&state).unwrap();
+        fs::create_dir_all(state.join("healthy")).unwrap();
+        fs::write(state.join("handoff"), "old").unwrap();
+        fs::write(state.join(BUILD), "previous").unwrap();
+        check_development(&state).unwrap();
+        assert_eq!(fs::read_to_string(state.join(BUILD)).unwrap(), "previous");
+    }
+
+    #[test]
+    fn unsigned_app_cannot_adopt_an_existing_profile_or_completed_upgrade() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let app = base.join("Netcatty.app");
         fs::create_dir(&app).unwrap();
+        fs::create_dir(base.join(PROFILES[0])).unwrap();
         assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::UnverifiedBuild));
-        for name in PROFILES {
-            let profile = base.join(name);
-            fs::create_dir(&profile).unwrap();
-            fs::write(profile.join("data"), b"original").unwrap();
-            assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::ExistingProfiles));
-            assert_eq!(fs::read(profile.join("data")).unwrap(), b"original");
-            fs::remove_dir_all(profile).unwrap();
-        }
         assert!(!base.join(BUILD).exists());
-        assert!(!base.join(".netcatty-upgrade").exists());
+        let state = base.join(".netcatty-upgrade");
+        fs::create_dir_all(state.join("healthy")).unwrap();
+        fs::write(state.join(BUILD), "previous").unwrap();
+        assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::UnverifiedBuild));
+        assert_eq!(fs::read_to_string(state.join(BUILD)).unwrap(), "previous");
     }
 
     #[test]
-    fn completed_update_and_interrupted_update_have_different_guidance() {
+    fn unfinished_upgrade_still_requires_the_installer() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let app = base.join("Netcatty.app");
-        fs::write(base.join(BUILD), b"previous").unwrap();
-        assert_eq!(check_launch(base, &app, None), Err(LaunchFailure::BuildMismatch));
         let state = base.join(".netcatty-upgrade");
         fs::create_dir(&state).unwrap();
-        fs::write(state.join(BUILD), b"previous").unwrap();
-        for phase in ["prepared", "pending", "committing", "failed", "healthy"] {
+        for phase in ["prepared", "pending", "committing", "failed"] {
             fs::create_dir(state.join(phase)).unwrap();
-            let expected = if phase == "healthy" {
-                LaunchFailure::BuildMismatch
-            } else {
-                LaunchFailure::Update
-            };
-            assert_eq!(check_launch(base, &app, None), Err(expected), "{phase}");
+            assert_eq!(check_development(&state), Err(LaunchFailure::Update));
+            assert_eq!(check_launch(base, &base.join("Netcatty.app"), None), Err(LaunchFailure::Update));
             fs::remove_dir(state.join(phase)).unwrap();
         }
-        assert_eq!(fs::read(state.join(BUILD)).unwrap(), b"previous");
-        assert_eq!(fs::read(base.join(BUILD)).unwrap(), b"previous");
     }
 
     #[test]
-    fn invalid_profile_path_is_a_startup_error() {
+    fn backup_failure_does_not_block_a_signed_replacement_or_overwrite_data() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        fs::write(base.join(PROFILES[0]), b"original").unwrap();
-        assert_eq!(check_launch(base, &base.join("Netcatty.app"), None), Err(LaunchFailure::Startup));
-        assert_eq!(fs::read(base.join(PROFILES[0])).unwrap(), b"original");
+        fs::write(base.join(BUILD), "previous").unwrap();
+        fs::write(base.join(PROFILES[0]), "original").unwrap();
+        accept_signed_build(base, base, "next").unwrap();
+        assert_eq!(fs::read_to_string(base.join(BUILD)).unwrap(), "next");
+        assert_eq!(fs::read_to_string(base.join(PROFILES[0])).unwrap(), "original");
     }
 }

@@ -883,17 +883,12 @@ mod tests {
             fs::write(dir.join("data"), b"original").unwrap();
         }
         let state = root.join(".netcatty-upgrade");
-        // Finder may be reopened after ShipIt replaces the app but before its
-        // new helper is invoked. No intent/state grants it access to profiles.
-        assert_eq!(
-            upgrade_macos::handoff::manual::check(&root, &app),
-            Err(upgrade_macos::LaunchFailure::ExistingProfiles)
-        );
+        // Before a transaction starts, opening a signed replacement directly
+        // is a manual install. A late helper must not adopt that install.
+        upgrade_macos::handoff::manual::check(&root, &app).unwrap();
         assert!(!state.exists());
-        assert!(!root.join(".netcatty-signed-build").exists());
+        assert!(root.join(".netcatty-signed-build").exists());
         profiles(&root, b"original");
-        // A native build receipt is not evidence of an Electron update.
-        fs::write(root.join(".netcatty-signed-build"), b"native-existing").unwrap();
         assert!(adopt_pair(&root, &app, &baseline, &mut child(&root, true)).is_err());
         fs::remove_file(root.join(".netcatty-signed-build")).unwrap();
         assert!(!state.exists());

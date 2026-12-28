@@ -13,16 +13,16 @@ The [build-packages workflow](../.github/workflows/build.yml) verifies pull requ
 Test the packaged executable with a copy of a synthetic 1.2.4 profile and
 default features. The `ui-tests` feature bypasses the first-run gate. Include
 an SSH host with SFTP sudo enabled and local, remote and dynamic forwards
-with auto-start off. Verify the IDs, settings and destinations after a cold
-restart. A dynamic rule has no fixed destination. Compare the original
+against a loopback test server. Enable auto-start on one valid rule only.
+Verify the IDs, settings and destinations after a cold restart. Confirm that
+only the selected rule starts. A dynamic rule has no fixed destination. Compare the original
 LevelDB files by SHA256 before and after the native launch.
 
-Keep Electron open on a second copy. The native app should show **Profile
-recovery** and leave the native vault, settings and first-window receipt
-absent. Fully quit Electron and choose **Retry** or press Enter. The main
-window should open in the same process. A corrupt database or a rule pointing
-to a missing host should keep the recovery window open. Keep both profile
-directories and any existing recovery files intact.
+Use a second copy to check that a locked or unreadable database cannot
+overwrite the original profile with empty data. A missing forwarding target
+must not start a connection. Confirm that valid hosts remain available when
+an unrelated display preference is obsolete. Normal upgrades should open the
+original data directly without a recovery prompt or a background import loop.
 
 ## Release candidates are manual downloads only
 
@@ -35,7 +35,9 @@ The RC keeps the signed migration ZIPs inside Actions for recovery checks only.
 Do not publish an update manifest, bump Homebrew or Nix, or promote a draft RC
 to stable. Rebuild the final version from its own reviewed commit and tag.
 Use a disposable profile and a separate machine or VM for manual testing.
-Do not overwrite a legacy Electron Mac installation with the native DMG.
+On macOS, quit the old app and replace it with the official signed app from the DMG or ZIP.
+Verify that hosts and groups appear on first launch and again after reopening.
+Include Electron 1.2.4, a completed 2.0.0 upgrade, successive RCs and the final build.
 
 ### Rehearse without publishing
 
@@ -104,8 +106,8 @@ must contain the tag commit. An equal or newer stable Latest blocks publication.
 Repeat the post-publication review above.
 
 Windows retains the unsigned 1.2.4 policy. Use the installed edition to
-update in place. macOS requires the in-app update for legacy installations,
-so do not automatically bump an external cask that would overwrite the app.
+update in place. macOS supports in-app updates and manual replacement
+with a signed build. Keep external package manager updates on the stable channel.
 Native successor update signing remains independent of this process.
 
 ## End-user prerequisites
@@ -160,9 +162,22 @@ Stop on any error. Keep the independent helper, both profiles, the candidate and
 
 The signed macOS GPUI bundle preserves `CFBundleExecutable=Netcatty` and `Contents/MacOS/Netcatty`; its sealed `NetcattyNativeRuntime=gpui` marker distinguishes it from Electron. Squirrel uses the executable name to rename the installed bundle; retaining the default name prevents removal of the original ShipIt launch path. Electron 1.2.4's updater uses Squirrel ShipIt to verify and replace the old application, then invokes the new ShipIt with `___launch___`. By that time the exact old application may have been deleted. The Developer ID packaging job embeds the official architecture-matched Electron 1.2.4 ZIP as `Contents/Resources/rollback.zip` **before** signing and notarization. The ZIP digest is pinned, its signed app is checked independently and the retained rescue is stored outside the installed app. This is a **compatible Electron 1.2.4 rescue baseline**, not proof of the version just overwritten. Earlier source versions need independent compatibility verification before they are advertised as supported.
 
-The new launch entry accepts only its signed installed bundle and the canonical Application Support directory for an ordinary, non-root account. A privileged ShipIt process is refused rather than opening root's data or guessing another user's directory. It retains a signed independent helper beside the app, waits for the installer and app processes to stop, verifies the rescue, publishes the existing durable two-profile transaction and the already-replaced handoff, then starts GPUI under the health monitor. Unsuccessful startup restores the original profile generation and the verified compatibility bundle; a healthy commit cannot be rolled back by this entry. The external recovery helper and all hidden recovery directories must be retained. A candidate without the pinned signed rescue is refused before its GPUI process starts. Do not drag over the installed application.
+The new launch entry accepts only its signed installed bundle and the canonical Application Support directory for an ordinary, non-root account. A privileged ShipIt process is refused rather than opening root's data or guessing another user's directory. It retains a signed independent helper beside the app, waits for the installer and app processes to stop, verifies the rescue, publishes the existing durable two-profile transaction and the already-replaced handoff, then starts GPUI under the health monitor. Unsuccessful startup restores the original profile generation and the verified compatibility bundle; a healthy commit cannot be rolled back by this entry. The external recovery helper and all hidden recovery directories must be retained. A candidate without the pinned signed rescue is refused before its GPUI process starts.
 
-If ShipIt is interrupted after replacing the application but before calling its new launch helper, no trusted launch intent exists. Finder launch stays blocked before opening either existing profile. Do not manually invoke `___launch___` to bypass that boundary. Quit both apps, keep both profiles and all hidden recovery files, and reinstall the exact previously used signed Electron version from the official release (1.2.4 only if that was the source). A healthy native installation must never be downgraded this way. This interruption is a documented manual recovery case, not an automatically adopted legacy update.
+### Manual macOS installation
+
+The first launch of a different official build uses the existing local profiles.
+It tries to copy them into a private `Netcatty Backup …` folder under
+`~/Library/Application Support` before opening them. If this additional copy
+fails the app logs the failure and still opens readable data. The manual path
+does not replace the app automatically on failure. The signed build record
+tracks the currently installed copy for the next in-app update.
+
+If ShipIt stopped before publishing an update transaction, a Finder launch
+follows this same manual path. An active transaction still belongs to the
+installer and its recovery helper. Preserve the original profiles and recovery
+files. A completed transaction allows a development build to open the profile
+without changing the last signed build record.
 
 The signed fixture tests exercise the post-replacement transaction and actual signed bundle checks with synthetic profiles and simulated child readiness. They do not replace an isolated test of the original Electron application's normal update UI, download/metadata verification, real ShipIt replacement and actual GPUI data/credential use. Keep production feeds unchanged until the complete test matrix passes.
 
