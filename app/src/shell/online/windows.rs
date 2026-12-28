@@ -1,20 +1,21 @@
 use std::{
     collections::BTreeMap,
-    ffi::c_void,
+    ffi::{CStr, c_void},
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Mutex,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 use windows_sys::Win32::{
-    Foundation::HANDLE,
+    Foundation::{FARPROC, HANDLE, WIN32_ERROR},
     NetworkManagement::IpHelper::{
-        CancelMibChangeNotify2, GetNetworkConnectivityHint, NotifyNetworkConnectivityHintChange,
+        CancelMibChangeNotify2, PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
     },
     Networking::WinSock::{
-        NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintLocalAccess,
-        NetworkConnectivityLevelHintNone, NL_NETWORK_CONNECTIVITY_HINT,
+        NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintInternetAccess,
+        NetworkConnectivityLevelHintLocalAccess, NetworkConnectivityLevelHintNone,
     },
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
 };
 
 #[derive(Default)]
@@ -50,14 +51,40 @@ pub(super) struct OnlineWatch {
 }
 
 pub(super) fn watch() -> Option<OnlineWatch> {
+    // CancelMibChangeNotify2 (Vista+) is a static import, so IP Helper remains
+    // loaded for the process lifetime. Borrow its handle without searching for a DLL.
+    // SAFETY: the module name is NUL-terminated. Do not free this borrowed handle.
+    let module = unsafe { GetModuleHandleW(windows_sys::w!("iphlpapi.dll")) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: resolve names only from the process-lifetime IP Helper module.
+    unsafe { watch_with(|name| GetProcAddress(module, name.as_ptr().cast())) }
+}
+
+// These two exports require Windows 10 2004. Resolve both before registering
+// anything. Earlier builds keep manual and scheduled sync without online hints.
+// SAFETY: lookup must return the named IP Helper export or None.
+unsafe fn watch_with(lookup: impl Fn(&CStr) -> FARPROC) -> Option<OnlineWatch> {
+    type Notify = unsafe extern "system" fn(
+        PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
+        *const c_void,
+        bool,
+        *mut HANDLE,
+    ) -> WIN32_ERROR;
+    type Get = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR;
+
+    // SAFETY: signatures match windows-sys IpHelper, including the BOOLEAN argument.
+    let notify: Notify =
+        unsafe { std::mem::transmute(lookup(c"NotifyNetworkConnectivityHintChange")?) };
+    let get: Get = unsafe { std::mem::transmute(lookup(c"GetNetworkConnectivityHint")?) };
+
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     WATCHES.lock().ok()?.insert(id, None);
     let mut handle = std::ptr::null_mut();
     // SAFETY: the callback only looks up the cookie. Windows fills the handle on success.
-    if unsafe { NotifyNetworkConnectivityHintChange(Some(changed), id as _, false, &mut handle) }
-        != 0
-    {
+    if unsafe { notify(Some(changed), id as _, false, &mut handle) } != 0 {
         WATCHES.lock().ok()?.remove(&id);
         return None;
     }
@@ -65,7 +92,7 @@ pub(super) fn watch() -> Option<OnlineWatch> {
     let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
     // SAFETY: the output is writable. A concurrent notification takes priority over
     // this initial sample. Never hold the callback lock across an IP Helper call.
-    if unsafe { GetNetworkConnectivityHint(&mut hint) } == 0 {
+    if unsafe { get(&mut hint) } == 0 {
         WATCHES.lock().ok()?.get_mut(&id)?.get_or_insert_with(|| {
             let mut edge = Edge::default();
             edge.observe(hint.ConnectivityLevel);
@@ -111,6 +138,40 @@ mod tests {
         NetworkConnectivityLevelHintLocalAccess as LAN, NetworkConnectivityLevelHintNone as DOWN,
         NetworkConnectivityLevelHintUnknown as UNKNOWN,
     };
+
+    #[test]
+    fn missing_either_hint_export_disables_the_watch() {
+        // SAFETY: use the real loaded module but hide one export at a time.
+        let module = unsafe { GetModuleHandleW(windows_sys::w!("iphlpapi.dll")) };
+        assert!(!module.is_null());
+        for missing in [
+            c"NotifyNetworkConnectivityHintChange",
+            c"GetNetworkConnectivityHint",
+        ] {
+            let watch = unsafe {
+                watch_with(|name| {
+                    if name == missing {
+                        None
+                    } else {
+                        GetProcAddress(module, name.as_ptr().cast())
+                    }
+                })
+            };
+            assert!(watch.is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Windows 10 2004 or newer with IP Helper notifications"]
+    fn live_watch_samples_and_unregisters() {
+        for _ in 0..3 {
+            let watch = watch().expect("register connectivity hints");
+            let id = watch.id;
+            assert!(WATCHES.lock().unwrap()[&id].is_some());
+            drop(watch);
+            assert!(!WATCHES.lock().unwrap().contains_key(&id));
+        }
+    }
 
     #[test]
     fn only_a_known_recovery_sets_the_online_hint() {
