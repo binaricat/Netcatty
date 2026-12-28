@@ -7,6 +7,7 @@ on:
       - 'nix/**'
       - '.github/scripts/update-nix-release.js'
       - '.github/scripts/test-update-nix-release.js'
+      - '.github/scripts/nix-graphical-smoke.py'
       - '.github/workflows/nix-package.yml'
   workflow_dispatch:
 permissions:
@@ -38,7 +39,7 @@ jobs:
       - name: Install Nix and headless display tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers
+          sudo apt-get install -y xvfb xauth xdotool x11-utils openbox imagemagick dbus-x11 mesa-vulkan-drivers
           # Ubuntu 24.04 runner policy denies the AppImage FHS bubblewrap uid map.
           # Use the supported Ubuntu 22.04 hosts with Nix's official single-user
           # installer on these disposable, read-only GitHub jobs.
@@ -62,30 +63,18 @@ jobs:
           test -n "$icd"
           echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          # Resolve the exact AppImage executable from the built package's closure.
+          mapfile -t extracted < <(nix-store --query --requisites "$(readlink -f result)" | grep -E '/[^/]+-netcatty-[^/]+-extracted$')
+          test "${#extracted[@]}" -eq 1
+          test -x "${extracted[0]}/usr/bin/netcatty"
+          echo "NETCATTY_SMOKE_EXE=${extracted[0]}/usr/bin/netcatty" >> "$GITHUB_ENV"
       - name: Start installed application on an isolated display
         run: |
-          profile="$(mktemp -d)"
-          mkdir -p "$profile/home" "$profile/config" "$profile/data" "$profile/cache" "$profile/runtime"
-          chmod 700 "$profile/runtime"
-          export NETCATTY_SMOKE_PROFILE="$profile"
-          timeout 90s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- bash -euo pipefail -c '
-            export HOME="$NETCATTY_SMOKE_PROFILE/home"
-            export XDG_CONFIG_HOME="$NETCATTY_SMOKE_PROFILE/config"
-            export XDG_DATA_HOME="$NETCATTY_SMOKE_PROFILE/data"
-            export XDG_CACHE_HOME="$NETCATTY_SMOKE_PROFILE/cache"
-            export XDG_RUNTIME_DIR="$NETCATTY_SMOKE_PROFILE/runtime"
-            export RUST_BACKTRACE=1
-            result/bin/netcatty >"$NETCATTY_SMOKE_PROFILE/netcatty.log" 2>&1 &
-            pid=$!
-            trap "kill $pid 2>/dev/null || true; cat \"$NETCATTY_SMOKE_PROFILE/netcatty.log\"" EXIT
-            for attempt in $(seq 1 45); do
-              kill -0 "$pid"
-              if xdotool search --onlyvisible --name Netcatty >/dev/null 2>&1; then
-                echo "Netcatty window opened"
-                exit 0
-              fi
-              sleep 1
-            done
-            echo "Netcatty window did not open" >&2
-            exit 1
-          '
+          timeout 120s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 .github/scripts/nix-graphical-smoke.py result/bin/netcatty "$NETCATTY_SMOKE_EXE" "$RUNNER_TEMP/nix-window-evidence"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: nix-window-${{ matrix.system }}
+          path: ${{ runner.temp }}/nix-window-evidence
+          if-no-files-found: ignore
