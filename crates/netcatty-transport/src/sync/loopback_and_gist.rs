@@ -546,18 +546,19 @@ impl GithubGistSyncProvider {
             .json()
             .await
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
-        let found = items.into_iter().find_map(|g| {
-            let desc = g.get("description").and_then(Value::as_str).unwrap_or("");
-            let has_file = g
-                .get("files")
-                .and_then(|f| f.get(&self.filename))
-                .is_some();
-            if desc == GITHUB_GIST_DESCRIPTION && has_file {
-                g.get("id").and_then(Value::as_str).map(ToString::to_string)
-            } else {
-                None
-            }
-        });
+        // Prefer the existing 2.0 destination even if a 1.x backup was updated
+        // more recently. Electron used a different, exact description.
+        let find = |description: &str| {
+            items.iter().find_map(|gist| {
+                if gist.get("description")?.as_str()? != description {
+                    return None;
+                }
+                gist.get("files")?.get(&self.filename)?.as_object()?;
+                gist.get("id")?.as_str().map(str::to_owned)
+            })
+        };
+        let found = find(GITHUB_GIST_DESCRIPTION)
+            .or_else(|| find(netcatty_domain::models::SyncConstants::GIST_DESCRIPTION));
         if let Some(ref id) = found {
             *self.gist_id.lock() = Some(id.clone());
         }
@@ -701,8 +702,8 @@ impl GithubGistSyncProvider {
     }
 
     async fn patch_content(&self, id: &str, content: &str) -> Result<Value, TransportError> {
+        // Preserve the description so Electron can still discover its own backup.
         let payload = json!({
-            "description": "Netcatty Encrypted Vault Sync",
             "public": false,
             "files": { &self.filename: { "content": content } }
         });
@@ -792,7 +793,7 @@ impl GithubGistSyncProvider {
 
     async fn create_gist(&self, content: &str) -> Result<String, TransportError> {
         let payload = json!({
-            "description": "Netcatty Encrypted Vault Sync",
+            "description": GITHUB_GIST_DESCRIPTION,
             "public": false,
             "files": { &self.filename: { "content": content } }
         });
