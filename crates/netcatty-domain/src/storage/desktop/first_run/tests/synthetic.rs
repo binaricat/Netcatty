@@ -137,6 +137,51 @@ fn malformed_system_preferences_are_only_repaired_in_a_new_seed() {
 }
 
 #[test]
+fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let forwards = json!([
+        {"id":"db","label":"DB","type":"local","bindAddress":"127.0.0.1","localPort":15432,
+         "remoteHost":"db.invalid","remotePort":5432,"hostId":"deleted","createdAt":1,
+         "autoStart":false,"autoReconnect":false,"status":"active"},
+        {"id":"socks","label":"SOCKS","type":"dynamic","bindAddress":"127.0.0.1",
+         "localPort":1080,"hostId":"ssh","createdAt":2,"autoStart":true}
+    ]);
+    install_fixture(
+        &root,
+        &[
+            ("netcatty_hosts_v1", r#"[{"id":"ssh","label":"SSH","hostname":"ssh.invalid"}]"#),
+            ("netcatty_port_forwarding_v1", &forwards.to_string()),
+        ],
+    );
+    let native = root.join("netcatty-gpui");
+    let store = FileVaultStore::with_dir(native.clone());
+    let report = store
+        .import_from(&root, VaultSnapshot::default, |count| {
+            assert_eq!(count, 1);
+            true
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.skipped_forwards, 0);
+    store.confirm_desktop_import().unwrap();
+
+    let reopened = FileVaultStore::with_dir(native);
+    let rules = reopened.load_snapshot().unwrap().payload.port_forwarding_rules;
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].host_id, None);
+    assert_eq!(rules[0].auto_start, Some(false));
+    assert_eq!(rules[0].auto_reconnect, Some(false));
+    assert_eq!(rules[0].status, crate::models::PortForwardStatus::Inactive);
+    assert_eq!(rules[0].remote_port, Some(5432));
+    assert_eq!(rules[1].host_id.as_deref(), Some("ssh"));
+    assert_eq!(rules[1].auto_start, Some(true));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn synthetic_mixed_address_book_and_corrupt_idb_never_commit_a_subset() {
     for portable in [false, true] {
         let dir = std::env::temp_dir()

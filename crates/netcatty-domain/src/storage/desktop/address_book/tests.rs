@@ -577,6 +577,40 @@ fn same_profile_does_not_admit_opaque_execution_or_redirect_routes() {
 }
 
 #[test]
+fn disabled_orphan_exception_requires_same_profile_and_both_flags_off() {
+    let mut data = SyncPayload::default();
+    transfer_same_profile(
+        &mut data,
+        vec![saved_local("shell", json!({}))],
+        vec![],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(data.hosts.len(), 1);
+    let rule = json!({
+        "id":"db","label":"db","type":"local","localPort":15432,"bindAddress":"127.0.0.1",
+        "remoteHost":"db.invalid","remotePort":5432,"hostId":"deleted","createdAt":1,
+        "autoStart":false,"autoReconnect":false
+    });
+    let never = |_: usize| -> bool { panic!("missing host must not prompt for startup") };
+    assert_eq!(forwards::transfer(&mut data, vec![rule.clone()], never), 1);
+    for id in ["", "shell"] {
+        let mut row = rule.clone();
+        row["hostId"] = json!(id);
+        assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 1);
+    }
+    for field in ["autoStart", "autoReconnect"] {
+        for value in [json!(true), Value::Null] {
+            let mut row = rule.clone();
+            row[field] = value;
+            assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 1);
+            assert!(data.port_forwarding_rules.is_empty());
+        }
+    }
+}
+
+#[test]
 fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
     let mut data = SyncPayload::default();
     transfer_same_profile(
