@@ -69,6 +69,7 @@ impl SyncRuntime {
                 };
                 return Some(Self {
                     desktop_pending: false,
+                    desktop_webdav_pending: false,
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
                     review_snapshot: None,
@@ -116,6 +117,7 @@ impl SyncRuntime {
     fn empty(checkpoints_dir: PathBuf) -> Self {
         Self {
             desktop_pending: false,
+            desktop_webdav_pending: false,
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,

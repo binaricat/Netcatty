@@ -4,7 +4,7 @@ use super::*;
 use crate::runtime::{
     cloud_connections, settings_runtime::SettingsRuntime, vault_runtime::VaultRuntime,
 };
-use netcatty_domain::storage::ProfileSecrets;
+use netcatty_domain::storage::{DesktopSync, ProfileSecrets};
 use zeroize::Zeroizing;
 
 const SLOT: &str = "master-password-v1";
@@ -35,27 +35,39 @@ impl SyncRuntime {
         &mut self,
         hosts: &[String],
     ) -> Result<Option<RememberedSession>, DomainError> {
-        use netcatty_domain::storage::DesktopSync;
         let root = self
             .state
             .checkpoints_dir
             .parent()
             .ok_or(DomainError::DecryptionFailed)?;
         let mut settings = SettingsRuntime::open_in_dir(root.into())?;
+        let handoff = Self::read_desktop(&settings, hosts)?;
+        self.adopt_desktop(&mut settings, handoff)
+    }
+
+    fn read_desktop(
+        settings: &SettingsRuntime,
+        hosts: &[String],
+    ) -> Result<Option<DesktopSync>, DomainError> {
         let verifier = settings
             .app_lock_verifier()
             .filter(|_| settings.is_app_lock_configured())
             .cloned();
         let source = settings.local_ui("desktopSyncSource");
         let webdav = settings.local_ui("desktopWebDavSource");
-        let handoff = DesktopSync::load(root, verifier.as_ref(), source, webdav, hosts)?;
-        self.adopt_desktop(&mut settings, handoff)
+        DesktopSync::load(
+            settings.root_dir(),
+            verifier.as_ref(),
+            source,
+            webdav,
+            hosts,
+        )
     }
 
     fn adopt_desktop(
         &mut self,
-        settings: &mut crate::runtime::settings_runtime::SettingsRuntime,
-        handoff: Option<netcatty_domain::storage::DesktopSync>,
+        settings: &mut SettingsRuntime,
+        handoff: Option<DesktopSync>,
     ) -> Result<Option<RememberedSession>, DomainError> {
         if !self.desktop_pending || self.state.master_key_config.is_some() {
             return Ok(None);
@@ -162,6 +174,9 @@ impl SyncRuntime {
                 let _ = store.set_secret(SLOT, &password);
             }
         }
+        // An app lock can discard the candidate before publication. Retain
+        // only intent, never the plaintext or a lock across app-lock epochs.
+        self.desktop_webdav_pending = webdav.is_some();
         Ok(Some(RememberedSession {
             _lock: lock,
             key,
@@ -220,12 +235,24 @@ impl SyncRuntime {
             None if self.state.last_synced_base.is_some() => return None,
             None => None,
         };
+        let webdav = self
+            .desktop_webdav_pending
+            .then(|| {
+                let root = self.state.checkpoints_dir.parent()?;
+                let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
+                let handoff = Self::read_desktop(&settings, &[]).ok()??;
+                if &handoff.config != config || handoff.password.as_deref() != Some(&*password) {
+                    return None;
+                }
+                Some((handoff.drafts["webdav"].clone(), handoff.webdav_password?))
+            })
+            .flatten();
         Some(RememberedSession {
             _lock: lock,
             key,
             password,
             base,
-            webdav: None,
+            webdav,
         })
     }
 
@@ -237,6 +264,7 @@ impl SyncRuntime {
         if !self.can_restore_session() {
             return;
         }
+        self.desktop_webdav_pending = false;
         if let (Some((draft, password)), Some((settings, vault))) = (candidate.webdav, profile) {
             // The shell has rechecked the lock epoch. A missing keychain must
             // not prevent unlocking the vault or require a startup prompt.
