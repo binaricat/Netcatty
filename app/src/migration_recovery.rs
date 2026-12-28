@@ -13,7 +13,7 @@ const RECEIPT: &str = "Netcatty could not verify the pending import. Keep both p
 #[cfg(target_os = "linux")]
 const LOCK: &str = "Cannot verify the original lock. System unlock and unknown lock formats are unsupported. Keep both profiles and reopen the previous version.\n无法验证原版本应用锁。暂不支持系统解锁或未知锁格式。请保留两个资料目录，并用原版本打开资料。";
 #[cfg(target_os = "linux")]
-const SECRET: &str = "Netcatty could not safely access credentials. Your original profile is unchanged.\n\nShared Chromium entry in KWallet: unlocking cannot enable import. Keep the profile and wallet and use the previous version under the same account.\n\nNetcatty-only Secret Service entry: quit the previous app, unlock the original keyring, allow access and saving, then retry.\n\n无法安全访问凭据，原资料未修改。若使用 KWallet 共享 Chromium 条目，解锁也无法导入。请保留原资料和钱包，用原账户打开原版本。若使用 Netcatty 专属 Secret Service 条目，请退出原版本，解锁原密钥环并允许读写，再重试。";
+const SECRET: &str = "Netcatty could not access the original system keyring credentials. Your original profile is unchanged. Quit the previous app, unlock the original keyring or KWallet, allow access, and retry.\n\nNetcatty 暂时无法读取系统密钥环中的原凭据，原资料未修改。请退出原版本，解锁原密钥环或 KWallet 并允许访问后重试。";
 
 enum Route {
     Ready,
