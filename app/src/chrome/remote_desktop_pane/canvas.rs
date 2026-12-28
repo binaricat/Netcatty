@@ -263,6 +263,11 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 let next = mask_down_l.get() | 1;
                 mask_down_l.set(next);
                 if let Some((x, y)) = map_pt(ev.position, bounds_down_l.get()) {
+                    if canvas_focus_l.is_focused(w) {
+                        for action in reconcile_canvas_modifiers(&sid_down_l, ev.modifiers, cx) {
+                            on_down_l(v, action, w, cx);
+                        }
+                    }
                     on_down_l(v, RemoteDesktopAction::PointerEvent { x, y, buttons: next }, w, cx);
                 }
             }),
@@ -296,6 +301,11 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 let next = mask_down_m.get() | 2;
                 mask_down_m.set(next);
                 if let Some((x, y)) = map_pt(ev.position, bounds_down_m.get()) {
+                    if canvas_focus_m.is_focused(w) {
+                        for action in reconcile_canvas_modifiers(&sid_down_m, ev.modifiers, cx) {
+                            on_down_m(v, action, w, cx);
+                        }
+                    }
                     on_down_m(v, RemoteDesktopAction::PointerEvent { x, y, buttons: next }, w, cx);
                 }
             }),
@@ -329,6 +339,11 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 let next = mask_down_r.get() | 4;
                 mask_down_r.set(next);
                 if let Some((x, y)) = map_pt(ev.position, bounds_down_r.get()) {
+                    if canvas_focus_r.is_focused(w) {
+                        for action in reconcile_canvas_modifiers(&sid_down_r, ev.modifiers, cx) {
+                            on_down_r(v, action, w, cx);
+                        }
+                    }
                     on_down_r(v, RemoteDesktopAction::PointerEvent { x, y, buttons: next }, w, cx);
                 }
             }),
@@ -413,18 +428,12 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
             }
         }))
         )
-        .on_modifiers_changed(cx.listener(move |v,event:&ModifiersChangedEvent,w,cx| {
-            if view_only || !modifiers_focus.is_focused(w) {return;}
-            let m=event.modifiers;
-            let ctrl=m.control || (map_cmd_to_ctrl && m.platform);
-            let states=if protocol==HostProtocol::Rdp {[(0x1d,ctrl),(0x38,m.alt),(0x2a,m.shift),(0xe05b,m.platform && !map_cmd_to_ctrl)]}
-                else {[(0xffe3,ctrl),(0xffe9,m.alt),(0xffe1,m.shift),(0xffeb,m.platform && !map_cmd_to_ctrl)]};
-            for (keysym,pressed) in states {
-                let mut changed=false;
-                mutate_session_ui(&modifiers_tab,cx,|ui|{
-                    changed=if pressed {ui.pressed_keys.insert(keysym)} else {ui.pressed_keys.remove(&keysym)};
-                });
-                if changed {modifiers_view(v,RemoteDesktopAction::KeyPress{keysym,pressed},w,cx);}
+        .on_modifiers_changed(cx.listener(move |v, event: &ModifiersChangedEvent, w, cx| {
+            if view_only || !modifiers_focus.is_focused(w) {
+                return;
+            }
+            for action in reconcile_canvas_modifiers(&modifiers_tab, event.modifiers, cx) {
+                modifiers_view(v, action, w, cx);
             }
         }))
         // Bidirectional keyboard input: BOTH `on_key_down` (pressed: true) AND `on_key_up` (pressed: false)!

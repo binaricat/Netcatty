@@ -55,7 +55,73 @@ impl ReleasedInputs {
     }
 }
 
+// Focus changes can hide modifier transitions from the canvas, and takeover
+// releases keys before the click. Reconcile after both, before the button.
+pub(crate) fn reconcile_canvas_modifiers(
+    id: &str,
+    modifiers: Modifiers,
+    cx: &mut App,
+) -> Vec<RemoteDesktopAction> {
+    if !cx.has_global::<RemoteDesktopUiGlobal>() {
+        return Vec::new();
+    }
+    cx.global_mut::<RemoteDesktopUiGlobal>()
+        .sessions
+        .get_mut(id)
+        .map(|ui| ui.reconcile_modifiers(modifiers))
+        .unwrap_or_default()
+}
+
 impl RemoteDesktopSessionUi {
+    // GPUI reports aggregate flags. Keep either physical side already sent,
+    // and use the left key only when the peer has neither side down.
+    pub(in crate::chrome::remote_desktop_pane) fn reconcile_modifiers(
+        &mut self,
+        modifiers: Modifiers,
+    ) -> Vec<RemoteDesktopAction> {
+        let pairs = if self.is_rdp {
+            use rdp_scancode::*;
+            [
+                (CONTROL_LEFT, CONTROL_RIGHT),
+                (ALT_LEFT, ALT_RIGHT),
+                (SHIFT_LEFT, SHIFT_RIGHT),
+                (META_LEFT, META_RIGHT),
+            ].map(|(l, r)| (u32::from(l), u32::from(r)))
+        } else {
+            use vnc_keymap::*;
+            [
+                (XK_CONTROL_L, XK_CONTROL_R),
+                (XK_ALT_L, XK_ALT_R),
+                (XK_SHIFT_L, XK_SHIFT_R),
+                (XK_SUPER_L, XK_SUPER_R),
+            ]
+        };
+        let held = [
+            modifiers.control || (self.map_cmd_to_ctrl && modifiers.platform),
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.platform && !self.map_cmd_to_ctrl,
+        ];
+        let mut actions = Vec::new();
+        // Drop stale keys first so they cannot modify a newly pressed key.
+        for ((left, right), down) in pairs.into_iter().zip(held) {
+            if !down {
+                for keysym in [left, right] {
+                    if self.pressed_keys.remove(&keysym) {
+                        self.vnc_keydowns.retain(|_, sent| *sent != keysym);
+                        actions.push(RemoteDesktopAction::KeyPress { keysym, pressed: false });
+                    }
+                }
+            }
+        }
+        for ((left, right), down) in pairs.into_iter().zip(held) {
+            if down && !self.pressed_keys.contains(&right) && self.pressed_keys.insert(left) {
+                actions.push(RemoteDesktopAction::KeyPress { keysym: left, pressed: true });
+            }
+        }
+        actions
+    }
+
     // Match key-up to the symbol actually sent, even if Shift or the text
     // layout changed while the key was held. Repeat presses keep that symbol.
     pub(in crate::chrome::remote_desktop_pane) fn press_vnc_key(&mut self, key: &str, symbol: u32) -> u32 {
@@ -164,5 +230,40 @@ pub(crate) fn release_hidden_inputs(
                 .release_inputs(false)
                 .enqueue(id, state.is_rdp, controller);
         }
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn modifier_snapshots_preserve_sides_and_shared_command_control() {
+    for (protocol, left, right, ctrl, alt, meta) in [
+        (HostProtocol::Rdp, 0x2a, 0x36, 0x1d, 0x38, 0xe05b),
+        (HostProtocol::Vnc, 0xffe1, 0xffe2, 0xffe3, 0xffe9, 0xffeb),
+    ] {
+        let mut ui = RemoteDesktopSessionUi::for_protocol(protocol, "", None);
+        ui.map_cmd_to_ctrl = true;
+        let none = Modifiers::default();
+        let shift = Modifiers { shift: true, ..none };
+        ui.pressed_keys.extend([right, 0x20]);
+        assert!(ui.reconcile_modifiers(shift).is_empty());
+        ui.pressed_keys.insert(left);
+        assert!(ui.reconcile_modifiers(shift).is_empty());
+
+        let mut edges = |flags| {
+            ui.reconcile_modifiers(flags).into_iter().map(|action| match action {
+                RemoteDesktopAction::KeyPress { keysym, pressed } => (keysym, pressed),
+                _ => panic!("unexpected non-key action"),
+            }).collect::<Vec<_>>()
+        };
+        let cmd = Modifiers { platform: true, ..none };
+        assert_eq!(edges(cmd), [(left, false), (right, false), (ctrl, true)]);
+        assert!(edges(Modifiers { control: true, ..cmd }).is_empty());
+        assert!(edges(Modifiers { control: true, ..none }).is_empty());
+        assert_eq!(edges(none), [(ctrl, false)]);
+        ui.map_cmd_to_ctrl = false;
+        ui.reconcile_modifiers(Modifiers { alt: true, ..cmd });
+        assert_eq!(ui.pressed_keys, HashSet::from([0x20, alt, meta]));
+        ui.reconcile_modifiers(none);
+        assert_eq!(ui.pressed_keys, HashSet::from([0x20]));
     }
 }
