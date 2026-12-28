@@ -376,7 +376,11 @@ pub(super) fn render_sync_status_and_backups(
         })
         .when(
             any_connected || view.state.sync_webdav_key_pending,
-            |panel| panel.child(setting_card(tokens, vec![status_row])),
+            |panel| {
+                let mut rows = vec![status_row];
+                rows.extend(transfer_rows(view, tokens, ui, cx));
+                panel.child(setting_card(tokens, rows))
+            },
         )
         .child(
             render_local_backups_panel(view, tokens, ui, false, cx).at_setting(

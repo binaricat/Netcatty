@@ -319,6 +319,7 @@ pub(in crate::chrome::settings) fn render_settings_select(
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
     let layout = match (layout, id) {
+        (_, "sync-webdav-auth") => SelectLayout::FullWidth,
         (SelectLayout::Auto(width), "term-workspace-focus" | "term-autocomplete-scope" | "term-password-assist" | "term-local-shell" | "term-right-click" | "term-middle-click" | "term-dynamic-tab-title"
             | "term-disconnected-notice" | "term-tab-double-click" | "term-osc-notifications"
             | "term-osc52-clipboard" | "term-link-modifier" | "term-host-info-bar-title-mode" | "term-default-proxy-profile") =>
@@ -396,7 +397,7 @@ pub(in crate::chrome::settings) fn render_settings_select(
                             options,
                             &ui,
                         )
-                        .when(view.state.mcp_dialog.is_some() || (id.starts_with("pset-") && view.plugin_preferences.is_some()), |popover| popover.in_dialog())
+                        .when(view.state.sync_provider_dialog.is_some() || view.state.mcp_dialog.is_some() || (id.starts_with("pset-") && view.plugin_preferences.is_some()), |popover| popover.in_dialog())
                         .selected(current)
                         .settings_style()
                         .min_w(min_width.max(192.0))

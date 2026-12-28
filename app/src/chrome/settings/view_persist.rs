@@ -656,7 +656,7 @@ impl SettingsWindowView {
                     }
                 }
                 if saved {
-                    view.clear_storage_form(provider_idx, cx);
+                    view.close_provider_dialog(cx);
                     if let Some(key) = match target.as_str() {
                         "webdav" => Some("cloudSync.connect.webdav.success"),
                         "s3" => Some("cloudSync.connect.s3.success"),

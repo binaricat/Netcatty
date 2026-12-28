@@ -480,7 +480,6 @@ pub struct CloudProviderState {
     pub account: Option<String>,
     pub last_error: Option<String>,
     pub busy: bool,
-    pub expanded: bool,
     pub creds: SyncProviderCredentials,
 }
 
@@ -753,6 +752,7 @@ pub struct SettingsState {
     pub(crate) sync_browser_oauth: Option<sync_oauth::BrowserOAuthState>,
     pub(crate) sync_oauth_attempt_seq: u64,
     pub(super) storage_draft: tab_sync::StorageDraft,
+    pub sync_provider_dialog: Option<String>,
     pub sync_providers: Vec<CloudProviderState>,
     pub sync_backups: Vec<netcatty_domain::models::VaultBackupInfo>,
     pub backup_encryption_available: bool,

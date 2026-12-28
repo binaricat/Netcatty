@@ -756,14 +756,14 @@ fn toolbar_cloud_account_contacts_provider_syncs_reopens_and_disconnects() {
     click(&mut settings, "sync-master-ack-box");
     click(&mut settings, "sync-toggle-master-key");
     wait_for_control(&mut settings, "sync-change-master-key");
-    scroll_click(&mut settings, "sync-provider-toggle-github");
+    scroll_click(&mut settings, "sync-provider-oauth-github");
     // Empty credentials fail locally. Closing the form must not hide the reason.
-    scroll_click(&mut settings, "sync-provider-test-github");
+    click(&mut settings, "sync-provider-test-github");
     wait_for_control(&mut settings, "sync-provider-error");
-    scroll_click(&mut settings, "sync-provider-toggle-github");
+    click(&mut settings, "sync-provider-cancel");
     wait_until_missing(&mut settings, "sync-provider-test-github");
     assert!(settings.debug_bounds("sync-provider-error").is_some());
-    scroll_click(&mut settings, "sync-provider-toggle-github");
+    scroll_click(&mut settings, "sync-provider-oauth-github");
     settings.update(|w, cx| {
         for (id, value) in [
             (
@@ -776,7 +776,7 @@ fn toolbar_cloud_account_contacts_provider_syncs_reopens_and_disconnects() {
             UiInputRegistry::set_value(id, value, w, cx);
         }
     });
-    scroll_click(&mut settings, "sync-provider-test-github");
+    click(&mut settings, "sync-provider-test-github");
     wait_for_control(&mut settings, "sync-provider-disconnect-github");
     wait_until_missing(&mut settings, "sync-provider-error");
     let status = |ui: &mut VisualTestContext| {
@@ -826,7 +826,6 @@ fn toolbar_cloud_account_contacts_provider_syncs_reopens_and_disconnects() {
     assert!(!encrypted.contains("only in encrypted cloud content"));
     // The connected card exposes history with credentials collapsed. A
     // revision must be previewed before a restore action can be invoked.
-    scroll_click(&mut settings, "sync-provider-toggle-github");
     wait_until_missing(&mut settings, "sync-provider-test-github");
     scroll_click(&mut settings, "sync-provider-history-github");
     wait_for_control(&mut settings, "sync-gist-preview-abcdef12");
@@ -1255,6 +1254,7 @@ fn drive_background_and_manual_sync_share_the_applied_revision_after_reopen() {
 
 #[::core::prelude::v1::test]
 fn automatic_sync_refreshes_an_applied_download_and_reports_the_failing_mirror() {
+    use super::ui_test_support::scroll_click;
     use crate::runtime::cloud_connections::{self, Connection, SyncProviderCredentials};
     use crate::runtime::sync_runtime::tests::spawn_mock_gist_server;
     use netcatty_domain::crypto::{CryptoService, EncryptMeta, WebCryptoCompatibleCrypto};
@@ -1319,11 +1319,15 @@ fn automatic_sync_refreshes_an_applied_download_and_reports_the_failing_mirror()
         root.downcast::<gpui_kit::base::Root>().unwrap().read(cx).view().clone()
             .downcast::<crate::chrome::settings::SettingsWindowView>().unwrap()
     }).unwrap());
-    main.update(|_, cx| view.update(cx, |v, _| {
-        let p = v.state.sync_providers.iter_mut().find(|p| p.id == "webdav").unwrap();
-        p.expanded = true;
-        p.creds.webdav_path = "unsaved".into();
-    }));
+    let mut settings = VisualTestContext::from_window(handle, &app);
+    settings.update(|w, cx| w.render_frame(cx));
+    click(&mut settings, "settings-tab-sync");
+    scroll_click(&mut settings, "sync-provider-edit-webdav");
+    wait_for_control(&mut settings, "sync-provider-dialog-webdav");
+    let owner = settings.update(|w, cx| {
+        UiInputRegistry::set_value("settings.sync.webdav.path", "unsaved", w, cx);
+        w.window_handle().window_id()
+    });
     main.update(|_, cx| shell.update(cx, |s, cx| s.tick_auto_sync(Instant::now(), cx)));
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -1366,8 +1370,9 @@ fn automatic_sync_refreshes_an_applied_download_and_reports_the_failing_mirror()
                 let cards = &view.read(cx).state.sync_providers;
                 let dav = cards.iter().find(|p| p.id == "webdav").unwrap();
                 let gh = cards.iter().find(|p| p.id == "github").unwrap();
-                assert!(dav.expanded);
-                assert_eq!(dav.creds.webdav_path, "unsaved");
+                assert_eq!(view.read(cx).state.sync_provider_dialog.as_deref(), Some("webdav"));
+                assert_eq!(UiInputRegistry::value(owner, "settings.sync.webdav.path", cx), "unsaved");
+                assert_eq!(dav.creds.webdav_path, "dav/vault");
                 let saved = cloud_connections::list(shell.read(cx).settings_runtime.as_ref().unwrap());
                 (saved["webdav"].last_version, dav.last_error.clone(), gh.last_error.is_some(),
                     shell.read(cx).ungrouped_hosts.len())
@@ -1595,13 +1600,22 @@ fn exercise_webdav_auth(digest: bool) {
     wait_for_control(&mut settings, "sync-change-master-key");
     scroll_click(&mut settings, "sync-provider-connect-webdav");
     wait_for_control(&mut settings, "sync-provider-test-webdav");
+    let modal = settings.debug_bounds("sync-provider-dialog-webdav").unwrap();
+    assert_eq!(modal.size.width, px(460.));
+    let viewport = settings.update(|w, _| w.viewport_size());
+    assert!((modal.center().x - viewport.width * 0.5).abs() <= px(0.5));
+    assert!((modal.center().y - viewport.height * 0.5).abs() <= px(0.5));
+    settings.simulate_keystrokes("escape");
+    wait_until_missing(&mut settings, "sync-provider-dialog-webdav");
+    scroll_click(&mut settings, "sync-provider-connect-webdav");
+    wait_for_control(&mut settings, "sync-provider-dialog-webdav");
     // Closing must discard unsaved credentials and the selected auth scheme.
     settings.update(|w, cx| UiInputRegistry::set_value("settings.sync.webdav.username", "discard", w, cx));
-    scroll_click(&mut settings, "sync-webdav-auth");
+    click(&mut settings, "sync-webdav-auth");
     click(&mut settings, "sync-webdav-auth-popover-option-2");
-    scroll_click(&mut settings, "sync-provider-toggle-webdav");
+    click(&mut settings, "sync-provider-cancel");
     wait_until_missing(&mut settings, "sync-provider-test-webdav");
-    scroll_click(&mut settings, "sync-provider-toggle-webdav");
+    scroll_click(&mut settings, "sync-provider-connect-webdav");
     wait_for_control(&mut settings, "sync-provider-test-webdav");
     settings.update(|w, cx| {
         assert!(UiInputRegistry::value(w.window_handle().window_id(), "settings.sync.webdav.username", cx).is_empty());
@@ -1609,14 +1623,14 @@ fn exercise_webdav_auth(digest: bool) {
         UiInputRegistry::set_value("settings.sync.webdav.username", "fixture", w, cx);
         UiInputRegistry::set_value("settings.sync.webdav.password", " fixture-password ", w, cx);
     });
-    scroll_click(&mut settings, "sync-webdav-auth");
+    click(&mut settings, "sync-webdav-auth");
     click(&mut settings, "sync-webdav-auth-popover-option-2");
     settings.update(|w, cx| UiInputRegistry::set_value("settings.sync.webdav.token", " local-webdav-fixture ", w, cx));
     if digest {
-        scroll_click(&mut settings, "sync-webdav-auth");
+        click(&mut settings, "sync-webdav-auth");
         click(&mut settings, "sync-webdav-auth-popover-option-1");
     }
-    scroll_click(&mut settings, "sync-provider-test-webdav");
+    click(&mut settings, "sync-provider-test-webdav");
     wait_for_control(&mut settings, "sync-provider-disconnect-webdav");
     wait_until_missing(&mut settings, "sync-provider-test-webdav");
     server.join().unwrap();
@@ -1634,13 +1648,13 @@ fn exercise_webdav_auth(digest: bool) {
             }
             peer.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"other\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
-        scroll_click(&mut settings, "sync-provider-toggle-webdav");
+        scroll_click(&mut settings, "sync-provider-edit-webdav");
         wait_for_control(&mut settings, "sync-provider-test-webdav");
         settings.update(|w, cx| {
             UiInputRegistry::set_value("settings.sync.webdav.url", &invalid, w, cx);
             UiInputRegistry::set_value("settings.sync.webdav.password", "wrong", w, cx);
         });
-        scroll_click(&mut settings, "sync-provider-test-webdav");
+        click(&mut settings, "sync-provider-test-webdav");
         wait_for_control(&mut settings, "sync-provider-error-webdav");
         responder.join().unwrap();
         let disk = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
@@ -1710,6 +1724,10 @@ fn s3_settings_back_up_and_reopen_the_nested_file_with_temporary_credentials() {
     click(&mut settings, "sync-toggle-master-key");
     wait_for_control(&mut settings, "sync-change-master-key");
     scroll_click(&mut settings, "sync-provider-connect-s3");
+    wait_for_control(&mut settings, "sync-provider-dialog-s3");
+    let modal = settings.debug_bounds("sync-provider-dialog-s3").unwrap();
+    assert_eq!(modal.size.width, px(520.));
+    assert!(modal.size.height <= settings.update(|w, _| w.viewport_size().height * 0.8) + px(1.));
     settings.update(|w,cx| {
         for (field, value) in [
             ("endpoint", format!("{base}/gateway")), ("region", "local".into()), ("bucket", "netcatty-bucket".into()),
@@ -1725,10 +1743,14 @@ fn s3_settings_back_up_and_reopen_the_nested_file_with_temporary_credentials() {
             vault.replace_payload(data).unwrap();
         });
     });
-    scroll_click(&mut settings, "sync-provider-test-s3");
+    click(&mut settings, "sync-provider-test-s3");
     wait_for_control(&mut settings, "sync-provider-disconnect-s3");
     wait_until_missing(&mut settings, "sync-provider-test-s3");
-    scroll_click(&mut settings, "sync-provider-toggle-s3");
+    scroll_click(&mut settings, "sync-provider-edit-s3");
+    wait_for_control(&mut settings, "sync-provider-dialog-s3");
+    click(&mut settings, "sync-provider-cancel");
+    wait_until_missing(&mut settings, "sync-provider-dialog-s3");
+    scroll_click(&mut settings, "sync-subtab-seg-status");
     scroll_click(&mut settings, "sync-provider-push-s3");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(25);
     loop {
@@ -1744,7 +1766,6 @@ fn s3_settings_back_up_and_reopen_the_nested_file_with_temporary_credentials() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(!remote.lock().as_ref().unwrap().contains("test-only private folder"));
-    scroll_click(&mut settings, "sync-subtab-seg-status");
     wait_for_control(&mut settings, "sync-history-rows");
     settings.update(|w, _| w.remove_window());
     main.run_until_parked();
@@ -1834,7 +1855,7 @@ fn sync_gatekeeper_gates_dashboard_shows_mismatch_unlocks_via_dialog_and_strateg
 
     // Gatekeeper MUST hide provider/status tabs while unconfigured (`settings-925`)
     assert!(settings.debug_bounds("sync-subtab-seg-providers").is_none());
-    assert!(settings.debug_bounds("sync-provider-toggle-github").is_none());
+    assert!(settings.debug_bounds("sync-provider-oauth-github").is_none());
 
     assert!(settings.debug_bounds("sync-toggle-master-key").is_none());
     assert!(settings.debug_bounds("sync-backups-retention-save").is_none());

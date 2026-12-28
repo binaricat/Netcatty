@@ -6,6 +6,7 @@ use netcatty_domain::models::WebDavAuthType;
 #[derive(Default)]
 pub(in crate::chrome::settings) struct StorageDraft {
     pub(super) auth: Option<WebDavAuthType>,
+    pub(super) show_secret: bool,
     pub(super) webdav_insecure: Option<bool>,
     pub(super) s3_insecure: Option<bool>,
     pub(super) path_style: Option<bool>,
@@ -28,31 +29,283 @@ impl StorageDraft {
     }
 }
 
-impl SettingsWindowView {
-    pub(in crate::chrome::settings) fn clear_storage_form(&mut self, index: usize, cx: &mut App) {
-        let Some(provider) = self.state.sync_providers.get_mut(index) else {
-            return;
+pub(super) fn fields(
+    view: &SettingsWindowView,
+    p: &CloudProviderState,
+    idx: usize,
+    tokens: &crate::theme::NetcattyTokens,
+    ui: &UiTokens,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindowView>,
+) -> AnyElement {
+    let labels = netcatty_ui::i18n::Messages::current(cx);
+    let draft = &view.state.storage_draft;
+    let creds = &p.creds;
+    let owner = cx.weak_entity();
+    let checkbox =
+        |id: &'static str, label: &'static str, checked: bool, set: fn(&mut StorageDraft, bool)| {
+            let entity = owner.clone();
+            NcCheckbox::new(id, checked, ui)
+                .label(labels.text(label))
+                .disabled(p.busy)
+                .on_change(move |value, _, cx| {
+                    let _ = entity.update(cx, |v, cx| {
+                        set(&mut v.state.storage_draft, value);
+                        cx.notify();
+                    });
+                })
         };
-        let draft = &mut self.state.storage_draft;
-        match provider.id.as_str() {
-            "webdav" => {
-                draft.auth = None;
-                draft.webdav_insecure = None;
-            }
-            "s3" => {
-                draft.path_style = None;
-                draft.s3_insecure = None;
-            }
-            _ => return,
-        }
-        provider.expanded = false;
-        provider.last_error = None;
-        UiInputRegistry::remove_prefix(
-            self.input_owner,
-            &format!("settings.sync.{}.", provider.id),
+    let webdav = p.id == "webdav";
+    let weak = cx.weak_entity();
+    let show = NcCheckbox::new("sync-show-secret", draft.show_secret, ui)
+        .label(labels.text(if webdav {
+            "cloudSync.webdav.showSecret"
+        } else {
+            "cloudSync.s3.showSecret"
+        }))
+        .on_change(move |show, window, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                v.state.storage_draft.show_secret = show;
+                let fields = if webdav {
+                    [
+                        "settings.sync.webdav.password",
+                        "settings.sync.webdav.token",
+                    ]
+                } else {
+                    [
+                        "settings.sync.s3.secret_key",
+                        "settings.sync.s3.session_token",
+                    ]
+                };
+                for key in fields {
+                    UiInputRegistry::set_masked(key, !show, window, cx);
+                }
+                cx.notify();
+            });
+        });
+    let form = div().w_full().flex().flex_col().gap(px(12.));
+    if webdav {
+        let url = UiInputRegistry::ensure(
+            "settings.sync.webdav.url",
+            &creds.webdav_url,
+            "https://dav.example.com/remote.php/webdav/",
+            window,
             cx,
         );
+        let user = UiInputRegistry::ensure(
+            "settings.sync.webdav.username",
+            &creds.webdav_username,
+            "",
+            window,
+            cx,
+        );
+        let pass = UiInputRegistry::ensure_masked(
+            "settings.sync.webdav.password",
+            &creds.webdav_password,
+            "",
+            window,
+            cx,
+        );
+        let token = UiInputRegistry::ensure_masked(
+            "settings.sync.webdav.token",
+            &creds.webdav_token,
+            "",
+            window,
+            cx,
+        );
+        let auth = draft.auth.unwrap_or(creds.webdav_auth);
+        let select = super::super::sections::render_select_dropdown(
+            "sync-webdav-auth",
+            view,
+            tokens,
+            match auth {
+                WebDavAuthType::Basic => "basic",
+                WebDavAuthType::Digest => "digest",
+                WebDavAuthType::Token => "token",
+            },
+            &[
+                ("basic", labels.text("cloudSync.webdav.auth.basic")),
+                ("digest", labels.text("cloudSync.webdav.auth.digest")),
+                ("token", labels.text("cloudSync.webdav.auth.token")),
+            ],
+            150.,
+            move |settings, selected, _, _| {
+                if settings.state.sync_providers[idx].busy {
+                    return;
+                }
+                settings.state.storage_draft.auth = Some(match selected.as_ref() {
+                    "digest" => WebDavAuthType::Digest,
+                    "token" => WebDavAuthType::Token,
+                    "basic" => WebDavAuthType::Basic,
+                    _ => return,
+                });
+            },
+            cx,
+        );
+        let mut form = form
+            .child(gate_field(
+                labels.text("cloudSync.webdav.endpoint"),
+                ui,
+                NcInput::new(&url, ui),
+            ))
+            .child(gate_field(
+                labels.text("cloudSync.webdav.authType"),
+                ui,
+                select,
+            ));
+        if auth == WebDavAuthType::Token {
+            form = form.child(gate_field(
+                labels.text("cloudSync.webdav.token"),
+                ui,
+                NcInput::new(&token, ui),
+            ));
+        } else {
+            form = form
+                .child(gate_field(
+                    labels.text("cloudSync.webdav.username"),
+                    ui,
+                    NcInput::new(&user, ui),
+                ))
+                .child(gate_field(
+                    labels.text("cloudSync.webdav.password"),
+                    ui,
+                    NcInput::new(&pass, ui),
+                ));
+        }
+        // Electron uses the default file. Preserve editable paths for existing custom accounts.
+        if !matches!(
+            creds.webdav_path.as_str(),
+            "" | "/netcatty-vault.json" | "netcatty-vault.json"
+        ) {
+            let path = UiInputRegistry::ensure(
+                "settings.sync.webdav.path",
+                &creds.webdav_path,
+                "",
+                window,
+                cx,
+            );
+            form = form.child(gate_field(
+                labels.text("cloudSync.provider.path"),
+                ui,
+                NcInput::new(&path, ui),
+            ));
+        }
+        return form
+            .child(show)
+            .child(checkbox(
+                "sync-webdav-allow-insecure",
+                "cloudSync.webdav.allowInsecure",
+                draft.webdav_insecure.unwrap_or(creds.webdav_allow_insecure),
+                |d, value| d.webdav_insecure = Some(value),
+            ))
+            .into_any_element();
     }
+
+    let endpoint = UiInputRegistry::ensure(
+        "settings.sync.s3.endpoint",
+        &creds.s3_endpoint,
+        "https://s3.example.com",
+        window,
+        cx,
+    );
+    let region = UiInputRegistry::ensure(
+        "settings.sync.s3.region",
+        &creds.s3_region,
+        "us-east-1",
+        window,
+        cx,
+    );
+    let bucket = UiInputRegistry::ensure(
+        "settings.sync.s3.bucket",
+        &creds.s3_bucket,
+        "netcatty-backups",
+        window,
+        cx,
+    );
+    let access = UiInputRegistry::ensure(
+        "settings.sync.s3.access_key",
+        &creds.s3_access_key,
+        "",
+        window,
+        cx,
+    );
+    let secret = UiInputRegistry::ensure_masked(
+        "settings.sync.s3.secret_key",
+        &creds.s3_secret_key,
+        "",
+        window,
+        cx,
+    );
+    let session = UiInputRegistry::ensure_masked(
+        "settings.sync.s3.session_token",
+        &creds.s3_session_token,
+        "",
+        window,
+        cx,
+    );
+    let prefix = UiInputRegistry::ensure(
+        "settings.sync.s3.prefix",
+        creds.s3_prefix.as_deref().unwrap_or_default(),
+        "backups/netcatty",
+        window,
+        cx,
+    );
+    form.child(gate_field(
+        labels.text("cloudSync.s3.endpoint"),
+        ui,
+        NcInput::new(&endpoint, ui),
+    ))
+    .child(
+        div()
+            .w_full()
+            .grid()
+            .grid_cols(2)
+            .gap(px(12.))
+            .child(gate_field(
+                labels.text("cloudSync.s3.region"),
+                ui,
+                NcInput::new(&region, ui),
+            ))
+            .child(gate_field(
+                labels.text("cloudSync.s3.bucket"),
+                ui,
+                NcInput::new(&bucket, ui),
+            )),
+    )
+    .child(gate_field(
+        labels.text("cloudSync.s3.accessKeyId"),
+        ui,
+        NcInput::new(&access, ui),
+    ))
+    .child(gate_field(
+        labels.text("cloudSync.s3.secretAccessKey"),
+        ui,
+        NcInput::new(&secret, ui),
+    ))
+    .child(gate_field(
+        labels.text("cloudSync.s3.sessionToken"),
+        ui,
+        NcInput::new(&session, ui),
+    ))
+    .child(gate_field(
+        labels.text("cloudSync.s3.prefix"),
+        ui,
+        NcInput::new(&prefix, ui),
+    ))
+    .child(checkbox(
+        "sync-s3-path-style",
+        "cloudSync.s3.forcePathStyle",
+        draft.path_style.unwrap_or(creds.s3_force_path_style),
+        |d, value| d.path_style = Some(value),
+    ))
+    .child(checkbox(
+        "sync-s3-allow-insecure",
+        "cloudSync.s3.allowInsecure",
+        draft.s3_insecure.unwrap_or(creds.s3_allow_insecure),
+        |d, value| d.s3_insecure = Some(value),
+    ))
+    .child(show)
+    .into_any_element()
 }
 
 #[cfg(test)]

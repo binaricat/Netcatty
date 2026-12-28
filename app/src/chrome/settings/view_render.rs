@@ -63,6 +63,7 @@ impl Render for SettingsWindowView {
             self.hide_search_key(window, cx);
             self.cursor_form = None;
             self.sync_disconnect = None;
+            self.close_provider_dialog(cx);
             self.reset_sync_plugins(cx);
             self.plugin_preferences = None;
             self.cancel_shortcut_recording();
@@ -123,6 +124,11 @@ impl Render for SettingsWindowView {
         // History owns decrypted revision data only for the unlocked session.
         if !self.state.sync_master_key_unlocked {
             self.state.gist_history = None;
+        }
+        if self.active_tab != SettingsTab::SyncCloud || !self.state.sync_master_key_unlocked
+            || self.state.sync_sub_tab != SyncSubTab::Providers
+        {
+            self.close_provider_dialog(cx);
         }
         self.observe_sync_plugins(window, cx);
         if self.active_tab == SettingsTab::SyncCloud && self.state.sync_master_key_unlocked
@@ -317,6 +323,7 @@ impl Render for SettingsWindowView {
             .when_some(tab_ai::external_mcp::dialog(self, window, cx), |this, modal| this.child(modal))
             .when_some(ai_privacy::render_dialog(self, window, cx), |this, modal| this.child(modal))
             .when_some(plugin_preferences::render(self, cx), |this, modal| this.child(modal))
+            .when_some(tab_sync::provider_cards::provider_dialog(self, window, cx), |this, modal| this.child(modal))
             .when_some(sync_plugins::render(self, window, cx), |this, modal| this.child(modal))
             .when_some(sync_disconnect::render(self, cx), |this, modal| this.child(modal))
             .when_some(plugin_install::render(self, window, cx), |this, modal| this.child(modal))

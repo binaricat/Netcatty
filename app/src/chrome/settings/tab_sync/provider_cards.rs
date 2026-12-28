@@ -1,5 +1,9 @@
-use super::*;
 use gpui_kit::component::tooltip::Tooltip;
+use super::*;
+use super::super::sync_oauth;
+
+mod dialog;
+pub(in crate::chrome::settings) use dialog::render as provider_dialog;
 
 mod labels;
 pub(in crate::chrome::settings) mod revisions;
@@ -16,7 +20,6 @@ pub(super) fn render_provider_card(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
-    let input_owner = window.window_handle().window_id();
     let messages = netcatty_ui::i18n::Messages::current(cx);
     let icon_color = if p.connected {tokens.primary} else {tokens.muted_foreground};
     let logo = match p.id.as_str() {
@@ -60,18 +63,23 @@ pub(super) fn render_provider_card(
     let can_stop = p.connected && p.busy && view.stop_sync_status() == Some(false);
     let busy = messages.text(if p.connected && view.stop_sync_status() == Some(true) { "sync.stopping" } else if p.connected { "sync.syncing" } else { "cloudSync.provider.connecting" });
 
-    let config_label = messages.text(if p.expanded { "common.close" } else { "cloudSync.provider.configure" });
+    // A build without a browser client can still connect with a personal token.
+    let manual = !is_browser_oauth_connecting && match pid {
+        "github" => sync_oauth::github_oauth_client_id().is_empty(),
+        "google" => sync_oauth::google_oauth_client_id().is_empty(),
+        "onedrive" => sync_oauth::onedrive_oauth_client_id().is_empty(),
+        _ => false,
+    };
+    let configure = matches!(pid, "webdav" | "s3") || manual;
     // Connected services expose several actions. Keep the name and
     // account readable when the sidebar leaves little horizontal space.
     let stacked = window.viewport_size().width < px(720.)
         || (p.connected && window.viewport_size().width < px(900.));
-    let mut card = div()
+    let card = div()
         .w_full()
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(if display_error.is_some() { tokens.destructive.alpha(0.55) } else if p.expanded {
-            tokens.primary.alpha(0.55)
-        } else {
+        .border_color(if display_error.is_some() { tokens.destructive.alpha(0.55) } else {
             tokens.border
         })
         .bg(if p.connected {tokens.card} else {tokens.muted.alpha(0.3)})
@@ -129,29 +137,6 @@ pub(super) fn render_provider_card(
                                                 .rounded(px(RADIUS_FULL))
                                                 .bg(dot_color),
                                         )
-                                        // Native manual credentials remain available even when adding
-                                        // a second connection is blocked by the single-provider policy.
-                                        .when(!p.is_plugin(), |el| el.child(
-                                            div().id(SharedString::from(format!("sync-provider-settings-{pid}")))
-                                                .tooltip(move |w,cx| Tooltip::new(config_label).build(w,cx))
-                                                .child(NcButton::new(SharedString::from(format!("sync-provider-toggle-{pid}")), ui)
-                                                    .accessibility_label(config_label)
-                                                    .variant(NcButtonVariant::Ghost)
-                                                    .size(NcButtonSize::IconXs).height(px(24.)).icon_size(px(14.))
-                                                    .text_colors(tokens.muted_foreground, tokens.foreground)
-                                                    .icon(if p.expanded {IconName::X} else {IconName::Settings2})
-                                                    .disabled(p.busy)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(item) = this.state.sync_providers.get_mut(idx) {
-                                                            if item.expanded && matches!(item.id.as_str(), "webdav" | "s3") {
-                                                                this.clear_storage_form(idx, cx);
-                                                            } else {
-                                                                item.expanded = !item.expanded;
-                                                            }
-                                                        }
-                                                        cx.notify();
-                                                    })))
-                                        ))
                                         .when(p.busy, |el| {
                                             el.child(
                                                 NcBadge::new(busy, ui)
@@ -184,7 +169,7 @@ pub(super) fn render_provider_card(
                         .gap(px(8.0))
                         .when(stacked, |actions| actions.w_full())
                         .when(!stacked, |actions| actions.max_w(gpui_kit::relative(0.62)))
-                        .when(!p.connected && pid == "github", |el| {
+                        .when(!p.connected && !manual && pid == "github", |el| {
                             el.child(
                                 NcButton::new("sync-provider-oauth-github", ui)
                                     .variant(NcButtonVariant::Default)
@@ -197,7 +182,7 @@ pub(super) fn render_provider_card(
                                     })),
                             )
                         })
-                        .when(!p.connected && (pid == "google" || pid == "onedrive"), |el| {
+                        .when(!p.connected && !manual && (pid == "google" || pid == "onedrive"), |el| {
                             if is_browser_oauth_connecting {
                                 el.child(
                                     NcButton::new(
@@ -232,17 +217,15 @@ pub(super) fn render_provider_card(
                                 )
                             }
                         })
-                        .when(!p.connected && !p.expanded && matches!(pid, "webdav" | "s3"), |row| {
-                            row.child(NcButton::new(SharedString::from(format!("sync-provider-connect-{pid}")), ui)
+                        .when(!p.connected && configure, |row| {
+                            let id = if manual { format!("sync-provider-oauth-{pid}") } else { format!("sync-provider-connect-{pid}") };
+                            row.child(NcButton::new(SharedString::from(id), ui)
                                 .size(NcButtonSize::Sm).gap_px(px(4.)).font_size(px(14.))
                                 .min_width(px(136.)).icon(IconName::Cloud).loading(p.busy)
                                 .disabled(connect_disabled || p.busy)
                                 .label(messages.text("cloudSync.provider.connect"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(item) = this.state.sync_providers.get_mut(idx) {
-                                        item.expanded = true;
-                                    }
-                                    cx.notify();
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_provider_dialog(idx, window, cx);
                                 })))
                         })
                         .when(p.connected && has_refresh_token, |el| {
@@ -308,6 +291,17 @@ pub(super) fn render_provider_card(
                                     })),
                             )
                         })
+                        .when(p.connected && configure, |row| {
+                            row.child(NcButton::new(SharedString::from(format!("sync-provider-edit-{pid}")), ui)
+                                .variant(NcButtonVariant::Ghost)
+                                .size(NcButtonSize::Sm).gap_px(px(4.)).font_size(px(14.))
+                                .icon(IconName::Settings2)
+                                .disabled(p.busy || view.state.gist_history.is_some())
+                                .label(messages.text("action.edit"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_provider_dialog(idx, window, cx);
+                                })))
+                        })
                         .when(p.connected || p.missing_slot.is_some(), |el| {
                             let id = p.id.clone();
                             el.child(
@@ -329,142 +323,57 @@ pub(super) fn render_provider_card(
                 ),
         );
 
-    if p.expanded {
-        let fields_el = render_provider_credential_fields(view, p, idx, tokens, ui, window, cx);
-        card = card.child(
-            div()
-                .w_full()
-                .pt(px(10.0))
-                .border_t_1()
-                .border_color(tokens.border.alpha(0.7))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .when(matches!(pid, "webdav" | "s3"), |form| {
-                    let description = if pid == "webdav" { "cloudSync.webdav.desc" } else { "cloudSync.s3.desc" };
-                    form.child(div().text_size(px(12.)).text_color(tokens.muted_foreground)
-                        .child(messages.text(description)))
-                })
-                .child(fields_el)
-                .when_some(display_error.clone(), |el, err| {
-                    let provider = pid.to_owned();
-                    el.child(
-                        div()
-                            .debug_selector(move || format!("sync-provider-error-{provider}"))
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(RADIUS_MD))
-                            .border_1()
-                            .border_color(tokens.destructive.alpha(0.35))
-                            .bg(tokens.destructive.alpha(0.08))
-                            .text_size(px(11.5))
-                            .text_color(tokens.destructive)
-                            .child(err),
-                    )
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            NcButton::new(
-                                SharedString::from(format!("sync-provider-test-{pid}")),
-                                ui,
-                            )
-                            .variant(NcButtonVariant::Outline)
-                            .size(NcButtonSize::Compact)
-                            .disabled(connect_disabled || p.busy)
-                            .icon(if matches!(pid, "webdav" | "s3") { IconName::Cloud } else { IconName::Zap })
-                            .label(messages.text(if matches!(pid, "webdav" | "s3") { "common.save" } else { "cloudSync.provider.test" }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let updated_creds = {
-                                    let Some(item) = this.state.sync_providers.get(idx) else {
-                                        return;
-                                    };
-                                    read_provider_creds_from_inputs(input_owner, &item.id, &item.creds, &this.state.storage_draft, &*cx)
-                                };
-                                if let Some(item) = this.state.sync_providers.get_mut(idx) {
-                                    match build_sync_provider_config(&item.id, &updated_creds) {
-                                        Ok(cfg) => {
-                                            this.spawn_sync_test_connection(idx, cfg, updated_creds, cx);
-                                        }
-                                        Err(msg) => {
-                                            item.last_error = Some(msg);
-                                            cx.notify();
-                                        }
-                                    }
-                                }
-                            })),
-                        )
-                        .child(
-                            NcButton::new(
-                                SharedString::from(format!("sync-provider-pull-{pid}")),
-                                ui,
-                            )
-                            .variant(NcButtonVariant::Outline)
-                            .size(NcButtonSize::Compact)
-                            .disabled(connect_disabled || p.busy)
-                            .icon(IconName::Download)
-                            .label(messages.text("cloudSync.provider.pull"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let updated_creds = {
-                                    let Some(item) = this.state.sync_providers.get(idx) else {
-                                        return;
-                                    };
-                                    read_provider_creds_from_inputs(input_owner, &item.id, &item.creds, &this.state.storage_draft, &*cx)
-                                };
-                                if let Some(item) = this.state.sync_providers.get_mut(idx) {
-                                    match build_sync_provider_config(&item.id, &updated_creds) {
-                                        Ok(cfg) => {
-                                            item.creds = updated_creds;
-                                            this.spawn_sync_pull(idx, cfg, cx);
-                                        }
-                                        Err(msg) => {
-                                            item.last_error = Some(msg);
-                                            cx.notify();
-                                        }
-                                    }
-                                }
-                            })),
-                        )
-                        .child(
-                            NcButton::new(
-                                SharedString::from(format!("sync-provider-push-{pid}")),
-                                ui,
-                            )
-                            .variant(NcButtonVariant::Default)
-                            .size(NcButtonSize::Compact)
-                            .disabled(connect_disabled || p.busy)
-                            .icon(IconName::Cloud)
-                            .label(messages.text("cloudSync.provider.push"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let updated_creds = {
-                                    let Some(item) = this.state.sync_providers.get(idx) else {
-                                        return;
-                                    };
-                                    read_provider_creds_from_inputs(input_owner, &item.id, &item.creds, &this.state.storage_draft, &*cx)
-                                };
-                                if let Some(item) = this.state.sync_providers.get_mut(idx) {
-                                    match build_sync_provider_config(&item.id, &updated_creds) {
-                                        Ok(cfg) => {
-                                            item.creds = updated_creds;
-                                            this.spawn_sync_push(idx, cfg, cx);
-                                        }
-                                        Err(msg) => {
-                                            item.last_error = Some(msg);
-                                            cx.notify();
-                                        }
-                                    }
-                                }
-                            })),
-                        ),
-                ),
-        );
-    }
     card
+}
+
+/// Manual transfers use the saved connection, independently of the setup dialog.
+pub(super) fn transfer_rows(
+    view: &SettingsWindowView,
+    tokens: &crate::theme::NetcattyTokens,
+    ui: &UiTokens,
+    cx: &mut Context<SettingsWindowView>,
+) -> Vec<AnyElement> {
+    let messages = netcatty_ui::i18n::Messages::current(cx);
+    let mut rows = Vec::new();
+    for (idx, p) in view.state.sync_providers.iter().enumerate() {
+        if !p.connected || p.is_plugin() {
+            continue;
+        }
+        let id = &p.id;
+        let mut transfers = div().flex().gap(px(8.));
+        for (action, key, icon) in [
+            ("pull", "cloudSync.provider.pull", IconName::Download),
+            ("push", "cloudSync.provider.push", IconName::Cloud),
+        ] {
+            transfers = transfers.child(
+                NcButton::new(
+                    SharedString::from(format!("sync-provider-{action}-{id}")),
+                    &ui,
+                )
+                .variant(NcButtonVariant::Ghost)
+                .size(NcButtonSize::Sm)
+                .label(messages.text(key))
+                .icon(icon)
+                .disabled(p.busy || connection_blocked(view, p))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let p = &mut this.state.sync_providers[idx];
+                    match build_sync_provider_config(&p.id, &p.creds) {
+                        Ok(config) => {
+                            if action == "pull" {
+                                this.spawn_sync_pull(idx, config, cx);
+                            } else {
+                                this.spawn_sync_push(idx, config, cx);
+                            }
+                        }
+                        Err(err) => {
+                            p.last_error = Some(err);
+                            cx.notify();
+                        }
+                    }
+                })),
+            );
+        }
+        rows.push(setting_row(tokens, provider_name(p, messages), p.account.as_deref(), transfers));
+    }
+    rows
 }
