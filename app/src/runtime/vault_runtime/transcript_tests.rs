@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn history_shares_one_transcript_across_snapshots_and_replay() {
+fn history_holds_only_replay_markers_and_opened_replay_survives_deletion() {
     let dir = tempfile::tempdir().unwrap();
     let raw = "prompt\r\n\x1b[32m中文\x1b[0m\r\n".repeat(16_384);
     let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
@@ -10,9 +10,11 @@ fn history_shares_one_transcript_across_snapshots_and_replay() {
         "username": "u", "protocol": "ssh", "startTime": 10, "localUsername": "local",
         "localHostname": "mac", "saved": false, "terminalData": raw, "endTime": 0
     });
-    vault
-        .record_connection_log(serde_json::from_value(row).unwrap())
-        .unwrap();
+    let record: ConnectionLog = serde_json::from_value(row).unwrap();
+    let input = Arc::downgrade(record.terminal_data.as_ref().unwrap());
+    vault.record_connection_log(record).unwrap();
+    assert!(input.upgrade().is_none(), "the completed replay is no longer resident");
+    assert!(vault.snapshot.connection_logs[0].terminal_data.is_none());
     let disk: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
     assert!(
@@ -28,16 +30,13 @@ fn history_shares_one_transcript_across_snapshots_and_replay() {
     let replay = list.logs[0].clone();
     assert_eq!(vault.snapshot.connection_logs[0].end_time, Some(0));
     assert_eq!(replay.end_time, None);
-    let text = vault.snapshot.connection_logs[0]
-        .terminal_data
-        .as_ref()
-        .unwrap();
+    assert!(vault.snapshot.connection_logs[0].terminal_data.is_none());
+    assert!(vault.last_saved.lock().connection_logs[0].terminal_data.is_none());
+    assert!(replay.transcript.is_empty(), "gallery rows are metadata, not loaded replays");
+    let text = vault.load_connection_log_terminal_data("record").unwrap();
     assert_eq!(text.as_ref(), raw);
-    let saved = vault.last_saved.lock();
-    let baseline = saved.connection_logs[0].terminal_data.as_ref().unwrap();
-    assert!(Arc::ptr_eq(text, baseline));
-    assert!(Arc::ptr_eq(text, &replay.transcript));
-    drop(saved);
+    let original_bytes = fs::read(&blob_path).unwrap();
+    let original_mtime = fs::metadata(&blob_path).unwrap().modified().unwrap();
 
     let mut other = vault.reopen().unwrap();
     other.create_group("Peer").unwrap();
@@ -45,16 +44,16 @@ fn history_shares_one_transcript_across_snapshots_and_replay() {
     let reopened = vault.reopen().unwrap();
     assert!(reopened.payload().custom_groups.iter().any(|s| s == "Peer"));
     assert!(reopened.snapshot.connection_logs[0].saved);
-    assert_eq!(
-        reopened.snapshot.connection_logs[0]
-            .terminal_data
-            .as_deref(),
-        Some(raw.as_str())
-    );
+    assert!(reopened.snapshot.connection_logs[0].terminal_data.is_none());
+    assert_eq!(reopened.load_connection_log_terminal_data("record").as_deref(), Some(raw.as_str()));
+    assert_eq!(fs::read(&blob_path).unwrap(), original_bytes);
+    assert_eq!(fs::metadata(&blob_path).unwrap().modified().unwrap(), original_mtime,
+        "unrelated edits and stars must not rewrite replay blobs");
     vault.delete_connection_log("record").unwrap();
     assert!(vault.reopen().unwrap().snapshot.connection_logs.is_empty());
     assert!(!blob_path.exists(), "deleting connection log must prune sidecar blob");
-    assert_eq!(&*replay.transcript, raw);
+    assert_eq!(&*text, raw);
+    assert!(vault.load_connection_log_terminal_data("record").is_none());
 }
 
 #[test]
@@ -76,12 +75,14 @@ fn replay_blob_side_store_recovers_from_corrupt_or_missing_blob_and_reads_legacy
     let recovered = vault.reopen().unwrap();
     assert_eq!(recovered.snapshot.connection_logs.len(), 1);
     assert!(recovered.snapshot.connection_logs[0].terminal_data.is_none());
+    assert!(recovered.load_connection_log_terminal_data("corrupt-test").is_none());
 
     // Missing blob -> reopen must NOT fail and recovers as None.
     fs::remove_file(&blob_path).unwrap();
     let missing = vault.reopen().unwrap();
     assert_eq!(missing.snapshot.connection_logs.len(), 1);
     assert!(missing.snapshot.connection_logs[0].terminal_data.is_none());
+    assert!(missing.load_connection_log_terminal_data("corrupt-test").is_none());
 }
 
 #[test]
@@ -104,38 +105,28 @@ fn terminal_history_retains_saved_and_recorded_rows_and_releases_old_transcripts
     vault.record_connection_log(make(502)).unwrap();
     let rows = vault.history_rows();
     assert_eq!(rows.len(), 502);
-    assert!(rows
-        .iter()
-        .any(|r| r.id == "0" && r.starred && &*r.transcript == "transcript-0"));
+    assert!(rows.iter().any(|r| r.id == "0" && r.starred));
+    assert_eq!(vault.load_connection_log_terminal_data("0").as_deref(), Some("transcript-0"));
     assert!(rows.iter().any(|r| r.id == "1"));
     assert!(!rows.iter().any(|r| r.id == "2"));
-    assert_eq!(
-        rows.iter()
-            .filter(|r| !r.starred && !r.transcript.is_empty())
-            .count(),
-        50
-    );
-    let old = Arc::downgrade(&rows.iter().find(|r| r.id == "453").unwrap().transcript);
-    drop(rows);
+    assert!(rows.iter().all(|row| row.transcript.is_empty()));
+    assert_eq!(vault.snapshot.connection_logs.iter()
+        .filter(|log| !log.saved && secret_seal::has_log_blob(log)).count(), 50);
+    let old = vault.load_connection_log_terminal_data("453").unwrap();
+    assert_eq!(&*old, "transcript-453");
     vault.record_connection_log(make(503)).unwrap();
-    assert!(old.upgrade().is_none());
+    assert!(!secret_seal::log_blob_path(dir.path(), "453").exists());
+    assert!(vault.load_connection_log_terminal_data("453").is_none());
+    assert_eq!(&*old, "transcript-453", "open replay stays readable after retention");
     let reopened = vault.reopen().unwrap();
     let rows = reopened.history_rows();
     assert_eq!(rows.len(), 502);
     assert_eq!(rows[0].id, "503");
-    assert!(rows
-        .iter()
-        .find(|r| r.id == "453")
-        .unwrap()
-        .transcript
-        .is_empty());
-    assert_eq!(
-        &*rows.iter().find(|r| r.id == "454").unwrap().transcript,
-        "transcript-454"
-    );
-    assert!(rows
-        .iter()
-        .any(|r| r.id == "0" && r.starred && &*r.transcript == "transcript-0"));
+    assert!(rows.iter().all(|row| row.transcript.is_empty()));
+    assert!(reopened.load_connection_log_terminal_data("453").is_none());
+    assert_eq!(reopened.load_connection_log_terminal_data("454").as_deref(), Some("transcript-454"));
+    assert!(rows.iter().any(|r| r.id == "0" && r.starred));
+    assert_eq!(reopened.load_connection_log_terminal_data("0").as_deref(), Some("transcript-0"));
     assert!(reopened
         .snapshot
         .connection_logs
@@ -165,6 +156,9 @@ fn history_replay_edits_and_deletions_use_latest_rows_across_windows() {
     assert!(first.saved);
     assert_eq!(first.font_size, Some(15.));
     assert_eq!(first.theme_id.as_deref(), Some("new"));
+    assert_eq!(latest.load_connection_log_terminal_data("first").as_deref(), Some("hello"));
+    assert_eq!(latest.load_connection_log_terminal_data("second").as_deref(), Some("hello"));
+    assert!(latest.snapshot.connection_logs.iter().all(|log| log.terminal_data.is_none()));
     peer.record_connection_log(make("third")).unwrap();
     vault.delete_connection_log("first").unwrap();
     assert_eq!(vault.history_rows().len(), 2);
@@ -173,4 +167,58 @@ fn history_replay_edits_and_deletions_use_latest_rows_across_windows() {
     let rows = peer.reopen().unwrap().history_rows();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|l| l.id != "first"));
+}
+
+
+#[test]
+fn native_inline_replays_migrate_once_and_remain_readable_if_side_store_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let row: ConnectionLog = serde_json::from_value(serde_json::json!({
+        "id":"legacy", "hostId":"h", "hostLabel":"H", "hostname":"example.invalid",
+        "username":"u", "protocol":"ssh", "startTime":10, "localUsername":"local",
+        "localHostname":"mac", "saved":true, "terminalData":"legacy replay"
+    })).unwrap();
+    // Direct store write models a migrated/legacy native snapshot, not the new API.
+    vault.store.edit_snapshot(|snapshot| {
+        snapshot.connection_logs.push(row);
+        Ok(())
+    }).unwrap();
+    let side_dir = dir.path().join(secret_seal::CONNECTION_LOG_BLOBS_DIR);
+    if side_dir.is_dir() {
+        fs::remove_dir(&side_dir).unwrap();
+    }
+    fs::write(&side_dir, b"not a directory").unwrap();
+    let fallback = vault.reopen().unwrap();
+    assert_eq!(fallback.load_connection_log_terminal_data("legacy").as_deref(), Some("legacy replay"));
+    assert!(fallback.snapshot.connection_logs[0].terminal_data.is_some());
+    fs::remove_file(&side_dir).unwrap();
+    let migrated = fallback.reopen().unwrap();
+    assert!(migrated.snapshot.connection_logs[0].terminal_data.is_none());
+    assert!(secret_seal::has_log_blob(&migrated.snapshot.connection_logs[0]));
+    assert_eq!(migrated.load_connection_log_terminal_data("legacy").as_deref(), Some("legacy replay"));
+    assert_eq!(fs::read(secret_seal::log_blob_path(dir.path(), "legacy")).unwrap(), b"legacy replay");
+}
+
+#[test]
+fn failed_new_blob_write_leaves_committed_replays_and_metadata_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let row = |id: &str| serde_json::from_value(serde_json::json!({
+        "id":id, "hostId":"h", "hostLabel":"H", "hostname":"example.invalid",
+        "username":"u", "protocol":"ssh", "startTime":10, "localUsername":"local",
+        "localHostname":"mac", "saved":false, "terminalData":format!("replay {id}")
+    })).unwrap();
+    vault.record_connection_log(row("first")).unwrap();
+    let old_path = secret_seal::log_blob_path(dir.path(), "first");
+    let before = fs::read(&old_path).unwrap();
+    let blocked = secret_seal::log_blob_path(dir.path(), "blocked");
+    fs::create_dir(&blocked).unwrap();
+    let before_metadata = fs::read(dir.path().join("vault.json")).unwrap();
+    assert!(vault.record_connection_log(row("blocked")).is_err());
+    assert_eq!(fs::read(&old_path).unwrap(), before);
+    assert_eq!(fs::read(dir.path().join("vault.json")).unwrap(), before_metadata);
+    assert_eq!(vault.load_connection_log_terminal_data("first").as_deref(), Some("replay first"));
+    assert!(vault.load_connection_log_terminal_data("blocked").is_none());
+    assert_eq!(vault.reopen().unwrap().history_rows().len(), 1);
 }

@@ -149,6 +149,19 @@ pub(crate) fn read_log_blob(root_dir: &Path, log_id: &str) -> Option<Arc<str>> {
     Some(Arc::from(text))
 }
 
+pub(crate) fn has_log_blob(log: &ConnectionLog) -> bool {
+    has_bool_marker(&log.extras, LOG_TERMINAL_DATA_BLOB_MARKER)
+}
+
+pub(crate) fn has_log_replay(root: &Path, log: &ConnectionLog) -> bool {
+    log.terminal_data.is_some() || (has_log_blob(log) && log_blob_path(root, &log.id).is_file())
+}
+
+pub(crate) fn clear_log_replay(log: &mut ConnectionLog) {
+    log.terminal_data = None;
+    log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
+}
+
 /// Externalize `terminal_data` replay blobs out of `logs` into `<root_dir>/connection-log-blobs/`
 /// and prune orphaned blob files no longer referenced by any retained log (`11a1-046`).
 pub(crate) fn externalize_connection_log_blobs(
@@ -175,22 +188,40 @@ pub(crate) fn externalize_connection_log_blobs(
     Ok(())
 }
 
-/// Write any in-memory `terminal_data` blobs to disk and project `logs` to their on-disk
-/// marker shape WITHOUT pruning yet (used before 3-way merge in `window_saves.rs`).
+/// Write only in-memory `terminal_data` blobs and project to their on-disk marker
+/// shape WITHOUT pruning. Native marker-only rows already own their sidecar; the
+/// shared Electron adapter retains its prior hydrate-then-project behavior.
 pub(crate) fn write_connection_log_blobs_and_project(
     root_dir: &Path,
     logs: &mut [ConnectionLog],
+    preserve_markers: bool,
 ) -> Result<(), DomainError> {
     for log in logs.iter_mut() {
         if let Some(data) = log.terminal_data.take() {
             write_log_blob(root_dir, &log.id, &data)?;
             log.extras
                 .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        } else {
+        } else if !preserve_markers {
             log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
         }
     }
     Ok(())
+}
+
+/// Prune only against a committed snapshot, under the same vault writer lock.
+/// A failed metadata commit must not remove an old replay, and a second window
+/// may have added a blob between the first commit and cleanup. Cleanup is best
+/// effort: metadata/deletion already committed successfully.
+pub(crate) fn prune_committed_connection_log_blobs(store: &FileVaultStore) {
+    let root = store.root_dir();
+    let _ = store.edit_snapshot_if_changed(|latest| {
+        let keep = latest.connection_logs.iter().filter(|log| has_log_blob(log))
+            .filter_map(|log| log_blob_path(root, &log.id).file_name()
+                .and_then(|name| name.to_str()).map(str::to_owned))
+            .collect();
+        prune_orphan_log_blobs(root, &keep);
+        Ok(false)
+    });
 }
 
 /// Finalize merged on-disk `connection_logs` after 3-way merge: write any remaining

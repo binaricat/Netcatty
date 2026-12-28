@@ -382,7 +382,11 @@ impl VaultRuntime {
             self.edit_history(|logs| {
                 if let Some(log) = logs.iter_mut().find(|l| l.id == event.id) {
                     log.end_time = Some(end);
-                    log.terminal_data = (!event.transcript.is_empty()).then_some(event.transcript);
+                    if event.transcript.is_empty() {
+                        secret_seal::clear_log_replay(log);
+                    } else {
+                        log.terminal_data = Some(event.transcript);
+                    }
                 }
                 Ok(false)
             })?;
@@ -430,39 +434,67 @@ impl VaultRuntime {
         let mut baseline = self.last_saved.lock();
         let mut committed = Vec::new();
         let root_dir = self.root_dir().to_path_buf();
-        let mut projected_baseline = baseline.connection_logs.clone();
-        secret_seal::project_connection_logs_for_disk(&mut projected_baseline);
+        let native = !self.store.shares_desktop();
+        let mut prune_logs = false;
+        let projected_baseline = (!native).then(|| {
+            let mut projected = baseline.connection_logs.clone();
+            secret_seal::project_connection_logs_for_disk(&mut projected);
+            projected
+        });
         self.store.edit_snapshot(|latest| {
             let logs = &mut latest.connection_logs;
-            // Keep sharing immutable transcripts with any open replay tabs.
-            if *logs == baseline.connection_logs || *logs == projected_baseline {
-                logs.clone_from(&baseline.connection_logs);
-            } else {
-                secret_seal::hydrate_connection_log_blobs(&root_dir, logs);
+            if let Some(projected) = projected_baseline.as_ref() {
+                // Legacy shared Electron storage still uses hydrated replays.
+                if *logs == baseline.connection_logs || *logs == *projected {
+                    logs.clone_from(&baseline.connection_logs);
+                } else {
+                    secret_seal::hydrate_connection_log_blobs(&root_dir, logs);
+                }
             }
+            let previous_blobs: std::collections::HashSet<String> = if native {
+                logs.iter().filter(|log| secret_seal::has_log_blob(log))
+                    .map(|log| log.id.clone()).collect()
+            } else {
+                Default::default()
+            };
             let inserted = edit(logs)?;
-            netcatty_domain::session_log::apply_connection_history_limits(logs, inserted);
-            committed = logs.clone();
-            secret_seal::externalize_connection_log_blobs(&root_dir, logs)?;
+            if native {
+                netcatty_domain::session_log::apply_connection_history_limits_with_replays(
+                    logs, inserted,
+                    |log| secret_seal::has_log_replay(&root_dir, log),
+                    secret_seal::clear_log_replay,
+                );
+                secret_seal::write_connection_log_blobs_and_project(&root_dir, logs, true)?;
+                let retained: std::collections::HashSet<&str> = logs.iter()
+                    .filter(|log| secret_seal::has_log_blob(log)).map(|log| log.id.as_str()).collect();
+                prune_logs = previous_blobs.iter().any(|id| !retained.contains(id.as_str()));
+                committed = logs.clone();
+            } else {
+                netcatty_domain::session_log::apply_connection_history_limits(logs, inserted);
+                committed = logs.clone();
+                secret_seal::externalize_connection_log_blobs(&root_dir, logs)?;
+            }
             Ok(())
         })?;
         baseline.connection_logs.clone_from(&committed);
         self.snapshot.connection_logs = committed;
+        drop(baseline);
+        if prune_logs {
+            secret_seal::prune_committed_connection_log_blobs(&self.store);
+        }
         Ok(())
     }
 
     /// Lazy-load a connection log's terminal replay blob from memory or the sidecar store (`11a1-046`).
     pub fn load_connection_log_terminal_data(&self, id: &str) -> Option<Arc<str>> {
-        if let Some(in_mem) = self
-            .snapshot
-            .connection_logs
-            .iter()
-            .find(|l| l.id == id)
-            .and_then(|l| l.terminal_data.clone())
-        {
-            return Some(in_mem);
-        }
-        secret_seal::read_log_blob(self.root_dir(), id)
+        let log = self.snapshot.connection_logs.iter().find(|log| log.id == id)?;
+        log.terminal_data.clone().or_else(|| {
+            if secret_seal::has_log_blob(log) {
+                secret_seal::read_log_blob(self.root_dir(), id)
+            } else {
+                None
+            }
+        })
     }
 
     pub(crate) fn history_rows(&self) -> Vec<ConnectionLogItem> {

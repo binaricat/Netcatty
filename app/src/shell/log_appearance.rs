@@ -71,14 +71,31 @@ impl NetcattyShell {
         let Some(store) = self.vault_runtime.as_ref() else { return };
         let rows = store.history_rows();
         for tab in &mut self.log_replays.0 {
-            let latest = rows.iter().find(|row| row.id == tab.original.id).unwrap_or(&tab.original);
+            let latest = if let Some(row) = rows.iter().find(|row| row.id == tab.original.id) {
+                let mut log = row.clone();
+                if log.transcript.is_empty() {
+                    if let Some(data) = store.load_connection_log_terminal_data(&log.id) {
+                        // Preserve the Arc for unchanged open replays; ReplayGrid
+                        // can retain its parsed state across metadata edits.
+                        let previous = &tab.state.logs[0].transcript;
+                        log.transcript = if previous.as_ref() == data.as_ref() {
+                            previous.clone()
+                        } else {
+                            data
+                        };
+                    }
+                }
+                log
+            } else {
+                tab.original.clone()
+            };
             let player = &mut tab.state.playback;
             if player.id.as_ref().is_some_and(|id| !latest.clips.iter().any(|clip| &clip.id == id)) {
                 player.release();
                 player.id = None;
                 player.confirm = false;
             }
-            tab.state.logs[0].clone_from(latest);
+            tab.state.logs[0] = latest;
         }
         self.vault_subpages.logs.logs = rows;
     }
@@ -88,7 +105,7 @@ impl NetcattyShell {
         let tab_id = format!("log-{id}");
         if self.log_replays.get(&tab_id).is_none() {
             self.clear_missing_log_theme(id, cx);
-            let Some(log) = self
+            let Some(mut log) = self
                 .vault_subpages
                 .logs
                 .logs
@@ -98,6 +115,13 @@ impl NetcattyShell {
             else {
                 return;
             };
+            if log.transcript.is_empty() {
+                if let Some(data) = self.vault_runtime.as_ref()
+                    .and_then(|store| store.load_connection_log_terminal_data(&log.id))
+                {
+                    log.transcript = data;
+                }
+            }
             self.tabs.push(WorkTabItem {
                 id: tab_id.clone(),
                 title: replay_title(&log, cx),

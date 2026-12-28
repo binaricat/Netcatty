@@ -384,9 +384,13 @@ fn native_ssh_keyboard_interactive_custom_automatic_and_manual_authenticator() {
                 t.status==netcatty_terminal::SessionStatus::Disconnected && t.exit_code==code
                     && t.connection_logs.iter().any(|l|l==line)
                     && t.screen_snapshot_text(100).contains(line)
-                    && shell.read(cx).vault_runtime.as_ref().unwrap().snapshot().connection_logs.iter()
-                        .any(|entry|entry.session_id.as_deref()==Some(&t.session_id)
-                            && entry.terminal_data.as_deref().is_some_and(|s|s.contains(line)))
+                    && {
+                        let vault = shell.read(cx).vault_runtime.as_ref().unwrap();
+                        vault.snapshot().connection_logs.iter()
+                            .any(|entry|entry.session_id.as_deref()==Some(&t.session_id)
+                                && vault.load_connection_log_terminal_data(&entry.id).as_deref()
+                                    .is_some_and(|s|s.contains(line)))
+                    }
             })
         });
         ui.read(|cx| assert!(shell.read(cx).vault_runtime.as_ref().unwrap().payload().known_hosts.is_empty()));
@@ -634,8 +638,10 @@ fn ssh_server_disconnecting_during_a_challenge_retires_the_form_and_retry_starts
     assert!(ui.debug_bounds("connection-password-input").is_none());
     assert!(ui.read(|cx|session.read(cx).screen_snapshot_text(100).contains("[Failed to start SSH:")));
     until(&mut ui,"failed login history includes the real diagnostic",|ui|ui.read(|cx|{
-        shell.read(cx).vault_runtime.as_ref().unwrap().snapshot().connection_logs.iter()
-            .any(|log|log.terminal_data.as_deref().is_some_and(|text|text.contains(reason)&&text.contains("Failed to start SSH")))
+        let vault = shell.read(cx).vault_runtime.as_ref().unwrap();
+        vault.snapshot().connection_logs.iter()
+            .any(|log|vault.load_connection_log_terminal_data(&log.id).as_deref()
+                .is_some_and(|text|text.contains(reason)&&text.contains("Failed to start SSH")))
     }));
     let show_logs = connection_action(&mut ui, "terminal.connection.showLogs");
     click(&mut ui, show_logs);
