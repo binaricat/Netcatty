@@ -77,6 +77,11 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 }
                 "tags" | "createdAt" | "pinned" | "lastConnectedAt" | "order" => true,
                 "localShell" | "localShellArgs" | "localStartDir" => true,
+                // Electron v1.2.4 applies these fixed local-host UI normalization values
+                // after creation. They are not SSH credentials or routing policy.
+                "authPolicyVersion" => value == 1,
+                "osOverride" => value == os,
+                "distro" => value == "",
                 "startupCommand" => value == "",
                 _ => false,
             }

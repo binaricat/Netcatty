@@ -296,7 +296,8 @@ fn keyword_highlight_fields_import_for_hosts_only() {
 fn saved_local(id: &str, fields: Value) -> Value {
     let mut row = json!({"id":id,"label":"QA Saved Local CMD","protocol":"local",
         "hostname":"localhost","username":"","tags":["local"],"os":"windows",
-        "group":"QA Local Group","createdAt":1});
+        "group":"QA Local Group","createdAt":1,"authPolicyVersion":1,
+        "osOverride":"windows","distro":"","order":3000});
     row.as_object_mut()
         .unwrap()
         .extend(fields.as_object().unwrap().clone());
@@ -385,6 +386,9 @@ fn local_shell_rejects_nonlocal_targets_commands_routes_and_unsafe_paths() {
         json!({"localStartDir":"C:relative"}),
         json!({"localStartDir":"C:\\QA\\.. \\other"}),
         json!({"localStartDir":"C:\\test:stream"}),
+        json!({"authPolicyVersion":2}),
+        json!({"osOverride":"linux"}),
+        json!({"distro":"unreviewed"}),
         json!({"identityId":"ssh-key"}),
         json!({"hostChain":{"hostIds":["ssh"]}}),
     ];
