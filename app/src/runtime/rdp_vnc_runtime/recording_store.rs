@@ -1,7 +1,7 @@
 //! Profile-wide recording preferences and storage. All active capture files are
 //! private partials until published. Saved logs protect their media from eviction.
 use crate::runtime::settings_runtime::SettingsRuntime;
-use netcatty_domain::{session_log::recording_clips, AppSettings, FileVaultStore, VaultStore};
+use netcatty_domain::{session_log::recording_clips, AppSettings, FileVaultStore};
 use std::{
     collections::{HashMap, HashSet},
     fs,

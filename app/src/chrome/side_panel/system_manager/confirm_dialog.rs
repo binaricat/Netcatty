@@ -5,6 +5,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+#[cfg(test)]
 use netcatty_transport::system_manager::ServiceScope;
 use netcatty_transport::types::SystemdAction;
 use netcatty_forms::NcInput;

@@ -48,9 +48,6 @@ mod session_core;
 mod sftp_impl;
 
 pub use session_core::*;
-pub use sftp_impl::*;
-#[allow(unused_imports)]
-use self::{session_core::*, sftp_impl::*};
 
 #[cfg(test)]
 #[path = "scp_backend_tests.rs"]

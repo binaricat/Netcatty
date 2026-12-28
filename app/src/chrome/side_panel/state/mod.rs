@@ -14,7 +14,7 @@ use netcatty_domain::side_panel::{
     select_side_panel_tool, split_side_panel_pane, BuiltinSidePanelTool,
     SidePanelDock as DomainSidePanelDock, SidePanelLayout as DomainSidePanelLayout,
     SidePanelNode as DomainSidePanelNode, SidePanelTool as DomainSidePanelTool,
-    MIN_SIDE_PANEL_PANE_PIXELS, MIN_SIDE_PANEL_PANE_RATIO, SIDE_PANEL_SPLIT_DIVIDER_PIXELS,
+    MIN_SIDE_PANEL_PANE_PIXELS, SIDE_PANEL_SPLIT_DIVIDER_PIXELS,
 };
 use netcatty_domain::workspace::SplitDirection as DomainSplitDirection;
 use parking_lot::Mutex;
@@ -38,10 +38,6 @@ pub use tool_panels::*;
 pub use ai_state::*;
 pub use sysmgr_state::*;
 pub use notes_and_actions::*;
-#[allow(unused_imports)]
-use self::{
-    ai_state::*, auto_open_and_remap::*, layout::*, notes_and_actions::*, sysmgr_state::*, tool_panels::*, tools_and_splits::*,
-};
 
 #[derive(Debug, Clone)]
 pub struct SidePanelState {

@@ -387,6 +387,7 @@ impl SystemManagerTelemetryGlobal {
 /// Counter deltas use the previous sample so CPU and network stay rates.
 /// Per-core, swap, mounted disks, interfaces, and processes already collected
 /// by the overview command stay in place.
+#[cfg(test)]
 pub fn merge_shared_server_stats(
     existing: Option<OverviewStatsSnapshot>,
     raw: &str,
