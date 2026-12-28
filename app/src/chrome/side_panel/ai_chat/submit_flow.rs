@@ -567,9 +567,7 @@ pub(super) fn submit_prompt_or_command(
                 rt.begin_context_reading(&provider, &active_model);
                 // The summary may replace every substantive prompt. Read the
                 // original text before replay adds attachment and terminal data.
-                let user_goal = AiTurnRequest::retained_user_task(rt.reply.messages.iter()
-                    .filter(|m| m.role == AiMessageRole::User && !m.catty_input_rejected)
-                    .map(|m| m.content.as_str()));
+                let user_goal = rt.retained_task();
                 let history = compaction::replay(&rt,&user_id,&offered);
 
                 let cancel = plugin.as_ref().map(|p| p.closed.child_token()).unwrap_or_default();

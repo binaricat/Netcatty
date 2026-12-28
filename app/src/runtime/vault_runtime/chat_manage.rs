@@ -29,7 +29,7 @@ impl ChatSessionStore {
                         .as_str()
                         .is_some_and(|id| !id.is_empty() && id != survivor);
                 if native || inherited {
-                    self.forget_summary(&id)?;
+                    self.forget_chat_authority(&id)?;
                     row["scope"]["type"] = "terminal".into();
                     row["scope"]["targetId"] = survivor.into();
                     row["updatedAt"] = time.into();
@@ -52,7 +52,7 @@ impl ChatSessionStore {
                     && row["scope"]["type"] == "terminal"
                     && row["scope"]["targetId"] == owner
             }) {
-                self.forget_summary(id)?;
+                self.forget_chat_authority(id)?;
                 chat["scope"]["type"] = "workspace".into();
                 chat["scope"]["targetId"] = workspace.into();
             }
@@ -83,7 +83,7 @@ impl ChatSessionStore {
                     .is_some_and(|t| !t.is_empty() && !survivors.iter().any(|s| s == t))
             {
                 let now = chrono::Utc::now().timestamp_millis();
-                self.forget_summary(id)?;
+                self.forget_chat_authority(id)?;
                 chat["scope"]["targetId"] = target.into();
                 chat["updatedAt"] = now.into();
                 time = Some(now);
@@ -110,7 +110,7 @@ impl ChatSessionStore {
                 false
             });
             for id in &removed {
-                self.forget_summary(id)?;
+                self.forget_chat_authority(id)?;
             }
             if removed.is_empty() {
                 return Ok(());
@@ -165,7 +165,7 @@ impl ChatSessionStore {
                 .and_then(|rows| rows.iter_mut().find(|r| r["id"] == id))
                 .ok_or_else(|| DomainError::Storage("Chat was deleted".into()))?;
             if !eligible(chat){return Ok(());}
-            self.forget_summary(id)?;
+            self.forget_chat_authority(id)?;
             applied=true;
             let Some(row) = chat.as_object_mut() else {
                 return Err(DomainError::Storage("Invalid chat".into()));

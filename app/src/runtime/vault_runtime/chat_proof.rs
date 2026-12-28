@@ -6,6 +6,41 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, time::Duration};
 
 const DIR: &str = "catty-summary-generations-v1";
+const TASK_DIR: &str = "catty-local-task-evidence-v1";
+const TASK_MAX_FILE: u64 = 16 * 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskEvidence {
+    sequence: u64,
+    nonce: [u8; 16],
+    excerpts: Vec<String>,
+}
+
+fn task_account(root: &Path, id: &str, slot: u8) -> String {
+    format!("task-v1-{}-{slot}", account(root, id))
+}
+
+fn task_digest(root: &Path, row: &Value, record: &TaskEvidence) -> Option<[u8; 32]> {
+    let excerpts = &record.excerpts;
+    let id = row["id"].as_str()?;
+    if record.sequence == 0 || id.is_empty() || row["agentId"] != "catty" || !row["scope"].is_object()
+        || excerpts.is_empty() || excerpts.len() > 4
+        || excerpts.iter().any(|s| s.trim().is_empty() || s.encode_utf16().count() > 350)
+    { return None; }
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, &("catty-task-evidence-v1", account(root,id), id, &row["scope"], record.sequence, excerpts)).ok()?;
+    Some(digest.finalize().into())
+}
+
+fn read_task_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > TASK_MAX_FILE { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(TASK_MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= TASK_MAX_FILE).then_some(bytes)
+}
 
 fn revoked(result: std::io::Result<()>) -> Result<(), DomainError> {
     match result {
@@ -16,7 +51,8 @@ fn revoked(result: std::io::Result<()>) -> Result<(), DomainError> {
 }
 
 pub(super) fn forget_all(root: &Path) -> Result<(), DomainError> {
-    revoked(fs::remove_dir_all(root.join(DIR)))
+    revoked(fs::remove_dir_all(root.join(DIR)))?;
+    revoked(fs::remove_dir_all(root.join(TASK_DIR)))
 }
 
 fn account(root: &Path, id: &str) -> String {
@@ -29,30 +65,131 @@ fn account(root: &Path, id: &str) -> String {
 
 // Bound the wait even when a platform credential service is locked or stalled.
 // A late write cannot authenticate another generation.
-fn credential(key: String, value: Option<String>) -> Option<String> {
+fn credential_result(key: String, value: Option<String>) -> Result<Option<String>, ()> {
     use netcatty_domain::storage::{KeyringSecretStore, SecretStore};
     if cfg!(test) {
         // Separate processes share a fake keyring, never the login keychain.
-        let path = std::path::PathBuf::from(std::env::var_os("NETCATTY_TEST_SUMMARY_KEYRING")?).join(key);
+        let path = std::path::PathBuf::from(std::env::var_os("NETCATTY_TEST_SUMMARY_KEYRING").ok_or(())?).join(key);
         if let Some(value) = value {
-            fs::write(path, value).ok()?;
-            return None;
+            fs::write(path, value).map_err(|_| ())?;
+            return Ok(None);
         }
-        return fs::read_to_string(path).ok();
+        return match fs::read_to_string(path) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        };
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new().spawn(move || {
         let store = KeyringSecretStore::with_service("netcatty.catty.summary.v1");
-        if let Some(value) = value {
-            let _ = store.set_secret(&key, &value);
-        } else if let Ok(Some(value)) = store.get_secret(&key) {
-            let _ = tx.send(value);
+        let result = if let Some(value) = value {
+            store.set_secret(&key, &value).map(|_| None)
+        } else {
+            store.get_secret(&key)
+        };
+        let _ = tx.send(result.map_err(|_| ()));
+    }).map_err(|_| ())?;
+    rx.recv_timeout(Duration::from_millis(100)).map_err(|_| ())?
+}
+
+fn credential(key: String, value: Option<String>) -> Option<String> {
+    credential_result(key,value).ok().flatten()
+}
+
+// A staged inactive slot cannot authenticate until its independent proof is
+// published after the vault commit. The other authenticated slot remains
+// readable on failure. Two files and two credential digest keys per chat.
+fn read_task_slot(root: &Path, row: &Value, slot: u8) -> Result<Option<TaskEvidence>, ()> {
+    let id = row["id"].as_str().ok_or(())?;
+    let key = task_account(root, id, slot);
+    let path = root.join(TASK_DIR).join(&key);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+        Ok(meta) if !meta.is_file() || meta.len() > TASK_MAX_FILE => return Ok(None),
+        Ok(_) => {}
+    }
+    let bytes = read_task_file(&path).ok_or(())?;
+    let Ok(record) = serde_json::from_slice::<TaskEvidence>(&bytes) else { return Ok(None) };
+    let Some(digest) = task_digest(root,row, &record) else { return Ok(None) };
+    let proof_matches = credential_result(key, None)? == Some(proof(&record.nonce, digest));
+    if !proof_matches { return Ok(None); }
+    if read_task_file(&path).as_deref() != Some(bytes.as_slice()) { return Err(()); }
+    Ok(Some(record))
+}
+
+fn newest_task(root: &Path, row: &Value, staging: bool) -> Result<Option<(u8, TaskEvidence)>, ()> {
+    let a = read_task_slot(root,row,0);
+    let b = read_task_slot(root,row,1);
+    // Never overwrite a slot we could not inspect during a credential outage.
+    // On read, a separately authenticated older slot still remains usable.
+    if staging && (a.is_err() || b.is_err()) { return Err(()); }
+    match (a.ok().flatten(),b.ok().flatten()) {
+        (Some(a), Some(b)) => {
+            if a.sequence == b.sequence { return Err(()); }
+            Ok(Some(if a.sequence > b.sequence { (0,a) } else { (1,b) }))
         }
-    }).ok()?;
-    rx.recv_timeout(Duration::from_millis(100)).ok()
+        (Some(a),None) => Ok(Some((0,a))),
+        (None,Some(b)) => Ok(Some((1,b))),
+        (None,None) => Ok(None),
+    }
 }
 
 impl ChatSessionStore {
+    pub(crate) fn forget_task_evidence(&self, id: &str) -> Result<(), DomainError> {
+        let root = self.0.root_dir();
+        for slot in [0,1] {
+            revoked(fs::remove_file(root.join(TASK_DIR).join(task_account(root, id, slot))))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_chat_authority(&self, id: &str) -> Result<(), DomainError> {
+        self.forget_summary(id)?;
+        self.forget_task_evidence(id)
+    }
+
+    pub(crate) fn has_task_evidence(&self, id: &str) -> bool {
+        let root = self.0.root_dir();
+        [0,1].into_iter().any(|slot| match fs::symlink_metadata(root.join(TASK_DIR).join(task_account(root,id,slot))) {
+            Ok(_) => true,
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        })
+    }
+
+    /// Local-only user quotes are never accepted from a vault/backup field.
+    /// Require the same root/chat/scope and independently stored credential
+    /// proof; tampered, missing, copied or malformed sidecars are inert.
+    pub(crate) fn authenticated_task_evidence(&self, row: &Value) -> Option<Vec<String>> {
+        newest_task(self.0.root_dir(),row,false).ok().flatten().map(|(_,record)|record.excerpts)
+    }
+
+    /// Stage only new authoritative quotes during an actual retention write.
+    /// Write the inactive slot, so an aborted vault commit or failed keyring
+    /// publication cannot erase the last authenticated generation. An invalid
+    /// unpublished slot is reusable, but its contents are never trusted.
+    pub(super) fn stage_task_evidence(&self, row: &Value, newly_dropped: &[String]) -> Option<(String, String)> {
+        let id = row["id"].as_str()?;
+        let root = self.0.root_dir();
+        let (slot, sequence, previous) = match newest_task(root,row,true).ok()? {
+            Some((active,record)) => (1-active,record.sequence.checked_add(1)?,record.excerpts),
+            None => (0,1,Vec::new()),
+        };
+        let excerpts = netcatty_transport::AiTurnRequest::retained_user_excerpts(
+            previous.iter().chain(newly_dropped).map(String::as_str),
+        );
+        if excerpts == previous { return None; }
+        let key = task_account(root,id,slot);
+        let nonce = *uuid::Uuid::new_v4().as_bytes();
+        let record = TaskEvidence { sequence, nonce, excerpts };
+        let digest = task_digest(root,row,&record)?;
+        let bytes = serde_json::to_vec(&record).ok()?;
+        if bytes.len() as u64 > TASK_MAX_FILE { return None; }
+        crate::runtime::settings_runtime::write_atomic(&root.join(TASK_DIR).join(&key), &bytes).ok()?;
+        Some((key, proof(&nonce, digest)))
+    }
+
     pub(super) fn forget_summary(&self, id: &str) -> Result<(), DomainError> {
         let root = self.0.root_dir();
         revoked(fs::remove_file(root.join(DIR).join(account(root, id))))
@@ -160,4 +297,74 @@ fn summary_import_revokes_identical_chats_only_at_commit_and_skips_ineligible_ro
         assert!(proof_path(id).exists(), "{id}");
     }
     assert_eq!(store.read().unwrap(), before);
+}
+
+#[test]
+fn task_evidence_rotation_keeps_last_authenticated_generation() {
+    const CHILD: &str = "NETCATTY_TASK_ROTATION_CHILD";
+    let root = match std::env::var_os(CHILD) {
+        Some(root) => std::path::PathBuf::from(root),
+        None => {
+            let dir = tempfile::tempdir().unwrap();
+            let keyring = dir.path().join("keyring");
+            fs::create_dir(&keyring).unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, dir.path().join("profile"))
+                .env("NETCATTY_TEST_SUMMARY_KEYRING", &keyring)
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+    };
+    let keyring = std::path::PathBuf::from(std::env::var_os("NETCATTY_TEST_SUMMARY_KEYRING").unwrap());
+    let store = ChatSessionStore::new(root.clone());
+    let row = serde_json::json!({"id":"fixture","agentId":"catty","title":"fixture","updatedAt":1,"scope":{"type":"global"},"messages":[]});
+    store.save(row.clone(),None).unwrap();
+    let stage = |text: &str| store.stage_task_evidence(&row,&[text.to_owned()]).unwrap();
+    let evidence = || store.authenticated_task_evidence(&row).unwrap_or_default();
+    publish(stage("Use batch B3"));
+    assert_eq!(evidence(),["Use batch B3"]);
+    let other_root = root.with_file_name("copied-profile");
+    let other_store = ChatSessionStore::new(other_root.clone());
+    other_store.save(row.clone(),None).unwrap();
+    let from = task_account(&root,"fixture",0);
+    let to = task_account(&other_root,"fixture",0);
+    fs::create_dir_all(other_root.join(TASK_DIR)).unwrap();
+    fs::copy(root.join(TASK_DIR).join(&from),other_root.join(TASK_DIR).join(&to)).unwrap();
+    fs::copy(keyring.join(from),keyring.join(to)).unwrap();
+    assert!(other_store.authenticated_task_evidence(&row).is_none(),"copied proof is not authority for another local profile");
+    // The vault commit never happened: authenticated previous slot survives.
+    let _unpublished = stage("Use batch B4");
+    assert_eq!(evidence(),["Use batch B3"]);
+    publish(stage("Use batch B4"));
+    assert_eq!(evidence(),["Use batch B3","Use batch B4"]);
+    // Credential publication to inactive slot fails. Last authenticated slot
+    // remains readable, and a later authoritative eviction can repair it.
+    let blocked = stage("Use batch B3");
+    let path = keyring.join(&blocked.0);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    publish(blocked);
+    assert_eq!(evidence(),["Use batch B3","Use batch B4"]);
+    fs::remove_dir(&path).unwrap();
+    publish(stage("Use batch B3"));
+    assert_eq!(evidence(),["Use batch B3","Use batch B4","Use batch B3"]);
+    // Late proof publication cannot recreate a revoked slot.
+    let late = stage("Use batch B5");
+    store.delete("fixture").unwrap();
+    publish(late);
+    store.save(row.clone(),None).unwrap();
+    assert!(evidence().is_empty());
+    // First-ever publication failure cannot permanently block new evidence.
+    let first = stage("Unpublished task");
+    let path = keyring.join(&first.0);
+    if path.is_file() { fs::remove_file(&path).unwrap(); }
+    fs::create_dir(&path).unwrap();
+    publish(first);
+    assert!(evidence().is_empty());
+    fs::remove_dir(&path).unwrap();
+    publish(stage("New authoritative task"));
+    assert_eq!(evidence(),["New authoritative task"]);
 }

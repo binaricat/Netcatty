@@ -78,6 +78,33 @@ impl crate::AiTurnRequest {
         Some(redacted_excerpt(prompt, 500))
     }
 
+    /// Bounded, credential-redacted authoritative user quotes for a local
+    /// retention boundary. Never pass assistant text, tool context or rejected
+    /// prompts here. Keep first and up to three distinct recent requests.
+    pub fn retained_user_excerpts<'a>(
+        prompts: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut prompts = prompts.map(str::trim).filter(|text| substantive(text));
+        let Some(first) = prompts.next() else { return Vec::new() };
+        let mut recent = Vec::new();
+        for prompt in prompts.rev() {
+            if !recent.contains(&prompt) {
+                recent.push(prompt);
+                if recent.len() == 3 { break; }
+            }
+        }
+        let mut excerpts = vec![redacted_excerpt(first, 350)];
+        if recent.as_slice() == [first] || recent.is_empty() { return excerpts; }
+        recent.reverse();
+        for prompt in recent {
+            let quote = redacted_excerpt(prompt, 350);
+            // Only consecutive identical quotes are redundant. B3/B4/B3 is
+            // a real later restoration, not a duplicate of the first task.
+            if excerpts.last() != Some(&quote) { excerpts.push(quote); }
+        }
+        excerpts
+    }
+
     /// Retain the original task plus recent substantive amendments from the
     /// visible conversation. A short correction is not a replacement task.
     pub fn retained_user_task<'a>(
@@ -220,4 +247,27 @@ fn retained_task_preserves_restoration_of_original_instruction() {
         Some("Use batch B3")
     );
     assert!(recovered_task_excerpt("continue").is_none());
+}
+
+
+#[test]
+fn retention_excerpts_are_bounded_redacted_and_keep_first_recent_amendments() {
+    let huge = format!("PROJECT-P42 read only Bearer secretTokenValue123456789 {}", "猫".repeat(600));
+    let excerpts = crate::AiTurnRequest::retained_user_excerpts([
+        huge.as_str(), "continue", "old amendment A", "old amendment B",
+        "target HOST-X", "batch B4", "read only", "继续",
+    ].into_iter());
+    assert_eq!(excerpts.len(), 4);
+    assert!(excerpts[0].contains("PROJECT-P42"));
+    assert!(!excerpts[0].contains("secretTokenValue"));
+    assert_eq!(&excerpts[1..], ["target HOST-X", "batch B4", "read only"]);
+    assert!(excerpts.iter().all(|text| text.encode_utf16().count() <= 350));
+    assert!(crate::AiTurnRequest::retained_user_excerpts(["continue", "继续"].into_iter()).is_empty());
+    let restore = crate::AiTurnRequest::retained_user_excerpts(["Use batch B3", "Use batch B4", "Use batch B3"].into_iter());
+    assert_eq!(restore, ["Use batch B3", "Use batch B4", "Use batch B3"]);
+    let first = crate::AiTurnRequest::retained_user_excerpts(["Use batch B3","Use batch B4"].into_iter());
+    let next = crate::AiTurnRequest::retained_user_excerpts(first.iter().map(String::as_str).chain(["Use batch B3"]));
+    assert_eq!(next, restore);
+    let task = crate::AiTurnRequest::retained_user_task(next.iter().map(String::as_str)).unwrap();
+    assert!(task.ends_with("Use batch B3"));
 }
