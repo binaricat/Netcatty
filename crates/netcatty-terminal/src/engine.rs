@@ -49,7 +49,7 @@ pub use osc99::{
 mod pointer_motion;
 pub use program_colors::ProgramColorQuery;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -62,7 +62,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Flags as CellFlags, LineLength};
 use alacritty_terminal::term::{ClipboardType, Config as AlacrittyConfig, Term, TermMode};
 use bytes::Bytes;
-use chrono::{DateTime, Local};
+use chrono::Local;
 use gpui_kit::{Context, Task};
 use parking_lot::Mutex;
 use regex::Regex;

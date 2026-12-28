@@ -5,6 +5,7 @@ use netcatty_editor_core::scope_edits::Edit;
 use gpui_kit::component::{input::{Textarea, TextareaState}, Sizable as _};
 
 /// Detect `(display_language, short_badge)` from filename or full path (`sftp-026`, `sftp-064`, `sftp-744`).
+#[cfg(test)]
 pub fn detect_language(filename_or_path: &str) -> (&'static str, &'static str) {
     let lang_id = get_language_id(filename_or_path);
     for entry in SUPPORTED_LANGUAGE_TABLE {
@@ -26,11 +27,6 @@ pub(super) fn language_badge_color(badge: &str, tokens: &NetcattyTokens) -> Hsla
         "INI" | "DOCK" => rgb(TEAL_400).into(),
         _ => tokens.muted_foreground,
     }
-}
-
-/// Backward-compatible wrapper mapping display name or language ID to GPUI highlighter slug.
-pub fn gpui_language_slug(display_language: &str) -> &'static str {
-    language_id_to_gpui_slug(display_language)
 }
 
 pub(super) type EditorChangeCb = Rc<dyn Fn(String, EditorViewState, &mut Window, &mut App) + 'static>;

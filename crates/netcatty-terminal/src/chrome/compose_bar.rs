@@ -542,35 +542,3 @@ where
     compose_picker::popup(&trigger,288.,true,popover_card)
 }
 
-pub(super) fn render_popover_search_box(
-    input: &Entity<InputState>,
-    colors: &TerminalChromeColors,
-) -> AnyElement {
-    div()
-        .w_full()
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.surface_bg)
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_xs()
-        .text_color(colors.surface_fg)
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(colors.muted_fg)
-                .child(Icon::new(IconName::Search).size(px(12.0))),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(input).appearance(false)),
-        )
-        .into_any_element()
-}
-

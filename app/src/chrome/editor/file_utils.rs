@@ -9,6 +9,7 @@
 //! - `infrastructure/monaco/monacoClipboardPaste.ts` (`buildMonacoPasteEdits`)
 
 use std::collections::HashMap;
+#[cfg(test)]
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -531,6 +532,7 @@ pub struct FileAssociationStore {
 }
 
 impl FileAssociationStore {
+    #[cfg(test)]
     pub fn get_opener_for_file(&self, file_name: &str) -> Option<&FileAssociation> {
         let ext = get_file_extension(file_name);
         self.associations.get(&ext)
@@ -558,16 +560,7 @@ impl FileAssociationStore {
         );
     }
 
-    pub fn remove_extension(&mut self, extension: &str) -> Option<FileAssociation> {
-        let key = extension.trim_start_matches('.').to_ascii_lowercase();
-        self.associations.remove(&key)
-    }
 
-    pub fn all(&self) -> Vec<&FileAssociation> {
-        let mut list: Vec<&FileAssociation> = self.associations.values().collect();
-        list.sort_by(|a, b| a.extension.cmp(&b.extension));
-        list
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -575,6 +568,7 @@ impl FileAssociationStore {
 // `windowCommandClose.ts:12-28`, `TextEditorPane.test.tsx:61-83`)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorHotkeyScheme {
     Mac,
@@ -582,6 +576,7 @@ pub enum EditorHotkeyScheme {
     Disabled,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorKeyBinding {
     pub id: String,
@@ -591,6 +586,7 @@ pub struct EditorKeyBinding {
     pub extra_of: Option<String>,
 }
 
+#[cfg(test)]
 impl Default for EditorKeyBinding {
     fn default() -> Self {
         Self {
@@ -603,6 +599,7 @@ impl Default for EditorKeyBinding {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyChord {
     pub key: &'static str,
@@ -614,6 +611,7 @@ pub struct KeyChord {
 
 /// Match a normalized keyboard chord against a Netcatty binding string like
 /// `"⌘ + W"`, `"Ctrl + W"`, `"Ctrl + Shift + W"`, `"⌘ + E"`.
+#[cfg(test)]
 pub fn matches_editor_key_binding(chord: KeyChord, binding: &str, is_mac: bool) -> bool {
     let trimmed = binding.trim();
     if trimmed.is_empty() {
@@ -658,6 +656,7 @@ pub fn matches_editor_key_binding(chord: KeyChord, binding: &str, is_mac: bool) 
 }
 
 /// `isPrimaryModifierWBinding` (`application/state/windowCommandClose.ts:12-28`).
+#[cfg(test)]
 pub fn is_primary_modifier_w_binding(binding: Option<&str>, is_mac: bool) -> bool {
     let Some(b) = binding else {
         return false;
@@ -673,6 +672,7 @@ pub fn is_primary_modifier_w_binding(binding: Option<&str>, is_mac: bool) -> boo
 }
 
 /// `isTextEditorCommandWEnabled` (`components/editor/TextEditorPane.tsx:188-207`).
+#[cfg(test)]
 pub fn is_text_editor_command_w_enabled(
     hotkey_scheme: EditorHotkeyScheme,
     close_tab_bindings: &[EditorKeyBinding],
@@ -726,6 +726,7 @@ pub fn get_text_editor_tab_shell_style(
 // `TextEditorPane.shortcuts.test.ts:122-262`)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 #[derive(Clone)]
 pub struct TextEditorActionConfig {
     pub id: String,
@@ -734,11 +735,13 @@ pub struct TextEditorActionConfig {
     pub run: Rc<dyn Fn()>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub struct TextEditorActionRegistry {
     entries: Vec<(String, String, u32, Rc<dyn Fn()>)>,
 }
 
+#[cfg(test)]
 impl TextEditorActionRegistry {
     pub fn register(&mut self, editor_id: &str, config: TextEditorActionConfig) -> (String, String) {
         debug_assert!(!config.label.trim().is_empty());
@@ -795,6 +798,7 @@ impl TextEditorActionRegistry {
 // Multicursor spread paste (`infrastructure/monaco/monacoClipboardPaste.ts:23-37`)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorPasteRange {
     pub start_line: usize,
@@ -803,6 +807,7 @@ pub struct EditorPasteRange {
     pub end_col: usize,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorPasteEdit {
     pub range: EditorPasteRange,
@@ -811,6 +816,7 @@ pub struct EditorPasteEdit {
 
 /// Match Monaco's default `multicursorPaste: 'spread'` behavior:
 /// when cursor count equals clipboard line count, distribute one line per cursor.
+#[cfg(test)]
 pub fn build_monaco_paste_edits(
     text: &str,
     selections: &[EditorPasteRange],

@@ -7,13 +7,6 @@ impl CodeEditorState {
             .any(|t| t.placement == EditorTabPlacement::Window)
     }
 
-    pub fn in_app_tabs(&self) -> Vec<&EditorTab> {
-        self.tabs
-            .iter()
-            .filter(|t| t.placement == EditorTabPlacement::Tab)
-            .collect()
-    }
-
     pub fn active_tab(&self) -> Option<&EditorTab> {
         if self.dispatch_to_detached {return self.active_detached_tab();}
         let active_id = self.active_tab_id.as_deref();
