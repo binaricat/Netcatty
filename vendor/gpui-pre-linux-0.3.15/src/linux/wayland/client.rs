@@ -2165,6 +2165,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 let keymap_state = state.keymap_state.as_ref().unwrap();
                 let keycode = Keycode::from(key + MIN_KEYCODE);
                 let keysym = keymap_state.key_get_one_sym(keycode);
+                if let Some(input) = crate::linux::lock_key_input(
+                    keysym,
+                    state.modifiers,
+                    key_state == wl_keyboard::KeyState::Pressed,
+                ) {
+                    drop(state);
+                    focused_window.handle_input(input);
+                    return;
+                }
 
                 match key_state {
                     wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
