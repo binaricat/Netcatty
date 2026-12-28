@@ -89,7 +89,8 @@ overrides:
     rpm:
       scripts:
         posttrans: $PWD/scripts/packaging/linux-restore-entry.sh
-    depends: ["glibc >= 2.28", zlib, libgcc, alsa-lib, fontconfig, libxkbcommon-x11, libX11-xcb, libX11, libXi, libXrender, libxcb, libwayland-client, vulkan-loader, dbus-libs, systemd-libs, xdg-utils]
+    # Minimal EL8 needs the EGL software fallback when Vulkan finds no GPU.
+    depends: ["glibc >= 2.28", zlib, libgcc, alsa-lib, fontconfig, libxkbcommon-x11, libX11-xcb, libX11, libXi, libXrender, libxcb, libwayland-client, vulkan-loader, mesa-libEGL, mesa-dri-drivers, dbus-libs, systemd-libs, xdg-utils]
   archlinux:
     scripts:
       postinstall: $PWD/scripts/packaging/linux-restore-entry.sh
@@ -121,7 +122,10 @@ for format in deb rpm archlinux; do
 done
 dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
 dpkg-deb -f "$base-$goarch.deb" Depends | grep -F 'libc6 (>= 2.28)'
-"${builder[@]}" rpm -qpR "$base-$arch.rpm" | grep -Fx 'glibc >= 2.28'
+rpm_requires=$("${builder[@]}" rpm -qpR "$base-$arch.rpm")
+for dep in 'glibc >= 2.28' mesa-libEGL mesa-dri-drivers; do
+  grep -Fx "$dep" <<< "$rpm_requires"
+done
 mkdir "$tools/rpm"
 "${builder[@]}" rpm2cpio "$base-$arch.rpm" | (cd "$tools/rpm" && cpio -idm --no-absolute-filenames)
 for pkg in probe rpm; do
