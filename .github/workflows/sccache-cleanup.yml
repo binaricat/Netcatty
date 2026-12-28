@@ -32,5 +32,8 @@ jobs:
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          SCCACHE_MAX_GB: ${{ vars.SCCACHE_MAX_GB }}
+          SCCACHE_TRIM_TO_GB: ${{ vars.SCCACHE_TRIM_TO_GB }}
+          SCCACHE_TTL_DAYS: ${{ vars.SCCACHE_TTL_DAYS }}
           PREVIEW: ${{ inputs.dry_run || false }}
         run: python3 scripts/packaging/sccache_cleanup.py
