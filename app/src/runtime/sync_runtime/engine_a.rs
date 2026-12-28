@@ -20,7 +20,11 @@ impl SyncRuntime {
         let mut guard = map.lock();
         guard
             .entry(checkpoints_dir.clone())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(Self::new(checkpoints_dir))))
+            .or_insert_with(|| {
+                let mut rt = Self::new(checkpoints_dir);
+                rt.attach_profile_store();
+                Arc::new(AsyncMutex::new(rt))
+            })
             .clone()
     }
 
@@ -50,7 +54,7 @@ impl SyncRuntime {
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
                     review_snapshot: None,
-                    unlocked: None,
+                    remembered: None, unlocked: None,
                     revision:persisted.revision.into(),
                     security_generation: 0.into(),
                     include_chat_history:false,
@@ -93,7 +97,7 @@ impl SyncRuntime {
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,
-            unlocked: None,
+            remembered: None, unlocked: None,
             revision:0.into(),
             security_generation: 0.into(),
             include_chat_history:false,
@@ -334,7 +338,9 @@ impl SyncRuntime {
             let saved:PersistedSyncRuntimeState=serde_json::from_slice(&raw).map_err(|e|DomainError::Storage(e.to_string()))?;
             if saved.revision!=self.revision.load(std::sync::atomic::Ordering::Relaxed){
                 let chats=self.include_chat_history;
+                let remembered = self.remembered.take();
                 *self=Self::new(self.state.checkpoints_dir.clone());
+                self.remembered = remembered;
                 self.include_chat_history=chats;
             }
         }
@@ -363,6 +369,13 @@ impl SyncRuntime {
         self.bump_security_generation();
         self.state.security_state=SecurityState::Unlocked;
         self.unlocked = Some((key.clone(), zeroize::Zeroizing::new(password.to_owned())));
+        if self.remembered.is_some() {
+            if let Ok(_lock) = self.state_lock() {
+                if self.assert_saved_config(self.state.master_key_config.as_ref()).is_ok() {
+                    self.remember_locked(password);
+                }
+            }
+        }
         Ok(key)
     }
 
@@ -430,7 +443,7 @@ impl SyncRuntime {
         self.unlocked.clone()
     }
 
-    pub fn lock_master_key(&mut self) {
+    pub fn lock_master_key(&mut self) -> bool {
         self.bump_security_generation();
         self.resolved_restore_slot = None;
         self.replica_review = None;
@@ -438,6 +451,9 @@ impl SyncRuntime {
         self.schedule=Default::default();
         if self.encrypted_base.is_some() { self.state.last_synced_base=None; }
         self.state.security_state=SecurityState::Locked;
+        // Forgetting is profile-wide even if another process advanced the sync
+        // revision. Serialize with credential writers without publishing state.
+        self.remembered.is_none() || self.state_lock().and_then(|_lock| self.forget_locked()).is_ok()
     }
 
     /// Check whether an incoming sync/settings mutation should be applied (prevents echo loops #15 #14).

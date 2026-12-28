@@ -983,11 +983,15 @@ impl SettingsWindowView {
             cx.notify();
             return;
         };
-        runtime.lock_master_key();
+        let forgotten = runtime.lock_master_key();
         drop(runtime);
         self.migration = Default::default();
         self.state.sync_master_key_unlocked = false;
-        self.state.sync_last_status = "Master key locked".to_string();
+        self.state.sync_last_status = if forgotten {
+            "Master key locked".to_string()
+        } else {
+            crate::chrome::i18n::Messages::current(cx).text("cloudSync.unlock.forgetFailed").into()
+        };
         cx.notify();
     }
 }

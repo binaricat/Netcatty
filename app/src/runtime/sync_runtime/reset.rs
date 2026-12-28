@@ -69,7 +69,7 @@ impl SyncRuntime {
             }
             self.persist_state_locked()?;
             prepared = true;
-            Ok(())
+            self.forget_locked()
         });
         if let Err(error) = result {
             self.state = state;

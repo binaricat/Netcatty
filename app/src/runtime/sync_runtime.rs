@@ -194,6 +194,7 @@ pub struct SyncRuntime {
     pub(crate) schedule: Schedule,
     pub(crate) replica_review: Option<convergent::ReplicaReview>,
     pub(crate) review_snapshot: Option<ReviewSnapshot>,
+    remembered: Option<Arc<dyn netcatty_domain::storage::SecretStore>>,
     unlocked: Option<(DerivedMasterKey, zeroize::Zeroizing<String>)>,
     revision:std::sync::atomic::AtomicU64,
     security_generation: std::sync::atomic::AtomicU64,
@@ -215,6 +216,7 @@ pub struct SyncRuntime {
 
 mod reset;
 mod engine_a;
+mod remembered;
 mod engine_b;
 #[allow(unused_imports)]
 use self::engine_b::*;
