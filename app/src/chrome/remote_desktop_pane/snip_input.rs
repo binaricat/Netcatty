@@ -4,25 +4,29 @@ use crate::chrome::side_panel::ai_chat::desktop_frame::encoded_snip;
 
 const ID: &str = "synthetic-ruler";
 struct Overlay {
+    id: &'static str,
     protocol: HostProtocol,
     tokens: NetcattyTokens,
     ruler: RenderImage,
     images: Vec<Vec<u8>>,
+    trace: Vec<Edge>,
     pointers: Vec<(u16, u16, u8)>,
     wheels: Vec<(u8, bool, i16)>,
 }
 
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = ensure_session_ui(ID, self.protocol.clone(), "", None, cx);
+        let state = ensure_session_ui(self.id, self.protocol.clone(), "", None, cx);
         div().flex().flex_col().w(px(512.)).h(px(320.)).child(render_remote_desktop_canvas(
-            &self.tokens, &to_ui_tokens(&self.tokens), ID, self.protocol.clone(),
+            &self.tokens, &to_ui_tokens(&self.tokens), self.id, self.protocol.clone(),
             SessionStatus::Connected, None, "Lab", "localhost", 3389, "Lab", 512., None,
             (2048, 1024), &state, &RemoteDesktopAiControlState::default(), None, None, None,
             |view: &mut Self, action, _, cx| match action {
                 RemoteDesktopAction::RdpWheel { buttons, vertical, units, .. } => view.wheels.push((buttons, vertical, units)),
+                RemoteDesktopAction::KeyPress { keysym, pressed } => view.trace.push(Edge::Key(keysym, pressed)),
                 RemoteDesktopAction::PointerEvent { x, y, buttons } => {
-                    remember_pointer(ID, x, y, cx);
+                    if buttons != 0 { view.trace.push(Edge::Pointer(buttons)); }
+                    remember_pointer(view.id, x, y, cx);
                     view.pointers.push((x, y, buttons));
                 }
                 RemoteDesktopAction::AttachScreenToAi { session_id, crop: Some(rect) } => {
@@ -49,7 +53,7 @@ fn overlay_drag_encodes_exact_ruler_pixels() {
             s.scaling_mode = ScalingMode::Fit;
             s.snip_open = true;
         });
-        gpui_kit::open_window(WindowOptions::default(),cx,|_,cx|cx.new(|_|Overlay { protocol: HostProtocol::Rdp, tokens,ruler,images:vec![],pointers:vec![],wheels:vec![] })).unwrap()
+        gpui_kit::open_window(WindowOptions::default(),cx,|_,cx|cx.new(|_|Overlay { id: ID, protocol: HostProtocol::Rdp, tokens,ruler,images:vec![],trace:vec![],pointers:vec![],wheels:vec![] })).unwrap()
     });
     let mut ui = VisualTestContext::from_window(handle,&app);
     ui.run_until_parked();
@@ -139,7 +143,7 @@ fn overlay_drag_encodes_exact_ruler_pixels() {
     });
 }
 
-fn with_drag_canvas(mut check: impl FnMut(&mut VisualTestContext, Entity<Overlay>, HostProtocol)) {
+fn with_drag_canvas(id: &'static str, mut check: impl FnMut(&mut VisualTestContext, Entity<Overlay>, HostProtocol)) {
     for protocol in [HostProtocol::Vnc, HostProtocol::Rdp] {
         let app = TestAppContext::build_with_text_system(
             TestDispatcher::new(0), None, std::sync::Arc::new(NoopTextSystem),
@@ -147,16 +151,18 @@ fn with_drag_canvas(mut check: impl FnMut(&mut VisualTestContext, Entity<Overlay
         let (handle, view) = app.update(|cx| {
             gpui_kit::init(cx);
             let tokens = crate::theme::init_appearance(cx).read(cx).tokens();
-            ensure_session_ui(ID, protocol.clone(), "", None, cx);
-            mutate_session_ui(ID, cx, |s| {
+            ensure_session_ui(id, protocol.clone(), "", None, cx);
+            mutate_session_ui(id, cx, |s| {
                 s.canvas_bounds.set(Bounds::new(point(px(0.), px(0.)), size(px(512.), px(320.))));
                 s.scaling_mode = ScalingMode::Fit;
             });
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Overlay {
+                id,
                 protocol: protocol.clone(),
                 tokens,
                 ruler: RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]),
                 images: vec![],
+                trace: vec![],
                 pointers: vec![],
                 wheels: vec![],
             })).unwrap()
@@ -170,7 +176,7 @@ fn with_drag_canvas(mut check: impl FnMut(&mut VisualTestContext, Entity<Overlay
 
 #[::core::prelude::v1::test]
 fn drag_releases_outside_canvas_at_last_remote_position() {
-    with_drag_canvas(|ui, view, _| {
+    with_drag_canvas(ID, |ui, view, _| {
         let start = point(px(150.), px(90.));
         let inside = point(px(230.), px(110.));
         let outside = point(px(530.), px(100.));
@@ -195,7 +201,7 @@ fn drag_releases_outside_canvas_at_last_remote_position() {
 
 #[::core::prelude::v1::test]
 fn wheel_during_drag_preserves_buttons_and_vnc_trackpad_ticks() {
-    with_drag_canvas(|ui, view, protocol| {
+    with_drag_canvas(ID, |ui, view, protocol| {
         let position = point(px(150.), px(90.));
         ui.simulate_mouse_down(position, MouseButton::Left, Default::default());
         let mut scroll = |delta, expected: &[u8]| {
@@ -235,5 +241,71 @@ fn wheel_during_drag_preserves_buttons_and_vnc_trackpad_ticks() {
         }
         ui.simulate_mouse_up(position, MouseButton::Left, Default::default());
         ui.read(|cx| assert_eq!(view.read(cx).pointers.last().unwrap().2, 0));
+    });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Edge {
+    Key(u32, bool),
+    Pointer(u8),
+}
+
+#[::core::prelude::v1::test]
+fn modifier_click_order_4922() {
+    use Edge::*;
+    const SESSION: &str = "modifier-click-4922";
+    with_drag_canvas(SESSION, |ui, view, protocol| {
+        let (ctrl, shift) = if protocol == HostProtocol::Rdp { (0x1d, 0x2a) } else { (0xffe3, 0xffe1) };
+        let start = point(px(100.), px(90.));
+        let end = point(px(320.), px(190.));
+        let none = Modifiers::default();
+        let flags = |modifiers| ModifiersChangedEvent { modifiers, capslock: Default::default() };
+        for case in ["normal", "ctrl-shift", "refocus", "missing-flags", "takeover", "stale"] {
+            ui.simulate_mouse_move(start, None, none);
+            ui.simulate_mouse_down(start, MouseButton::Left, none);
+            ui.simulate_mouse_up(start, MouseButton::Left, none);
+            ui.update(|w, cx| {
+                w.render_frame(cx);
+                assert!(desktop_canvas_focus(SESSION, cx).unwrap().is_focused(w));
+                view.update(cx, |v, _| v.trace.clear());
+                if case == "refocus" {
+                    w.blur(cx);
+                    w.render_frame(cx);
+                }
+            });
+            let held = Modifiers { shift: true, control: case == "ctrl-shift", ..none };
+            if case == "takeover" {
+                set_ai_control_state(SESSION, RemoteDesktopAiControlState {
+                    ai_controlling: true, ..Default::default()
+                });
+            }
+            if case != "missing-flags" {
+                ui.simulate_event(flags(held));
+                ui.simulate_event(flags(held));
+            }
+            let click = if case == "stale" { none } else { held };
+            ui.simulate_mouse_move(end, None, click);
+            ui.simulate_mouse_down(end, MouseButton::Left, click);
+            ui.simulate_mouse_up(end, MouseButton::Left, click);
+            ui.simulate_event(flags(none));
+            ui.simulate_event(flags(none));
+            ui.run_until_parked();
+            if case == "takeover" {
+                assert!(!get_ai_control_state(SESSION).ai_controlling);
+            }
+            let mut expected = vec![];
+            if held.control { expected.push(Key(ctrl, true)); }
+            if matches!(case, "takeover" | "stale") {
+                expected.extend([Key(shift, true), Key(shift, false)]);
+            }
+            if click.shift { expected.push(Key(shift, true)); }
+            expected.push(Pointer(1));
+            if held.control { expected.push(Key(ctrl, false)); }
+            if click.shift { expected.push(Key(shift, false)); }
+            ui.read(|cx| {
+                assert_eq!(view.read(cx).trace, expected, "{protocol:?} {case}");
+                assert!(!remote_key_held(SESSION, shift, cx) && !remote_key_held(SESSION, ctrl, cx));
+            });
+        }
     });
 }
