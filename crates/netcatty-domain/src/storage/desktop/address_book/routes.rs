@@ -50,7 +50,7 @@ pub(super) fn retain_complete(
     let by_id: HashMap<_, _> = hosts
         .iter()
         .enumerate()
-        .filter(|(_, h)| h.serial_config.is_none())
+        .filter(|(_, h)| h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local"))
         .map(|(i, h)| (h.id.as_str(), i))
         .collect();
     let by_path: HashMap<_, _> = groups

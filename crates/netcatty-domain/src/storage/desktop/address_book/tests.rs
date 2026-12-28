@@ -292,3 +292,151 @@ fn keyword_highlight_fields_import_for_hosts_only() {
         Some(&rules)
     );
 }
+
+fn saved_local(id: &str, fields: Value) -> Value {
+    let mut row = json!({"id":id,"label":"QA Saved Local CMD","protocol":"local",
+        "hostname":"localhost","username":"","tags":["local"],"os":"windows",
+        "group":"QA Local Group","createdAt":1});
+    row.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    row
+}
+
+#[test]
+fn saved_local_shell_is_same_profile_only_and_preserves_interactive_target() {
+    let default = saved_local("local-default", json!({}));
+    let cmd = saved_local(
+        "local-cmd",
+        json!({
+            "localShell":"cmd","localShellName":"CMD","localShellIcon":"cmd",
+            "localStartDir":"C:\\QA Folder","localShellArgs":[]
+        }),
+    );
+    let powershell = saved_local(
+        "local-ps",
+        json!({
+            "localShell":"powershell","localShellName":"Windows PowerShell",
+            "localShellIcon":"powershell","localShellArgs":["-NoLogo"]
+        }),
+    );
+    let mut data = SyncPayload::default();
+    assert_eq!(
+        transfer(
+            &mut data,
+            vec![default.clone(), cmd.clone(), powershell.clone()],
+            vec![],
+            vec![],
+            vec![],
+            None
+        )
+        .skipped_hosts,
+        3
+    );
+    assert!(local_shell(&cmd, "windows"));
+    assert!(local_shell(&powershell, "windows"));
+    assert!(!local_shell(&cmd, "linux"));
+    let mut rows = vec![host("ssh-control", json!({"protocol":"ssh"})), default];
+    if cfg!(windows) {
+        rows.extend([cmd, powershell]);
+    }
+    let report = transfer_same_profile(
+        &mut data,
+        rows,
+        vec![],
+        vec!["QA Local Group".into()],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, if cfg!(windows) { 4 } else { 2 });
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(data.custom_groups, ["QA Local Group"]);
+    assert_eq!(data.hosts[1].protocol.as_ref().unwrap().as_str(), "local");
+    assert_eq!(data.hosts[1].group.as_deref(), Some("QA Local Group"));
+    assert!(data.hosts[1].local_shell.is_none());
+    assert!(data.hosts[1].startup_command.is_none());
+    if cfg!(windows) {
+        assert_eq!(data.hosts[2].local_shell.as_deref(), Some("cmd"));
+        assert_eq!(data.hosts[2].local_shell_name.as_deref(), Some("CMD"));
+        assert_eq!(data.hosts[2].local_shell_icon.as_deref(), Some("cmd"));
+        assert_eq!(
+            data.hosts[2].local_start_dir.as_deref(),
+            Some("C:\\QA Folder")
+        );
+        assert_eq!(
+            data.hosts[3].local_shell_args.as_ref().unwrap(),
+            &["-NoLogo"]
+        );
+    }
+}
+
+#[test]
+fn local_shell_rejects_nonlocal_targets_commands_routes_and_unsafe_paths() {
+    let fields = [
+        json!({"hostname":"other.example.invalid"}),
+        json!({"username":"other"}),
+        json!({"localShell":"C:\\QA\\program.exe"}),
+        json!({"localShell":"cmd","localShellArgs":["/C","qa"]}),
+        json!({"localShell":"powershell","localShellArgs":["-Command","qa"]}),
+        json!({"localShellArgs":["-c","qa"]}),
+        json!({"startupCommand":"qa"}),
+        json!({"localStartDir":"\\\\server\\share"}),
+        json!({"localStartDir":"C:\\QA\\..\\other"}),
+        json!({"localStartDir":"C:relative"}),
+        json!({"localStartDir":"C:\\QA\\.. \\other"}),
+        json!({"localStartDir":"C:\\test:stream"}),
+        json!({"identityId":"ssh-key"}),
+        json!({"hostChain":{"hostIds":["ssh"]}}),
+    ];
+    let mut rows: Vec<_> = fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, fields)| saved_local(&format!("invalid-{i}"), fields))
+        .collect();
+    rows.push(host(
+        "foreign",
+        json!({"protocol":"ssh","localShell":"cmd"}),
+    ));
+    let expected = rows.len();
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        rows,
+        vec![json!({"path":"InvalidLocal","protocol":"local"})],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.skipped_hosts, expected);
+    assert_eq!(report.skipped_group_configs, 1);
+}
+
+#[test]
+fn local_shell_cannot_be_used_as_a_network_jump_or_forward_target() {
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![
+            saved_local("local", json!({})),
+            host("jump", json!({"hostChain":{"hostIds":["local"]}})),
+            host("control", json!({"protocol":"ssh"})),
+        ],
+        vec![json!({"path":"BadRoute","hostChain":{"hostIds":["local"]}})],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 1);
+    assert_eq!(report.skipped_group_configs, 1);
+    let skipped = forwards::transfer(
+        &mut data,
+        vec![
+            json!({"id":"local-forward","label":"local","type":"dynamic","bindAddress":"127.0.0.1","localPort":8888,
+            "hostId":"local","createdAt":1,"autoStart":true}),
+        ],
+        |_| panic!("unrepresentable local forwarding target must not request startup"),
+    );
+    assert_eq!(skipped, 1);
+    assert!(data.port_forwarding_rules.is_empty());
+}
