@@ -3,7 +3,9 @@ import { joinSoftWrappedRows } from "../../../domain/terminalSelection";
 type WheelLike = Pick<
   WheelEvent,
   "altKey" | "ctrlKey" | "deltaMode" | "deltaY" | "metaKey" | "shiftKey"
->;
+> & {
+  deltaX?: number;
+};
 
 type KeyLike = Pick<
   KeyboardEvent,
@@ -40,17 +42,36 @@ const hasOnlyShiftModifier = (event: {
   shiftKey: boolean;
 }): boolean => event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 
-export const forcedHistoryScrollLinesForWheel = (event: WheelLike): number | null => {
-  if (!hasOnlyShiftModifier(event) || event.deltaY === 0) return null;
+const hasNoModifier = (event: {
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}): boolean => !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 
-  const direction = event.deltaY < 0 ? -1 : 1;
-  if (event.deltaMode === DOM_DELTA_LINE) {
-    return direction * Math.max(1, Math.round(Math.abs(event.deltaY)));
+const wheelDeltaToLines = (delta: number, deltaMode: number): number | null => {
+  if (delta === 0) return null;
+  const direction = delta < 0 ? -1 : 1;
+  if (deltaMode === DOM_DELTA_LINE) {
+    return direction * Math.max(1, Math.round(Math.abs(delta)));
   }
-  if (event.deltaMode === DOM_DELTA_PAGE) {
+  if (deltaMode === DOM_DELTA_PAGE) {
     return direction * PAGE_WHEEL_SCROLL_LINES;
   }
   return direction * DEFAULT_WHEEL_SCROLL_LINES;
+};
+
+export const forcedHistoryScrollLinesForWheel = (event: WheelLike): number | null => {
+  if (!hasOnlyShiftModifier(event)) return null;
+  // On macOS, holding Shift while spinning a mouse wheel converts vertical
+  // scroll into horizontal deltaX with deltaY === 0.
+  const delta = event.deltaY !== 0 ? event.deltaY : (event.deltaX ?? 0);
+  return wheelDeltaToLines(delta, event.deltaMode);
+};
+
+export const plainHistoryScrollLinesForWheel = (event: WheelLike): number | null => {
+  if (!hasNoModifier(event)) return null;
+  return wheelDeltaToLines(event.deltaY, event.deltaMode);
 };
 
 export const forcedHistoryScrollPagesForKey = (event: KeyLike): number | null => {
@@ -76,6 +97,44 @@ export const clampHistoryPreviewTop = (top: number, buffer: Pick<BufferLike, "ba
  */
 export const bufferHasPreviewScrollback = (buffer: Pick<BufferLike, "baseY">): boolean =>
   buffer.baseY > 0;
+
+/**
+ * Decide whether the history preview should read the captured session output
+ * transcript instead of `term.buffer.normal`.
+ *
+ * - On the normal screen, only fall back when xterm itself has no scrollback
+ *   (`baseY === 0`, e.g. a bastion multiplexer redrawing inside a fixed region)
+ *   and the captured transcript already exceeds one viewport.
+ * - On the alternate screen, fall back either when the normal buffer has no
+ *   scrollback (#2516) OR when the alternate-screen session itself has streamed
+ *   more than one viewport of new output since entry (e.g. JumpServer printed a
+ *   login banner to the normal buffer before its multiplexer switched to the
+ *   alternate buffer and ran a target shell).
+ */
+export const shouldUseOutputHistoryForPreview = ({
+  activeBufferType,
+  normalHasScrollback,
+  outputRowCount,
+  outputRowCountAtAltEnter,
+  viewportRows,
+}: {
+  activeBufferType: "normal" | "alternate";
+  normalHasScrollback: boolean;
+  outputRowCount: number;
+  outputRowCountAtAltEnter: number | null;
+  viewportRows: number;
+}): boolean => {
+  const rows = Math.max(1, viewportRows);
+  if (outputRowCount <= 0) return false;
+  if (activeBufferType === "normal") {
+    return !normalHasScrollback && outputRowCount > rows;
+  }
+  if (!normalHasScrollback) return true;
+  if (outputRowCountAtAltEnter !== null && outputRowCount > outputRowCountAtAltEnter + rows) {
+    return true;
+  }
+  return false;
+};
 
 export const nextHistoryPreviewTop = ({
   buffer,

@@ -962,6 +962,9 @@ test("alternate-screen history preview falls back to the captured session output
   // The fallback only applies while the app owns the alternate buffer and the
   // normal buffer has no scrollback above the viewport (#2516).
   assert.match(source, /bufferHasPreviewScrollback\(normalBuffer\)/);
+  assert.match(source, /shouldUseOutputHistoryForPreview\(/);
+  assert.match(source, /plainHistoryScrollLinesForWheel\(/);
+  assert.match(source, /installScrollRegionScrollbackHandlers\(term\)/);
   assert.match(source, /outputHistory\.getPreviewRowCount\(term\.cols\)/);
   assert.match(source, /outputHistory\.getPreviewRows\(\{/);
   assert.match(source, /nextOutputHistoryPreviewTop\(/);

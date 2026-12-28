@@ -224,7 +224,7 @@ export const stripTerminalDisplayToPlainText = (
       // so rows resolve the way the terminal resolves them.
       const isCsi = input[i] === C1_CSI || input[i + 1] === "[";
       const passesRowControl = isCsi
-        && (/^[0-9;]*[HfABCDEFdDrG]$/.test(sequence)
+        && (/^[0-9;]*[HfABCDEFdDrGSM]$/.test(sequence)
           || isTrackedDecPrivateModeSequence(sequence)
           || /^[su]$/.test(sequence));
       const isBareEscFinal = !isCsi
@@ -1002,6 +1002,26 @@ export const createTerminalOutputHistoryPreview = (options?: {
                 autowrap = command === "h";
               }
             }
+          }
+          i = end;
+          continue;
+        }
+        if (command === "S") {
+          // SU (Scroll Up): scrolling the region upward shifts the open row
+          // off the line it occupied, so commit it before subsequent output
+          // writes on the same screen row (e.g. multiplexers with a status bar).
+          if (current) commitCurrentLine();
+          i = end;
+          continue;
+        }
+        if (command === "M") {
+          // DL (Delete Line): when a multiplexer scrolls a DECSTBM region by
+          // deleting lines from its top margin, commit the open line instead
+          // of letting the redraw overwrite it in place.
+          const screenBottom = viewportRows > 0 ? viewportRows : 1_000_000;
+          const bottomLimit = Math.min(scrollBottomMargin, screenBottom);
+          if (current && screenRow >= scrollTopMargin && screenRow <= bottomLimit) {
+            commitCurrentLine();
           }
           i = end;
           continue;

@@ -74,6 +74,7 @@ import {
   clearTerminalViewportAndSyncPty,
   installEraseInDisplayHandlers,
 } from "../clearTerminalViewport";
+import { installScrollRegionScrollbackHandlers } from "../preserveScrollRegionScrollback";
 import { pulseCopyOnSelectUserCommand } from "../copyOnSelect";
 import { writeClipboardTextWithFallback } from "../../../application/state/useClipboardBackend";
 import { getTerminalSelectionForClipboard } from "../../../domain/terminalSelection";
@@ -191,9 +192,11 @@ import {
   isHistoryPreviewDismissClick,
   isHistoryPreviewPointerTarget,
   nextHistoryPreviewTop,
+  plainHistoryScrollLinesForWheel,
   selectHistoryPreviewAll,
   shouldHideHistoryPreviewOnMouseDown,
   shouldKeepHistoryPreviewOnKey,
+  shouldUseOutputHistoryForPreview,
 } from "./terminalHistoryScrollOverride";
 import {
   nextOutputHistoryPreviewTop,
@@ -1271,6 +1274,10 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   let historyPreviewOverlay: HTMLPreElement | null = null;
   let historyPreviewTop: number | null = null;
   let historyPreviewPointerDown: { clientX: number; clientY: number } | null = null;
+  let outputHistoryRowsAtAltEnter: number | null =
+    term.buffer.active.type === "alternate"
+      ? (ctx.terminalOutputHistory?.getPreviewRowCount(term.cols) ?? 0)
+      : null;
   const hideHistoryPreview = () => {
     if (!historyPreviewOverlay) {
       historyPreviewPointerDown = null;
@@ -1323,36 +1330,59 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     historyPreviewOverlay = overlay;
     return overlay;
   };
-  const showAlternateScreenHistoryPreview = (lines: number) => {
-    if (term.buffer.active.type !== "alternate") return false;
+  const showAlternateScreenHistoryPreview = (
+    lines: number,
+    options?: { dismissAtBottom?: boolean },
+  ) => {
+    const activeBufferType = term.buffer.active.type;
     const normalBuffer = term.buffer.normal;
-    // Inside screen/vim/codex the app owns the alternate buffer, so the normal
-    // buffer has no rows above the viewport and there is nothing to preview.
-    // Fall back to the captured session output (#2516). Apps that request mouse
-    // reporting never get here — xterm hands those wheel events to the app.
+    // Inside screen/vim/codex/JumpServer multiplexers the app owns the
+    // alternate buffer (or a fixed normal-screen region with baseY === 0), so
+    // xterm's normal buffer has no usable scrollback. Fall back to the captured
+    // session output (#2516) when either the normal buffer has no scrollback or
+    // the alternate-screen session itself has streamed past its entry baseline.
+    const normalHasScrollback = bufferHasPreviewScrollback(normalBuffer);
     const outputHistory = ctx.terminalOutputHistory;
-    const outputRowCount = outputHistory && !bufferHasPreviewScrollback(normalBuffer)
+    const outputRowCount = outputHistory
       ? outputHistory.getPreviewRowCount(term.cols)
       : 0;
+    const useOutputHistory = shouldUseOutputHistoryForPreview({
+      activeBufferType,
+      normalHasScrollback,
+      outputRowCount,
+      outputRowCountAtAltEnter: outputHistoryRowsAtAltEnter,
+      viewportRows: term.rows,
+    });
+    if (activeBufferType !== "alternate" && !useOutputHistory) return false;
     let previewRows: HistoryPreviewRow[];
-    if (outputHistory && outputRowCount > 0) {
+    if (outputHistory && useOutputHistory) {
+      const maxTop = Math.max(0, outputRowCount - Math.max(1, term.rows));
       historyPreviewTop = nextOutputHistoryPreviewTop({
         currentTop: historyPreviewTop,
         lines,
         rows: term.rows,
         totalRows: outputRowCount,
       });
+      if (options?.dismissAtBottom && lines > 0 && historyPreviewTop >= maxTop) {
+        hideHistoryPreview();
+        return true;
+      }
       previewRows = outputHistory.getPreviewRows({
         cols: term.cols,
         rows: term.rows,
         top: historyPreviewTop,
       }).rows;
     } else {
+      const maxTop = Math.max(0, normalBuffer.baseY);
       historyPreviewTop = nextHistoryPreviewTop({
         buffer: normalBuffer,
         currentTop: historyPreviewTop,
         lines,
       });
+      if (options?.dismissAtBottom && lines > 0 && historyPreviewTop >= maxTop) {
+        hideHistoryPreview();
+        return true;
+      }
       previewRows = getHistoryPreviewRows({
         buffer: normalBuffer,
         rows: term.rows,
@@ -1410,13 +1440,37 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   };
   const handleForcedHistoryScrollWheel = (event: WheelEvent) => {
     const lines = forcedHistoryScrollLinesForWheel(event);
-    if (lines === null) {
-      hideHistoryPreview();
+    if (lines !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      scrollForcedHistoryLines(lines);
       return;
     }
-    event.preventDefault();
-    event.stopPropagation();
-    scrollForcedHistoryLines(lines);
+
+    const plainLines = plainHistoryScrollLinesForWheel(event);
+    if (plainLines !== null) {
+      if (historyPreviewOverlay) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!showAlternateScreenHistoryPreview(plainLines, { dismissAtBottom: true })) {
+          hideHistoryPreview();
+        }
+        return;
+      }
+      if (
+        plainLines < 0
+        && term.buffer.active.type === "normal"
+        && !bufferHasPreviewScrollback(term.buffer.active)
+        && term.modes.mouseTrackingMode === "none"
+        && showAlternateScreenHistoryPreview(plainLines)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
+
+    hideHistoryPreview();
   };
   ctx.container.addEventListener(
     "wheel",
@@ -1430,7 +1484,11 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   );
   const historyPreviewBufferChangeDisposable = term.buffer.onBufferChange(() => {
     hideHistoryPreview();
-    ctx.onAlternateScreenChange?.(term.buffer.active.type === "alternate");
+    const isAlternate = term.buffer.active.type === "alternate";
+    outputHistoryRowsAtAltEnter = isAlternate
+      ? (ctx.terminalOutputHistory?.getPreviewRowCount(term.cols) ?? 0)
+      : null;
+    ctx.onAlternateScreenChange?.(isAlternate);
   });
 
   const writeLocalTerminalData = (nextData: string) => {
@@ -3510,6 +3568,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const eraseScrollbackDisposable = installEraseInDisplayHandlers(term, {
     getClearWipesScrollback: () => ctx.terminalSettingsRef.current?.clearWipesScrollback ?? true,
   });
+  const scrollRegionScrollbackDisposable = installScrollRegionScrollbackHandlers(term);
 
   const markCursorPositionReportRequest = (params: readonly (number | number[])[]): boolean => {
     if (csiParamsInclude(params, 6)) {
@@ -3866,6 +3925,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       cwdMarkers.dispose();
       pluginProviderHost?.dispose();
       eraseScrollbackDisposable.dispose();
+      scrollRegionScrollbackDisposable.dispose();
       for (const disposable of cursorPositionReportRequestDisposables) {
         disposable.dispose();
       }

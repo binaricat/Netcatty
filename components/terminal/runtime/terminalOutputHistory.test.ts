@@ -952,3 +952,20 @@ test("long ASCII base64 lines skip Intl.Segmenter and preserve wrapped transcrip
     Intl.Segmenter.prototype.segment = originalSegment;
   }
 });
+
+test("CSI S (SU) and CSI M (DL) inside a DECSTBM status-bar region commit scrolled lines", () => {
+  const history = createTerminalOutputHistoryPreview();
+  history.setViewportRows(5);
+  history.setViewportCols(40);
+
+  // Multiplexer pins row 5 as a status bar and scrolls rows 1..4 via CSI S.
+  history.append("\x1b[1;4r\x1b[4;1Hline-1\x1b[1S\rline-2\x1b[1S\rline-3\x1b[1S\rline-4");
+  assert.deepEqual([...history.getLines()], ["line-1", "line-2", "line-3", "line-4"]);
+
+  // Deleting from the top margin via CSI M also commits the open row.
+  history.clear();
+  history.setViewportRows(5);
+  history.setViewportCols(40);
+  history.append("\x1b[1;4r\x1b[1;1Halpha\x1b[1M\rbeta");
+  assert.deepEqual([...history.getLines()], ["alpha", "beta"]);
+});

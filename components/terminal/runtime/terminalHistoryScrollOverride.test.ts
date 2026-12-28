@@ -17,9 +17,11 @@ import {
   isHistoryPreviewDismissClick,
   joinHistoryPreviewSelectionText,
   nextHistoryPreviewTop,
+  plainHistoryScrollLinesForWheel,
   selectHistoryPreviewAll,
   shouldHideHistoryPreviewOnMouseDown,
   shouldKeepHistoryPreviewOnKey,
+  shouldUseOutputHistoryForPreview,
 } from "./terminalHistoryScrollOverride.ts";
 
 test("select all includes every preview row and preserves soft-wrap copying", async () => {
@@ -68,6 +70,64 @@ const key = (
 test("Shift+wheel maps to explicit history scrolling before mouse tracking can consume it", () => {
   assert.equal(forcedHistoryScrollLinesForWheel(wheel({ deltaY: -100 })), -3);
   assert.equal(forcedHistoryScrollLinesForWheel(wheel({ deltaY: 100 })), 3);
+  // macOS converts Shift+vertical wheel into horizontal deltaX with deltaY === 0.
+  assert.equal(forcedHistoryScrollLinesForWheel(wheel({ deltaY: 0, deltaX: -100 })), -3);
+  assert.equal(forcedHistoryScrollLinesForWheel(wheel({ deltaY: 0, deltaX: 100 })), 3);
+});
+
+test("plain wheel helper only matches unmodified vertical wheel events", () => {
+  assert.equal(plainHistoryScrollLinesForWheel(wheel({ shiftKey: false, deltaY: -100 })), -3);
+  assert.equal(plainHistoryScrollLinesForWheel(wheel({ shiftKey: false, deltaY: 100 })), 3);
+  assert.equal(plainHistoryScrollLinesForWheel(wheel({ shiftKey: true, deltaY: -100 })), null);
+  assert.equal(plainHistoryScrollLinesForWheel(wheel({ shiftKey: false, ctrlKey: true, deltaY: -100 })), null);
+  assert.equal(plainHistoryScrollLinesForWheel(wheel({ shiftKey: false, deltaY: 0, deltaX: -100 })), null);
+});
+
+test("output history preview fallback covers JumpServer menus and zero-scrollback normal regions", () => {
+  // Normal screen with native scrollback uses xterm directly.
+  assert.equal(
+    shouldUseOutputHistoryForPreview({
+      activeBufferType: "normal",
+      normalHasScrollback: true,
+      outputRowCount: 120,
+      outputRowCountAtAltEnter: null,
+      viewportRows: 30,
+    }),
+    false,
+  );
+  // Normal screen with baseY === 0 (e.g. fixed-region multiplexer) falls back once output exceeds viewport.
+  assert.equal(
+    shouldUseOutputHistoryForPreview({
+      activeBufferType: "normal",
+      normalHasScrollback: false,
+      outputRowCount: 100,
+      outputRowCountAtAltEnter: null,
+      viewportRows: 30,
+    }),
+    true,
+  );
+  // Short alternate-screen TUI (vim/less) after normal shell history keeps previewing normalBuffer.
+  assert.equal(
+    shouldUseOutputHistoryForPreview({
+      activeBufferType: "alternate",
+      normalHasScrollback: true,
+      outputRowCount: 65,
+      outputRowCountAtAltEnter: 45,
+      viewportRows: 30,
+    }),
+    false,
+  );
+  // Bastion multiplexer (e.g. JumpServer menu in normalBuffer, then target shell streaming in alt screen).
+  assert.equal(
+    shouldUseOutputHistoryForPreview({
+      activeBufferType: "alternate",
+      normalHasScrollback: true,
+      outputRowCount: 150,
+      outputRowCountAtAltEnter: 45,
+      viewportRows: 30,
+    }),
+    true,
+  );
 });
 
 test("forced history wheel listener can run before xterm mouse tracking and cancel scrolling", () => {
