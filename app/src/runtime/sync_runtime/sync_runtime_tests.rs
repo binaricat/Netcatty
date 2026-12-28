@@ -168,6 +168,16 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn mock_dav(puts: Arc<Mutex<usize>>, block_lock: Option<PathBuf>, hold_reply: bool, first: Option<&'static str>) -> (String, Arc<Mutex<Option<String>>>) {
+        mock_dav_with_stall(puts, block_lock, hold_reply, first, None).await
+    }
+
+    pub(crate) async fn mock_stalled_gist() -> (String, Arc<Mutex<Option<String>>>, Arc<std::sync::atomic::AtomicBool>) {
+        let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (url, stored) = mock_dav_with_stall(Default::default(), None, false, None, Some(stalled.clone())).await;
+        (url, stored, stalled)
+    }
+
+    async fn mock_dav_with_stall(puts: Arc<Mutex<usize>>, block_lock: Option<PathBuf>, hold_reply: bool, first: Option<&'static str>, stalled: Option<Arc<std::sync::atomic::AtomicBool>>) -> (String, Arc<Mutex<Option<String>>>) {
         let gate = Arc::new((tokio::sync::Barrier::new(2), tokio::sync::Notify::new()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -185,6 +195,7 @@ pub(crate) mod tests {
                 let puts = puts.clone();
                 let gate = gate.clone();
                 let block_lock = block_lock.clone();
+                let stalled = stalled.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -222,6 +233,12 @@ pub(crate) mod tests {
                     let head = String::from_utf8_lossy(&buf[..end]).to_string();
                     let body = String::from_utf8_lossy(&buf[end..end + content_len]).to_string();
                     let req_line = head.lines().next().unwrap_or("");
+                    if req_line.starts_with("GET /gists/") && stalled.as_ref().is_some_and(|flag| !flag.swap(true, std::sync::atomic::Ordering::SeqCst)) {
+                        // Stall a genuine first response body; Stop must drop the read.
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\nConnection: close\r\n\r\n{").await;
+                        let _ = stream.read(&mut chunk).await;
+                        return;
+                    }
 
                     let backup_path = "/gateway/netcatty-bucket/%E5%90%8C%E6%AD%A5%20A/%23%3F%25/netcatty-vault.json";
                     let (status, resp_body) = if req_line.split_whitespace().nth(1) == Some(backup_path) {

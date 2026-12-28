@@ -9,6 +9,7 @@ mod key_rotation;
 mod manual;
 pub(crate) use manual::{ManualChoice, ReviewSnapshot};
 mod profile;
+pub(crate) mod stop;
 use netcatty_sync_core::Schedule;
 pub(crate) use profile::{CloudInspection, ProfileProgress, RecoveryPreview};
 pub(crate) mod convergent;

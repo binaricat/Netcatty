@@ -495,3 +495,133 @@ fn edits_match_synced_profile_only_after_reverting_portable_changes() {
     ).unwrap();
     assert!(!matches(&rt, &vault, &settings));
 }
+
+fn stop_test_webdav(port: u16) -> SyncProviderCredentials {
+    SyncProviderCredentials {
+        webdav_url: format!("http://127.0.0.1:{port}"), webdav_path: "dav/vault".into(),
+        webdav_username: "fixture".into(), webdav_password: "test-only".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn stop_sync_interrupts_stalled_native_read_without_failure_or_write() {
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut vault, mut settings, mut rt) = open_test_fixture(&tmp, "stop-read", "fixture", "fixture.invalid");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cloud_connections::remember(&mut settings, &vault, "webdav", &stop_test_webdav(port), Connection::default()).unwrap();
+    let original = vault.cloud_payload().unwrap();
+    let path = settings.root_dir().to_owned();
+    let lease = stop::Lease::acquire(&path).unwrap();
+    let (seen, started) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (method, target, _, _) = read_http_request(&mut sock).await;
+        assert_eq!((method.as_str(), target.as_str()), ("GET", "/dav/vault"));
+        sock.write_all(b"HTTP/1.1 200 OK\r\nETag: \"fixture\"\r\nContent-Length: 9999\r\nConnection: close\r\n\r\n{").await.unwrap();
+        seen.send(()).unwrap();
+        // The response body is still outstanding when Stop is requested.
+        let mut byte = [0];
+        match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut byte)).await.unwrap() {
+            Ok(0) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {},
+            other => panic!("stalled response connection not cancelled: {other:?}"),
+        }
+    });
+    let mut progress = ProfileProgress::default();
+    let (result, _) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(5), stop::scope(Some(lease.clone()), rt.sync_profile(&mut vault, &mut settings, &mut progress, None))),
+        async { tokio::time::timeout(Duration::from_secs(5), started).await.unwrap().unwrap(); assert!(stop::request(&path)); }
+    );
+    assert!(matches!(result.unwrap(), Err(DomainError::SyncStopped)));
+    server.await.unwrap();
+    assert!(rt.visible_history().is_empty());
+    assert_eq!(vault.cloud_payload().unwrap(), original);
+    assert!(progress.checked.is_empty() && !progress.applied && !progress.uploaded);
+    assert!(cloud_connections::list(&settings)["webdav"].last_version.is_none());
+    drop(lease);
+    assert!(stop::Lease::acquire(&path).is_some());
+}
+
+#[tokio::test]
+async fn stop_sync_during_upload_finishes_verified_provider_before_skipping_next() {
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut vault, mut settings, mut rt) = open_test_fixture(&tmp, "stop-put", "fixture", "fixture.invalid");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let next = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next_port = next.local_addr().unwrap().port();
+    cloud_connections::remember(&mut settings, &vault, "webdav", &stop_test_webdav(port), Connection::default()).unwrap();
+    cloud_connections::remember(&mut settings, &vault, "s3", &SyncProviderCredentials {
+        s3_endpoint: format!("http://127.0.0.1:{next_port}"), s3_bucket: "fixture".into(), s3_region: "us-east-1".into(),
+        s3_access_key: "test-access".into(), s3_secret_key: "test-secret".into(), s3_force_path_style: true, ..Default::default()
+    }, Connection::default()).unwrap();
+    let path = settings.root_dir().to_owned();
+    let lease = stop::Lease::acquire(&path).unwrap();
+    let (seen, started) = tokio::sync::oneshot::channel();
+    let (release, reply) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut probes = std::collections::HashSet::<String>::new();
+        let mut seen = Some(seen);
+        let mut reply = Some(reply);
+        let mut stored = None::<String>;
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (method, target, headers, body) = read_http_request(&mut sock).await;
+            if target == "/dav/vault" {
+                match method.as_str() {
+                    "GET" => match &stored {
+                        Some(body) => { write_http_response(&mut sock, "200 OK", &[("ETag", "\"committed\"")], body).await; return body.clone(); }
+                        None => write_http_response(&mut sock, "404 Not Found", &[], "").await,
+                    },
+                    "PUT" => {
+                        assert_eq!(headers.get("if-none-match").map(String::as_str), Some("*"));
+                        stored = Some(String::from_utf8(body).unwrap());
+                        seen.take().unwrap().send(()).unwrap();
+                        // The server has accepted the atomic write, but no response yet.
+                        reply.take().unwrap().await.unwrap();
+                        write_http_response(&mut sock, "200 OK", &[("ETag", "\"committed\"")], "").await;
+                    }
+                    other => panic!("unexpected {other} {target}"),
+                }
+            } else {
+                assert!(target.starts_with("/dav/netcatty-"), "{target}");
+                let status = match method.as_str() {
+                    "GET" => "404 Not Found",
+                    "DELETE" => { probes.remove(&target); "204 No Content" },
+                    "PUT" if probes.insert(target) => "201 Created",
+                    "PUT" => "412 Precondition Failed",
+                    other => panic!("unexpected probe {other}"),
+                };
+                write_http_response(&mut sock, status, &[], "").await;
+            }
+        }
+    });
+    let mut progress = ProfileProgress::default();
+    let (result, _) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(15), stop::scope(Some(lease.clone()), rt.sync_profile(&mut vault, &mut settings, &mut progress, None))),
+        async {
+            tokio::time::timeout(Duration::from_secs(10), started).await.unwrap().unwrap();
+            assert!(stop::request(&path));
+            assert!(stop::Lease::acquire(&path).is_none());
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            release.send(()).unwrap();
+        }
+    );
+    assert!(matches!(result.unwrap(), Err(DomainError::SyncStopped)));
+    let stored = server.await.unwrap();
+    let file: SyncedFile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(rt.state().local_version, file.meta.version);
+    assert_eq!(cloud_connections::list(&settings)["webdav"].last_version, Some(file.meta.version));
+    assert!(cloud_connections::list(&settings)["s3"].last_version.is_none());
+    assert_eq!(progress.checked.get("webdav"), Some(&None));
+    assert!(!progress.checked.contains_key("s3"));
+    assert!(tokio::time::timeout(Duration::from_millis(100), next.accept()).await.is_err());
+    assert!(rt.visible_history().iter().all(|entry| entry.failure.is_none()));
+    assert!(!stored.contains("fixture.invalid"));
+    drop(lease);
+    assert!(stop::Lease::acquire(&path).is_some());
+}

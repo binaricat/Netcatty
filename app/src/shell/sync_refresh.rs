@@ -263,7 +263,8 @@ pub(crate) fn stale_port_forward_rule_ids(
 impl NetcattyShell {
     /// The toolbar owns the request when there is no open settings window.
     pub(super) fn sync_from_main_window(&mut self, cx: &mut Context<Self>) -> bool {
-        use crate::chrome::settings::sync_overview::{VaultSyncApplied, publish_checked, publish_profile};
+        use crate::chrome::settings::sync_overview::{VaultSyncApplied, publish_checked, publish_profile, publish_idle_preserving_pending};
+        use crate::runtime::sync_runtime::stop;
         let Some(settings) = self.settings_runtime.as_ref() else {
             return false;
         };
@@ -303,14 +304,18 @@ impl NetcattyShell {
         if crate::chrome::settings::sync_overview::header(Some(&settings), None, cx).is_syncing {
             return true;
         }
+        let Some(lease) = stop::Lease::acquire(settings.root_dir()) else { return true; };
+        let job_lease = lease.clone();
         publish_profile(&settings, version, true, None, &[], cx);
         let plugin_host = crate::runtime::cloud_connections::plugin::for_profile(settings.root_dir(), cx);
         let job = TokioRuntime::spawn(cx, async move {
             let mut sync = runtime.lock().await;
             sync.plugin_host = plugin_host;
             let mut progress = crate::runtime::sync_runtime::ProfileProgress::default();
-            let result = sync.sync_profile(&mut vault, &mut settings, &mut progress, None).await;
-            if result.is_ok() {
+            let result = stop::scope(Some(job_lease.clone()), sync.sync_profile(&mut vault, &mut settings, &mut progress, None)).await;
+            if matches!(result, Err(netcatty_domain::DomainError::SyncStopped)) || (result.is_ok() && job_lease.requested()) {
+                sync.schedule.stopped(std::time::Instant::now());
+            } else if result.is_ok() {
                 sync.schedule.manual_success(std::time::Instant::now());
             }
             (result, sync.state().local_version, settings, progress)
@@ -318,12 +323,19 @@ impl NetcattyShell {
         let owner = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = job.await;
+            let requested = lease.requested();
+            drop(lease);
             owner.update(cx, |shell, cx| {
                 match result {
                     Ok((result, version, settings, progress)) => {
-                        let error = result.err().map(|err| err.to_string());
-                        publish_checked(&settings, version, error, progress.checked, cx);
-                        cx.set_global(VaultSyncApplied(root));
+                        if matches!(result, Err(netcatty_domain::DomainError::SyncStopped)) || (result.is_ok() && requested) {
+                            publish_idle_preserving_pending(&settings, version, progress.checked, cx);
+                            if progress.applied { cx.set_global(VaultSyncApplied(root)); }
+                        } else {
+                            let error = result.err().map(|err| err.to_string());
+                            publish_checked(&settings, version, error, progress.checked, cx);
+                            cx.set_global(VaultSyncApplied(root));
+                        }
                     }
                     Err(error) => {
                         if let Some(settings) = shell.settings_runtime.as_ref() {

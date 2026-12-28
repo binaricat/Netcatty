@@ -1,6 +1,6 @@
 use super::*;
-use crate::chrome::settings::sync_overview::{VaultSyncApplied, publish_checked, publish_profile};
-use crate::runtime::sync_runtime::{CloudInspection, ProfileProgress, RecoveryPreview};
+use crate::chrome::settings::sync_overview::{VaultSyncApplied, publish_checked, publish_profile, publish_idle_preserving_pending};
+use crate::runtime::sync_runtime::{CloudInspection, ProfileProgress, RecoveryPreview, stop};
 use netcatty_sync_core::Tick;
 use crate::theme::NetcattyTokens;
 use netcatty_domain::models::SecurityState;
@@ -198,6 +198,7 @@ impl NetcattyShell {
                 .detach();
             }
         }
+        if stop::status(storage.root_dir()).is_some() { return; }
         let Some(action) = gate.schedule.due(now, stamp, auto, minutes) else {
             return;
         };
@@ -225,7 +226,14 @@ impl NetcattyShell {
             }
         };
         let generation = gate.security_generation();
+        let version = gate.state().local_version;
+        let Some(lease) = stop::Lease::acquire(settings.root_dir()) else {
+            gate.schedule.stopped(now);
+            return;
+        };
+        let job_lease = lease.clone();
         drop(gate);
+        publish_profile(&settings, version, true, None, &[], cx);
         let root = settings.root_dir().to_owned();
         let plugin_host = crate::runtime::cloud_connections::plugin::for_profile(settings.root_dir(), cx);
         let job = TokioRuntime::spawn(cx, async move {
@@ -233,7 +241,7 @@ impl NetcattyShell {
             sync.plugin_host = plugin_host;
             let mut progress = ProfileProgress::default();
             let mut skipped_edit = false;
-            let result = async {
+            let result = stop::scope(Some(job_lease.clone()), async {
                 if sync.security_generation() != generation || sync.gist_restore_pending {
                     return Ok((None, false));
                 }
@@ -273,13 +281,14 @@ impl NetcattyShell {
                         Ok((None, should_sync))
                     }
                 }
-            }
-            .await;
+            }).await;
             if sync.security_generation() != generation || sync.gist_restore_pending {
                 return None;
             }
             let after = vault.vault_modified().max(portable_changed);
-            if skipped_edit {
+            if matches!(&result, Err(netcatty_domain::DomainError::SyncStopped)) || (result.is_ok() && job_lease.requested()) {
+                sync.schedule.stopped(Instant::now());
+            } else if skipped_edit {
                 sync.schedule.edits_unchanged(Instant::now(), after, stamp);
             } else if action == Tick::Inspect && result.is_ok() && !progress.applied && !progress.uploaded {
                 // A visibility check can run during the three-second edit
@@ -288,7 +297,7 @@ impl NetcattyShell {
             } else {
                 sync.schedule.completed(Instant::now(), result.is_ok(), after, stamp);
             }
-            sync.schedule.recovery_pending = matches!(&result, Ok((Some(_), _)));
+            sync.schedule.recovery_pending = !job_lease.requested() && matches!(&result, Ok((Some(_), _)));
             Some((
                 result as Result<_, netcatty_domain::DomainError>,
                 sync.state().local_version,
@@ -297,11 +306,23 @@ impl NetcattyShell {
             ))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Some((result, version, settings, progress))) = job.await {
+            let result = job.await;
+            let requested = lease.requested();
+            drop(lease);
+            if let Ok(Some((result, version, settings, progress))) = result {
                 let recovery = matches!(&result, Ok((Some(_), _)));
                 let profile = settings.root_dir().to_owned();
                 let delivered = this.update(cx, |shell, cx| match result {
+                    Err(netcatty_domain::DomainError::SyncStopped) => {
+                        publish_idle_preserving_pending(&settings, version, progress.checked, cx);
+                        if progress.applied { cx.set_global(VaultSyncApplied(settings.root_dir().into())); }
+                    }
+                    Ok(_) if requested => {
+                        publish_idle_preserving_pending(&settings, version, progress.checked, cx);
+                        if progress.applied { cx.set_global(VaultSyncApplied(settings.root_dir().into())); }
+                    }
                     Ok((Some(preview), _)) => {
+                        publish_idle_preserving_pending(&settings, version, progress.checked, cx);
                         shell.sync_recovery = Some(preview);
                         cx.notify();
                     }
@@ -311,13 +332,14 @@ impl NetcattyShell {
                             cx.set_global(VaultSyncApplied(settings.root_dir().into()));
                         }
                     }
-                    Ok((None, false)) if crate::runtime::cloud_connections::list(&settings)
-                        .keys().any(|id| matches!(id.as_str(), "webdav" | "s3")) => {
-                        if let Some(handle) = shell.settings_window(cx) {
-                            let _ = handle.update(cx, |_, window, _| window.refresh());
+                    Ok((None, false)) => {
+                        publish_idle_preserving_pending(&settings, version, progress.checked, cx);
+                        if crate::runtime::cloud_connections::list(&settings).keys().any(|id| matches!(id.as_str(), "webdav" | "s3")) {
+                            if let Some(handle) = shell.settings_window(cx) {
+                                let _ = handle.update(cx, |_, window, _| window.refresh());
+                            }
                         }
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         publish_checked(&settings, version, Some(error.to_string()), progress.checked, cx);
                         if progress.applied {
@@ -329,6 +351,12 @@ impl NetcattyShell {
                     let runtime = SyncRuntime::shared(profile.join("checkpoints"));
                     runtime.lock().await.schedule = Default::default();
                 }
+            } else {
+                let _ = this.update(cx, |shell, cx| {
+                    if let Some(settings) = &shell.settings_runtime {
+                        publish_idle_preserving_pending(settings, version, Default::default(), cx);
+                    }
+                });
             }
         })
         .detach();
