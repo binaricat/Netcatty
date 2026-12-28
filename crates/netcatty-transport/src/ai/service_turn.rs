@@ -76,6 +76,8 @@ impl CattyAiService {
         let redact_mcp_output = self.redact_mcp_output;
         let summary_recovery = self.summary_recovery.clone();
         let summary_chat = self.summary_chat.clone();
+        let successful_summary = self.successful_summary.clone();
+        let summary_epoch = self.summary_epoch;
 
         tokio::spawn(async move {
             // AI-04: Discover tools from enabled user-configured MCP client servers (bounded per-server timeout).
@@ -104,10 +106,13 @@ impl CattyAiService {
             {
                 Ok(p) => p,
                 Err(error) => {
+                    successful_summary.lock().clear();
                     let _ = tx.send(AiStreamChunk::Error(error)).await;
                     return;
                 }
             };
+            if privacy.enabled { successful_summary.lock().clear(); }
+            let summary_epoch = if title_finish.is_some() || privacy.enabled { None } else { summary_epoch };
             if privacy.enabled {
                 if let Err(error) = privacy.redact_ai_turn_request(&mut request).await {
                     let _ = tx.send(AiStreamChunk::Error(error)).await;
@@ -169,14 +174,21 @@ impl CattyAiService {
                             context_live::pre_turn_summary_input(&request, outputs.as_deref())
                         {
                             let key = summary_chat.as_deref().map(|chat| summary_recovery::fingerprint(chat, &request, &summary_input));
-                            if key.is_some_and(|key| summary_recovery.lock().recent_failure(key)) {
+                            let memo = summary_epoch.zip(key).map(|(epoch, key)| (epoch, summary_recovery::success_fingerprint(key, &request, &configured_blocklist)));
+                            let cached = memo.and_then(|(epoch, key)| successful_summary.lock().get(epoch, key))
+                                .filter(|text| context_live::summary_reduces_prefix(&request, &summary_input, text));
+                            if cached.is_some() {
+                                cached
+                            } else if key.is_some_and(|key| summary_recovery.lock().recent_failure(key)) {
                                 None
                             } else {
                                 preparing = true;
                                 let _ = tx.send(AiStreamChunk::CompactionStatus(Some("ai.chat.compactingContext"))).await;
                                 let result = run_pre_turn_compaction_summary(&client, &request, &summary_input, &cancel).await;
-                                if result.is_none() && !cancel.is_cancelled() {
-                                    if let Some(key) = key { summary_recovery.lock().record_failure(key); }
+                                if !cancel.is_cancelled() {
+                                    if let Some(summary) = result.as_deref() {
+                                        if let Some((epoch, key)) = memo { summary_recovery::SuccessfulSummary::remember(&successful_summary, epoch, key, summary); }
+                                    } else if let Some(key) = key { summary_recovery.lock().record_failure(key); }
                                 }
                                 result
                             }

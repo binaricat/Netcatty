@@ -284,6 +284,7 @@ pub(crate) fn current_chats(
 
 pub(crate) fn reload(settings_dir: &Path, cx: &mut App) {
     if let Some(g) = cx.try_global::<AiPanelRuntimeGlobal>() {
+        g.service.clear_successful_summary();
         for ((_, dir, _), panel) in &g.by_terminal {
             if dir.as_deref() == Some(settings_dir) {
                 panel.lock().hydrate();
