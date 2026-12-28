@@ -128,15 +128,19 @@ impl LocalPtyTransport {
             ("TERM".into(), term),
             ("COLORTERM".into(), "truecolor".into()),
         ]);
-        Self::launch(config, true)
+        Self::launch(config, true, std::thread::Builder::new())
     }
 
     /// Spawn a real OS PTY session using `portable-pty`.
     pub fn spawn(config: LocalPtyConfig) -> Result<Self, TransportError> {
-        Self::launch(config, false)
+        Self::launch(config, false, std::thread::Builder::new())
     }
 
-    fn launch(config: LocalPtyConfig, local: bool) -> Result<Self, TransportError> {
+    pub(super) fn launch(
+        config: LocalPtyConfig,
+        local: bool,
+        reader_thread: std::thread::Builder,
+    ) -> Result<Self, TransportError> {
         let pty_system = native_pty_system();
         let size = PtySize {
             rows: config.rows.max(1),
@@ -193,13 +197,7 @@ impl LocalPtyTransport {
             apply_locale_defaults_to_cmd(&mut cmd, &config.env);
         }
 
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| TransportError::Connect(format!("failed to spawn '{program}': {e}")))?;
-        drop(pair.slave);
-
-        let child_pid = child.process_id();
+        // Acquire both handles before there is a child to reap on failure.
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -209,19 +207,40 @@ impl LocalPtyTransport {
             .take_writer()
             .map_err(|e| TransportError::Io(format!("failed to take PTY writer: {e}")))?;
 
-        let (events_tx, events_rx) = async_channel::bounded(EVENT_CHANNEL_CAPACITY);
-        let write_tx = crossbeam_like::PriorityWriter::new(WRITE_CHANNEL_CAPACITY);
-        let closed = Arc::new(AtomicBool::new(false));
-        let master = Arc::new(Mutex::new(Some(pair.master)));
-        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| TransportError::Connect(format!("failed to spawn '{program}': {e}")))?;
+        drop(pair.slave);
 
-        let _ = events_tx.try_send(TransportEvent::Status(SessionStatus::Connected));
+        // Either worker can fail to start. Let Drop wake the writer and reap
+        // the child on those paths, just as it does for a running session.
+        let child_pid = child.process_id();
+        let (events_tx, events_rx) = async_channel::bounded(EVENT_CHANNEL_CAPACITY);
+        let transport = Self {
+            #[cfg(windows)]
+            directory: pipe.zip(child_pid).map(|(pipe, pid)| {
+                Arc::new(win32_cwd::start(pipe, pid, config.session_id.clone()))
+            }),
+            #[cfg(not(windows))]
+            directory: None,
+            #[cfg(windows)]
+            git_bash: if local { win32_cwd::GitBash::for_program(&program) } else { None },
+            session_id: config.session_id,
+            events_rx,
+            events_tx,
+            write_tx: crossbeam_like::PriorityWriter::new(WRITE_CHANNEL_CAPACITY),
+            master: Arc::new(Mutex::new(Some(pair.master))),
+            child: Arc::new(Mutex::new(Some(child))),
+            child_pid,
+            closed: Arc::new(AtomicBool::new(false)),
+        };
 
         // Dedicated blocking writer thread with priority Ctrl+C channel.
-        let writer_queue = write_tx.clone();
-        let closed_w = Arc::clone(&closed);
+        let writer_queue = transport.write_tx.clone();
+        let closed_w = Arc::clone(&transport.closed);
         std::thread::Builder::new()
-            .name(format!("netcatty-pty-w-{}", &config.session_id))
+            .name(format!("netcatty-pty-w-{}", transport.session_id))
             .spawn(move || {
                 while let Some(cmd) = writer_queue.recv() {
                     match cmd {
@@ -245,18 +264,13 @@ impl LocalPtyTransport {
             .map_err(|e| TransportError::Io(format!("failed to spawn PTY writer thread: {e}")))?;
 
         // Dedicated blocking reader thread streaming bytes into bounded channel.
-        let events_tx_r = events_tx.clone();
-        let closed_r = Arc::clone(&closed);
-        let child_for_exit = Arc::clone(&child_arc);
-        #[cfg(windows)]
-        let directory = pipe.zip(child_pid).map(|(pipe, pid)| {
-            Arc::new(win32_cwd::start(pipe, pid, config.session_id.clone()))
-        });
-        #[cfg(not(windows))]
-        let directory: Option<Arc<win32_cwd::Source>> = None;
-        let reports = directory.as_ref().map(Arc::downgrade);
-        std::thread::Builder::new()
-            .name(format!("netcatty-pty-r-{}", &config.session_id))
+        let events_tx_r = transport.events_tx.clone();
+        let _ = events_tx_r.try_send(TransportEvent::Status(SessionStatus::Connected));
+        let closed_r = Arc::clone(&transport.closed);
+        let child_for_exit = Arc::clone(&transport.child);
+        let reports = transport.directory.as_ref().map(Arc::downgrade);
+        reader_thread
+            .name(format!("netcatty-pty-r-{}", transport.session_id))
             .spawn(move || {
                 let mut buf = [0u8; 16_384];
                 loop {
@@ -297,21 +311,9 @@ impl LocalPtyTransport {
             .map_err(|e| TransportError::Io(format!("failed to spawn PTY reader thread: {e}")))?;
 
         if let Some(command)=config.startup_command.filter(|cmd|!cmd.trim().is_empty()){
-            write_tx.send_normal(PtyWriteCmd::Data(Bytes::from(format!("{command}\r"))));
+            transport.write_tx.send_normal(PtyWriteCmd::Data(Bytes::from(format!("{command}\r"))));
         }
-        Ok(Self {
-            directory,
-            #[cfg(windows)]
-            git_bash: if local { win32_cwd::GitBash::for_program(&program) } else { None },
-            session_id: config.session_id,
-            events_rx,
-            events_tx,
-            write_tx,
-            master,
-            child: child_arc,
-            child_pid,
-            closed,
-        })
+        Ok(transport)
     }
 
     #[cfg(unix)]
@@ -950,4 +952,3 @@ fn apply_locale_defaults_to_cmd(cmd: &mut CommandBuilder, overrides: &[(String, 
         }
     }
 }
-
