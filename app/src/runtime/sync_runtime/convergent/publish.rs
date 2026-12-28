@@ -25,6 +25,7 @@ impl SyncRuntime {
         use netcatty_domain::convergent_sync::{
             mutations::apply_mutations, state::merge_convergent_sync_states,
         };
+        stop::checkpoint()?;
         if self.replica_paused || self.gist_restore_pending {
             return Err(blocked("Multi-device sync is paused on this device"));
         }
@@ -32,6 +33,7 @@ impl SyncRuntime {
             if approval.is_some() {
                 return Err(blocked("Local data was reset. Review recovery first."));
             }
+            stop::begin_commit()?;
             return self
                 .recover_after_reset(providers, vault, password, key)
                 .await;
@@ -67,6 +69,7 @@ impl SyncRuntime {
         for round in 0..3 {
             let mut copies = Vec::new();
             for provider in providers {
+                stop::checkpoint()?;
                 self.finish_remote_key_update(provider.as_ref()).await?;
                 let id = provider_key(provider.as_ref());
                 let (copy, _) = self
@@ -121,6 +124,7 @@ impl SyncRuntime {
                 return Err(blocked("Sync data changed. Review and sync again."));
             }
             if round == 0 {
+                stop::checkpoint()?;
                 let mut store_changed = records.replica.as_ref() != Some(&local_state);
                 records.replica = Some(local_state.clone());
                 if strategy != CloudSyncStrategy::PreferCloud
@@ -179,6 +183,9 @@ impl SyncRuntime {
                         sync_schema_version: Some(2),
                     },
                 )?;
+                // Once any mirror is published, finish the entire verified
+                // replica batch, including verification and local commit.
+                stop::begin_commit()?;
                 let resource = self
                     .push_checked(
                         provider.as_ref(),
@@ -209,6 +216,7 @@ impl SyncRuntime {
             if !complete {
                 continue;
             }
+            stop::begin_commit()?;
             let latest = vault.cloud_payload()?;
             let latest_local = self.migration_local(&latest)?;
             if !legacy::same_cloud_content(&latest_local, &local) {

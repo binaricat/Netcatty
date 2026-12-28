@@ -408,7 +408,7 @@ impl SyncRuntime {
         records: &Records,
     ) -> Result<(Option<CloudCopy>, Option<WebDavCondition>), DomainError> {
         use netcatty_domain::convergent_sync::mutations::apply_mutations;
-        let (file, condition) = provider.pull_for_write().await.map_err(storage)?;
+        let (file, condition) = stop::read(provider.pull_for_write()).await?.map_err(storage)?;
         let Some(file) = file else {
             return Ok((None, condition));
         };
@@ -556,6 +556,7 @@ impl SyncRuntime {
 
     fn record_merge_failure(&mut self, id: &str, error: &DomainError) {
         let failure = match error {
+            DomainError::SyncStopped => return,
             DomainError::DecryptionFailed => HistoryFailure::Decrypt,
             _ => HistoryFailure::transport(&error.to_string()),
         };

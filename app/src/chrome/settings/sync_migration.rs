@@ -3,7 +3,7 @@ use super::sections::render_toggle;
 use super::*;
 use crate::runtime::{
     cloud_connections,
-    sync_runtime::convergent::{Prepared, Providers, ReplicaReview, VerifiedProvider},
+    sync_runtime::{convergent::{Prepared, Providers, ReplicaReview, VerifiedProvider}, stop},
 };
 use netcatty_domain::{
     DomainError,
@@ -203,6 +203,15 @@ impl SettingsWindowView {
                 return;
             }
         };
+        let root = vault.root_dir();
+        let lease = if matches!(action, Action::Sync | Action::One(..)) {
+            let Some(lease) = stop::Lease::acquire(root) else { return; };
+            Some(lease)
+        } else {
+            if stop::status(root).is_some() { return; }
+            None
+        };
+        let job_lease = lease.clone();
         self.migration.busy = true;
         self.migration.error = None;
         for (i,p) in self.state.sync_providers.iter_mut().enumerate() {
@@ -219,7 +228,7 @@ impl SettingsWindowView {
         let job = TokioRuntime::spawn(cx, async move {
             let mut rt = runtime.lock().await;
             rt.include_chat_history = chats;
-            let result = async {
+            let result = stop::scope(job_lease.clone(), async {
                 let mut prepared = None;
                 let mut verified = Vec::<VerifiedProvider>::new();
                 match action {
@@ -272,8 +281,10 @@ impl SettingsWindowView {
                     }
                 }
                 Ok::<_, DomainError>((prepared, verified))
+            }).await;
+            if matches!(&result, Err(DomainError::SyncStopped)) || (result.is_ok() && job_lease.as_ref().is_some_and(stop::Lease::requested)) {
+                rt.schedule.stopped(std::time::Instant::now());
             }
-            .await;
             let status = rt.replica_status(&key).and_then(|(initialized, enabled)| {
                 Ok((initialized, enabled, rt.replica_conflicts(&key)?))
             });
@@ -281,6 +292,8 @@ impl SettingsWindowView {
         });
         cx.spawn(async move |_, cx| {
             let result = job.await;
+            let requested = lease.as_ref().is_some_and(stop::Lease::requested);
+            drop(lease);
             owner.update(cx, |view, cx| {
                 view.migration.busy = false;
                 view.migration.confirm_downgrade = false;
@@ -297,6 +310,7 @@ impl SettingsWindowView {
                     view.state.sync_convergent_enabled = *enabled;
                     view.migration.conflicts = conflicts.clone();
                 }
+                let stopped = matches!(&result, Ok((Err(DomainError::SyncStopped), _)));
                 let result = result
                     .map_err(|e| e.to_string())
                     .and_then(|(r, status)| status.and(r).map_err(|e| e.to_string()));
@@ -326,7 +340,9 @@ impl SettingsWindowView {
                                 view.remember_checked_provider(index, Some(done.version), saved);
                             }
                         }
-                        if view.migration.initialized {
+                        if requested {
+                            view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.stopped").into();
+                        } else if view.migration.initialized {
                             view.state.sync_last_status =
                                 crate::chrome::i18n::Messages::current(cx)
                                     .text(if view.state.sync_convergent_enabled {
@@ -336,6 +352,9 @@ impl SettingsWindowView {
                                     })
                                     .into();
                         }
+                    }
+                    Err(_) if stopped => {
+                        view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.stopped").into();
                     }
                     Err(error) => {
                         view.migration.error = Some(error.clone());
@@ -347,7 +366,7 @@ impl SettingsWindowView {
                         }
                     }
                 }
-                if view.migration.initialized {
+                if view.migration.initialized && !stopped {
                     if let Some(vault) = &view.vault_runtime {
                         cx.set_global(super::sync_overview::VaultSyncApplied(
                             vault.root_dir().into(),

@@ -43,9 +43,12 @@ pub fn render_sync_status_popover<V: 'static>(
     let target=trigger.map(|b|b.bottom_right()).unwrap_or(point(window.viewport_size().width-px(12.),px(32.)));
     let width=(window.viewport_size().width-px(16.)).clamp(px(1.),px(320.));
     let syncing=summary.is_syncing;
+    let stopping = summary.stop == Some(true);
+    let can_stop = summary.stop == Some(false);
+    let sync_action_label = labels.text(if stopping { "sync.stopping" } else if can_stop { "sync.stopSync" } else { "sync.syncNow" });
     let connected = summary.provider_name.is_some();
 
-    let status_title = if summary.is_syncing {
+    let status_title = if stopping { labels.text("sync.stopping") } else if summary.is_syncing {
         labels.text("sync.syncing")
     } else if summary.error_message.is_some() {
         labels.text("sync.error")
@@ -314,7 +317,7 @@ pub fn render_sync_status_popover<V: 'static>(
                                 .child(
                                     div()
                                         .id("sync-popover-sync-now-btn").debug_selector(||"sync-popover-sync-now-btn".into())
-                                        .role(Role::Button).aria_label(labels.text("sync.syncNow"))
+                                        .role(Role::Button).aria_label(sync_action_label)
                                         .w_full()
                                         .h(px(36.))
                                         .rounded(px(6.0))
@@ -332,11 +335,12 @@ pub fn render_sync_status_popover<V: 'static>(
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
                                         .on_click(cx.listener(move |v, _, w, cx| {
-                                            if !syncing {on_sync_now(v, OverlayAction::SyncNow, w, cx);}
+                                            if can_stop { on_sync_now(v, OverlayAction::StopSync, w, cx); }
+                                            else if !syncing {on_sync_now(v, OverlayAction::SyncNow, w, cx);}
                                         }))
-                                        .when(syncing,|el|el.opacity(0.5))
+                                        .when(syncing && !can_stop,|el|el.opacity(0.5))
                                         .child(summary.icon("sync-now-spinner", IconName::RefreshCw, 14., window))
-                                        .child(labels.text("sync.syncNow")),
+                                        .child(sync_action_label),
                                 )
                                 .into_any_element()
                         }),

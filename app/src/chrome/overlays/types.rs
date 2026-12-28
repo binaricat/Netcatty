@@ -28,6 +28,7 @@ pub struct SyncPopoverSummary {
     pub local_version: u64,
     pub remote_version: Option<u64>,
     pub is_syncing: bool,
+    pub stop: Option<bool>,
     pub pending_edits: bool,
     pub error_message: Option<String>,
 }
@@ -625,6 +626,7 @@ pub enum OverlayAction {
     OpenSftpView,
     // Cloud Sync popover (`SyncStatusButton.tsx`)
     SyncNow,
+    StopSync,
     OpenSyncSettings,
     // TopTab context menu / overflow menu
     TabRename(String),

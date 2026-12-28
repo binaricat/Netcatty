@@ -525,6 +525,13 @@ impl NetcattyShell {
                 self.top_bar_popover = None;
                 self.set_active_tab_id(SFTP_TAB_ID.to_string());
             }
+            OverlayAction::StopSync => {
+                if let Some(settings) = &self.settings_runtime {
+                    crate::chrome::settings::sync_overview::request_stop(settings, cx);
+                }
+                cx.notify();
+                return;
+            }
             action @ (OverlayAction::OpenSyncSettings | OverlayAction::SyncNow) => {
                 if matches!(action,OverlayAction::SyncNow) && (self.settings_window(cx).is_some_and(|handle|
                     crate::chrome::settings::sync_overview::manual_from_toolbar(handle,cx)) || self.sync_from_main_window(cx)) {

@@ -1,6 +1,7 @@
 use super::{CloudProviderState, SettingsState, SettingsWindowView, SyncProviderCredentials};
 use crate::chrome::overlays::SyncPopoverSummary;
 use crate::gpui::{App, AppContext, Context, Global};
+use crate::runtime::sync_runtime::stop;
 use crate::runtime::{
     cloud_connections::{self, Connection},
     settings_runtime::SettingsRuntime,
@@ -109,6 +110,7 @@ fn summary(
         local_version,
         remote_version: stored.and_then(|c| c.last_version),
         is_syncing: providers.iter().any(|p| p.busy),
+        stop: None,
         pending_edits: false,
         error_message: active.and_then(|p| p.last_error.clone()),
     }
@@ -128,13 +130,14 @@ pub(crate) fn header(
             if let Some(version) = local_version {
                 current.local_version = version;
             }
+            current.stop = stop::status(settings.root_dir());
+            current.is_syncing |= current.stop.is_some();
             return current;
         }
-        return summary(
-            &cloud_connections::list(settings),
-            &[],
-            local_version.unwrap_or_default(),
-        );
+        let mut current = summary(&cloud_connections::list(settings), &[], local_version.unwrap_or_default());
+        current.stop = stop::status(settings.root_dir());
+        current.is_syncing |= current.stop.is_some();
+        return current;
     }
     SyncPopoverSummary {
         local_version: local_version.unwrap_or_default(),
@@ -273,7 +276,18 @@ pub(crate) fn manual_from_toolbar(handle: crate::gpui::AnyWindowHandle, cx: &mut
 }
 
 impl SettingsWindowView {
+    pub(super) fn stop_sync_status(&self) -> Option<bool> {
+        self.settings_runtime.as_ref().and_then(|settings| stop::status(settings.root_dir()))
+    }
+    pub(super) fn request_stop_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(settings) = &self.settings_runtime else { return false; };
+        if !request_stop(settings, cx) { return false; }
+        cx.notify();
+        true
+    }
+
     pub(super) fn start_manual_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.stop_sync_status().is_some() { return true; }
         if self.sync_runtime.try_lock().is_ok_and(|rt| rt.gist_restore_pending) {
             self.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("cloudSync.historyPause").into();
             cx.notify();
@@ -291,27 +305,29 @@ impl SettingsWindowView {
             cx.notify();
             return false;
         }
-        self.run_manual_queue(connected, ManualChoice::Sync, cx);
+        self.run_manual_queue(connected, ManualChoice::Sync, None, cx);
         true
     }
 
     pub(super) fn sync_one_provider(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.state.sync_manual_review.is_some() || self.state.sync_blocked_finding.is_some()
             || !self.state.sync_providers.get(idx).is_some_and(|p| p.connected) { return; }
-        self.run_manual_queue([idx].into(), ManualChoice::Sync, cx);
+        self.run_manual_queue([idx].into(), ManualChoice::Sync, None, cx);
     }
 
     pub(super) fn retry_manual(&mut self, choice: ManualChoice, cx: &mut Context<Self>) {
         let Some(review) = &self.state.sync_manual_review else { return };
-        self.run_manual_queue([review.provider_idx].into(), choice, cx);
+        self.run_manual_queue([review.provider_idx].into(), choice, None, cx);
     }
 
     fn run_manual_queue(
         &mut self,
         mut queue: std::collections::VecDeque<usize>,
         choice: ManualChoice,
+        lease: Option<stop::Lease>,
         cx: &mut Context<Self>,
     ) {
+        if lease.as_ref().is_some_and(|run| run.next_unit().is_err()) { return; }
         let Some(idx) = queue.pop_front() else { return };
         if self.state.sync_providers.iter().any(|p| p.busy) {
             return;
@@ -378,6 +394,17 @@ impl SettingsWindowView {
             self.single_replica_sync(idx, config, self.state.sync_strategy, cx);
             return;
         }
+        // Explicit conflict/recovery confirmation remains noninterruptible.
+        let lease = if retry || reviewing_restore {
+            if stop::status(settings.root_dir()).is_some() { return; }
+            None
+        } else if let Some(lease) = lease {
+            Some(lease)
+        } else {
+            let Some(lease) = stop::Lease::acquire(settings.root_dir()) else { return; };
+            Some(lease)
+        };
+        let job_lease = lease.clone();
         p.busy = true;
         p.last_error = None;
         self.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.syncing").into();
@@ -400,9 +427,9 @@ impl SettingsWindowView {
                 }
             }
             rt.include_chat_history = include_chats;
-            let result = rt.manual_provider_with_choice(
+            let result = stop::scope(job_lease, rt.manual_provider_with_choice(
                 provider, &payload, &password, &key, (connection.last_version, &target), choice,
-            ).await;
+            )).await;
             Ok::<_, netcatty_domain::DomainError>((payload, result, rt, key))
         });
         // Keep the operation alive through a Settings window close so a successful upload
@@ -415,8 +442,15 @@ impl SettingsWindowView {
                 .and_then(|r| r.map_err(|e| e.to_string()));
             owner.update(cx, |view, cx| {
                 let mut paused = false;
+                let requested = lease.as_ref().is_some_and(stop::Lease::requested);
+                let mut stopped = false;
                 let result = result.and_then(|(before, synced, mut rt, key)| {
                     rt.assert_security_generation(generation).map_err(|e| e.to_string())?;
+                    if matches!(&synced, Err(netcatty_domain::DomainError::SyncStopped)) {
+                        stopped = true;
+                        rt.schedule.stopped(std::time::Instant::now());
+                        return Err(netcatty_domain::DomainError::SyncStopped.to_string());
+                    }
                     if reviewing_restore {
                         let settings = view.settings_runtime.as_ref().ok_or("Settings unavailable")?;
                         let fresh = SettingsRuntime::open_in_dir(settings.root_dir().into()).map_err(|e| e.to_string())?;
@@ -498,7 +532,10 @@ impl SettingsWindowView {
                         } else {
                             view.remember_provider(idx, Some(version));
                         }
-                        if queue.is_empty()
+                        if requested {
+                            view.state.sync_last_status = labels.text("sync.stopped").into();
+                            if let Ok(mut rt) = view.sync_runtime.try_lock() { rt.schedule.stopped(std::time::Instant::now()); }
+                        } else if queue.is_empty()
                             && !view.state.sync_providers.iter().any(|p| p.connected && p.last_error.is_some())
                         {
                             if let Some(settings) = &view.settings_runtime {
@@ -509,6 +546,9 @@ impl SettingsWindowView {
                             }
                         }
                     }
+                    Err(_) if stopped => {
+                        view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.stopped").into();
+                    }
                     Err(error) => {
                         if let Some(review) = view.state.sync_manual_review.as_mut().filter(|_| retry) {
                             review.error = Some(error.clone());
@@ -517,10 +557,15 @@ impl SettingsWindowView {
                         view.state.sync_last_status = crate::chrome::settings::sync_feedback::failure(&error, crate::chrome::i18n::Messages::current(cx));
                     }
                 }
-                view.publish_sync_overview(cx);
-                cx.notify();
-                if !paused {
-                    view.run_manual_queue(queue, ManualChoice::Sync, cx);
+                let more = !paused && !stopped && !requested && !queue.is_empty();
+                if more {
+                    view.publish_sync_overview(cx);
+                    cx.notify();
+                    view.run_manual_queue(queue, ManualChoice::Sync, lease, cx);
+                } else {
+                    drop(lease);
+                    view.publish_sync_overview(cx);
+                    cx.notify();
                 }
             });
         })
@@ -566,6 +611,20 @@ fn publish_status(
         && current.provider_name.is_some()
         && statuses.get(settings.root_dir()).is_some_and(|s| s.pending_edits);
     statuses.insert(settings.root_dir().into(), current);
+}
+
+pub(crate) fn request_stop(settings: &SettingsRuntime, cx: &mut App) -> bool {
+    if !stop::request(settings.root_dir()) { return false; }
+    let status = header(Some(settings), None, cx);
+    publish_status(settings, status, true, cx);
+    cx.refresh_windows();
+    true
+}
+
+pub(crate) fn publish_idle_preserving_pending(settings: &SettingsRuntime, version: u64,
+    checked: BTreeMap<String, Option<String>>, cx: &mut App) {
+    publish_status(settings, summary(&cloud_connections::list(settings), &[], version), true, cx);
+    if !checked.is_empty() { cx.set_global(MirrorsChecked(settings.root_dir().into(), checked)); }
 }
 
 pub(crate) fn set_pending(settings:&SettingsRuntime,pending:bool,cx:&mut App){

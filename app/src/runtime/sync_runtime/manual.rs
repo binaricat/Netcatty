@@ -91,9 +91,8 @@ impl SyncRuntime {
     ) -> Result<(Option<SyncedFile>, Option<SyncPayload>, Option<WebDavCondition>), DomainError> {
         use sha2::{Digest, Sha256};
         self.review_snapshot = None;
-        let (file, condition) = provider
-            .pull_for_write()
-            .await
+        let (file, condition) = stop::read(provider.pull_for_write())
+            .await?
             .map_err(|e| {
                 self.record_pull_error(provider, HistoryFailure::transport(&e.to_string()));
                 DomainError::Storage(e.to_string())
@@ -271,6 +270,7 @@ impl SyncRuntime {
         (last_provider_version, credentials): (Option<u64>, &SyncProviderCredentials),
         choice: ManualChoice,
     ) -> Result<ManualResult, DomainError> {
+        stop::checkpoint()?;
         self.clear_pending_conflict();
         self.clear_blocked_finding();
         self.validate_key(key)?;
@@ -293,6 +293,9 @@ impl SyncRuntime {
         let (file, remote, condition) = self
             .pull_for_review(provider.as_ref(), credentials, local, password)
             .await?;
+        // From here a verified review can persist checkpoint/history, publish,
+        // and apply the result in another window. Never interrupt that unit.
+        stop::begin_commit()?;
         let remote_version = file.as_ref().map(|file| file.meta.version);
         let id = cloud_key_rotation::provider_key(provider.as_ref());
         if let Some(file) = &file {

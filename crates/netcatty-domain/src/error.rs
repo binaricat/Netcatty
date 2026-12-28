@@ -24,6 +24,9 @@ pub enum DomainError {
     #[error("unsupported TOTP prompt rule")]
     UnsupportedTotpPrompt,
 
+    #[error("sync stopped")]
+    SyncStopped,
+
     #[error("sync blocked: {0}")]
     SyncBlocked(String),
 
