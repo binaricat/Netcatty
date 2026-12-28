@@ -79,6 +79,13 @@ pub struct ParsedRdpFile {
     pub shell_working_dir: Option<String>,
     pub remote_application_mode: Option<bool>,
     pub remote_application_program: Option<String>,
+    pub remote_application_cmdline: Option<String>,
+    pub remote_application_name: Option<String>,
+    pub remote_application_file: Option<String>,
+    pub remote_application_icon: Option<String>,
+    pub remote_application_expand_cmdline: Option<bool>,
+    pub remote_application_expand_working_dir: Option<bool>,
+    pub disable_remote_app_caps_check: Option<bool>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub color_depth: Option<u8>,
@@ -290,6 +297,19 @@ pub(super) fn parse_rdp_decoded_text(text: &str) -> ParsedRdpFile {
         shell_working_dir: trim_non_empty(get("shell working directory")),
         remote_application_mode: parse_rdp_bool_int(parse_rdp_int(get("remoteapplicationmode"))),
         remote_application_program: trim_non_empty(get("remoteapplicationprogram")),
+        remote_application_cmdline: trim_non_empty(get("remoteapplicationcmdline")),
+        remote_application_name: trim_non_empty(get("remoteapplicationname")),
+        remote_application_file: trim_non_empty(get("remoteapplicationfile")),
+        remote_application_icon: trim_non_empty(get("remoteapplicationicon")),
+        remote_application_expand_cmdline: parse_rdp_bool_int(parse_rdp_int(
+            get("remoteapplicationexpandcmdline"),
+        )),
+        remote_application_expand_working_dir: parse_rdp_bool_int(parse_rdp_int(
+            get("remoteapplicationexpandworkingdir"),
+        )),
+        disable_remote_app_caps_check: parse_rdp_bool_int(parse_rdp_int(
+            get("disableremoteappcapscheck"),
+        )),
         width,
         height,
         color_depth,
@@ -329,6 +349,13 @@ pub fn parsed_rdp_file_to_rdp_config(parsed: &ParsedRdpFile) -> RdpConfig {
         shell_working_dir: parsed.shell_working_dir.clone(),
         remote_application_mode: parsed.remote_application_mode,
         remote_application_program: parsed.remote_application_program.clone(),
+        remote_application_cmdline: parsed.remote_application_cmdline.clone(),
+        remote_application_name: parsed.remote_application_name.clone(),
+        remote_application_file: parsed.remote_application_file.clone(),
+        remote_application_icon: parsed.remote_application_icon.clone(),
+        remote_application_expand_cmdline: parsed.remote_application_expand_cmdline,
+        remote_application_expand_working_dir: parsed.remote_application_expand_working_dir,
+        disable_remote_app_caps_check: parsed.disable_remote_app_caps_check,
         ..RdpConfig::default()
     }
 }
@@ -384,6 +411,13 @@ pub struct GenerateRdpFileSpec {
     pub shell_working_dir: Option<String>,
     pub remote_application_mode: Option<bool>,
     pub remote_application_program: Option<String>,
+    pub remote_application_cmdline: Option<String>,
+    pub remote_application_name: Option<String>,
+    pub remote_application_file: Option<String>,
+    pub remote_application_icon: Option<String>,
+    pub remote_application_expand_cmdline: Option<bool>,
+    pub remote_application_expand_working_dir: Option<bool>,
+    pub disable_remote_app_caps_check: Option<bool>,
 }
 
 pub(super) fn sanitize_rdp_line_value(value: &str) -> String {
@@ -493,6 +527,27 @@ pub fn generate_rdp_file_content(spec: &GenerateRdpFileSpec) -> String {
     }
     if let Some(prog) = trim_non_empty(spec.remote_application_program.as_deref()) {
         lines.push(format!("remoteapplicationprogram:s:{}", sanitize_rdp_line_value(&prog)));
+    }
+    if let Some(cmdline) = trim_non_empty(spec.remote_application_cmdline.as_deref()) {
+        lines.push(format!("remoteapplicationcmdline:s:{}", sanitize_rdp_line_value(&cmdline)));
+    }
+    if let Some(name) = trim_non_empty(spec.remote_application_name.as_deref()) {
+        lines.push(format!("remoteapplicationname:s:{}", sanitize_rdp_line_value(&name)));
+    }
+    if let Some(file) = trim_non_empty(spec.remote_application_file.as_deref()) {
+        lines.push(format!("remoteapplicationfile:s:{}", sanitize_rdp_line_value(&file)));
+    }
+    if let Some(icon) = trim_non_empty(spec.remote_application_icon.as_deref()) {
+        lines.push(format!("remoteapplicationicon:s:{}", sanitize_rdp_line_value(&icon)));
+    }
+    if let Some(expand) = spec.remote_application_expand_cmdline {
+        lines.push(format!("remoteapplicationexpandcmdline:i:{}", if expand { 1 } else { 0 }));
+    }
+    if let Some(expand) = spec.remote_application_expand_working_dir {
+        lines.push(format!("remoteapplicationexpandworkingdir:i:{}", if expand { 1 } else { 0 }));
+    }
+    if let Some(disable) = spec.disable_remote_app_caps_check {
+        lines.push(format!("disableremoteappcapscheck:i:{}", if disable { 1 } else { 0 }));
     }
 
     format!("{}\r\n", lines.join("\r\n"))

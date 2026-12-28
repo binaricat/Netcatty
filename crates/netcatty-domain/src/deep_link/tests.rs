@@ -570,3 +570,49 @@ fn ssh_loopback_deep_link_does_not_override_inherited_legacy_opt_out() {
         other => panic!("unexpected plan {other:?}"),
     }
 }
+
+#[test]
+fn jms_deep_link_embedded_remote_app_rdp_preserves_remote_app_config_on_ephemeral_host() {
+    let raw = concat!(
+        "full address:s:razor.example.com:33890\r\n",
+        "username:s:alice|550e8400-e29b-41d4-a716-446655440000\r\n",
+        "remoteapplicationmode:i:1\r\n",
+        "remoteapplicationprogram:s:||dbeaver\r\n",
+        "remoteapplicationcmdline:s:eyJhcHAiOiJkYmVhdmVyIn0=\r\n",
+        "remoteapplicationname:s:DBeaver\r\n",
+        "remoteapplicationfile:s:C:\\Apps\\dbeaver.exe\r\n",
+        "remoteapplicationicon:s:C:\\Apps\\dbeaver.ico\r\n",
+        "remoteapplicationexpandcmdline:i:1\r\n",
+        "remoteapplicationexpandworkingdir:i:0\r\n",
+        "disableremoteappcapscheck:i:1\r\n",
+    );
+    let parsed = parse_jms_deep_link_result(&encode_jms(&serde_json::json!({
+        "protocol": "rdp",
+        "name": "dbeaver@app-host",
+        "token": { "id": "tok-app", "value": "one-time-app-secret" },
+        "file": { "name": "dbeaver.rdp", "content": raw }
+    })));
+    let JmsDeepLinkParse::Target(target) = parsed else {
+        panic!("expected embedded RemoteApp RDP target");
+    };
+    let host = build_jms_deep_link_ephemeral_host(&target, "ephemeral-remoteapp", 999);
+    let rdp = host.rdp_config.as_ref().expect("rdp_config");
+    assert_eq!(rdp.remote_application_mode, Some(true));
+    assert_eq!(rdp.remote_application_program.as_deref(), Some("||dbeaver"));
+    assert_eq!(
+        rdp.remote_application_cmdline.as_deref(),
+        Some("eyJhcHAiOiJkYmVhdmVyIn0=")
+    );
+    assert_eq!(rdp.remote_application_name.as_deref(), Some("DBeaver"));
+    assert_eq!(
+        rdp.remote_application_file.as_deref(),
+        Some(r"C:\Apps\dbeaver.exe")
+    );
+    assert_eq!(
+        rdp.remote_application_icon.as_deref(),
+        Some(r"C:\Apps\dbeaver.ico")
+    );
+    assert_eq!(rdp.remote_application_expand_cmdline, Some(true));
+    assert_eq!(rdp.remote_application_expand_working_dir, Some(false));
+    assert_eq!(rdp.disable_remote_app_caps_check, Some(true));
+}

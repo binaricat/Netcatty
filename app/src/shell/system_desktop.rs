@@ -55,6 +55,13 @@ fn rdp_settings(endpoint: &DesktopEndpoint, config: &RdpConfig) -> String {
         shell_working_dir: config.shell_working_dir.clone(),
         remote_application_mode: config.remote_application_mode,
         remote_application_program: config.remote_application_program.clone(),
+        remote_application_cmdline: config.remote_application_cmdline.clone(),
+        remote_application_name: config.remote_application_name.clone(),
+        remote_application_file: config.remote_application_file.clone(),
+        remote_application_icon: config.remote_application_icon.clone(),
+        remote_application_expand_cmdline: config.remote_application_expand_cmdline,
+        remote_application_expand_working_dir: config.remote_application_expand_working_dir,
+        disable_remote_app_caps_check: config.disable_remote_app_caps_check,
     })
 }
 
@@ -431,6 +438,44 @@ mod tests {
         assert!(system_client_password(WorkTabKind::Vnc, Some("fixture".into())).is_none());
         assert!(system_client_password(WorkTabKind::Rdp, Some(" literal ".into())).as_deref() == Some(" literal "));
         app.quit();
+    }
+
+    #[::core::prelude::v1::test]
+    fn system_rdp_settings_preserve_remote_app_properties() {
+        let endpoint = DesktopEndpoint {
+            host: "jms.example.com".into(),
+            port: 33890,
+            username: "alice|token-id".into(),
+            domain: None,
+            password: None,
+            tunnel: false,
+        };
+        let config = netcatty_domain::remote_desktop::normalize_rdp_config(Some(&RdpConfig {
+            remote_application_mode: Some(true),
+            remote_application_program: Some("||chrome".into()),
+            remote_application_cmdline: Some("--app=https://intranet.example".into()),
+            remote_application_name: Some("Chrome".into()),
+            remote_application_file: Some(r"C:\Apps\chrome.exe".into()),
+            remote_application_icon: Some(r"C:\Apps\chrome.ico".into()),
+            remote_application_expand_cmdline: Some(true),
+            remote_application_expand_working_dir: Some(false),
+            disable_remote_app_caps_check: Some(true),
+            ..Default::default()
+        }));
+        let body = rdp_settings(&endpoint, &config);
+        for line in [
+            "remoteapplicationmode:i:1",
+            "remoteapplicationprogram:s:||chrome",
+            "remoteapplicationcmdline:s:--app=https://intranet.example",
+            "remoteapplicationname:s:Chrome",
+            r"remoteapplicationfile:s:C:\Apps\chrome.exe",
+            r"remoteapplicationicon:s:C:\Apps\chrome.ico",
+            "remoteapplicationexpandcmdline:i:1",
+            "remoteapplicationexpandworkingdir:i:0",
+            "disableremoteappcapscheck:i:1",
+        ] {
+            assert!(body.split("\r\n").any(|s| s == line), "missing {line}");
+        }
     }
 
     #[::core::prelude::v1::test]

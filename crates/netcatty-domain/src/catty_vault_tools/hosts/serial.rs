@@ -136,6 +136,13 @@ pub(super) fn desktop(h: &mut Host, args: &Value) {
             shell_working_dir: option(&v["shellWorkingDir"]),
             remote_application_mode: v["remoteApplicationMode"].as_bool(),
             remote_application_program: option(&v["remoteApplicationProgram"]),
+            remote_application_cmdline: option(&v["remoteApplicationCmdline"]),
+            remote_application_name: option(&v["remoteApplicationName"]),
+            remote_application_file: option(&v["remoteApplicationFile"]),
+            remote_application_icon: option(&v["remoteApplicationIcon"]),
+            remote_application_expand_cmdline: v["remoteApplicationExpandCmdline"].as_bool(),
+            remote_application_expand_working_dir: v["remoteApplicationExpandWorkingDir"].as_bool(),
+            disable_remote_app_caps_check: v["disableRemoteAppCapsCheck"].as_bool(),
             ..Default::default()
         });
     }
