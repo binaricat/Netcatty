@@ -111,7 +111,7 @@ impl Fence {
     pub(super) async fn receive(
         &self,
         reader: &mut (impl AsyncRead + Unpin),
-        sender: &mpsc::UnboundedSender<Vec<u8>>,
+        sender: &mpsc::Sender<Vec<u8>>,
     ) -> io::Result<()> {
         let mut header = [0; 8];
         reader.read_exact(&mut header).await?;
@@ -125,11 +125,12 @@ impl Fence {
         }
         let mut payload = vec![0; len];
         reader.read_exact(&mut payload).await?;
-        let mut state = self.0.lock();
         if flags & (1 << 31) != 0 {
-            state.active = true;
-            let _ = sender.send(packet(flags & 3, &payload));
+            self.0.lock().active = true;
+            sender.send(packet(flags & 3, &payload)).await
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
         } else if len == 8 && payload.starts_with(b"NCFT") {
+            let mut state = self.0.lock();
             let seq = u32::from_be_bytes(payload[4..].try_into().unwrap());
             if let Some(i) = state.pending.iter().position(|(s, _)| *s == seq) {
                 let (_, start) = state.pending.remove(i).unwrap();
@@ -175,7 +176,7 @@ pub(super) fn wrap<T>(
     direct: Option<(String, u16)>,
     initial: Duration,
     security: Security,
-    vnc: Option<(Fence, mpsc::UnboundedSender<Vec<u8>>)>,
+    vnc: Option<(Fence, mpsc::Sender<Vec<u8>>)>,
 ) -> Meter<T> {
     let counters = Arc::new(Mutex::new(Counters {
         rtt: Some(initial.as_secs_f64() * 1000.),
@@ -223,10 +224,14 @@ pub(super) fn wrap<T>(
         loop {
             tokio::time::sleep(Duration::from_secs(if vnc.is_some() { 3 } else { 4 })).await;
             if let Some((f, tx)) = &vnc {
+                // Do not start the RTT clock for a probe we cannot enqueue.
+                let permit = match tx.try_reserve() {
+                    Ok(permit) => permit,
+                    Err(mpsc::error::TrySendError::Full(_)) => continue,
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                };
                 if let Some(bytes) = f.request() {
-                    if tx.send(bytes).is_err() {
-                        break;
-                    }
+                    permit.send(bytes);
                     continue;
                 }
                 if last_tcp.elapsed() < Duration::from_secs(15) {

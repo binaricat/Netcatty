@@ -331,7 +331,8 @@ impl VncSession {
             height: fb_height,
         });
 
-        let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        // Backpressure server-driven Fence replies when the peer stops reading.
+        let (internal_tx, mut internal_rx) = mpsc::channel::<Vec<u8>>(16);
         let direct = matches!(route, DesktopRoute::Direct).then(|| (config.hostname.clone(),config.port));
         let fence = telemetry::Fence::default();
         let security = telemetry::Security {
@@ -347,11 +348,10 @@ impl VncSession {
         let resize_screen = Arc::new(Mutex::new(None));
         let paused = Arc::new(AtomicBool::new(false));
         let paused_w = Arc::clone(&paused);
-        tokio::spawn(async move {
+        let write_updates = async move {
             loop {
                 tokio::select! {
                     biased;
-                    _ = cancel_w.cancelled() => break,
                     Some(raw) = internal_rx.recv() => {
                         if writer.write_all(&raw).await.is_err() || writer.flush().await.is_err() {
                             break;
@@ -441,6 +441,14 @@ impl VncSession {
                         }
                     }
                 }
+            }
+        };
+        tokio::spawn(async move {
+            // On shutdown discard the stream, even mid-packet or mid-flush.
+            tokio::select! {
+                biased;
+                _ = cancel_w.cancelled() => {},
+                _ = write_updates => {},
             }
         });
 
@@ -654,7 +662,7 @@ impl VncSession {
                         // Request next incremental framebuffer update unless paused in background
                         if !paused_r.load(Ordering::Relaxed) {
                             let req = encode_fb_update_request(true, 0, 0, cur_w as u16, cur_h as u16);
-                            let _ = internal_tx.send(req);
+                            if internal_tx.send(req).await.is_err() { break 'messages; }
                         }
                     }
                     1 => {
