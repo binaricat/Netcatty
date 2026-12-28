@@ -451,10 +451,9 @@ impl SyncRuntime {
         self.schedule=Default::default();
         if self.encrypted_base.is_some() { self.state.last_synced_base=None; }
         self.state.security_state=SecurityState::Locked;
-        self.remembered.is_none() || self.state_lock().and_then(|_lock| {
-            self.assert_saved_config(self.state.master_key_config.as_ref())?;
-            self.forget_locked()
-        }).is_ok()
+        // Forgetting is profile-wide even if another process advanced the sync
+        // revision. Serialize with credential writers without publishing state.
+        self.remembered.is_none() || self.state_lock().and_then(|_lock| self.forget_locked()).is_ok()
     }
 
     /// Check whether an incoming sync/settings mutation should be applied (prevents echo loops #15 #14).

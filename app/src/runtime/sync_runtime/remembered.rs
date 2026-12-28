@@ -136,6 +136,11 @@ mod tests {
         next.restore_session(pending);
         assert_eq!(next.state.last_synced_base, Some(base));
         assert!(next.unlocked_credentials().is_some());
+        let mut other = open(root, system.clone());
+        other.set_device_name("Another process").unwrap();
+        assert!(next
+            .assert_saved_config(next.state.master_key_config.as_ref())
+            .is_err());
         assert!(next.lock_master_key());
         assert!(!next.can_restore_session());
         assert!(open(root, system).prepare_session().is_none());
