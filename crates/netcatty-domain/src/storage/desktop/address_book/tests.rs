@@ -292,3 +292,28 @@ fn keyword_highlight_fields_import_for_hosts_only() {
         Some(&rules)
     );
 }
+
+#[test]
+fn sftp_sudo_imports_boolean_values_for_hosts_only() {
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![
+            host("enabled", json!({"sftpSudo": true})),
+            host("disabled", json!({"sftpSudo": false})),
+            host("invalid", json!({"sftpSudo": "true"})),
+        ],
+        vec![json!({"path": "GroupSudo", "sftpSudo": true})],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 1);
+    assert_eq!(report.skipped_group_configs, 1);
+    assert!(data.group_configs.is_empty());
+    assert_eq!(data.hosts[0].id, "enabled");
+    assert_eq!(data.hosts[0].sftp_sudo, Some(true));
+    assert_eq!(data.hosts[1].id, "disabled");
+    assert_eq!(data.hosts[1].sftp_sudo, Some(false));
+}

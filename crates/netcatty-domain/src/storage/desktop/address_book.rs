@@ -128,7 +128,8 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: 
                 | "keywordHighlightRules"
                 | "pinned"
                 | "lastConnectedAt" => !group,
-                "sftpSudo" | "externalEditorShellIntegration" => !group && v == false,
+                "sftpSudo" => !group && v.is_boolean(),
+                "externalEditorShellIntegration" => !group && v == false,
                 _ => false,
             }
         })
