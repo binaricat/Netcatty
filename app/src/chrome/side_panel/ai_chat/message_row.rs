@@ -470,6 +470,19 @@ pub(super) fn render_message_row(
         ));
     }
 
+    if msg.output_limit_reached {
+        stack = stack.child(
+            div().id(("ai-output-limit", idx))
+                .debug_selector(move || format!("ai-output-limit-{idx}"))
+                .role(Role::Status)
+                .w_full().min_w_0().flex().flex_col()
+                .rounded(px(6.)).border_1().border_color(ui.border.alpha(0.60))
+                .bg(ui.muted.alpha(0.30)).px(px(12.)).py(px(8.))
+                .text_size(px(14.)).line_height(px(20.))
+                .child(labels.text("ai.chat.outputLimitReached")),
+        );
+    }
+
     if let Some(limit) = msg.iteration_limit {
         let button = div()
             .id(("ai-continue", idx))

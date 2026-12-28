@@ -340,7 +340,12 @@ impl CattyAiService {
                         let _ = tx.send(AiStreamChunk::Done).await;
                         return;
                     }
-                    Ok(step_out) if step_out.calls.is_empty() => {
+                    Ok(step_out) if step_out.calls.is_empty() || step_out.finish_reason == TitleFinishReason::Length => {
+                        if step_out.finish_reason == TitleFinishReason::Length {
+                            // A length stop can truncate tool arguments as well
+                            // as text. Do not dispatch calls from that generation.
+                            let _ = tx.send(AiStreamChunk::OutputLimitReached).await;
+                        }
                         if let Some(budget) = &request.context_budget {
                             use crate::ai_context_budget::text::estimate_text;
                             let estimated = estimate_text(&step_out.text, &budget.provider_id);

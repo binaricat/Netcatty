@@ -394,6 +394,7 @@ pub(super) fn start(
                 match chunk {
                     AiStreamChunk::TextDelta(text) => output.push_str(&text),
                     AiStreamChunk::Error(e) | AiStreamChunk::MessageError(e) => return Err(e),
+                    AiStreamChunk::OutputLimitReached => return Err("The summary reached the model output limit and is incomplete.".into()),
                     AiStreamChunk::Done => return Ok(output.trim().to_owned()),
                     _ => {}
                 }

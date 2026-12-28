@@ -901,6 +901,8 @@ pub enum AiStreamChunk {
     Done,
     /// The active Catty request failed local input-budget validation; no model request was made.
     UserInputRejected,
+    /// The provider explicitly stopped at its output limit; the partial reply is retained.
+    OutputLimitReached,
     /// An error reported inside an otherwise open provider stream. Later text can still arrive.
     MessageError(String),
     Error(String),

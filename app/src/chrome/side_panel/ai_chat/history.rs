@@ -110,6 +110,7 @@ impl LiveChatMessage {
             status_text: None,
             iteration_limit: row["iterationLimit"].as_u64().and_then(|v| v.try_into().ok()),
             catty_input_rejected: role == AiMessageRole::User && row["cattyInputRejected"] == true,
+            output_limit_reached: role == AiMessageRole::Assistant && row["outputLimitReached"] == true,
             error: serde_json::from_value(row["errorInfo"].clone()).ok(),
             tool_calls,
             tool_group_expanded: false,
@@ -168,6 +169,7 @@ impl LiveChatMessage {
             row["thinkingDurationMs"] = json!(ms)
         }
         if let Some(limit)=self.iteration_limit {row["iterationLimit"]=json!(limit);}
+        if self.role == AiMessageRole::Assistant && self.output_limit_reached { row["outputLimitReached"] = json!(true); }
         if let Some(error) = &self.error {
             row["errorInfo"] = json!(error);
         }

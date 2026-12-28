@@ -146,6 +146,7 @@
   "ai.chat.replaceFromBackup": "从备份覆盖恢复",
   "ai.chat.replaceFromBackupMessage": "ID 相同的会话将使用备份中的对话记录。开启会话同步时，覆盖也会同步到其他设备。",
   "ai.chat.importSessions": "导入 AI 会话",
+  "ai.chat.outputLimitReached": "模型已达到输出上限，回答未完成。",
   "ai.chat.iterationLimitReached": "已达到工具循环上限（{limit} 次迭代）。你可以在此对话中继续，正在运行的终端任务不会停止。",
   "ai.chat.jumpNav": "跳转到消息",
   "ai.chat.jumpUntitled": "（空消息）",

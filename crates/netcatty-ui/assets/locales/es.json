@@ -146,6 +146,7 @@
   "ai.chat.replaceFromBackup": "Reemplazar desde copia",
   "ai.chat.replaceFromBackupMessage": "Los chats con el mismo ID usarán el historial de la copia. Si la sincronización está activada, el reemplazo también se sincronizará.",
   "ai.chat.importSessions": "Importar chats de IA",
+  "ai.chat.outputLimitReached": "El modelo alcanzó su límite de salida. La respuesta está incompleta.",
   "ai.chat.iterationLimitReached": "Se alcanzó el límite del bucle de herramientas ({limit} iteraciones). Puedes continuar en este chat. Las tareas de terminal en ejecución no se detienen.",
   "ai.chat.jumpNav": "Ir al mensaje",
   "ai.chat.jumpUntitled": "(mensaje vacío)",

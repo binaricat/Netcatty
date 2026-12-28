@@ -159,6 +159,7 @@ impl ChatReply {
                 | AiStreamChunk::ToolCall { .. }
                 | AiStreamChunk::Activity(_)
                 | AiStreamChunk::ProviderContinuation(_)
+                | AiStreamChunk::OutputLimitReached
         );
         if begins_message
             && self
@@ -510,6 +511,16 @@ impl ChatReply {
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
             AiStreamChunk::UserInputRejected => {}
+            AiStreamChunk::OutputLimitReached => {
+                msg.output_limit_reached = true;
+                // Provider chunks may announce a proposed call before the
+                // final cutoff arrives. None of these incomplete calls ran.
+                for call in &mut msg.tool_calls {
+                    if matches!(call.status, AiToolCallStatus::Running | AiToolCallStatus::PendingApproval | AiToolCallStatus::Approved) {
+                        call.status = AiToolCallStatus::Cancelled;
+                    }
+                }
+            }
             AiStreamChunk::Done => {
                 self.pending_elicitations.clear();
                 self.compaction_status = None;
