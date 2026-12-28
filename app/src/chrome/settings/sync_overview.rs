@@ -23,6 +23,8 @@ pub(crate) struct LiveSyncStatus(BTreeMap<PathBuf, SyncPopoverSummary>);
 impl Global for LiveSyncStatus {}
 pub(crate) struct VaultSyncApplied(pub PathBuf);
 impl Global for VaultSyncApplied {}
+pub(crate) struct DesktopSyncImported(pub PathBuf);
+impl Global for DesktopSyncImported {}
 pub(super) struct MirrorsChecked(pub PathBuf, pub BTreeMap<String, Option<String>>);
 impl Global for MirrorsChecked {}
 

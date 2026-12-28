@@ -647,6 +647,11 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                 .collect();
         }
     }
+    hydrate_sync_settings(state, sr);
+}
+
+pub(super) fn hydrate_sync_settings(state: &mut SettingsState, sr: &SettingsRuntime) {
+    let s = sr.settings();
     state.sync_auto_enabled = sr.auto_sync_enabled();
     if let Some(drafts) = sr.local_ui::<Value>("desktopSyncDrafts") {
         for provider in state.sync_providers.iter_mut().filter(|p| !p.connected) {

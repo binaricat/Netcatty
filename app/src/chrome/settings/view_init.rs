@@ -93,6 +93,20 @@ impl SettingsWindowView {
             );
             cx.notify();
         }));
+        // Settings can open while the shell is still verifying the Electron profile.
+        subscriptions.push(cx.observe_global::<sync_overview::DesktopSyncImported>(|view, cx| {
+            let dir = &cx.global::<sync_overview::DesktopSyncImported>().0;
+            let Some(current) = view.settings_runtime.as_ref() else { return };
+            if current.root_dir() != dir || !crate::runtime::cloud_connections::list(current).is_empty() {
+                return;
+            }
+            let Ok(latest) = SettingsRuntime::open_in_dir(dir.clone()) else { return };
+            hydration::hydrate_sync_settings(&mut view.state, &latest);
+            sync_overview::restore(&mut view.state, Some(&latest), view.vault_runtime.as_ref());
+            view.settings_runtime = Some(latest);
+            view.publish_sync_overview(cx);
+            cx.notify();
+        }));
         subscriptions.push(cx.observe_global::<sync_overview::VaultSyncApplied>(|view,cx|{
             let Some(current)=view.settings_runtime.as_ref() else{return};
             let dir=&cx.global::<sync_overview::VaultSyncApplied>().0;

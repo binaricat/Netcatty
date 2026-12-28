@@ -61,20 +61,27 @@ impl NetcattyShell {
                     shell.vault_runtime.as_ref()?.snapshot().payload.hosts.iter().map(|h| h.id.clone()).collect()
                 } else { Vec::new() };
                 Some(cx.background_executor().spawn(async move {
-                    let candidate = if runtime.desktop_pending {
+                    let importing = runtime.desktop_pending;
+                    let candidate = if importing {
                         runtime.prepare_desktop(&hosts).ok().flatten()
                     } else { runtime.prepare_session() };
-                    (runtime, candidate)
+                    let imported = importing && !runtime.desktop_pending;
+                    (runtime, candidate, imported)
                 }))
             }) else { return };
             // Never install a result that crossed an app lock or outlived the window.
-            let (mut runtime, candidate) = task.await;
+            let (mut runtime, candidate, imported) = task.await;
             let _ = this.update(cx, |shell, cx| {
                 let lock = shell.app_lock_runtime.read(cx);
                 if !shell.app_locked && !lock.is_locked() && lock.version() == epoch {
                     if let Some(candidate) = candidate {
                         let profile = shell.settings_runtime.as_mut().zip(shell.vault_runtime.as_ref());
                         runtime.restore_session(candidate, profile);
+                    }
+                    if let Some(settings) = shell.settings_runtime.as_ref().filter(|_| imported) {
+                        cx.set_global(crate::chrome::settings::sync_overview::DesktopSyncImported(
+                            settings.root_dir().into(),
+                        ));
                     }
                 }
                 drop(runtime);
