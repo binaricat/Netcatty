@@ -6,7 +6,7 @@ is not an artifact or a replacement for those checks.
 
 - Recording-tool binaries and their source archive are cached separately per
   platform, keyed by the preparation script.
-- Cargo registry downloads and release compilation outputs share a platform-
+- In the native matrix, Cargo registry downloads and release compilation outputs share a platform-
   and Rust-toolchain-specific cache. The exact key changes with dependency
   manifests, the lockfile and Cargo config. If that key is absent, Actions
   can restore a prior cache for the same target and toolchain; Cargo checks
@@ -26,6 +26,29 @@ is not an artifact or a replacement for those checks.
   repeated package experiments on the same long-lived branch where possible.
   Once the GPUI workflow reaches the default branch, PRs can restore its
   cache under GitHub's normal branch-isolation rules.
+
+## Intel Mac cross compilation
+
+The Intel desktop and recovery launcher are built on Apple Silicon.
+Only pushes to official main populate the Intel cache, after the verified
+handoff. Official main and validated releases can restore an exact match.
+PRs, temporary branches and lab builds skip this cache. The key includes
+the host, target, Rust toolchain, Xcode and SDK build, release settings,
+default features, Cargo config, manifests and lockfile.
+
+With Cargo 1.100.1 the snapshot includes only crates.io package directories
+under the host and target release build trees. It excludes local packages,
+patched dependencies, final executables and Cargo home. Snapshots over
+1 GiB compressed are skipped. The native matrix no longer schedules Intel,
+so the previous native-v2-darwin-x64 entry can age out without refresh.
+Recheck the package layout before upgrading Cargo.
+
+For Intel measurements, include toolchain setup, restore, extraction,
+both Cargo steps, staging and save in the job duration. Compare consecutive
+runs of the same source on macos-15. Measure signing and upgrade tests
+separately on the downstream Intel runner.
+
+## Comparing native matrix runs
 
 For comparison, read the `Compile native desktop` step duration and the
 `Restore native dependency and compilation cache` logs in two consecutive

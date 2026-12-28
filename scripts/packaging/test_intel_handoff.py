@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -84,7 +87,50 @@ class SelectTargetsTest(unittest.TestCase):
         self.assertIn("pattern: netcatty-*", sections["publish"])
         self.assertIn("pattern: netcatty-*", sections["retry-publish"])
         self.assertIn("bash scripts/packaging/check-upgrade.sh", sections["package-intel"])
-        self.assertNotIn("uses: actions/cache/save@v6.1.0", sections["compile-intel"])
+        intel = "\n".join(sections["compile-intel"])
+        self.assertNotIn("restore-keys:", intel)
+        self.assertNotIn("native-v2-", "\n".join(
+            line for line in sections["compile-intel"] if line.startswith("key:")))
+        self.assertIn("github.repository == 'binaricat/Netcatty'", intel)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", intel)
+        self.assertIn("env.RELEASE_BUILD != 'true' && steps.intel-key.outputs.key != ''", intel)
+        self.assertIn("if: steps.snapshot.outputs.ready == 'true'", intel)
+        self.assertIn("hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml')", intel)
+        order = ["actions/cache/restore@", "Compile Intel desktop", "Compile Intel recovery",
+                 "intel-handoff.py create", "bash scripts/packaging/intel-cache.sh",
+                 "actions/cache/save@"]
+        positions = [intel.index(part) for part in order]
+        self.assertEqual(positions, sorted(positions))
+
+
+class IntelCacheTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("zstd"), "requires zstd")
+    def test_snapshot_only_contains_registry_dependencies(self):
+        script = Path(__file__).resolve().with_name("intel-cache.sh")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry = 'source = "registry+https://github.com/rust-lang/crates.io-index"'
+            (root / "Cargo.lock").write_text(
+                f'[[package]]\nname = "dep"\n{registry}\n'
+                f'[[package]]\nname = "patched"\n{registry}\n'
+                '[[package]]\nname = "patched"\n'
+                '[[package]]\nname = "netcatty-gpui"\n')
+            expected = set()
+            for base in ("target/release", "target/x86_64-apple-darwin/release"):
+                for name in ("dep", "netcatty-gpui", "patched", "unknown"):
+                    entry = root / base / "build" / name / "obj"
+                    entry.parent.mkdir(parents=True)
+                    entry.write_text(name)
+                    if name == "dep":
+                        expected.add(str(entry.relative_to(root)))
+                (root / base / "macos_recovery").touch()
+            output = root / "output"
+            subprocess.run(["bash", script], cwd=root, check=True,
+                           env=dict(os.environ, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output)))
+            self.assertEqual(output.read_text(), "ready=true\n")
+            archive = root / "intel-deps.tar.zst"
+            listing = subprocess.check_output(["tar", "-tf", archive], text=True)
+            self.assertEqual({p for p in listing.splitlines() if not p.endswith("/")}, expected)
 
 
 class HandoffTest(unittest.TestCase):

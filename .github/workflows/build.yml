@@ -295,7 +295,7 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
+      CARGO_BUILD_JOBS: '4'
       CARGO_NET_RETRY: '6'
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       RUST_TOOLCHAIN: '1.100.1'
@@ -307,6 +307,45 @@ jobs:
       - name: Set isolated patch successor version
         if: inputs.lab_successor
         run: python3 scripts/test-lab/bump-native-successor-version.py
+      - name: Prepare Intel cross toolchain
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          sysctl hw.logicalcpu hw.memsize
+          command -v nasm || brew install nasm
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin
+      # The native matrix no longer selects Intel. Let its native-v2-darwin-x64
+      # entry expire without restoring or refreshing it. Never save release builds.
+      - id: intel-key
+        continue-on-error: true
+        if: >-
+          github.repository == 'binaricat/Netcatty' &&
+          (github.ref == 'refs/heads/main' || env.RELEASE_BUILD == 'true') &&
+          !inputs.lab_successor && !inputs.native_successor_lab_source
+        env:
+          INPUTS_HASH: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+        run: |
+          set -euo pipefail
+          test -n "$INPUTS_HASH"
+          sdk=$( { xcodebuild -version; xcrun --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)
+          echo "key=intel-v1-aarch64-apple-darwin-x86_64-apple-darwin-$RUST_TOOLCHAIN-$sdk-release-lto$CARGO_PROFILE_RELEASE_LTO-cgu$CARGO_PROFILE_RELEASE_CODEGEN_UNITS-default-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+      - id: intel-cache
+        if: steps.intel-key.outputs.key != ''
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/intel-deps.tar.zst
+          key: ${{ steps.intel-key.outputs.key }}
+      - name: Restore Intel Cargo dependencies
+        if: steps.intel-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          staging=$(mktemp -d "$GITHUB_WORKSPACE/.intel-cache.XXXXXXXX")
+          if zstd -dc "$RUNNER_TEMP/intel-deps.tar.zst" | tar -xf - -C "$staging"; then
+            test ! -e target
+            mv "$staging/target" target
+          else
+            echo "::warning::Intel cache extraction failed, rebuilding cold"
+          fi
       - name: Compile Intel desktop on Apple Silicon
         env:
           VITE_SYNC_GITHUB_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GITHUB_CLIENT_ID || '' }}
@@ -315,12 +354,9 @@ jobs:
           VITE_SYNC_ONEDRIVE_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_ONEDRIVE_CLIENT_ID || '' }}
         run: |
           set -euo pipefail
-          [[ "$(uname -m)" == arm64 ]]
           if [[ "$RELEASE_BUILD" == true ]]; then
             : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
           fi
-          command -v nasm || brew install nasm
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin
           extra=()
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
           if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
@@ -338,8 +374,6 @@ jobs:
           path: target/cargo-timings/cargo-timing-*.html
           if-no-files-found: error
           retention-days: 7
-      # Cold cross-compile beats the native warm build; do not add another
-      # GiB-scale cache until an explicit migration of the old Intel cache.
       - name: Record exact Intel binary provenance
         run: |
           mkdir intel-handoff
@@ -352,6 +386,19 @@ jobs:
           path: intel-handoff/
           if-no-files-found: error
           retention-days: 1
+      - name: Stage Intel dependency cache
+        id: snapshot
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          env.RELEASE_BUILD != 'true' && steps.intel-key.outputs.key != '' &&
+          steps.intel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: bash scripts/packaging/intel-cache.sh
+      - uses: actions/cache/save@v6.1.0
+        if: steps.snapshot.outputs.ready == 'true'
+        with:
+          path: ${{ runner.temp }}/intel-deps.tar.zst
+          key: ${{ steps.intel-key.outputs.key }}
 
   package-intel:
     needs: [select-targets, compile-intel]
