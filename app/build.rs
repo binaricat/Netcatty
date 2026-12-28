@@ -18,6 +18,7 @@ fn main() {
 // Embed the public Windows executable identity before packaging or signing.
 // The internal Cargo target deliberately keeps its existing name.
 fn compile_windows_version_info() {
+    println!("cargo:rerun-if-changed=assets/netcatty.ico");
     let version = env!("CARGO_PKG_VERSION");
     let major: u16 = env!("CARGO_PKG_VERSION_MAJOR")
         .parse()
@@ -30,6 +31,8 @@ fn compile_windows_version_info() {
         .expect("PE version patch");
     let resource = format!(
         r#"
+1 ICON "netcatty.ico"
+
 1 VERSIONINFO
  FILEVERSION {major},{minor},{patch},0
  PRODUCTVERSION {major},{minor},{patch},0
@@ -59,8 +62,15 @@ BEGIN
 END
 "#
     );
-    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"))
-        .join("netcatty-version.rc");
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let icon_source = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+    )
+    .join("assets")
+    .join("netcatty.ico");
+    std::fs::copy(&icon_source, out_dir.join("netcatty.ico"))
+        .expect("copy Windows application icon");
+    let path = out_dir.join("netcatty-version.rc");
     std::fs::write(&path, resource).expect("write Windows version resource");
     embed_resource::compile_for(&path, ["netcatty-gpui"], embed_resource::NONE)
         .manifest_required()
