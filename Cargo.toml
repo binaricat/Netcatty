@@ -31,7 +31,8 @@ core-text = { path = "vendor/core-text-21.0.0" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux-0.3.15" }
 # DirectWrite must resolve embedded fallback fonts and refresh cached cascades.
 gpui-pre-windows = { path = "vendor/gpui-pre-windows-0.3.15" }
-# Accept spec-compliant RDP LogonInfoVersion2 Size=576. See vendor/ironrdp-pdu-0.11.0/NETCATTY-PATCH.md.
+# Standard RDP Security and Windows interoperability. See vendor/ironrdp-pdu-0.11.0/NETCATTY-PATCH.md.
+ironrdp-connector = { path = "vendor/ironrdp-connector-0.12.0" }
 ironrdp-pdu = { path = "vendor/ironrdp-pdu-0.11.0" }
 
 [workspace.package]

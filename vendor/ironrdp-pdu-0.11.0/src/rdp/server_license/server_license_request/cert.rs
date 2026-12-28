@@ -14,7 +14,7 @@ pub const RSA_KEY_PADDING_LENGTH: u32 = 8;
 pub const RSA_SENTINEL: u32 = 0x3141_5352;
 pub const RSA_KEY_SIZE_WITHOUT_MODULUS: usize = 20;
 
-const MIN_CERTIFICATE_AMOUNT: usize = 2;
+const MIN_CERTIFICATE_AMOUNT: usize = 1;
 const MAX_CERTIFICATE_AMOUNT: usize = 200;
 const MAX_CERTIFICATE_LEN: usize = 4096;
 

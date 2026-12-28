@@ -226,7 +226,7 @@ pub(super) fn des_encrypt_block(block: [u8; 8], subkeys: &[u64; 16]) -> [u8; 8] 
 }
 
 // ===========================================================================
-// 2. RDP Client: NLA -> TLS -> Standard RDP Fallback, Cert Callback,
+// 2. RDP Client: NLA / TLS or explicit Standard RDP, Cert Callback,
 //    Late FontMap Tolerance, and Recovering CLIPRDR State Machine (#15 #13)
 // ===========================================================================
 
@@ -242,7 +242,7 @@ pub fn rdp_security_fallback_order(mode: RdpSecurityMode) -> Vec<u32> {
             RDP_PROTO_TLS,
             RDP_PROTO_STANDARD,
         ],
-        RdpSecurityMode::Nla => vec![RDP_PROTO_HYBRID_NLA | RDP_PROTO_TLS],
+        RdpSecurityMode::Nla => vec![RDP_PROTO_HYBRID_NLA],
         RdpSecurityMode::Tls => vec![RDP_PROTO_TLS],
         RdpSecurityMode::StandardRdp => vec![RDP_PROTO_STANDARD],
     }
@@ -521,6 +521,7 @@ pub(super) enum RdpCmd {
     Drive(u32, Option<String>),
     Pointer { x: u16, y: u16, buttons: u8, wheel: i16 },
     Key { scancode: u32, pressed: bool, unicode: Option<char> },
+    Synchronize(ironrdp_pdu::input::fast_path::SynchronizeFlags),
     Text {
         events: Vec<ironrdp_pdu::input::fast_path::FastPathInputEvent>,
         written: tokio::sync::oneshot::Sender<()>,
@@ -534,7 +535,7 @@ pub(super) enum RdpCmd {
     Layout(Vec<crate::types::DesktopMonitor>),
 }
 
-/// Real RDP session client with NLA -> TLS -> Standard RDP fallback, TLS cert prompt
+/// Real RDP session client with NLA, TLS or explicit Standard RDP, TLS cert prompt
 /// verification, late FontMap tolerance, and CLIPRDR clipboard recovery.
 pub struct RdpSession {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -543,7 +544,7 @@ pub struct RdpSession {
     pub(super) closing: CancellationToken,
     pub(super) finished: CancellationToken,
     pub(super) cmd_tx: mpsc::Sender<RdpCmd>,
-    pub(super) negotiated_protocol: u32,
+    pub(super) negotiated: Arc<Mutex<(u32, Option<&'static str>)>>,
     pub(super) cliprdr: Arc<Mutex<CliprdrStateMachine>>,
     pub(super) cancel: CancellationToken,
 }
@@ -576,7 +577,7 @@ impl RdpSession {
     }
 
     pub fn negotiated_protocol(&self) -> u32 {
-        self.negotiated_protocol
+        self.negotiated.lock().0
     }
 
     pub fn cliprdr_state(&self) -> Arc<Mutex<CliprdrStateMachine>> {
@@ -599,7 +600,7 @@ impl RemoteDesktopSession for RdpSession {
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn drive_control(&self) -> Option<DriveControl> { self.drive_control.clone() }
-    fn security_label(&self)->Option<&'static str>{Some(match self.negotiated_protocol{0=>"Standard RDP",1=>"TLS",2|8=>"TLS / NLA",4=>"RDSTLS",_=>return None})}
+    fn security_label(&self) -> Option<&'static str> { self.negotiated.lock().1 }
     fn events(&self) -> async_channel::Receiver<RemoteDesktopEvent> {
         self.events_rx.clone()
     }
@@ -635,6 +636,16 @@ impl RemoteDesktopSession for RdpSession {
                 unicode,
             })
             .await
+            .map_err(|_| TransportError::Io("RDP session closed".into()))
+    }
+
+    async fn synchronize_lock_keys(&self, caps: bool, num: bool, scroll: bool) -> Result<(), TransportError> {
+        use ironrdp_pdu::input::fast_path::SynchronizeFlags;
+        let mut flags = SynchronizeFlags::empty();
+        flags.set(SynchronizeFlags::CAPS_LOCK, caps);
+        flags.set(SynchronizeFlags::NUM_LOCK, num);
+        flags.set(SynchronizeFlags::SCROLL_LOCK, scroll);
+        self.cmd_tx.send(RdpCmd::Synchronize(flags)).await
             .map_err(|_| TransportError::Io("RDP session closed".into()))
     }
 
@@ -695,4 +706,3 @@ impl Drop for RdpSession {
 }
 
 pub use netcatty_rdp_core::{ScalingMode, map_viewport_to_framebuffer};
-

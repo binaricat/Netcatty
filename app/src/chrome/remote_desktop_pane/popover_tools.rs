@@ -373,8 +373,8 @@ pub(super) fn render_toolbar_popover_tools<V: 'static>(
                                 .when(session_ui.encrypted, |d| d.child(
                                     div().flex().items_center().gap(px(2.)).text_color(rgb(EMERALD_500))
                                         .child(Icon::new(IconName::Lock).size(px(10.)))
-                                        .child(rd_messages.text("remoteDesktop.network.tlsEncrypted"))))
-                                .when(!session_ui.encrypted, |d| d.children(session_ui.legacy_security_badge.clone()))
+                                        .child(session_ui.rdp_security.unwrap_or_else(|| rd_messages.text("remoteDesktop.network.tlsEncrypted")))))
+                                .when(!session_ui.encrypted, |d| d.children(session_ui.rdp_security))
                                 .when(session_ui.tunneled, |d| d.child(
                                     div().flex().items_center().gap(px(2.)).text_color(rgb(EMERALD_500))
                                         .child(Icon::new(IconName::Network).size(px(10.)))

@@ -32,6 +32,7 @@ pub enum RemoteDesktopAction {
     PointerEvent { x: u16, y: u16, buttons: u8 },
     RdpWheel { x: u16, y: u16, buttons: u8, vertical: bool, units: i16 },
     KeyPress { keysym: u32, pressed: bool },
+    LockKeys { caps: bool, num: bool, scroll: bool },
     CertificateDecision(bool),
 }
 
@@ -333,4 +334,3 @@ pub const REMOTE_DESKTOP_ALT_RIGHT_RELEASE_WINDOW_MS: u128 = 350;
 // ============================================================================
 // Pure Domain Module: `rdp_scancode` (`rdpScancodeMap.ts`)
 // ============================================================================
-

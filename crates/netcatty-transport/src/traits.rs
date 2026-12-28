@@ -344,6 +344,10 @@ pub trait RemoteDesktopSession: Send + Sync {
         pressed: bool,
         unicode: Option<char>,
     ) -> Result<(), TransportError>;
+    /// Synchronize lock state in the same FIFO as physical key events (RDP only).
+    async fn synchronize_lock_keys(&self, _caps: bool, _num: bool, _scroll: bool) -> Result<(), TransportError> {
+        Ok(())
+    }
     /// Type literal text. A character value is never a physical scancode.
     /// The default key path follows the VNC viewer's printable character set.
     async fn send_text(

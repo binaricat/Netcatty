@@ -147,10 +147,14 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         // Left: Minimalist Host Identity Pill (`RemoteDesktopToolbar.tsx:785-837`, `rdplug-027`)
         .child({
-            let identity_tooltip = format!(
+            let mut identity_tooltip = format!(
                 "{host_title} · {hostname}:{port} ({})",
                 protocol.badge_label()
             );
+            if let Some(security) = session_ui.rdp_security {
+                identity_tooltip.push_str(" · ");
+                identity_tooltip.push_str(security);
+            }
             let badge_emerald = ui_tokens.emerald();
             let badge_amber = ui_tokens.amber();
             div()
@@ -210,14 +214,13 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                             .text_color(badge_emerald.alpha(0.90)),
                     )
                 })
-                .when(
-                    !narrow_mode
-                        && !session_ui.encrypted
-                        && session_ui.legacy_security_badge.is_some(),
-                    |this| {
-                        let badge = session_ui.legacy_security_badge.clone().unwrap_or_default();
+                .when_some(
+                    session_ui.rdp_security.filter(|_| !session_ui.encrypted),
+                    |this, badge| {
+                        let badge = badge.strip_prefix("Standard RDP · ").unwrap_or(badge);
                         this.child(
                             div()
+                                .debug_selector(|| "rd-standard-security".into())
                                 .flex_shrink_0()
                                 .px(px(5.0))
                                 .py(px(1.0))
@@ -231,7 +234,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                                 .items_center()
                                 .gap(px(3.0))
                                 .child(Icon::new(IconName::ShieldAlert).size(px(10.0)))
-                                .child(badge),
+                                .when(!narrow_mode, |el| el.child(badge)),
                         )
                     },
                 )

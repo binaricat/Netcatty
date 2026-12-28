@@ -45,15 +45,20 @@ impl ConferenceCreateRequest {
     const NAME: &'static str = "ConferenceCreateRequest";
 
     pub fn new(gcc_blocks: ClientGccBlocks) -> DecodeResult<Self> {
+        let gcc_len = gcc_blocks.size();
+        let user_data_len_size = per::sizeof_length(gcc_len);
         // Ensure the invariant on gcc_blocks.size() is respected.
-        check_invariant(gcc_blocks.size() <= usize::from(u16::MAX) - CONFERENCE_REQUEST_CONNECT_PDU_SIZE).ok_or_else(
-            || {
-                invalid_field_err!(
-                    "gcc_blocks",
-                    "gcc_blocks.size() + CONFERENCE_REQUEST_CONNECT_PDU_SIZE > u16::MAX"
-                )
-            },
-        )?;
+        check_invariant(
+            gcc_len
+                .saturating_add(user_data_len_size)
+                <= usize::from(u16::MAX) - CONFERENCE_REQUEST_CONNECT_PDU_SIZE,
+        )
+        .ok_or_else(|| {
+            invalid_field_err!(
+                "gcc_blocks",
+                "gcc_blocks.size() + CONFERENCE_REQUEST_CONNECT_PDU_SIZE > u16::MAX"
+            )
+        })?;
 
         Ok(Self { gcc_blocks })
     }
@@ -72,18 +77,20 @@ impl Encode for ConferenceCreateRequest {
         ensure_size!(in:dst, size: self.size());
 
         let gcc_blocks_buffer_length = self.gcc_blocks.size();
+        let user_data_length_size = per::sizeof_length(gcc_blocks_buffer_length);
 
         // ConnectData::Key: select type OBJECT_IDENTIFIER
         per::write_choice(dst, OBJECT_IDENTIFIER_KEY);
         // ConnectData::Key: value
         per::write_object_id(dst, CONFERENCE_REQUEST_OBJECT_ID);
 
-        // ConnectData::connectPDU: length
+        // ConnectData::connectPDU: length (covers the 12-byte ConferenceCreateRequest header
+        // plus the PER-encoded userData length field and the GCC blocks themselves).
         per::write_length(
             dst,
             cast_length!(
                 "gccBlocksLen",
-                gcc_blocks_buffer_length + CONFERENCE_REQUEST_CONNECT_PDU_SIZE, in: dst)?,
+                gcc_blocks_buffer_length + CONFERENCE_REQUEST_CONNECT_PDU_SIZE + user_data_length_size, in: dst)?,
         );
         // ConnectGCCPDU (CHOICE): Select conferenceCreateRequest (0) of type ConferenceCreateRequest
         per::write_choice(dst, CONNECT_GCC_PDU_CONFERENCE_REQUEST_CHOICE);
@@ -117,16 +124,17 @@ impl Encode for ConferenceCreateRequest {
 
     fn size(&self) -> usize {
         let gcc_blocks_buffer_length = self.gcc_blocks.size();
-        let req_length = u16::try_from(CONFERENCE_REQUEST_CONNECT_PDU_SIZE + gcc_blocks_buffer_length)
-            .expect("per the invariant on self.gcc_blocks, this cast is infallible");
-        let length = u16::try_from(gcc_blocks_buffer_length)
-            .expect("per the invariant on self.gcc_blocks, this cast is infallible");
+        let user_data_length_size = per::sizeof_length(gcc_blocks_buffer_length);
+        let req_length = u16::try_from(
+            CONFERENCE_REQUEST_CONNECT_PDU_SIZE + user_data_length_size + gcc_blocks_buffer_length,
+        )
+        .expect("per the invariant on self.gcc_blocks, this cast is infallible");
 
         per::CHOICE_SIZE
             + CONFERENCE_REQUEST_OBJECT_ID.len()
             + per::sizeof_length(usize::from(req_length))
             + CONFERENCE_REQUEST_CONNECT_PDU_SIZE
-            + per::sizeof_length(usize::from(length))
+            + user_data_length_size
             + gcc_blocks_buffer_length
     }
 }

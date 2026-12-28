@@ -22,6 +22,21 @@ use crate::model::SessionStatus;
 
 pub(crate) const AI_PRIVACY_LOCK: &str = "AI Privacy Lock is enabled for this desktop.";
 
+/// A decision is bound to a single handshake, never to a host or a tab ID.
+#[derive(Debug, Clone)]
+pub struct PendingStandardSecurity {
+    pub hostname: String,
+    pub port: u16,
+    respond: async_channel::Sender<bool>,
+}
+
+impl PendingStandardSecurity {
+    pub fn decide(&self, allow: bool) {
+        let _ = self.respond.try_send(allow);
+        self.respond.close();
+    }
+}
+
 /// Pending interactive RDP server certificate approval request.
 #[derive(Debug, Clone)]
 pub struct PendingCertificatePrompt {
@@ -68,6 +83,7 @@ pub struct RemoteDesktopSnapshot {
     pub stage: String,
     pub connection_log: Vec<String>,
     pub pending_cert: Option<PendingCertificatePrompt>,
+    pub pending_standard: Option<PendingStandardSecurity>,
     pub recording: bool,
     pub stopping_recording: bool,
     pub security_label:Option<&'static str>,
@@ -104,6 +120,7 @@ struct ActiveRemoteDesktop {
     last_error: Option<String>,
     auth_rejection: Option<String>,
     pending_cert: Option<PendingCertificatePrompt>,
+    pending_standard: Option<PendingStandardSecurity>,
     recorder: Option<FrameRecorder>,
     recording_path: Option<std::path::PathBuf>,
     speaker:audio::Speaker,
@@ -140,6 +157,7 @@ impl ActiveRemoteDesktop {
             last_error: None,
             auth_rejection: None,
             pending_cert: None,
+            pending_standard: None,
             recorder: None,
             recording_path: None,
             speaker:Default::default(),
@@ -166,6 +184,7 @@ impl ActiveRemoteDesktop {
             stage: self.connection_log.last().cloned().unwrap_or_default(),
             connection_log:self.connection_log.clone(),
             pending_cert: self.pending_cert.clone(),
+            pending_standard: self.pending_standard.clone(),
             recording: self.recorder.is_some() && self.recording_path.as_deref().is_some_and(recording_store::is_writing),
             stopping_recording: self.recorder.is_none() && self.recording_path.as_deref().is_some_and(recording_store::is_writing),
         }
@@ -270,6 +289,7 @@ impl LiveRemoteDesktopController {
             last_error: None,
             auth_rejected: false,
             pending_cert: None,
+            pending_standard: None,
             recording: false,
             stopping_recording: false,
             clipboard_files: Vec::new(),
@@ -278,11 +298,12 @@ impl LiveRemoteDesktopController {
             stage: "Opening connection".into(),
             connection_log:vec!["Opening connection".into()],
         };
-        if let Some((old, _)) = self
+        if let Some((old, previous)) = self
             .attempts
             .write()
             .insert(id.clone(), (cancel.clone(), snapshot))
         {
+            if let Some(prompt) = previous.pending_standard { prompt.decide(false); }
             old.cancel();
         }
         async move {
@@ -299,7 +320,10 @@ impl LiveRemoteDesktopController {
                             if cancel.is_cancelled(){return Err(TransportError::Cancelled);}
                             let Some((_,snapshot))=attempts.get_mut(&id) else{return Err(TransportError::Cancelled);};
                             match event{
-                                RemoteDesktopEvent::Stage(stage)=>{log_stage(&mut snapshot.connection_log,&stage);snapshot.stage=stage;snapshot.pending_cert=None;},
+                                RemoteDesktopEvent::Stage(stage)=>{log_stage(&mut snapshot.connection_log,&stage);snapshot.stage=stage;snapshot.pending_cert=None;snapshot.pending_standard=None;},
+                                RemoteDesktopEvent::StandardSecurityPrompt { hostname, port, respond } => {
+                                    snapshot.pending_standard = Some(PendingStandardSecurity { hostname, port, respond });
+                                }
                                 RemoteDesktopEvent::CertificatePrompt{subject,fingerprint_sha256,respond}=>{
                                     snapshot.stage="Verifying server certificate".into();
                                     log_stage(&mut snapshot.connection_log,&snapshot.stage);
@@ -333,6 +357,7 @@ impl LiveRemoteDesktopController {
                             pending.auth_rejected = matches!(&error, TransportError::DesktopAuth(_));
                             pending.last_error = Some(reason);
                             pending.pending_cert = None;
+                            pending.pending_standard = None;
                         }
                         Err(error)
                     }
@@ -381,6 +406,9 @@ impl LiveRemoteDesktopController {
                     }
                     DesktopInput::Key(code, pressed, unicode) => {
                         let _ = destination.send_key(code, pressed, unicode).await;
+                    }
+                    DesktopInput::LockKeys { caps, num, scroll } => {
+                        let _ = destination.synchronize_lock_keys(caps, num, scroll).await;
                     }
                     DesktopInput::Clipboard(text) => {
                         let _ = destination.send_clipboard(text).await;
@@ -443,7 +471,13 @@ impl LiveRemoteDesktopController {
                             }
                             state.render_image = Some(image);
                         }
-                        Update::Event(RemoteDesktopEvent::Stage(stage)) => log_stage(&mut state.connection_log,&stage),
+                        Update::Event(RemoteDesktopEvent::Stage(stage)) => {
+                            state.pending_standard = None;
+                            log_stage(&mut state.connection_log,&stage);
+                        }
+                        Update::Event(RemoteDesktopEvent::StandardSecurityPrompt { hostname, port, respond }) => {
+                            state.pending_standard = Some(PendingStandardSecurity { hostname, port, respond });
+                        }
                         Update::Event(RemoteDesktopEvent::Audio(samples))=>{
                             if let Some(recorder)=&state.recorder {recorder.push_audio(&samples);}
                             let gain=crate::chrome::remote_desktop_pane::get_live_settings(&sid).map(|s|if s.audio_muted{0.}else{s.audio_volume}).unwrap_or(1.);
@@ -503,6 +537,9 @@ impl LiveRemoteDesktopController {
                         }
                         Update::Event(RemoteDesktopEvent::FrameBegin | RemoteDesktopEvent::Frame(_) | RemoteDesktopEvent::FrameEnd) => unreachable!("handled by desktop presenter"),
                     }
+                    if state.status == SessionStatus::Disconnected {
+                        if let Some(prompt) = state.pending_standard.take() { prompt.decide(false); }
+                    }
                 }
                 if let Some(ref cb) = on_update {
                     cb(&sid);
@@ -536,7 +573,7 @@ impl LiveRemoteDesktopController {
     }
 
     pub fn queue_input(&self, id: &str, input: DesktopInput) {
-        if let Some(session) = self.sessions.read().get(id) {
+        if let Some(session) = self.sessions.read().get(id).filter(|s| s.pending_standard.is_none()) {
             session.input.send(input);
         }
     }
@@ -570,6 +607,7 @@ impl LiveRemoteDesktopController {
         if let Some(mut snapshot) = previous.take() {
             snapshot.status = SessionStatus::Disconnected;
             snapshot.pending_cert = None;
+            snapshot.pending_standard = None;
             snapshot.recording = false;
             snapshot.stage.clear();
             log_stage(&mut snapshot.connection_log,"Disconnected");
@@ -931,10 +969,14 @@ impl LiveRemoteDesktopController {
         session_id: &str,
     ) -> impl Future<Output = Result<(), TransportError>> + Send + 'static {
         let mut attempts = self.attempts.write();
-        if let Some((cancel, _)) = attempts.remove(session_id) {
+        if let Some((cancel, attempt)) = attempts.remove(session_id) {
+            if let Some(prompt) = attempt.pending_standard { prompt.decide(false); }
             cancel.cancel();
         }
         let removed = self.sessions.write().remove(session_id);
+        if let Some(prompt) = removed.as_ref().and_then(|s| s.pending_standard.as_ref()) {
+            prompt.decide(false);
+        }
         drop(attempts);
         // Cancel the pump and drop tiles, recorder, clipboard and cursor before
         // waiting for a network peer (or even for the caller to poll the future).

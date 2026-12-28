@@ -73,7 +73,11 @@ fn settings(cfg: &RdpConfig, protocol: u32) -> Config {
         keyboard_layout: 0,
         connection_type: gcc::ConnectionType::Lan,
         ime_file_name: String::new(),
-        bitmap: None,
+        bitmap: cfg.color_depth.map(|depth| ironrdp_connector::BitmapConfig {
+            color_depth: depth.into(),
+            lossy_compression: false,
+            codecs: ironrdp_pdu::rdp::capability_sets::BitmapCodecs(Vec::new()),
+        }),
         dig_product_id: String::new(),
         client_dir: "Netcatty".into(),
         alternate_shell: cfg.alternate_shell.clone().unwrap_or_default(),
@@ -305,6 +309,8 @@ async fn start(
     let mut connection = connection::Connection::new(cfg,route);
     let active = connection.activate(&events, &handshake, interactive).await?;
     let selected = active.selected;
+    let negotiated = Arc::new(Mutex::new((selected, active.pending.label(selected))));
+    let live_security = negotiated.clone();
     let (cmd_tx, mut cmds) = mpsc::channel(128);
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let drives = connection.drives.clone().filter(|_| active.session.static_channels.get_channel_id_by_type::<rdpdr_jail::session::DriveChannel>().is_some());
@@ -347,6 +353,7 @@ async fn start(
                     _ = close_request.cancelled() => return Ok(()),
                     next = connection.activate(&run_events, &run_events, interactive) => next?,
                 };
+                *live_security.lock() = (active.selected, active.pending.label(active.selected));
             }
         }.await;
         if let Err(e) = result {
@@ -369,7 +376,7 @@ async fn start(
         events_rx: receiver,
         closing,
         cmd_tx,
-        negotiated_protocol: selected,
+        negotiated,
         cliprdr,
         cancel: cancellation,
         finished,
@@ -479,12 +486,12 @@ async fn run(
                     loop {
                         for output in outputs {
                             match output {
-                                ActiveStageOutput::ResponseFrame(data) => writer.write_all(&data).await?,
+                                ActiveStageOutput::ResponseFrame(data) => deferred.write(&mut writer, &data).await?,
                                 ActiveStageOutput::Terminate(_) => return Ok::<_, TransportError>(()),
                                 _ => (),
                             }
                         }
-                        let (action, bytes) = reader.read_pdu().await?;
+                        let (action, bytes) = deferred.decode(reader.read_pdu().await?)?;
                         outputs = stage.process(&mut image, action, &bytes, None).map_err(session_error)?;
                     }
                 };
@@ -492,7 +499,7 @@ async fn run(
                 let _ = tokio::io::AsyncWriteExt::shutdown(&mut writer.into_inner().0).await;
                 return Ok(None);
             }
-            pdu=async {if let Some(pdu)=deferred.pop(){Ok(pdu)}else{reader.read_pdu().await}}=>{
+            pdu=async {if let Some(pdu)=deferred.pop(){Ok(pdu)}else{deferred.decode(reader.read_pdu().await?)}}=>{
                 let (action,bytes)=pdu?;
                 // Some servers send a second Font Map after activation, when it has already been consumed.
                 if matches!(action,ironrdp_pdu::Action::X224) && is_late_font_map(&bytes,result.io_channel_id) {continue;}
@@ -576,6 +583,7 @@ async fn run(
                     vec![ActiveStageOutput::ResponseFrame(stage.process_svc_processor_messages(msg).map_err(session_error)?)]
                 }
                 Some(RdpCmd::Pointer{x,y,buttons:next,wheel})=>stage.process_fastpath_input(&mut image,&pointer_events(x,y,next,&mut buttons,wheel)).map_err(session_error)?,
+                Some(RdpCmd::Synchronize(flags))=>stage.process_fastpath_input(&mut image,&[FastPathInputEvent::SyncEvent(flags)]).map_err(session_error)?,
                 Some(RdpCmd::Key{scancode,pressed,unicode})=>{
                     let mut flags=if pressed{KeyboardFlags::empty()}else{KeyboardFlags::RELEASE};
                     let keys=if scancode!=0 {
@@ -624,7 +632,7 @@ async fn run(
                         downloads.replace(Vec::new());
                         let _ = events.send(RemoteDesktopEvent::ClipboardFiles(Vec::new())).await;
                     }
-                    writer.write_all(&frame).await?;
+                    deferred.write(&mut writer, &frame).await?;
                     let _=respond.send(());
                     continue;
                 }
@@ -641,7 +649,7 @@ async fn run(
             if let Some(caps) = stage.display_control_capabilities() {
                 if let Ok(fitted) = layout.fit_to_capabilities(&caps) {
                     if let Some(Ok(request)) = stage.encode_monitor_layout(&fitted) {
-                        writer.write_all(&request).await?;
+                        deferred.write(&mut writer, &request).await?;
                         let _ = events.send(RemoteDesktopEvent::MonitorLayout(layout::effective(&fitted))).await;
                     }
                 }
@@ -652,7 +660,7 @@ async fn run(
         let mut changed: Option<InclusiveRectangle> = None;
         for output in outputs {
             match output {
-                ActiveStageOutput::ResponseFrame(data) => writer.write_all(&data).await?,
+                ActiveStageOutput::ResponseFrame(data) => deferred.write(&mut writer, &data).await?,
                 ActiveStageOutput::GraphicsUpdate(rect) => {
                     changed = Some(changed.map_or_else(|| rect.clone(), |old| old.union(&rect)))
                 }
@@ -667,12 +675,13 @@ async fn run(
                         buf.clear();
                         let step = if seq.next_pdu_hint().is_some() {
                             let frame = tokio::select! { _=cancel.cancelled()=>return Ok(None), r=reader.read_pdu()=>r? };
+                            let frame = deferred.decode(frame)?;
                             let finalizing = matches!(seq.connection_activation_state(), ConnectionActivationState::ConnectionFinalization{..});
                             let Some(packet) = deferred.accept(frame, seq.io_channel_id(), finalizing)? else {continue};
                             seq.step(&packet,reader.last_read_at(),&mut buf)
                         } else {seq.step_no_input(&mut buf)}.map_err(session_error)?;
                         if step.size().is_some() {
-                            writer.write_all(buf.filled()).await?;
+                            deferred.write(&mut writer, buf.filled()).await?;
                         }
                         if let ConnectionActivationState::Finalized {
                             desktop_size,

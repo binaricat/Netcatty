@@ -625,6 +625,11 @@ impl NetcattyShell {
                 crate::chrome::remote_desktop_pane::remember_pointer(&session_id, x, y, cx);
                 ctrl.queue_input(&session_id, DesktopInput::Pointer(x, y, buttons));
             }
+            RemoteDesktopAction::LockKeys { caps, num, scroll } => {
+                if !read_only && tab.kind == WorkTabKind::Rdp {
+                    ctrl.queue_input(&session_id, DesktopInput::LockKeys { caps, num, scroll });
+                }
+            }
             RemoteDesktopAction::KeyPress { keysym, pressed } => {
                 if pressed && read_only {return;}
                 let unicode = (tab.kind == WorkTabKind::Rdp && keysym & 0xff00_0000 == 0x0100_0000)

@@ -420,6 +420,12 @@ pub enum RemoteDesktopEvent {
     Status(SessionStatus),
     ClipboardText(String),
     ClipboardImage(Bytes),
+    /// One connection only. Never use a certificate decision for legacy security.
+    StandardSecurityPrompt {
+        hostname: String,
+        port: u16,
+        respond: async_channel::Sender<bool>,
+    },
     CertificatePrompt {
         subject: String,
         fingerprint_sha256: String,
@@ -481,7 +487,7 @@ impl Default for VncConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RdpSecurityMode {
-    /// NLA -> TLS -> Standard RDP (RC4) fallback per regression guard #13.
+    /// NLA -> TLS -> Standard RDP negotiation (#13); legacy login requires approval.
     #[default]
     Auto,
     Nla,
@@ -507,6 +513,7 @@ pub struct RdpConfig {
     pub domain: Option<String>,
     pub width: u16,
     pub height: u16,
+    pub color_depth: Option<u8>,
     #[serde(default)]
     pub desktop_scale_factor: u32,
     pub security: RdpSecurityMode,
@@ -539,6 +546,7 @@ impl Default for RdpConfig {
             domain: None,
             width: 1280,
             height: 800,
+            color_depth: None,
             desktop_scale_factor: 100,
             security: RdpSecurityMode::Auto,
             load_balance_info: None,

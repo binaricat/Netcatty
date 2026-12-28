@@ -7,6 +7,9 @@ use netcatty_domain::importers::{ImportFormat, VaultImportResult};
 
 fn read_text(bytes: &[u8], format: ImportFormat, choice: FileChoice) -> String {
     use encoding_rs::{GB18030, UTF_8};
+    if format == ImportFormat::RdpFile && matches!(choice, FileChoice::Auto) {
+        return netcatty_domain::remote_desktop::decode_rdp_file_bytes(bytes);
+    }
     let (encoding, offset) = match choice {
         FileChoice::Utf8 => (UTF_8, 0),
         FileChoice::Gb18030 => (GB18030, 0),
@@ -542,6 +545,9 @@ mod tests {
             read_text(&gb, ImportFormat::SecureCrt, FileChoice::Auto),
             word
         );
+        let profile = "full address:s:lab.example\r\nusername:s:测试用户\r\n";
+        let raw: Vec<_> = profile.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(read_text(&raw, ImportFormat::RdpFile, FileChoice::Auto), profile);
         for little in [true, false] {
             let mut bytes = if little {
                 vec![255, 254]

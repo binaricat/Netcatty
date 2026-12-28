@@ -335,10 +335,16 @@ impl<'de> Decode<'de> for ShareControlHeader {
             .ok_or_else(|| invalid_field_err!("pdu_type", "invalid pdu type", in: src))?;
         let pdu_version = pdu_type_with_version & !SHARE_CONTROL_HEADER_MASK;
         // The Enhanced Security Server Redirection PDU sets PDUVersion to zero and carries no shareId
-        // (MS-RDPBCGR 2.2.13.3.1).
+        // (MS-RDPBCGR 2.2.13.3.1). FreeRDP-based servers (including GNOME Remote Desktop) always set
+        // PROTOCOL_VERSION (0x0010) in `rdp_write_share_control_header`, so accept both 0 and
+        // PROTOCOL_VERSION for ServerRedirect.
         let is_redirection = pdu_type == ShareControlPduType::ServerRedirect;
-        let expected_version = if is_redirection { 0 } else { PROTOCOL_VERSION };
-        if pdu_version != expected_version {
+        let version_valid = if is_redirection {
+            pdu_version == 0 || pdu_version == PROTOCOL_VERSION
+        } else {
+            pdu_version == PROTOCOL_VERSION
+        };
+        if !version_valid {
             return Err(invalid_field_err!("pdu_version", "invalid PDU version", in: src));
         }
 

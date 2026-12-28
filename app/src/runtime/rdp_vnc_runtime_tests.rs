@@ -6,6 +6,39 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 #[tokio::test]
+async fn standard_approval_is_bound_to_one_handshake_and_close_rejects_handover() {
+    let ctrl = LiveRemoteDesktopController::new();
+    let (tx, rx) = async_channel::unbounded();
+    let mock = Arc::new(MockRemoteDesktop { tx: tx.clone(), rx, pointers: Default::default(), keys: Default::default() });
+    let (notify, updates) = async_channel::unbounded();
+    ctrl.attach_session("rdp".into(), mock, 800, 600, Some(Arc::new(move |_| {
+        let _ = notify.try_send(());
+    }))).unwrap();
+    let prompt = async |port| {
+        let (respond, answer) = async_channel::bounded(1);
+        tx.try_send(RemoteDesktopEvent::StandardSecurityPrompt {
+            hostname: "broker.test".into(), port, respond,
+        }).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), updates.recv()).await.unwrap().unwrap();
+        let snapshot = ctrl.snapshot("rdp").unwrap();
+        assert!(snapshot.pending_cert.is_none());
+        (snapshot.pending_standard.unwrap(), answer)
+    };
+    let (first, answer) = prompt(3389).await;
+    first.decide(true);
+    assert_eq!(answer.try_recv(), Ok(true));
+    let (next, answer) = prompt(3391).await;
+    assert_eq!(next.port, 3391);
+    first.decide(true);
+    assert!(answer.is_empty());
+    let closing = ctrl.close_session("rdp");
+    next.decide(true);
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert!(answer.is_closed());
+    closing.await.unwrap();
+}
+
+#[tokio::test]
 async fn queued_tiles_flush_at_batch_canvas_and_control_boundaries() {
     use RemoteDesktopEvent::*;
     let tile = |width, x, v| Frame(RgbaFrame {

@@ -40,6 +40,8 @@ mod tests {
                 RDP_PROTO_STANDARD,
             ]
         );
+        assert_eq!(rdp_security_fallback_order(RdpSecurityMode::Nla), vec![RDP_PROTO_HYBRID_NLA]);
+        assert_eq!(rdp_security_fallback_order(RdpSecurityMode::StandardRdp), vec![RDP_PROTO_STANDARD]);
         let cr = build_x224_connection_request(RDP_PROTO_TLS, "admin");
         assert_eq!(cr[0], 0x03);
         assert_eq!(cr[5], 0xE0);

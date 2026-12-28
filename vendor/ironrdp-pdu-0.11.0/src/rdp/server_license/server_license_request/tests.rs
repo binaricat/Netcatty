@@ -638,3 +638,202 @@ fn buffer_length_is_correct_for_x509_certificate_chain() {
 
     assert_eq!(CERT_CHAIN.size(), chain_buffer.len());
 }
+
+// oracle: regression Netcatty #4540; encryption is raw RSA with little-endian premaster and eight padding bytes.
+#[test]
+fn license_responses_reuse_the_fallback_public_key_without_a_certificate() {
+    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
+
+    let LicensePdu::ServerLicenseRequest(mut request) =
+        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
+    else {
+        panic!("expected a Server License Request");
+    };
+    let public_key = request.get_public_key().unwrap().unwrap();
+    request.server_certificate = None;
+    // RSA maps the integer one to one for any valid key, so this checks ciphertext independently of the encryptor.
+    let mut premaster = [0; 48];
+    premaster[0] = 1;
+    let mut expected_ciphertext = vec![0; 256 + 8];
+    expected_ciphertext[0] = 1;
+
+    let (new_request, _) = ClientNewLicenseRequest::from_server_license_request(
+        &request,
+        Some(&public_key),
+        &[0x11; 32],
+        &premaster,
+        "user",
+        "machine",
+    )
+    .unwrap();
+    assert_eq!(new_request.encrypted_premaster_secret, expected_ciphertext);
+    let (info, _) = ClientLicenseInfo::from_server_license_request(
+        &request,
+        Some(&public_key),
+        &[0x11; 32],
+        &premaster,
+        [0; 4],
+        vec![0x33; 16],
+    )
+    .unwrap();
+    assert_eq!(info.encrypted_premaster_secret, expected_ciphertext);
+}
+
+// oracle: regression Netcatty #4540; absence of both keys retains the existing missing-certificate error.
+#[test]
+fn license_responses_without_a_certificate_or_fallback_still_fail() {
+    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
+
+    let LicensePdu::ServerLicenseRequest(mut request) =
+        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
+    else {
+        panic!("expected a Server License Request");
+    };
+    request.server_certificate = None;
+    let error = "IO error: attempted to retrieve the server public key from a server license request message that does not have a certificate";
+    assert_eq!(
+        ClientNewLicenseRequest::from_server_license_request(
+            &request,
+            None,
+            &[0x11; 32],
+            &[0x22; 48],
+            "user",
+            "machine",
+        )
+        .unwrap_err()
+        .to_string(),
+        error
+    );
+    assert_eq!(
+        ClientLicenseInfo::from_server_license_request(
+            &request,
+            None,
+            &[0x11; 32],
+            &[0x22; 48],
+            [0; 4],
+            vec![0x33; 16],
+        )
+        .unwrap_err()
+        .to_string(),
+        error
+    );
+}
+
+// oracle: regression Netcatty #4540; the license certificate takes precedence over a fallback key.
+#[test]
+fn license_responses_ignore_fallback_when_the_license_certificate_is_present() {
+    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
+
+    let LicensePdu::ServerLicenseRequest(request) = &*SERVER_LICENSE_REQUEST else {
+        panic!("expected a Server License Request");
+    };
+    // An invalid fallback would fail DER decoding if it were used.
+    assert!(
+        ClientNewLicenseRequest::from_server_license_request(
+            request,
+            Some(&[0]),
+            &[0x11; 32],
+            &[0x22; 48],
+            "user",
+            "machine",
+        )
+        .is_ok()
+    );
+    assert!(
+        ClientLicenseInfo::from_server_license_request(
+            request,
+            Some(&[0]),
+            &[0x11; 32],
+            &[0x22; 48],
+            [0; 4],
+            vec![0x33; 16],
+        )
+        .is_ok()
+    );
+}
+
+// oracle: regression Netcatty #4540; a malformed license certificate must not trigger fallback.
+#[test]
+fn license_responses_do_not_hide_invalid_certificates_with_the_fallback() {
+    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
+
+    let LicensePdu::ServerLicenseRequest(mut request) =
+        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
+    else {
+        panic!("expected a Server License Request");
+    };
+    let public_key = request.get_public_key().unwrap().unwrap();
+    request.server_certificate = Some(ServerCertificate {
+        issued_permanently: true,
+        certificate: CertificateType::X509(X509CertificateChain {
+            certificate_array: vec![vec![0]],
+        }),
+    });
+    assert!(matches!(
+        ClientNewLicenseRequest::from_server_license_request(
+            &request,
+            Some(&public_key),
+            &[0x11; 32],
+            &[0x22; 48],
+            "user",
+            "machine",
+        ),
+        Err(ServerLicenseError::InvalidX509Certificate { .. })
+    ));
+    assert!(matches!(
+        ClientLicenseInfo::from_server_license_request(
+            &request,
+            Some(&public_key),
+            &[0x11; 32],
+            &[0x22; 48],
+            [0; 4],
+            vec![0x33; 16],
+        ),
+        Err(ServerLicenseError::InvalidX509Certificate { .. })
+    ));
+}
+
+// oracle: regression Netcatty #4540; Python pow(int.from_bytes([0x22] * 48, "little"), 65537, n),
+// with n from the proprietary MCS certificate's little-endian modulus (MS-RDPBCGR 4.1.4).
+#[test]
+fn license_fallback_preserves_the_proprietary_mcs_public_key() {
+    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
+
+    let certificate = ServerCertificate {
+        issued_permanently: true,
+        certificate: CertificateType::Proprietary(decode(&encode_vec(&*PROPRIETARY_CERTIFICATE).unwrap()).unwrap()),
+    };
+    let public_key = certificate.get_server_security_public_key().unwrap();
+    let LicensePdu::ServerLicenseRequest(mut request) =
+        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
+    else {
+        panic!("expected a Server License Request");
+    };
+    request.server_certificate = None;
+    let expected_ciphertext = [
+        0x97, 0xc6, 0x48, 0x9e, 0x02, 0x1c, 0x44, 0xb2, 0x67, 0x54, 0xd4, 0xbe, 0x10, 0x5a, 0x13, 0xfa, 0x9b, 0x02,
+        0xc9, 0x65, 0xcf, 0xfe, 0x2b, 0x2f, 0x4d, 0xe2, 0x06, 0xee, 0x7c, 0xeb, 0x58, 0x4c, 0xef, 0x70, 0xc8, 0x06,
+        0xad, 0x9b, 0xa2, 0x23, 0x4c, 0xd0, 0xe0, 0xa4, 0x34, 0x90, 0x90, 0xdc, 0xd5, 0x13, 0x85, 0x4d, 0x75, 0x25,
+        0x62, 0x14, 0x4d, 0x66, 0x9f, 0xd6, 0x41, 0xb3, 0x2b, 0xa8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let (new_request, _) = ClientNewLicenseRequest::from_server_license_request(
+        &request,
+        Some(&public_key),
+        &[0x11; 32],
+        &[0x22; 48],
+        "user",
+        "machine",
+    )
+    .unwrap();
+    assert_eq!(new_request.encrypted_premaster_secret, expected_ciphertext);
+    let (info, _) = ClientLicenseInfo::from_server_license_request(
+        &request,
+        Some(&public_key),
+        &[0x11; 32],
+        &[0x22; 48],
+        [0; 4],
+        vec![0x33; 16],
+    )
+    .unwrap();
+    assert_eq!(info.encrypted_premaster_secret, expected_ciphertext);
+}
