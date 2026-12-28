@@ -589,6 +589,119 @@ fn same_profile_business_settings_are_not_external_backup_permissions() {
     assert_eq!(report.skipped_group_configs, 1);
 }
 
+fn command_proxy(command: &str) -> Value {
+    json!({"type":"command","host":"","port":0,"command":command})
+}
+
+#[test]
+fn same_profile_imports_command_proxy_hosts_groups_and_profiles() {
+    let command = "C:/cloudflared/cloudflared.exe access ssh --hostname %h";
+    let leftover = json!({
+        "type":"command","host":"","port":0,"command":command,
+        "username":"","password":null,"identityId":""
+    });
+    let profile = json!({
+        "id":"cf","createdAt":1,"label":"Cloudflare",
+        "config": command_proxy("/opt/homebrew/bin/cloudflared access ssh --hostname %h")
+    });
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![
+            host("inline", json!({"proxyConfig": command_proxy(command)})),
+            host("leftover", json!({"proxyConfig": leftover})),
+            host("saved", json!({"proxyProfileId":"cf"})),
+        ],
+        vec![json!({"path":"Fleet","proxyConfig": command_proxy(command)})],
+        vec!["Fleet".into()],
+        vec![profile],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 3);
+    assert_eq!(report.skipped_hosts, 0);
+    assert_eq!(report.skipped_group_configs, 0);
+    assert_eq!(report.skipped_proxies, 0);
+    assert_eq!(
+        data.hosts[0].proxy_config.as_ref().unwrap().command.as_deref(),
+        Some(command)
+    );
+    assert!(data.hosts[0].proxy_config.as_ref().unwrap().extras.is_empty());
+    assert_eq!(
+        data.hosts[1].proxy_config.as_ref().unwrap().command.as_deref(),
+        Some(command)
+    );
+    assert_eq!(data.hosts[2].proxy_profile_id.as_deref(), Some("cf"));
+    assert_eq!(
+        data.group_configs[0]
+            .proxy_config
+            .as_ref()
+            .unwrap()
+            .command
+            .as_deref(),
+        Some(command)
+    );
+    assert_eq!(data.proxy_profiles.len(), 1);
+    assert_eq!(
+        data.proxy_profiles[0].config.command.as_deref(),
+        Some("/opt/homebrew/bin/cloudflared access ssh --hostname %h")
+    );
+    assert!(data.proxy_profiles[0].config.extras.is_empty());
+}
+
+#[test]
+fn command_proxy_stays_same_profile_only_and_rejects_malformed_records() {
+    let command = "cloudflared access ssh --hostname %h";
+    let valid = command_proxy(command);
+    let mut data = SyncPayload::default();
+    let report = transfer(
+        &mut data,
+        vec![
+            host("inline", json!({"proxyConfig": valid.clone()})),
+            host("saved", json!({"proxyProfileId":"cf"})),
+        ],
+        vec![json!({"path":"Fleet","proxyConfig": valid.clone()})],
+        vec![],
+        vec![json!({"id":"cf","createdAt":1,"label":"Cloudflare","config": valid.clone()})],
+        None,
+    );
+    assert_eq!(report.skipped_hosts, 2);
+    assert_eq!(report.skipped_group_configs, 1);
+    assert_eq!(report.skipped_proxies, 1);
+    assert!(data.hosts.is_empty());
+    assert!(data.group_configs.is_empty());
+    assert!(data.proxy_profiles.is_empty());
+
+    let malformed = [
+        json!({"type":"command","host":"","port":0}),
+        json!({"type":"command","host":"","port":0,"command":"   "}),
+        json!({"type":"command","host":"","port":0,"command":"ok\nnext"}),
+        json!({"type":"command","host":"","port":0,"command":"ok\0cmd"}),
+        json!({"type":"command","host":"proxy\nhost","port":0,"command":command}),
+        json!({"type":"command","host":"","port":65536,"command":command}),
+        json!({"type":"command","host":"","port":0,"command":command,"token":"opaque"}),
+        json!({"type":"command","host":"","port":0,"command":command,"username":"ops"}),
+        json!({"type":"http","host":"proxy","port":80,"command":command}),
+    ];
+    let rows = malformed
+        .iter()
+        .enumerate()
+        .map(|(i, proxy)| host(&i.to_string(), json!({"proxyConfig": proxy})))
+        .collect::<Vec<_>>();
+    let expected = rows.len();
+    let report = transfer_same_profile(
+        &mut data,
+        rows,
+        vec![json!({"path":"Bad","proxyConfig": malformed[0].clone()})],
+        vec![],
+        vec![json!({"id":"bad","createdAt":1,"label":"Bad","config": malformed[6].clone()})],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 0);
+    assert_eq!(report.skipped_hosts, expected);
+    assert_eq!(report.skipped_group_configs, 1);
+    assert_eq!(report.skipped_proxies, 1);
+}
+
 #[test]
 fn same_profile_does_not_admit_opaque_execution_or_redirect_routes() {
     let mut data = SyncPayload::default();

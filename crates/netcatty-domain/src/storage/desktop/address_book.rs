@@ -279,7 +279,7 @@ fn transfer_checked(
     profiles: Vec<Value>, global_proxy: Option<&str>, same_profile: bool,
 ) -> DesktopImport {
     let profile_count = profiles.len();
-    payload.proxy_profiles = routes::profiles(profiles);
+    payload.proxy_profiles = routes::profiles(profiles, same_profile);
     let proxies = payload
         .proxy_profiles
         .iter()
