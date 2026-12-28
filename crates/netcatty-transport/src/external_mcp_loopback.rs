@@ -710,6 +710,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabling_http_during_dispatch_releases_session_and_server_idle_timers() {
+        struct Blocked(tokio::sync::Notify);
+        #[async_trait]
+        impl ExternalMcpToolDispatcher for Blocked {
+            async fn call_tool(&self, _: &str, _: &str, _: Value) -> Result<Value, String> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let server = ExternalMcpLoopback::new();
+        let dispatcher = Arc::new(Blocked(tokio::sync::Notify::new()));
+        server.set_dispatcher(Some(dispatcher.clone()));
+        server.start_with_config(ExternalMcpConfig {
+            mode: ExternalMcpMode::Temporary,
+            idle_timeout_ms: 0,
+            session_idle_ms: 80,
+            ..Default::default()
+        }).await.unwrap();
+        let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let prefs = HttpPreferences { enabled: true, port, ..Default::default() };
+        server.configure_http(&prefs).await.unwrap();
+        let addr = server.http_address().unwrap();
+        let bearer = server.bearer_token();
+        let sid = mcp_initialize(addr, &bearer).await;
+        let auth = format!("Bearer {bearer}");
+        let headers = [("Authorization", auth.as_str()), ("Mcp-Session-Id", sid.as_str())];
+        let body = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#;
+        tokio::select! {
+            _ = http_req(addr, "POST", "/mcp", &headers, body) => panic!("dispatch returned"),
+            result = tokio::time::timeout(Duration::from_secs(2), dispatcher.0.notified()) => result.unwrap(),
+        }
+        server.configure_http(&HttpPreferences::default()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        assert!(server.is_running());
+        assert_eq!(server.active_session_count(), 0);
+        server.update_availability(ExternalMcpMode::Temporary, 80);
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        assert!(!server.is_running());
+    }
+
+    #[tokio::test]
     async fn http_temporary_mode_idle_timeout_auto_stops_server() {
         let server = ExternalMcpLoopback::new();
         let fired = Arc::new(AtomicBool::new(false));
