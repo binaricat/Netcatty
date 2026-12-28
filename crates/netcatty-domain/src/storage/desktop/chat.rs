@@ -3,6 +3,8 @@
 use super::{Db, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
+pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+
 /// Import references to known managed CLIs, never an executable path, shell
 /// arguments, environment or credentials. The native scanner must resolve
 /// the program on this device before the composer can use it.
@@ -188,10 +190,7 @@ pub(super) fn seed(db: &Db, initial: &mut SettingsDiskEnvelope) -> Result<(), Do
         }
     }
     for (key, allowed) in [
-        (
-            "netcatty_ai_external_mcp_mode_v1",
-            &["temporary", "persistent"][..],
-        ),
+        (MCP_MODE, &["temporary", "persistent"][..]),
         (
             "netcatty_ai_external_mcp_approval_alert_v1",
             &["off", "always", "unfocused"][..],

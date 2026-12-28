@@ -62,6 +62,20 @@ fn electron_root() -> Option<PathBuf> {
     return dirs::config_dir().map(|base| base.join(ELECTRON_NAME));
 }
 
+// Electron restarts its local bridge only for an explicit Always-on + enabled
+// pair. Keep this out of generic preference seeding, portable profiles and
+// backup restores. HTTP listeners and client grants still require local opt-in.
+fn persistent_mcp_enabled(
+    db: &Db,
+    prefs: &SettingsDiskEnvelope,
+    root: &Path,
+    account_config: Option<&Path>,
+) -> bool {
+    account_config.is_some_and(|dir| root == dir.join(ELECTRON_NAME))
+        && prefs.local_ui.get(chat::MCP_MODE).and_then(Value::as_str) == Some("persistent")
+        && matches!(db.read("netcatty_ai_external_mcp_enabled_v1"), Ok(Some(raw)) if raw == "true")
+}
+
 fn inherit_update_opt_out(root: &Path, prefs: &mut SettingsDiskEnvelope) {
     use std::io::Read;
     let Ok(file) = indexed_db::open(&root.join("auto-update-pref.json")) else {
@@ -298,6 +312,10 @@ impl FileVaultStore {
         };
         check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
         let mut envelope = Self::standalone_preferences(&data.db, &self.root_dir)?;
+        if self.device.is_some() {
+            envelope.settings.external_mcp_enabled =
+                persistent_mcp_enabled(&data.db, &envelope, root, dirs::config_dir().as_deref());
+        }
         let mut doc = serde_json::to_value(initial()).map_err(|_| invalid())?;
         // Restore these collections as a unit. A saved [] takes precedence
         // over built-in snippets. Keep credential fields sealed until validation.
