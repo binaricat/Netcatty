@@ -66,9 +66,6 @@ export NC_EXTERNAL_HELPER="$root/standalone-recovery"
 cp -p "$helper" "$NC_EXTERNAL_HELPER"
 codesign --verify --strict "$NC_EXTERNAL_HELPER"
 cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue recheck_live_source_and_recover_latest_pair legacy_post_replacement_health_and_failure --test-threads=1
-# The native successor proof must use the actual slim candidate: no legacy
-# rescue archive is present, and it must retain the exact signed prior native
-# receipt instead of accepting a manually overwritten bundle.
-# The private signed ZIP-only legacy lab retains its prior full fixture and
-# runs this sixth test too. Standard split packages test the actual slim app.
-NETCATTY_SIGNED_FIXTURE="${native_app:-$NETCATTY_SIGNED_FIXTURE}" cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1
+# Test manual replacement and subsequent updates with the build offered for
+# download. The private ZIP-only lab has a single signed fixture.
+NETCATTY_SIGNED_FIXTURE="${native_app:-$NETCATTY_SIGNED_FIXTURE}" cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored finder_replacement_preserves_profiles_and_allows_future_updates native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1

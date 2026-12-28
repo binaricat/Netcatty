@@ -82,9 +82,9 @@ impl NetcattyShell {
                 }
             }
         }
-        #[cfg(all(test, feature = "ui-tests"))]
+        #[cfg(test)]
         let offline_home = cx.try_global::<ui_test_support::OfflineHome>().map(|home| home.0.clone());
-        #[cfg(not(all(test, feature = "ui-tests")))]
+        #[cfg(not(test))]
         let offline_home: Option<std::path::PathBuf> = None;
         let offline = offline_home.is_some() || netcatty_domain::profile_directory::profile_detached();
         let sftp_controller = Arc::new(offline_home.map(LiveSftpController::with_local_home)

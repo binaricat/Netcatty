@@ -339,6 +339,7 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
         Some((field, view.get(field)?.as_array().map(Vec::len)))
     }).collect();
     let mut repaired = false;
+    let mut readable = fields.inline_reader();
     let unknown_groups = view.get("groupConfigs").is_some_and(|v| !v.is_array());
     for (_, field) in names() {
         let Some(value) = view.get_mut(field) else { continue };
@@ -358,7 +359,7 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
                 for text in inline(field).iter().filter_map(|path| row.pointer(path)) {
                     if !text.is_null() {
                         valid &= match text.as_str() {
-                            Some(raw) => fields.readable(raw)?,
+                            Some(raw) => readable(raw),
                             None => false,
                         };
                     }
@@ -391,7 +392,7 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
                                 ("knownHosts", "lastSeen") | ("notes" | "snippets" | "identities" | "keys" | "knownHosts", "order") => v.is_i64(),
                                 _ => true,
                             };
-                            repaired |= !keep;
+                            repaired |= !keep && matches!(key.as_str(), "tags" | "linkedHostIds" | "description" | "group" | "package");
                             keep
                         });
                     }
@@ -469,7 +470,8 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
         }
         true
     });
-    let skipped = address_book::forwards::transfer_same_profile(&mut checked, forwards, |_| false);
+    // Reopening this device’s own vault preserves the user’s saved choice.
+    let skipped = address_book::forwards::transfer_same_profile(&mut checked, forwards, |_| true);
     checked.port_forwarding_rules.extend(drafts);
     view["hosts"] = serde_json::to_value(checked.hosts).map_err(|_| invalid())?;
     view["groupConfigs"] = serde_json::to_value(checked.group_configs).map_err(|_| invalid())?;

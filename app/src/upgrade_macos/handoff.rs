@@ -132,28 +132,20 @@ pub(super) fn is_native_successor(base: &Path, state: &Path, app: &Path) -> io::
 pub(super) fn before_open(base: &Path) -> Result<(), LaunchFailure> {
     let state = base.join(".netcatty-upgrade");
     let exe = std::env::current_exe()?.canonicalize()?;
-    if !exe.ends_with(install::MAIN) && !state.join("handoff").try_exists()? {
-        return Ok(());
+    if !exe.ends_with(install::MAIN) {
+        // A development build never participates in the installer's file swap.
+        return manual::check_development(&state);
     }
-    let app = exe
-        .ancestors()
-        .nth(3)
-        .filter(|p| p.ends_with("Netcatty.app") && p.join(install::MAIN) == exe)
-        .ok_or_else(|| Error::other("Expected installed GPUI"))?;
-    if !directory(&state)? || !state.join("handoff").try_exists()? {
+    let app = exe.ancestors().nth(3).ok_or(LaunchFailure::Startup)?;
+    if !state.join("handoff").try_exists()? || directory(&state.join("healthy"))? {
         return manual::check(base, app);
     }
     gate(&state, app, || {
-        // The helper waits for this PID to exit. A background profile retry
-        // must not spawn another waiter for the same handoff.
-        static DISPATCHED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        if DISPATCHED.get().is_some() { return Ok(()); }
         std::process::Command::new(app.join(install::HELPER))
             .arg("--recover-after-exit")
             .arg(app)
             .arg(std::process::id().to_string())
             .spawn()?;
-        let _ = DISPATCHED.set(());
         Ok(())
     }).map_err(|_| LaunchFailure::Update)?;
     manual::check(base, app)
@@ -174,7 +166,7 @@ pub(crate) fn gate(
             .map_err(|_| Error::other("Installer still active"))?;
         dispatch()?;
         return Err(Error::other(
-            "Interrupted update: quit for recovery, then reopen Netcatty",
+            "Interrupted update: recovery scheduled on exit",
         ));
     }
     Ok(())

@@ -199,7 +199,7 @@ impl FileVaultStore {
         if !crate::crypto::WebCryptoCompatibleCrypto.verify_app_lock(password, &verifier) {
             return Ok(false);
         }
-        self.import_checked(&root, initial, |_| false, Some((&record, verifier)), false)?.ok_or_else(invalid)?;
+        self.import_checked(&root, initial, |_| true, Some((&record, verifier)), false)?.ok_or_else(invalid)?;
         Ok(true)
     }
 

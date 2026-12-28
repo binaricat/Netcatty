@@ -457,8 +457,9 @@ impl VaultRuntime {
         let result = self.persist_window(&self.snapshot, false);
         if result.is_err() {
             self.snapshot.payload.omitted_optional_fields = omitted;
-        } else if !self.store.shares_desktop() {
-            secret_seal::project_connection_logs_for_disk(&mut self.snapshot.connection_logs);
+        } else {
+            // persist_window already projected this window's own view.
+            self.snapshot.clone_from(self.last_saved.get_mut());
         }
         result
     }

@@ -9,23 +9,17 @@ impl NetcattyShell {
         if self.vault_runtime.is_none() || self.settings_runtime.is_none() { return; }
         #[cfg(not(feature = "ui-tests"))]
         cx.spawn_in(window, async move |owner, cx| {
-            loop {
-                let result = cx.background_executor().spawn(async {
-                    crate::upgrade_startup::commit(
-                        #[cfg(target_os = "macos")]
-                        crate::upgrade_macos::commit_healthy,
-                        #[cfg(any(windows, target_os = "linux"))]
-                        || netcatty_domain::FileVaultStore::default_isolated()
-                            .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
-                    )
-                }).await;
-                if result.is_ok() {
-                    let _ = owner.update_in(cx, |shell, window, cx| shell.start_verified_services(window, cx));
-                    break;
-                }
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                if owner.upgrade().is_none() { break; }
-            }
+            let result = cx.background_executor().spawn(async {
+                crate::upgrade_startup::commit(
+                    #[cfg(target_os = "macos")]
+                    crate::upgrade_macos::commit_healthy,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    || netcatty_domain::FileVaultStore::default_isolated()
+                        .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
+                )
+            }).await;
+            if result.is_err() { crate::upgrade_failed(); }
+            let _ = owner.update_in(cx, |shell, window, cx| shell.start_verified_services(window, cx));
         }).detach();
         #[cfg(feature = "ui-tests")]
         {
@@ -87,32 +81,6 @@ impl NetcattyShell {
         }
         if !primary {
             return;
-        }
-        #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
-        if let Some(root) = self.vault_runtime.as_ref().map(|v| v.root_dir().to_owned())
-            .filter(|root| netcatty_domain::FileVaultStore::desktop_import_incomplete(root))
-        {
-            cx.spawn(async move |owner, cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
-                    match owner.update(cx, |shell, _| shell.app_locked) {
-                        Err(_) => break,
-                        Ok(true) => continue,
-                        Ok(false) => (),
-                    }
-                    let path = root.clone();
-                    let (changed, incomplete) = cx.background_executor().spawn(async move {
-                        let stamp = || std::fs::metadata(path.join("vault.json")).and_then(|m| m.modified()).ok();
-                        let before = stamp();
-                        let result = VaultRuntime::import_desktop_snapshot(|_| false);
-                        (result.is_ok() && before != stamp(), netcatty_domain::FileVaultStore::desktop_import_incomplete(&path))
-                    }).await;
-                    if changed {
-                        cx.update(|cx| cx.set_global(crate::chrome::settings::sync_overview::VaultSyncApplied(root.clone())));
-                    }
-                    if !incomplete { break; }
-                }
-            }).detach();
         }
         self.restore_sync_session(cx);
         let mcp = netcatty_transport::external_mcp_loopback::shared();

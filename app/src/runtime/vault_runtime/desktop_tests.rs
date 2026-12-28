@@ -72,6 +72,19 @@ fn compare_native(mut payload: SyncPayload) {
     eprintln!("independent count={count} open={elapsed:?} reload={reload:?} rename={rename:?} sync_projection={sync:?} bytes={}",bytes(local));
 }
 
+fn assert_hosts_visible_without_credentials(root: &Path, local: &Path, count: usize) {
+    let store = FileVaultStore::desktop_fixture(root, local.into(), false).unwrap();
+    let payload = store.load_snapshot().unwrap().payload;
+    assert_eq!(payload.hosts.len(), count);
+    assert!(payload.hosts.iter().all(|host| host.password.is_none()));
+    assert!(payload.keys.is_empty());
+    let secrets = store.vault_secrets(Arc::new(MemorySecretStore::default()));
+    assert!(matches!(
+        secrets.get_secret("host:password:h0"),
+        Err(DomainError::SecretStore(_))
+    ));
+}
+
 fn exercise(count: usize) {
     let profile = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -81,7 +94,7 @@ fn exercise(count: usize) {
     run(root, "seed", count);
     let folder = root.join("Local Storage/leveldb");
     let before = bytes(&folder);
-    assert!(FileVaultStore::desktop_fixture(root, local.into(), false).is_err());
+    assert_hosts_visible_without_credentials(root, local, count);
     assert!(!local.join("desktop-state.json").exists());
     let now = Instant::now();
     let mut vault = open(root, local);
@@ -834,8 +847,7 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     // Drop cached desktop keys. Losing Electron access and losing the native
     // backup key are separate failures, neither of which may consume a backup.
     for _ in 0..2 {
-        assert!(matches!(FileVaultStore::desktop_fixture(root, local.path().into(), false),
-            Err(DomainError::SecretStore(_))));
+        assert_hosts_visible_without_credentials(root, local.path(), 1);
     }
     run(root, "check-after-denial", 0);
     let mut vault = open(root, local.path());
@@ -880,7 +892,7 @@ fn direct_update_probe() {
     }
     let mode = std::env::var("NC_PROBE").unwrap();
     if mode == "denied" {
-        assert!(FileVaultStore::desktop_fixture(&root, local.clone(), false).is_err());
+        assert_hosts_visible_without_credentials(&root, &local, 30);
         assert!(!local.join("desktop-state.json").exists());
         return;
     }

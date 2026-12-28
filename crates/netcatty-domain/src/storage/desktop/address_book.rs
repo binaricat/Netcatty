@@ -136,8 +136,8 @@ pub(super) fn valid_reference_path(path: &str) -> bool {
 
 // The Electron Vault local-shell factory is a different connection type from
 // SSH to localhost. Same-account migration can preserve a known interactive
-// shell, but must never admit arbitrary executables, executable arguments or
-// startup commands through the network-host allowlist.
+// shell and the user's startup command. Network hosts and portable imports
+// cannot acquire a local launch target through this path.
 fn local_shell(record: &Value, current_os: &str) -> bool {
     let Some(fields) = record.as_object() else {
         return false;
@@ -167,7 +167,9 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 // Linux host, while Windows/macOS persist the matching OS.
                 "osOverride" => value == os || (os == "linux" && value == "auto"),
                 "distro" => value == "",
-                "startupCommand" => value == "",
+                "startupCommand" => value.as_str().is_some_and(|cmd| {
+                    cmd.is_empty() || (os == current_os && !cmd.contains('\0'))
+                }),
                 _ => false,
             }
     }) {
@@ -186,14 +188,24 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
         Some(Value::Array(args)) => args.as_slice(),
         _ => return false,
     };
-    let stock_args = match (os, shell) {
-        (_, "") | ("windows", "cmd") => args.is_empty(),
+    // A saved shell may use its discovery ID or its installed path.
+    let program = if os == "windows" {
+        shell.strip_suffix(".exe").unwrap_or(shell)
+    } else {
+        ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+            .iter().find_map(|prefix| shell.strip_prefix(prefix)).unwrap_or(shell)
+    };
+    let stock_args = match (os, program) {
+        (_, "") => shell.is_empty() && args.is_empty(),
+        ("windows", "cmd") => args.is_empty(),
+        ("windows", id) if id.starts_with("wsl-") => matches!(args, [flag, name]
+            if flag == "-d" && name.as_str().is_some_and(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(char::is_control))),
         ("windows", "powershell" | "pwsh") => args.is_empty() || args == [Value::from("-NoLogo")],
         ("windows", "git-bash" | "cygwin") => {
             args.is_empty() || args == [Value::from("--login"), Value::from("-i")]
         }
-        ("linux" | "macos", "bash" | "zsh" | "fish" | "ksh" | "sh") => {
-            args.is_empty() || args == [Value::from("-l")]
+        ("linux" | "macos", "bash" | "zsh" | "fish" | "ksh" | "sh" | "dash" | "tcsh" | "csh" | "nu" | "pwsh") => {
+            args.is_empty() || args == [Value::from("-l")] || args == [Value::from("-i")]
         }
         _ => false,
     };
@@ -373,7 +385,7 @@ pub(super) fn retain_resolved(payload: &mut SyncPayload, global_proxy: Option<&s
     let profiles: HashSet<_> = payload.proxy_profiles.iter().map(|p| p.id.as_str()).collect();
     let missing_global = global_proxy.is_some_and(|id| !profiles.contains(id));
     let resolved = |id: Option<&str>, inline: Option<&crate::models::ProxyConfig>| {
-        id.is_none_or(|id| profiles.contains(id)) && inline.is_none_or(usable)
+        id.is_none_or(|id| id.is_empty() || profiles.contains(id)) && inline.is_none_or(usable)
     };
     let mut blocked: HashSet<_> = payload.group_configs.iter()
         .filter(|g| !resolved(g.proxy_profile_id.as_deref(), g.proxy_config.as_ref()))
@@ -398,13 +410,10 @@ fn transfer_checked(
     let unknown_groups = same_profile && matches!(configs.as_slice(), [Value::Null]);
     let profile_count = profiles.len();
     let mut profiles = profiles;
-    let mut repaired_profiles = HashSet::new();
     if same_profile {
         for profile in &mut profiles {
             if let Some(config) = profile.get_mut("config") { crate::models::sync::legacy_rows::proxy(config); }
-            if same_profile::repair_metadata(profile, Some("updatedAt")) {
-                repaired_profiles.insert(profile["id"].as_str().unwrap_or_default().to_owned());
-            }
+            same_profile::repair_metadata(profile, Some("updatedAt"));
         }
     }
     payload.proxy_profiles = routes::profiles(profiles, same_profile);
@@ -429,13 +438,12 @@ fn transfer_checked(
     let mut blocked = HashSet::new();
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
-    let mut repaired_groups = HashSet::new();
     for mut item in configs {
         if same_profile {
             crate::models::sync::legacy_rows::numeric_port(&mut item, "port");
             if let Some(config) = item.get_mut("proxyConfig") { crate::models::sync::legacy_rows::proxy(config); }
         }
-        let repaired = same_profile && same_profile::repair_options(&mut item, true);
+        if same_profile { same_profile::repair_options(&mut item, true); }
         let Some(path) = item["path"].as_str() else {
             continue;
         };
@@ -449,9 +457,6 @@ fn transfer_checked(
                 if same_profile && !same_profile::valid_group(&config) {
                     blocked.insert(key);
                     continue;
-                }
-                if repaired {
-                    repaired_groups.insert(key);
                 }
                 config.sanitize_for_vault();
                 candidates.push(config);
@@ -517,13 +522,11 @@ fn transfer_checked(
     // Count a partial row once even if later pruned by a dependency.
     let mut report = DesktopImport {
         skipped_forwards: 0,
-        skipped_proxies: profile_count
-            - payload.proxy_profiles.iter().filter(|p| !repaired_profiles.contains(&p.id)).count()
+        skipped_proxies: profile_count - payload.proxy_profiles.len()
             + usize::from(same_profile && missing_global),
         imported_hosts: imported.len(),
         skipped_hosts: total - imported.iter().filter(|h| !repaired_hosts.contains(&h.id)).count(),
-        skipped_group_configs: config_count
-            - candidates.iter().filter(|g| !repaired_groups.contains(&g.path)).count(),
+        skipped_group_configs: config_count - candidates.len(),
     };
     let mut unique = HashSet::new();
     let group_count = groups.len();

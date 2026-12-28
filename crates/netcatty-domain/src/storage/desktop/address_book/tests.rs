@@ -368,7 +368,8 @@ fn keyword_highlight_fields_require_boolean_and_array_types() {
             transfer(&mut data, rows, vec![], vec![], vec![], None)
         };
         assert_eq!(report.imported_hosts, if same_profile { 3 } else { 1 });
-        assert_eq!(report.skipped_hosts, 2);
+        // The legacy switch survives intact. Only the unreadable rule list is lost.
+        assert_eq!(report.skipped_hosts, if same_profile { 1 } else { 2 });
         if same_profile {
             assert_eq!(data.hosts[1].extras["keywordHighlightEnabled"], "true");
             assert!(!data.hosts[2].extras.contains_key("keywordHighlightRules"));
@@ -472,7 +473,7 @@ fn local_shell_rejects_nonlocal_targets_commands_routes_and_unsafe_paths() {
         json!({"localShell":"cmd","localShellArgs":["/C","qa"]}),
         json!({"localShell":"powershell","localShellArgs":["-Command","qa"]}),
         json!({"localShellArgs":["-c","qa"]}),
-        json!({"startupCommand":"qa"}),
+        json!({"startupCommand":["not a command string"]}),
         json!({"localStartDir":"\\\\server\\share"}),
         json!({"localStartDir":"C:\\QA\\..\\other"}),
         json!({"localStartDir":"C:relative"}),
@@ -749,7 +750,7 @@ fn repairs_only_metadata_and_keeps_inert_extensions_and_proxy_identity() {
     ], vec![json!({"path":"A","proxyProfileId":"p","fontSize":{},"futureUi":true})], vec![],
     vec![json!({"id":"p","label":"Proxy","createdAt":1,"order":"bad","futureUi":true,"config":proxy})], None);
     assert_eq!((report.imported_hosts, report.skipped_hosts), (2, 2));
-    assert_eq!((report.skipped_group_configs, report.skipped_proxies), (1, 1));
+    assert_eq!((report.skipped_group_configs, report.skipped_proxies), (0, 0));
     assert_eq!(data.hosts[0].tags, ["keep"]);
     assert_eq!(data.hosts[0].sftp_bookmarks.as_ref().unwrap().len(), 1);
     assert_eq!(data.hosts[0].extras["futureUi"]["color"], "blue");
@@ -796,7 +797,7 @@ fn unreadable_collection_and_default_never_silently_mean_direct() {
 }
 
 #[test]
-fn repaired_forwards_are_editable_without_authorizing_startup() {
+fn a_bad_reconnect_flag_only_affects_its_own_rule() {
     let mut data = SyncPayload::default();
     transfer_same_profile(&mut data, vec![host("ssh", json!({}))], vec![], vec![], vec![], None);
     let rule = json!({"id":"a","label":"A","type":"dynamic","hostId":"ssh","createdAt":1,
@@ -805,9 +806,10 @@ fn repaired_forwards_are_editable_without_authorizing_startup() {
     bad["id"] = json!("b");
     bad["lastUsedAt"] = json!(false);
     bad["autoReconnect"] = json!("yes");
-    assert_eq!(forwards::transfer_same_profile(&mut data, vec![rule,bad], |_| panic!()), 1);
+    assert_eq!(forwards::transfer_same_profile(&mut data, vec![rule,bad], |n| n == 2), 0);
     assert_eq!(data.port_forwarding_rules.len(), 2);
-    assert!(data.port_forwarding_rules.iter().all(|rule| rule.auto_start == Some(false) && rule.extras["futureUi"] == true));
+    assert!(data.port_forwarding_rules.iter().all(|rule| rule.auto_start == Some(true) && rule.extras["futureUi"] == true));
+    assert_eq!(data.port_forwarding_rules[1].auto_reconnect, Some(false));
 }
 
 #[test]
@@ -945,12 +947,12 @@ fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
     let skipped = forwards::transfer_same_profile(
         &mut data,
         vec![dynamic, rule("local", "ssh"), rule("remote", "ssh")],
-        |_| panic!(),
+        |n| n == 1,
     );
     assert_eq!(skipped, 2);
     let saved = &data.port_forwarding_rules[0];
     assert_eq!(saved.remote_host, None);
-    assert_eq!(saved.auto_start, Some(false));
+    assert_eq!(saved.auto_start, Some(true));
     assert_eq!(saved.auto_reconnect, Some(true));
     assert_eq!(saved.status, crate::models::PortForwardStatus::Inactive);
     assert!(saved.error.is_none());

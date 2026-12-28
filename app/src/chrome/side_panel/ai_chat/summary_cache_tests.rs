@@ -25,6 +25,7 @@ async fn same_panel_chat_transitions_revoke_successful_summary() {
                 }
                 Err(err) => panic!("{err}"),
             };
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
             let mut length = 0usize;

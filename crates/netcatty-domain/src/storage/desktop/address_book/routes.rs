@@ -81,7 +81,7 @@ pub(super) fn independent_of_default(host: &Host, groups: &[GroupConfig]) -> boo
         || host
             .protocol
             .as_ref()
-            .is_some_and(|p| p.as_str() == "local")
+            .is_some_and(|p| p.built_in().is_none() || p.as_str() == "local")
     {
         return true;
     }
@@ -132,7 +132,7 @@ pub(super) fn retain_complete(
         .iter()
         .enumerate()
         .filter(|(_, h)| {
-            h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local")
+            h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.built_in().is_some() && p.as_str() != "local")
         })
         .map(|(i, h)| (h.id.as_str(), i))
         .collect();

@@ -18,13 +18,10 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
     mut rows: Vec<Value>,
     confirm_start: impl FnOnce(usize) -> bool,
 ) -> usize {
-    let mut repaired = std::collections::HashSet::new();
     for value in &mut rows {
         crate::models::sync::legacy_rows::port(value, "localPort");
         crate::models::sync::legacy_rows::numeric_port(value, "remotePort");
-        if super::same_profile::repair_metadata(value, Some("lastUsedAt")) {
-            repaired.insert(value["id"].as_str().unwrap_or_default().to_owned());
-        }
+        super::same_profile::repair_metadata(value, Some("lastUsedAt"));
         let Some(row) = value.as_object_mut() else {
             continue;
         };
@@ -36,13 +33,7 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
                 .get(field)
                 .is_some_and(|v| !v.is_null() && !v.is_boolean())
             {
-                row.remove(field);
-                repaired.insert(
-                    row.get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
+                row.insert(field.into(), false.into());
             }
         }
         if row.get("type").is_some_and(|kind| kind == "dynamic") {
@@ -54,18 +45,7 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
             }
         }
     }
-    let skipped = transfer_checked(
-        payload,
-        rows,
-        |n| repaired.is_empty() && confirm_start(n),
-        true,
-    );
-    skipped
-        + payload
-            .port_forwarding_rules
-            .iter()
-            .filter(|r| repaired.contains(&r.id))
-            .count()
+    transfer_checked(payload, rows, confirm_start, true)
 }
 
 pub(in crate::storage::desktop) fn transfer(
@@ -115,7 +95,7 @@ fn transfer_checked(
             match targets.get(id) {
                 Some(host)
                     if host.serial_config.is_none()
-                        && host.protocol.as_ref().is_none_or(|p| p.as_str() != "local") => {}
+                        && host.protocol.as_ref().is_none_or(|p| p.built_in().is_some() && p.as_str() != "local") => {}
                 // Electron can retain a rule after its host is deleted. Keep an
                 // explicitly disabled rule editable, without binding it to another host.
                 None if same_profile
@@ -134,7 +114,7 @@ fn transfer_checked(
         .iter()
         .filter(|rule| rule.auto_start == Some(true))
         .count();
-    if active > 0 && (rules.len() != total || !confirm_start(active)) {
+    if active > 0 && ((!same_profile && rules.len() != total) || !confirm_start(active)) {
         for rule in &mut rules {
             if rule.auto_start == Some(true) {
                 rule.auto_start = Some(false);
