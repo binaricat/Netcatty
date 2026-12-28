@@ -46,15 +46,23 @@ impl NetcattyShell {
             return;
         }
         let epoch = lock.version();
-        let Ok(runtime) = self.sync_runtime.clone().try_lock_owned() else { return };
-        if !runtime.can_restore_session() { return; }
-
-        // Never install a result that crossed an app lock or outlived the window.
-        let task = cx.background_executor().spawn(async move {
-            let candidate = runtime.prepare_session();
-            (runtime, candidate)
-        });
+        let runtime = self.sync_runtime.clone();
         cx.spawn(async move |this, cx| {
+            // Queue behind an older epoch, then recheck before reading any secret.
+            let runtime = runtime.lock_owned().await;
+            let Ok(Some(task)) = this.update(cx, |shell, cx| {
+                let lock = shell.app_lock_runtime.read(cx);
+                if shell.app_locked || lock.is_locked() || lock.version() != epoch
+                    || !runtime.can_restore_session()
+                {
+                    return None;
+                }
+                Some(cx.background_executor().spawn(async move {
+                    let candidate = runtime.prepare_session();
+                    (runtime, candidate)
+                }))
+            }) else { return };
+            // Never install a result that crossed an app lock or outlived the window.
             let (mut runtime, candidate) = task.await;
             let _ = this.update(cx, |shell, cx| {
                 let lock = shell.app_lock_runtime.read(cx);

@@ -2421,6 +2421,36 @@ async fn local_reset_restarts_at_zero_and_downloads_even_when_prefer_local() {
 }
 
 #[test]
+fn local_reset_rolls_back_when_remembered_password_cannot_be_removed() {
+    use netcatty_domain::storage::SecretStore;
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let checkpoints = dir.path().join("checkpoints");
+    let mut rt = SyncRuntime::new(checkpoints.clone());
+    let key = rt.unlock_master_key("fixture").unwrap();
+    rt.state.local_version = 19;
+    rt.state.last_synced_base = Some(vault.cloud_payload().unwrap());
+    rt.unlock_sync_base(&key).unwrap();
+    let base = rt.encrypted_base.clone();
+    struct Denied;
+    impl SecretStore for Denied {
+        fn set_secret(&self, _: &str, _: &str) -> Result<(), DomainError> { unreachable!() }
+        fn get_secret(&self, _: &str) -> Result<Option<String>, DomainError> { unreachable!() }
+        fn delete_secret(&self, _: &str) -> Result<(), DomainError> {
+            Err(DomainError::SecretStore("fixture denied".into()))
+        }
+    }
+    rt.remembered = Some(std::sync::Arc::new(Denied));
+
+    assert!(rt.clear_local_vault(&mut vault).is_err());
+    for copy in [&rt, &SyncRuntime::new(checkpoints)] {
+        assert_eq!(copy.state.local_version, 19);
+        assert_eq!(copy.encrypted_base, base);
+        assert!(copy.awaiting_download.is_none());
+    }
+}
+
+#[test]
 fn local_reset_rejects_a_changed_vault_and_preserves_the_baseline() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
