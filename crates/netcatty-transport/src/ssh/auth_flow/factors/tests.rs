@@ -47,6 +47,9 @@ enum Case {
     PasswordOnly,
     CancelRetry,
     PasswordAfterRetry,
+    PublicKeyOnly,
+    TerminalPublicKeyOnly,
+    WithdrawPassword,
 }
 
 #[derive(Clone)]
@@ -64,6 +67,8 @@ impl Handler for ServerFixture {
             proceed_with_methods: Some(MethodSet::from(
                 &[if self.case == Case::AfterPassword {
                     MethodKind::KeyboardInteractive
+                } else if self.case == Case::WithdrawPassword {
+                    MethodKind::PublicKey
                 } else {
                     MethodKind::Password
                 }][..],
@@ -165,7 +170,8 @@ async fn run(case: Case, method: SshAuthMethod) {
         calls: calls.clone(),
     };
     let methods = match case {
-        Case::PasswordOnly => vec![MethodKind::Password],
+        Case::PasswordOnly | Case::WithdrawPassword => vec![MethodKind::Password],
+        Case::PublicKeyOnly | Case::TerminalPublicKeyOnly => vec![MethodKind::PublicKey],
         Case::MultiFieldThenPassword | Case::ManualThenTotp | Case::OnlyInteractive | Case::Cancel | Case::TooMany => {
             vec![MethodKind::KeyboardInteractive]
         }
@@ -196,10 +202,17 @@ async fn run(case: Case, method: SshAuthMethod) {
     let (tx, rx) = async_channel::unbounded();
     let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = prompts.clone();
+    let fallback = matches!(
+        case,
+        Case::PublicKeyOnly | Case::TerminalPublicKeyOnly | Case::WithdrawPassword
+    );
     let answer = tokio::spawn(async move {
+        let mut login = (case == Case::WithdrawPassword).then(|| {
+            netcatty_domain::ssh_login::SshLogin::password("fixture".into(), "test".into(), false)
+        });
         while let Ok(event) = rx.recv().await {
             if let TransportEvent::Prompt(AuthPrompt::Password { respond, .. }) = event {
-                let _ = respond.send(None).await;
+                let _ = respond.send(login.take()).await;
             } else if let TransportEvent::Prompt(AuthPrompt::KeyboardInteractive {
                 respond, allow_login_password, prompts, ..
             }) = event
@@ -228,8 +241,10 @@ async fn run(case: Case, method: SshAuthMethod) {
             .then(|| format!("otpauth://totp/fixture?secret={}", "A".repeat(32))),
         totp_auto_submit: Some(true),
         auth_method: method,
-        password: Some("login-answer".into()),
-        use_ssh_agent: false,
+        password: (!fallback).then(|| "login-answer".into()),
+        use_ssh_agent: fallback,
+        // Exercise the unavailable agent path without contacting a real agent.
+        identity_agent: fallback.then(|| "none".into()),
         identities_only: true,
         host_key_policy: HostKeyPolicy::AcceptAll,
         auth_timeout_secs: 5,
@@ -237,7 +252,10 @@ async fn run(case: Case, method: SshAuthMethod) {
         ..Default::default()
     };
     let store: Arc<dyn HostKeyStore> = Arc::new(InMemoryHostKeyStore::default());
-    let interactive = !matches!(case, Case::Background | Case::TooMany);
+    let interactive = !matches!(
+        case,
+        Case::Background | Case::TooMany | Case::PublicKeyOnly | Case::WithdrawPassword
+    );
     let result = SshClientConnection::connect_with_login_prompt(
         &config,
         store.clone(),
@@ -255,7 +273,8 @@ async fn run(case: Case, method: SshAuthMethod) {
     );
     let expected: &[&str] = match case {
         Case::Withdraw | Case::CancelRetry => &["password", "interactive", "interactive"],
-        Case::ChangePeer | Case::Background | Case::PasswordOnly => &["password"],
+        Case::PublicKeyOnly | Case::TerminalPublicKeyOnly => &[],
+        Case::ChangePeer | Case::Background | Case::PasswordOnly | Case::WithdrawPassword => &["password"],
         Case::PasswordAfterRetry | Case::AfterPassword => &["password", "interactive"],
         Case::MultiFieldThenPassword | Case::ManualThenTotp | Case::TooMany => &["interactive", "interactive"],
         _ => &["interactive"],
@@ -269,16 +288,25 @@ async fn run(case: Case, method: SshAuthMethod) {
             | Case::OnlyInteractive
             | Case::ChangePeer
             | Case::Background
+            | Case::PublicKeyOnly
+            | Case::TerminalPublicKeyOnly
+            | Case::WithdrawPassword
             | Case::PasswordOnly => 0,
             _ => 1,
         }
     );
     match case {
         Case::ChangePeer => assert!(result.is_err()),
-        Case::PasswordAfterRetry | Case::PasswordOnly | Case::CancelRetry | Case::Cancel => {
+        Case::TerminalPublicKeyOnly
+        | Case::PasswordAfterRetry
+        | Case::PasswordOnly
+        | Case::CancelRetry
+        | Case::Cancel => {
             assert!(matches!(result, Err(TransportError::Cancelled)))
         }
-        Case::Background | Case::TooMany => assert!(matches!(result, Err(TransportError::Auth(_)))),
+        Case::PublicKeyOnly | Case::WithdrawPassword | Case::Background | Case::TooMany => {
+            assert!(matches!(result, Err(TransportError::Auth(_))))
+        }
         _ => {
             let _ = result.expect("expected login").disconnect().await;
         }
@@ -294,6 +322,13 @@ async fn run(case: Case, method: SshAuthMethod) {
     }
     server.abort();
     answer.abort();
+}
+
+#[tokio::test]
+async fn automatic_password_prompt_tracks_server_methods_and_preserves_terminal_retry() {
+    for case in [Case::PublicKeyOnly, Case::WithdrawPassword, Case::TerminalPublicKeyOnly] {
+        run(case, SshAuthMethod::Auto).await;
+    }
 }
 
 #[tokio::test]
