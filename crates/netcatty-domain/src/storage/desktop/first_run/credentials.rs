@@ -269,12 +269,12 @@ fn load(_: &Path) -> Result<Source, DomainError> {
     // candidate from this user's session; actual decryption selects the key.
     // The blocking D-Bus clients own their runtime. Never unlock or create a key here.
     let passwords = std::thread::spawn(|| {
-        let mut passwords = secret_service_passwords(&[ELECTRON_NAME, "chromium"]);
+        let mut passwords = secret_service_passwords(&[ELECTRON_NAME, "chromium"])?;
         passwords.extend(kwallet_passwords());
-        passwords
+        Ok::<_, DomainError>(passwords)
     })
     .join()
-    .map_err(|_| unavailable())?;
+    .map_err(|_| unavailable())??;
     if passwords.is_empty() {
         return Err(unavailable());
     }
@@ -289,10 +289,10 @@ fn load(_: &Path) -> Result<Source, DomainError> {
 }
 
 #[cfg(target_os = "linux")]
-fn secret_service_passwords(applications: &[&str]) -> Vec<Zeroizing<Vec<u8>>> {
+fn secret_service_passwords(applications: &[&str]) -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
     use secret_service::{EncryptionType, blocking::SecretService};
     let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut passwords = Vec::new();
     for &application in applications {
@@ -300,32 +300,29 @@ fn secret_service_passwords(applications: &[&str]) -> Vec<Zeroizing<Vec<u8>>> {
             ("application", application),
             ("xdg:schema", CHROME_SAFE_STORAGE_SCHEMA),
         ];
-        let Ok(items) = service.search_items(expected.into()) else {
-            continue;
-        };
-        let [item] = items.unlocked.as_slice() else {
-            continue;
-        };
-        if !items.locked.is_empty() || item.is_locked().unwrap_or(true) {
-            continue;
+        // Dropping a match could make an unrelated fallback look unique.
+        let items = service.search_items(expected.into()).map_err(|_| unavailable())?;
+        if !items.locked.is_empty() {
+            return Err(unavailable());
         }
-        let Ok(attributes) = item.get_attributes() else {
-            continue;
-        };
-        if !expected
-            .iter()
-            .all(|(name, value)| attributes.get(*name).map(String::as_str) == Some(*value))
-        {
-            continue;
-        }
-        let Ok(password) = item.get_secret() else {
-            continue;
-        };
-        if !password.is_empty() {
-            passwords.push(Zeroizing::new(password));
+        for item in items.unlocked {
+            if item.is_locked().unwrap_or(true) {
+                return Err(unavailable());
+            }
+            let attributes = item.get_attributes().map_err(|_| unavailable())?;
+            if !expected.iter().all(|(name, value)| {
+                attributes.get(*name).map(String::as_str) == Some(*value)
+            }) {
+                return Err(unavailable());
+            }
+            let password = Zeroizing::new(item.get_secret().map_err(|_| unavailable())?);
+            if password.is_empty() {
+                return Err(unavailable());
+            }
+            passwords.push(password);
         }
     }
-    passwords
+    Ok(passwords)
 }
 
 #[cfg(target_os = "linux")]
@@ -392,7 +389,7 @@ pub(super) fn seal(doc: &mut Value) -> Result<(), DomainError> {
     // Downgrade export targets Electron's dedicated libsecret item only.
     seal_with(doc, || {
         std::thread::spawn(|| {
-            let passwords = secret_service_passwords(&[ELECTRON_NAME]);
+            let passwords = secret_service_passwords(&[ELECTRON_NAME])?;
             let [password] = passwords.as_slice() else { return Err(unavailable()) };
             Ok(derive_key(password))
         })
