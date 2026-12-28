@@ -10,9 +10,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::{App, Global};
-use netcatty_transport::system_manager::{
-    AcceleratorDeviceInfo, AcceleratorProcessInfo, AcceleratorSnapshot,
-};
+use netcatty_transport::system_manager::{AcceleratorDeviceInfo, AcceleratorSnapshot};
+#[cfg(test)]
+use netcatty_transport::system_manager::AcceleratorProcessInfo;
 
 use super::super::state::{SystemManagerPanelState, SystemManagerTab};
 
@@ -22,8 +22,6 @@ mod parsers;
 
 pub use metrics::*;
 pub use parsers::*;
-#[allow(unused_imports)]
-use self::{metrics::*, parsers::*};
 
 #[cfg(test)]
 #[path = "telemetry_tests.rs"]

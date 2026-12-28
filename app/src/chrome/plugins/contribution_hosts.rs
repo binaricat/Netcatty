@@ -18,6 +18,7 @@ const MAX_AGENT_TARGETS: usize = 32;
 mod navigation;
 pub use navigation::*;
 mod validation;
+#[cfg(test)]
 pub use validation::*;
 
 #[cfg(test)]

@@ -15,7 +15,7 @@
 mod validation;
 
 pub use validation::{
-    assert_bounded_json, assert_visible_string, normalize_deadline_ms,
+    assert_bounded_json, normalize_deadline_ms,
     normalize_terminal_session_event, normalize_terminal_session_snapshot,
     validate_provider_ok_result, validate_provider_payload,
 };
