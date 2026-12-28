@@ -236,17 +236,13 @@ struct Source {
 #[cfg(target_os = "linux")]
 impl Source {
     fn decrypt(&self, blob: &[u8]) -> Result<String, DomainError> {
-        self.keys
-            .iter()
-            .find_map(|key| decrypt(key, blob).ok())
-            .ok_or_else(invalid)
-    }
-
-    fn primary_key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
-        self.keys
-            .first()
-            .map(|key| Zeroizing::new(**key))
-            .ok_or_else(invalid)
+        // v11 has no authentication tag. Never break a tie by lookup order.
+        let mut matches = self.keys.iter().filter_map(|key| decrypt(key, blob).ok());
+        let plain = matches.next().ok_or_else(unavailable)?;
+        if matches.next().is_some() {
+            return Err(unavailable());
+        }
+        Ok(plain)
     }
 }
 
@@ -261,19 +257,19 @@ fn derive_key(password: &[u8]) -> Zeroizing<[u8; 16]> {
 }
 
 #[cfg(target_os = "linux")]
+fn unavailable() -> DomainError {
+    DomainError::SecretStore("Unlock the original Netcatty keyring or KWallet and retry.".into())
+}
+
+#[cfg(target_os = "linux")]
 fn load(_: &Path) -> Result<Source, DomainError> {
-    fn unavailable() -> DomainError {
-        DomainError::SecretStore(
-            "Unlock the original Netcatty keyring or KWallet and retry.".into(),
-        )
-    }
     // Electron on Linux stores its v11 safeStorage key in the desktop keyring.
     // Depending on the backend it lives under Netcatty's own entry or Chromium's
     // shared entry (KWallet keeps the latter in "Chromium Keys"). Collect every
     // candidate from this user's session; actual decryption selects the key.
     // The blocking D-Bus clients own their runtime. Never unlock or create a key here.
     let passwords = std::thread::spawn(|| {
-        let mut passwords = secret_service_passwords();
+        let mut passwords = secret_service_passwords(&[ELECTRON_NAME, "chromium"]);
         passwords.extend(kwallet_passwords());
         passwords
     })
@@ -293,13 +289,13 @@ fn load(_: &Path) -> Result<Source, DomainError> {
 }
 
 #[cfg(target_os = "linux")]
-fn secret_service_passwords() -> Vec<Zeroizing<Vec<u8>>> {
+fn secret_service_passwords(applications: &[&str]) -> Vec<Zeroizing<Vec<u8>>> {
     use secret_service::{EncryptionType, blocking::SecretService};
     let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
         return Vec::new();
     };
     let mut passwords = Vec::new();
-    for application in [ELECTRON_NAME, "chromium"] {
+    for &application in applications {
         let expected = [
             ("application", application),
             ("xdg:schema", CHROME_SAFE_STORAGE_SCHEMA),
@@ -334,7 +330,7 @@ fn secret_service_passwords() -> Vec<Zeroizing<Vec<u8>>> {
 
 #[cfg(target_os = "linux")]
 fn kwallet_passwords() -> Vec<Zeroizing<Vec<u8>>> {
-    use zbus::blocking::Connection;
+    use zbus::blocking::{Connection, Proxy, fdo::DBusProxy};
     const APP: &str = ELECTRON_NAME;
     const ENTRIES: [(&str, &str); 2] = [
         ("netcatty Keys", "netcatty Safe Storage"),
@@ -343,86 +339,66 @@ fn kwallet_passwords() -> Vec<Zeroizing<Vec<u8>>> {
     let Ok(connection) = Connection::session() else {
         return Vec::new();
     };
+    let Ok(bus) = DBusProxy::new(&connection) else {
+        return Vec::new();
+    };
     let mut passwords = Vec::new();
     for (service, path) in [
         ("org.kde.kwalletd6", "/modules/kwalletd6"),
         ("org.kde.kwalletd5", "/modules/kwalletd5"),
     ] {
-        let Ok(reply) = connection.call_method(
-            Some(service),
-            path,
-            Some("org.kde.KWallet"),
-            "localWallet",
-            &(),
-        ) else {
-            continue;
-        };
-        let Ok(wallet) = reply.body().deserialize::<String>() else {
-            continue;
-        };
-        if wallet.is_empty() {
+        // Do not activate a second desktop's wallet daemon during migration.
+        let Ok(name) = service.try_into() else { continue };
+        if !bus.name_has_owner(name).unwrap_or(false) {
             continue;
         }
-        // Do not prompt to unlock or open a wallet in the background.
-        let Ok(reply) = connection.call_method(
-            Some(service),
-            path,
-            Some("org.kde.KWallet"),
-            "isOpen",
-            &(wallet.as_str(),),
-        ) else {
+        let Ok(proxy) = Proxy::new(&connection, service, path, "org.kde.KWallet") else {
             continue;
         };
-        if !reply.body().deserialize::<bool>().unwrap_or(false) {
-            continue;
-        }
-        let Ok(reply) = connection.call_method(
-            Some(service),
-            path,
-            Some("org.kde.KWallet"),
-            "open",
-            &(wallet.as_str(), 0i64, APP),
-        ) else {
-            continue;
-        };
-        let Ok(handle) = reply.body().deserialize::<i32>() else {
-            continue;
-        };
-        if handle < 0 {
-            continue;
-        }
-        for (folder, entry) in ENTRIES {
-            let Ok(reply) = connection.call_method(
-                Some(service),
-                path,
-                Some("org.kde.KWallet"),
-                "readEntry",
-                &(handle, folder, entry, APP),
-            ) else {
+        let mut seen = HashSet::new();
+        for method in ["networkWallet", "localWallet"] {
+            let Ok(wallet) = proxy.call::<_, _, String>(method, &()) else { continue };
+            if wallet.is_empty() || !seen.insert(wallet.clone())
+                || !proxy.call("isOpen", &(wallet.as_str(),)).unwrap_or(false)
+            {
                 continue;
-            };
-            let Ok(value) = reply.body().deserialize::<Vec<u8>>() else {
-                continue;
-            };
-            if !value.is_empty() {
-                passwords.push(Zeroizing::new(value));
             }
+            let Ok(handle) = proxy.call::<_, _, i32>("open", &(wallet.as_str(), 0i64, APP)) else {
+                continue;
+            };
+            if handle < 0 { continue; }
+            for (folder, entry) in ENTRIES {
+                let args = (handle, folder, entry, APP);
+                // Electron writes a Password, whose raw entry is a serialized QString.
+                let value = match proxy.call::<_, _, i32>("entryType", &args) {
+                    Ok(1) => proxy.call::<_, _, String>("readPassword", &args).map(String::into_bytes),
+                    Ok(2) => proxy.call::<_, _, Vec<u8>>("readEntry", &args),
+                    _ => continue,
+                };
+                if let Ok(value) = value {
+                    if !value.is_empty() {
+                        passwords.push(Zeroizing::new(value));
+                    }
+                }
+            }
+            let _ = proxy.call::<_, _, i32>("close", &(handle, false, APP));
         }
-        let _ = connection.call_method(
-            Some(service),
-            path,
-            Some("org.kde.KWallet"),
-            "close",
-            &(handle, false, APP),
-        );
-        break;
     }
     passwords
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn seal(doc: &mut Value) -> Result<(), DomainError> {
-    seal_with(doc, || load(Path::new(""))?.primary_key())
+    // Downgrade export targets Electron's dedicated libsecret item only.
+    seal_with(doc, || {
+        std::thread::spawn(|| {
+            let passwords = secret_service_passwords(&[ELECTRON_NAME]);
+            let [password] = passwords.as_slice() else { return Err(unavailable()) };
+            Ok(derive_key(password))
+        })
+        .join()
+        .map_err(|_| unavailable())?
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -499,5 +475,18 @@ mod tests {
             keys: vec![derive_key(b"netcatty-only-key")],
         };
         assert!(wrong.decrypt(&blob).is_err());
+
+        // Both distinct candidates decode this synthetic field. Refuse either order.
+        let mut ambiguous = json!({"hosts":[{"password":"correct horse"}], "groupConfigs":[],
+            "keys":[], "identities":[], "proxyProfiles":[]});
+        let key = derive_key(b"AAECAwQFBgcICQoLDA0ODw==");
+        seal_with(&mut ambiguous, || Ok(key.clone())).unwrap();
+        let blob = BASE64.decode(&ambiguous["hosts"][0]["password"].as_str().unwrap()[7..]).unwrap();
+        let other = derive_key(b"JbpCkLW5OWvDfE54SNJN5Q==");
+        assert!(decrypt(&other, &blob).is_ok());
+        let mut source = Source { keys: vec![key, other] };
+        assert!(source.decrypt(&blob).is_err());
+        source.keys.reverse();
+        assert!(source.decrypt(&blob).is_err());
     }
 }
