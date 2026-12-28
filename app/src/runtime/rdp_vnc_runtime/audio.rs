@@ -2,18 +2,38 @@
 //! volume affects the audible output independently of the captured audio track.
 use super::recording::media_command;
 use bytes::Bytes;
+use parking_lot::Mutex;
 use std::{
     io::{self, Seek, SeekFrom, Write},
     path::Path,
-    process::Stdio,
-    sync::mpsc::{self, SyncSender},
+    process::{Child, Stdio},
+    sync::{
+        mpsc::{self, SyncSender},
+        Arc,
+    },
     time::Instant,
 };
 
-pub(super) struct Speaker(Option<SyncSender<Bytes>>);
-impl Default for Speaker {
-    fn default() -> Self {
-        Self(None)
+#[derive(Default)]
+struct Player {
+    child: Option<Child>,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Speaker {
+    sender: Option<SyncSender<Bytes>>,
+    player: Arc<Mutex<Player>>,
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        // Closing the sender alone cannot interrupt a blocked pipe write.
+        let mut player = self.player.lock();
+        player.closed = true;
+        if let Some(child) = &mut player.child {
+            let _ = child.kill();
+        }
     }
 }
 impl Speaker {
@@ -21,10 +41,11 @@ impl Speaker {
         if volume <= 0. {
             return;
         }
-        let sender = self.0.get_or_insert_with(|| {
+        let sender = self.sender.get_or_insert_with(|| {
+            let player = self.player.clone();
             let (tx, rx) = mpsc::sync_channel::<Bytes>(16);
             std::thread::spawn(move || {
-                let Ok(mut child) = media_command("ffplay")
+                let Ok(child) = media_command("ffplay")
                     .args([
                         "-v",
                         "error",
@@ -51,15 +72,7 @@ impl Speaker {
                 else {
                     return;
                 };
-                if let Some(mut pipe) = child.stdin.take() {
-                    while let Ok(bytes) = rx.recv() {
-                        if pipe.write_all(&bytes).is_err() {
-                            break;
-                        }
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
+                play(child, player, rx);
             });
             tx
         });
@@ -75,6 +88,63 @@ impl Speaker {
         };
         let _ = sender.try_send(samples);
     }
+}
+
+fn play(mut child: Child, player: Arc<Mutex<Player>>, rx: mpsc::Receiver<Bytes>) {
+    let mut pipe = child.stdin.take().expect("piped input");
+    let mut state = player.lock();
+    // The session can close while ffplay is still starting.
+    if !state.closed {
+        state.child = Some(child);
+        drop(state);
+        while let Ok(bytes) = rx.recv() {
+            if pipe.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        child = player.lock().child.take().unwrap();
+    }
+    drop(pipe);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn dropping_speaker_interrupts_a_player_that_never_reads() {
+    #[cfg(windows)]
+    let mut command = std::process::Command::new("powershell.exe");
+    #[cfg(windows)]
+    command.args(["-NoProfile", "-Command", "Start-Sleep 10"]);
+    #[cfg(unix)]
+    let mut command = std::process::Command::new("sleep");
+    #[cfg(unix)]
+    command.arg("10");
+    let child = command
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(0);
+    let speaker = Speaker {
+        sender: Some(tx),
+        player: Default::default(),
+    };
+    let player = speaker.player.clone();
+    let (done, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        play(child, player, rx);
+        let _ = done.send(());
+    });
+    // Rendezvous ensures the worker has taken a buffer larger than the pipe.
+    speaker
+        .sender
+        .as_ref()
+        .unwrap()
+        .send(vec![0; 4 * 1024 * 1024].into())
+        .unwrap();
+    drop(speaker);
+    stopped
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
 }
 
 pub(super) struct Spool {

@@ -6,11 +6,11 @@ use image::{
     Rgba, RgbaImage,
 };
 use netcatty_rdp_core::{aspect_fit, recording_rate, recording_size};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         mpsc::{self, SyncSender},
         Arc,
@@ -156,8 +156,15 @@ fn fit_frame(frame: RgbaImage, width: u32, height: u32) -> RgbaImage {
 }
 
 #[derive(Debug)]
+struct Encoder {
+    child: Mutex<Option<Child>>,
+    progress: Condvar,
+}
+
+#[derive(Debug)]
 pub struct FrameRecorder {
     stop: Option<SyncSender<Instant>>,
+    encoder: Arc<Encoder>,
     pending: Arc<Mutex<Option<Arc<super::DesktopSurface>>>>,
     sound: Option<SyncSender<(Instant, bytes::Bytes)>>,
     worker: Option<JoinHandle<EndResult>>,
@@ -234,6 +241,12 @@ impl FrameRecorder {
                 TransportError::Io(format!("Could not start FFmpeg for WebM recording: {e}"))
             })?;
         let mut pipe = child.stdin.take().expect("piped input");
+        let mut errors = child.stderr.take().expect("piped errors");
+        let encoder = Arc::new(Encoder {
+            child: Mutex::new(Some(child)),
+            progress: Condvar::new(),
+        });
+        let writing = encoder.clone();
         let pending = Arc::new(Mutex::new(None::<Arc<super::DesktopSurface>>));
         let queue = pending.clone();
         let target = path.to_owned();
@@ -269,6 +282,7 @@ impl FrameRecorder {
                     if let Err(error) = pipe.write_all(current.as_raw()) {
                         break Err(error);
                     }
+                    writing.progress.notify_one();
                     frames += 1;
                     let next = start + Duration::from_secs_f64(frames as f64 / f64::from(fps));
                     // A slow resize or encoder can still be on the first frame at
@@ -287,11 +301,18 @@ impl FrameRecorder {
                     };
                 };
                 drop(pipe);
-                let output = child.wait_with_output()?;
-                if !output.status.success() {
+                // Keep the child reachable until FFmpeg closes stderr, including
+                // when the last frame fit in the pipe but was never consumed.
+                let mut stderr = Vec::new();
+                let read = errors.read_to_end(&mut stderr);
+                let mut child = writing.child.lock().take().unwrap();
+                writing.progress.notify_one();
+                let status = child.wait()?;
+                read?;
+                if !status.success() {
                     return Err(TransportError::Io(format!(
-                        "WebM encoder: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
+                        "WebM encoder ({status}): {}",
+                        String::from_utf8_lossy(&stderr).trim()
                     )));
                 }
                 writes?;
@@ -324,6 +345,7 @@ impl FrameRecorder {
         });
         Ok(Self {
             stop: Some(tx),
+            encoder,
             sound: audio.then_some(sound),
             pending,
             worker: Some(worker),
@@ -340,6 +362,20 @@ impl FrameRecorder {
     fn signal(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.try_send(Instant::now());
+            // A blocked stdin write cannot observe the stop message. Allow the
+            // encoder to catch up for as long as it keeps consuming frames.
+            let encoder = self.encoder.clone();
+            thread::spawn(move || {
+                let mut child = encoder.child.lock();
+                while child.is_some() {
+                    if encoder.progress.wait_for(&mut child, Duration::from_secs(10)).timed_out() {
+                        if let Some(child) = child.as_mut() {
+                            let _ = child.kill();
+                        }
+                        return;
+                    }
+                }
+            });
         }
     }
     pub fn finish(mut self) -> EndResult {
@@ -384,6 +420,32 @@ mod tests {
             assert_eq!(exe.parent().unwrap(), directory.canonicalize().unwrap());
             assert!(cmd.arg("-version").output().unwrap().status.success());
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn closing_a_recording_with_a_stalled_encoder_reports_failure_without_publishing() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("stalled.webm");
+        let (tx, rx) = mpsc::channel();
+        let recorder = FrameRecorder::start(
+            &path, 800, 600, vec![0; 800 * 600 * 4], 10, false,
+            Some(Box::new(move |result| { let _ = tx.send(result.is_err()); })),
+        ).unwrap();
+        let encoder = recorder.encoder.clone();
+        {
+            let child = encoder.child.lock();
+            let pid = child.as_ref().unwrap().id();
+            // SAFETY: the worker cannot take or reap this child while locked.
+            assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+        }
+        drop(recorder);
+        let result = rx.recv_timeout(Duration::from_secs(15));
+        if let Some(child) = encoder.child.lock().as_mut() {
+            let _ = child.kill();
+        }
+        assert_eq!(result, Ok(true));
+        assert!(!path.exists());
     }
 
     #[test]
