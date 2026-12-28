@@ -2,15 +2,18 @@
 //! Keep the editor's atom and leaf identity, including for repeated URLs.
 use super::*;
 use gpui_kit::base::text::{
-    editor_host::{BlockNode, ImageNode, InlineNode, Paragraph},
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
+    editor_host::{BlockNode, ImageNode, InlineNode, Paragraph},
 };
 use std::sync::Arc;
 
 const MARGIN: f32 = 8.8;
 struct Badge;
-struct Embedded;
+struct BadgeImage {
+    image: Option<Arc<RenderImage>>,
+    _load: Task<()>,
+}
 
 fn pixel_width(image: &ImageNode) -> Option<Pixels> {
     let Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(w))) = image.width else {
@@ -48,15 +51,21 @@ fn prepare(decoded: Arc<RenderImage>) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(scaled)]))
 }
 
-impl Asset for Embedded {
-    type Source = SharedUri;
-    type Output = Option<Arc<RenderImage>>;
-    fn load(
-        source: SharedUri,
-        cx: &mut App,
-    ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
+fn texture(url: &SharedUri, w: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    // App::use_asset keeps every decoded URL for the lifetime of the app.
+    // Own both the pending load and its atlas entry only while the badge is visible.
+    let state = w.use_keyed_state((**url).clone(), cx, |w, cx: &mut Context<BadgeImage>| {
+        let source = url.clone();
         let renderer = cx.svg_renderer();
-        async move {
+        // A note can request a URI, never a local path.
+        let remote = (!source
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:")))
+        .then(|| ImgResourceLoader::load(Resource::Uri(source.clone()), cx));
+        let load = cx.background_executor().spawn(async move {
+            if let Some(remote) = remote {
+                return remote.await.ok();
+            }
             let url = data_url::DataUrl::process(&source).ok()?;
             let mime = url.mime_type();
             let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
@@ -66,8 +75,25 @@ impl Asset for Embedded {
                     .to_image_data(renderer)
                     .ok()?,
             ))
+        });
+        cx.on_release_in(w, |state, w, _| {
+            if let Some(image) = state.image.take() {
+                let _ = w.drop_image(image);
+            }
+        })
+        .detach();
+        BadgeImage {
+            image: None,
+            _load: cx.spawn(async move |state, cx| {
+                let image = load.await;
+                let _ = state.update(cx, |state, cx| {
+                    state.image = image;
+                    cx.notify();
+                });
+            }),
         }
-    }
+    });
+    state.read(cx).image.clone()
 }
 
 impl MarkdownPlugin for Badge {
@@ -90,17 +116,7 @@ impl MarkdownPlugin for Badge {
     ) -> Option<InlineElement> {
         let image = node.data::<ImageNode>()?;
         let width = pixel_width(image)?;
-        let texture = if image
-            .url
-            .get(..5)
-            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-        {
-            w.use_asset::<Embedded>(&image.url, cx).flatten()
-        } else {
-            // Only use the existing URI loader. A note cannot request a local path.
-            w.use_asset::<ImgResourceLoader>(&Resource::Uri(image.url.clone()), cx)
-                .and_then(Result::ok)
-        };
+        let texture = texture(&image.url, w, cx);
         let height = texture
             .as_ref()
             .map(|data| {
@@ -175,4 +191,46 @@ pub(in crate::chrome::vault::notes) fn painted(
         rect.size.width -= px(2. * MARGIN);
     }
     rect
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[::core::prelude::v1::test]
+fn hiding_a_note_badge_releases_pixels_and_atlas_entry() {
+    use gpui_kit::test::TestWindowExt;
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEUlEQVR4nGN4y7scK2KgngQAN/o0IVbMUcUAAAAASUVORK5CYII=";
+    struct Preview(bool, std::sync::Weak<RenderImage>);
+    impl Render for Preview {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let image = self.0.then(|| texture(&PNG.into(), w, cx)).flatten();
+            if let Some(image) = &image {
+                self.1 = Arc::downgrade(image);
+            }
+            div()
+                .size_full()
+                .children(image.map(|image| img(image).size(px(80.))))
+        }
+    }
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    let (preview, ui) = app.add_window_view(|_, _| Preview(true, Default::default()));
+    for _ in 0..3 {
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+    }
+    let image = ui.update(|w, cx| {
+        let image = preview.read(cx).1.upgrade().unwrap();
+        assert!(w.has_image_atlas_entry(&image));
+        preview.update(cx, |preview, cx| {
+            preview.0 = false;
+            cx.notify();
+        });
+        image
+    });
+    for _ in 0..2 {
+        ui.update(|w, cx| w.render_frame(cx));
+        ui.run_until_parked();
+    }
+    ui.update(|w, _| assert!(!w.has_image_atlas_entry(&image)));
+    drop(image);
+    ui.update(|_, cx| assert!(preview.read(cx).1.upgrade().is_none()));
 }
