@@ -350,9 +350,19 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
         let mut seen = HashSet::new();
         for method in ["networkWallet", "localWallet"] {
             let wallet: String = proxy.call(method, &()).map_err(|_| unavailable())?;
-            if wallet.is_empty() || !seen.insert(wallet.clone())
-                || !proxy.call::<_, _, bool>("isOpen", &(wallet.as_str(),)).map_err(|_| unavailable())?
-            {
+            if wallet.is_empty() || !seen.insert(wallet.clone()) {
+                continue;
+            }
+            if !proxy.call::<_, _, bool>("isOpen", &(wallet.as_str(),)).map_err(|_| unavailable())? {
+                // KWallet can rule out entries without unlocking. A locked wallet
+                // that may contain a match makes the other candidates inconclusive.
+                for (folder, entry) in ENTRIES {
+                    let absent: bool = proxy.call("keyDoesNotExist", &(wallet.as_str(), folder, entry))
+                        .map_err(|_| unavailable())?;
+                    if !absent {
+                        return Err(unavailable());
+                    }
+                }
                 continue;
             }
             let handle: i32 = proxy.call("open", &(wallet.as_str(), 0i64, APP))
