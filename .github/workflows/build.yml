@@ -507,7 +507,6 @@ jobs:
       - name: Prepare actual Intel package dependencies
         run: |
           [[ "$(uname -m)" == x86_64 ]]
-          command -v nasm || brew install nasm
           test -f "$(brew --prefix)/opt/openssl@3/lib/libssl.3.dylib" || brew install openssl@3
           python3 -c 'import tomllib'
       - name: Prepare native clients
@@ -521,7 +520,9 @@ jobs:
             target/media-tools/*/recording-tools-source.tar
           key: media-v1-darwin-x64-${{ hashFiles('scripts/prepare-recording-tools.py') }}
       - if: steps.media.outputs.cache-hit != 'true'
-        run: python3 scripts/prepare-recording-tools.py --resources resources
+        run: |
+          command -v nasm || brew install nasm
+          python3 scripts/prepare-recording-tools.py --resources resources
       - if: failure()
         run: tail -n 30 target/media-tools/*/*.log || true
       - name: Save verified recording tools cache on long-lived refs
