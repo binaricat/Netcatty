@@ -25,6 +25,47 @@ pub(super) fn hosts_log(hop: &str) -> Vec<u8> {
 }
 
 #[test]
+fn only_installed_persistent_mcp_preserves_the_local_switch() {
+    for (mode, flag, expected) in [
+        (Some("persistent"), Some("true"), true),
+        (Some("persistent"), Some("false"), false),
+        (Some("persistent"), Some("1"), false),
+        (Some("persistent"), None, false),
+        (Some("temporary"), Some("true"), false),
+        (Some("unknown"), Some("true"), false),
+        (None, Some("true"), false),
+    ] {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+        let root = dir.join(ELECTRON_NAME);
+        let mut rows = vec![
+            ("netcatty_hosts_v1", "[]"),
+            ("netcatty_ai_external_mcp_http_enabled_v1", "true"),
+            ("netcatty_ai_external_mcp_http_allow_custom_bind_v1", "true"),
+            ("netcatty_ai_external_mcp_http_listen_address_v1", "0.0.0.0"),
+        ];
+        if let Some(mode) = mode {
+            rows.push((chat::MCP_MODE, mode));
+        }
+        if let Some(flag) = flag {
+            rows.push(("netcatty_ai_external_mcp_enabled_v1", flag));
+        }
+        install_fixture(&root, &rows);
+        {
+            let db = Db::open(&root).unwrap();
+            let prefs = FileVaultStore::standalone_preferences(&db, &dir.join("native")).unwrap();
+            assert!(!prefs.settings.external_mcp_enabled);
+            let http = &prefs.local_ui["netcatty_ai_external_mcp_http"];
+            assert_eq!(http["enabled"], false);
+            assert_eq!(http["allowCustomBind"], false);
+            assert_eq!(persistent_mcp_enabled(&db, &prefs, &root, Some(&dir)), expected);
+            assert!(!persistent_mcp_enabled(&db, &prefs, &root, None));
+            assert!(!persistent_mcp_enabled(&db, &prefs, &dir.join("data"), Some(&dir)));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn first_run_auto_update() {
     let off = r#"{"enabled":false}"#;
     let mut observed = Vec::new();

@@ -42,7 +42,6 @@ use db::Db;
 use fields::Fields;
 
 // Electron uses its lowercase package name for both the profile and Keychain.
-#[cfg(not(windows))]
 const ELECTRON_NAME: &str = "netcatty";
 // Chromium uses the package name plus " Key" as the macOS item account.
 #[cfg(target_os = "macos")]
