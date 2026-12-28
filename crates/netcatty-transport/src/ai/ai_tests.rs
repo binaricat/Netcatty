@@ -1648,3 +1648,60 @@ async fn unavailable_large_user_input_rejects_locally_without_provider_request()
     assert!(rejected && error);
     assert!(matches!(listener.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn provider_output_limit_notice_is_separate_from_partial_answer() {
+    use std::io::{BufRead, Read, Write};
+    for (reason, incomplete, tool_call) in [("length",true,false),("stop",false,false),("length",true,true)] {
+        let listener = std::net::TcpListener::bind(("127.0.0.1",0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket,_) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader=std::io::BufReader::new(socket.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line=String::new();
+                assert!(reader.read_line(&mut line).unwrap()>0);
+                if line=="\r\n" { break; }
+                if let Some(len)=line.to_ascii_lowercase().strip_prefix("content-length:") { length=len.trim().parse().unwrap(); }
+            }
+            let mut body=vec![0;length];
+            reader.read_exact(&mut body).unwrap();
+            let first=json!({"choices":[{"delta":{"content":"partial answer"},"finish_reason":null}]});
+            let tool=json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cutoff_call","type":"function","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":null}]});
+            let end=json!({"choices":[{"delta":{},"finish_reason":reason}]});
+            let events=format!("data: {first}\n\n{}data: {end}\n\ndata: [DONE]\n\n",if tool_call {format!("data: {tool}\n\n")} else {String::new()});
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\n{events}",events.len()).unwrap();
+        });
+        let request=serde_json::from_value(json!({"provider":AiProviderKind::OpenAiCompatible,"baseUrl":format!("http://{address}/v1"),"apiKey":"fixture","model":"fixture","messages":[{"role":"user","content":"write a long answer"}],"tools":[{"name":"read_file","description":"read","parametersSchema":{"type":"object"},"isWriteTool":false}],"permissionMode":"observer","idleTimeoutSecs":5})).unwrap();
+        let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marker = executed.clone();
+        let executor: ToolExecutorFn = Arc::new(move |_,_| {
+            marker.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {panic!("A truncated tool generation must not execute")})
+        });
+        let rx=CattyAiService::new().unwrap().stream_turn_with_executor(request,CancellationToken::new(),Some(executor)).await.unwrap();
+        let mut answer=String::new();
+        let mut notice=false;
+        let mut done=false;
+        let mut observed=Vec::new();
+        while let Ok(chunk)=tokio::time::timeout(Duration::from_secs(8),rx.recv()).await.unwrap() {
+            observed.push(format!("{chunk:?}"));
+            match chunk {
+                AiStreamChunk::TextDelta(part)=>answer.push_str(&part),
+                AiStreamChunk::Done=>done=true,
+                AiStreamChunk::OutputLimitReached=>notice=true,
+                AiStreamChunk::Error(err)=>panic!("{err}"),
+                AiStreamChunk::ToolApprovalRequired{..} | AiStreamChunk::ToolResult{..} => panic!("partial tool dispatched"),
+                _=>{}
+            }
+        }
+        server.join().unwrap();
+        assert_eq!(answer,"partial answer");
+        assert!(!executed.load(std::sync::atomic::Ordering::SeqCst), "truncated tool dispatched");
+        assert!(done);
+        assert_eq!(notice,incomplete,"provider finish state: {observed:?}");
+    }
+}

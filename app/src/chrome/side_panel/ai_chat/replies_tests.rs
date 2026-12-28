@@ -389,3 +389,25 @@ fn locally_rejected_paste_remains_visible_but_is_not_replayed_or_reinjected() {
     assert_eq!(history[0].content,"new task");
     assert_eq!(LiveAiPanelRuntime::title_from_messages(&panel.reply.messages),"new task");
 }
+
+#[::core::prelude::v1::test]
+fn output_limit_notice_keeps_partial_answer_and_persists_outside_replay_content() {
+    let mut reply=running(&[]);
+    reply.apply(None,"step",AiStreamChunk::TextDelta("partial answer".into()));
+    reply.apply(None,"step",AiStreamChunk::ToolCall { id: "truncated".into(), name: "read_file".into(), arguments_json: "{}".into() });
+    reply.apply(None,"step",AiStreamChunk::OutputLimitReached);
+    reply.apply(None,"step",AiStreamChunk::Done);
+    assert_eq!(reply.messages[0].content,"partial answer");
+    assert!(reply.messages[0].output_limit_reached);
+    assert_eq!(reply.messages[0].tool_calls[0].status, AiToolCallStatus::Cancelled);
+    assert!(!reply.messages[0].streaming);
+    let row=serde_json::json!({"id":"step","role":"assistant","content":"partial answer","outputLimitReached":true});
+    let restored=LiveChatSession::paired_messages(&[row]);
+    assert!(restored[0].output_limit_reached);
+    assert_eq!(restored[0].content,"partial answer");
+    let mut panel=LiveAiPanelRuntime::default();
+    panel.reply.messages=restored;
+    let replay=compaction::replay(&panel,"next",&[]);
+    assert_eq!(replay.len(),1);
+    assert_eq!(replay[0].content,"partial answer");
+}

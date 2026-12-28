@@ -146,6 +146,7 @@
   "ai.chat.replaceFromBackup": "從備份覆蓋復原",
   "ai.chat.replaceFromBackupMessage": "ID 相同的會話將使用備份中的對話記錄。開啟會話同步時，覆蓋也會同步到其他裝置。",
   "ai.chat.importSessions": "匯入 AI 會話",
+  "ai.chat.outputLimitReached": "模型已達到輸出上限，回答未完成。",
   "ai.chat.iterationLimitReached": "已達到工具迴圈上限（{limit} 次迭代）。你可以在此對話中繼續，正在執行的終端工作不會停止。",
   "ai.chat.jumpNav": "跳轉到訊息",
   "ai.chat.jumpUntitled": "（空訊息）",

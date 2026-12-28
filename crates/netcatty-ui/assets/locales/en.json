@@ -146,6 +146,7 @@
   "ai.chat.replaceFromBackup": "Replace from backup",
   "ai.chat.replaceFromBackupMessage": "Chats with matching IDs will use the backup transcript. If chat sync is enabled, the replacement also syncs.",
   "ai.chat.importSessions": "Import AI chats",
+  "ai.chat.outputLimitReached": "The model reached its output limit. This response is incomplete.",
   "ai.chat.iterationLimitReached": "Tool-loop limit ({limit} iterations) reached. You can continue in this chat. Running terminal jobs are not stopped.",
   "ai.chat.jumpNav": "Jump to message",
   "ai.chat.jumpUntitled": "(empty message)",
