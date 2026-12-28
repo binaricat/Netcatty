@@ -134,6 +134,10 @@ pub(in crate::chrome::settings) fn render_sync_tab(
     if !unlocked && !view.state.sync_master_key_configured {
         match view.sync_runtime.try_lock() {
             Err(_) => return div().child(messages.text("systemManager.common.loading")),
+            // A window opened before profile attachment has no checkpoint store.
+            Ok(rt) if rt.state().checkpoints_dir.as_os_str().is_empty() => {
+                return div().child(messages.text("profile.unavailable"));
+            }
             Ok(rt) if rt.desktop_pending => return div().child(messages.text("cloudSync.unlock.failed")),
             _ => (),
         }
