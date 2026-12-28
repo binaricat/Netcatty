@@ -128,7 +128,7 @@ pub(super) async fn authenticate_session<'a>(
         Some("none (no credentials) rejected".to_string()),
     );
     for step in plan {
-        if !factor.permits(&step) {
+        if !factor.permits(&step, allow_login_retry) {
             continue;
         }
         match step {

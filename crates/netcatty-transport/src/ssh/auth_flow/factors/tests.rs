@@ -17,8 +17,8 @@ fn password_autofill_tracks_successful_factors_and_rejected_methods() {
     key.observe(&partial);
     assert!(key.keyboard);
     assert!(!key.skip_keyboard_password());
-    assert!(!key.permits(&AuthStep::SavedPassword));
-    assert!(!key.permits(&AuthStep::SshAgent));
+    assert!(!key.permits(&AuthStep::SavedPassword, false));
+    assert!(!key.permits(&AuthStep::SshAgent, false));
     key.observe_ki_failure(&ki, false);
     key.observe(&partial);
     assert!(
@@ -330,4 +330,105 @@ async fn withdrawn_keyboard_redials_once_and_retains_peer_and_prompt_boundaries(
             run(case, method).await;
         }
     }
+}
+
+struct RejectAllAuth;
+
+impl Handler for RejectAllAuth {
+    type Error = russh::Error;
+}
+
+async fn auto_connect(
+    methods: &[MethodKind],
+    interactive: bool,
+) -> (Result<SshClientConnection, TransportError>, bool) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let advertised = MethodSet::from(methods);
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let config = Arc::new(russh::server::Config {
+                keys: vec![Ed25519Keypair::from_seed(&[41; 32]).into()],
+                methods: advertised.clone(),
+                auth_rejection_time: Duration::ZERO,
+                ..Default::default()
+            });
+            tokio::spawn(async move {
+                let _ = russh::server::run_stream(config, socket, RejectAllAuth).await;
+            });
+        }
+    });
+    let (tx, rx) = async_channel::unbounded();
+    let saw_password = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let password_prompt = saw_password.clone();
+    let answer = tokio::spawn(async move {
+        while let Ok(event) = rx.recv().await {
+            if let TransportEvent::Prompt(AuthPrompt::Password { respond, .. }) = event {
+                password_prompt.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = respond.send(None).await;
+            }
+        }
+    });
+    let config = SshConnectConfig {
+        hostname: "127.0.0.1".into(),
+        port,
+        username: "root".into(),
+        auth_method: SshAuthMethod::Auto,
+        use_ssh_agent: false,
+        identities_only: true,
+        host_key_policy: HostKeyPolicy::AcceptAll,
+        auth_timeout_secs: 5,
+        connect_timeout_secs: 5,
+        ..Default::default()
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        SshClientConnection::connect_with_login_prompt(
+            &config,
+            Arc::new(InMemoryHostKeyStore::default()),
+            tx,
+            interactive,
+        ),
+    )
+    .await
+    .expect("Auto auth must not hang on a password prompt");
+    server.abort();
+    answer.abort();
+    (
+        result,
+        saw_password.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+#[tokio::test]
+async fn noninteractive_auto_auth_skips_password_prompt_on_publickey_only_server() {
+    let (result, saw_password) = auto_connect(&[MethodKind::PublicKey], false).await;
+    assert!(
+        !saw_password,
+        "publickey-only servers must not trigger a password-only prompt"
+    );
+    assert!(
+        matches!(result, Err(TransportError::Auth(_))),
+        "auth should fail cleanly when no key or agent succeeds"
+    );
+}
+
+#[tokio::test]
+async fn noninteractive_auto_auth_still_prompts_when_server_advertises_password() {
+    let (result, saw_password) = auto_connect(&[MethodKind::Password], false).await;
+    assert!(
+        saw_password,
+        "servers that advertise password must still emit AuthPrompt::Password"
+    );
+    assert!(matches!(result, Err(TransportError::Cancelled)));
+}
+
+#[tokio::test]
+async fn interactive_auto_auth_still_prompts_on_publickey_only_server() {
+    let (result, saw_password) = auto_connect(&[MethodKind::PublicKey], true).await;
+    assert!(
+        saw_password,
+        "interactive retry must still offer another account or key"
+    );
+    assert!(matches!(result, Err(TransportError::Cancelled)));
 }

@@ -19,14 +19,15 @@ pub(in crate::ssh) struct NextAuthFactor {
 impl NextAuthFactor {
     /// Skip unavailable automatic attempts. A user may still choose another
     /// account or key through the interactive retry dialog.
-    pub(super) fn permits(&self, step: &AuthStep) -> bool {
+    pub(super) fn permits(&self, step: &AuthStep, allow_login_retry: bool) -> bool {
         let method = match step {
             AuthStep::ConfiguredKey(_) | AuthStep::DefaultDiskKey(_) | AuthStep::SshAgent => {
                 MethodKind::PublicKey
             }
             AuthStep::SavedPassword => MethodKind::Password,
             AuthStep::KeyboardInteractive => MethodKind::KeyboardInteractive,
-            AuthStep::InteractivePasswordPrompt => return true,
+            AuthStep::InteractivePasswordPrompt if allow_login_retry => return true,
+            AuthStep::InteractivePasswordPrompt => MethodKind::Password,
         };
         self.advertised.as_ref().is_none_or(|m| m.contains(&method))
     }
@@ -45,7 +46,7 @@ impl NextAuthFactor {
     pub(super) fn lost_keyboard_after_password(&self, result: &AuthResult) -> bool {
         !self.accepted
             && !self.keyboard_rejected
-            && self.permits(&AuthStep::SavedPassword)
+            && self.permits(&AuthStep::SavedPassword, false)
             && self
                 .advertised
                 .as_ref()
