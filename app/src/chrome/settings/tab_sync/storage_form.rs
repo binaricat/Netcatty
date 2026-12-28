@@ -101,8 +101,8 @@ pub(super) fn fields(
         );
         let pass = UiInputRegistry::ensure_masked(
             "settings.sync.webdav.password",
-            &creds.webdav_password,
             "",
+            if creds.webdav_password.is_empty() { "" } else { "••••••••" },
             window,
             cx,
         );

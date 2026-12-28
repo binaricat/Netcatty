@@ -51,8 +51,8 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.username", cx) {
                 creds.webdav_username = UiInputRegistry::value(input_owner, "settings.sync.webdav.username", cx);
             }
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.password", cx) {
-                creds.webdav_password = UiInputRegistry::value(input_owner, "settings.sync.webdav.password", cx);
+            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
+                creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
             }
             if creds.webdav_auth == netcatty_domain::models::WebDavAuthType::Token {
                 creds.webdav_username.clear();
@@ -62,19 +62,18 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
                 creds.webdav_username = creds.webdav_username.trim().to_owned();
                 creds.webdav_token.clear();
                 creds.webdav_bearer_scope = None;
-            }
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
-                creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
-            }
-            // Never test a different destination with the prefilled password.
-            if creds.webdav_password == existing.webdav_password
-                && (creds.webdav_url != existing.webdav_url
+                // The field starts empty. Only reuse the saved password for the
+                // same account and destination; explicit re-entry may be identical.
+                let entered = UiInputRegistry::value(input_owner, "settings.sync.webdav.password", cx);
+                if !entered.is_empty()
+                    || creds.webdav_url != existing.webdav_url
                     || creds.webdav_username != existing.webdav_username
                     || creds.webdav_auth != existing.webdav_auth
                     || creds.webdav_allow_insecure != existing.webdav_allow_insecure
-                    || creds.webdav_resource_id() != existing.webdav_resource_id())
-            {
-                creds.webdav_password.clear();
+                    || creds.webdav_resource_id() != existing.webdav_resource_id()
+                {
+                    creds.webdav_password = entered;
+                }
             }
         }
         "s3" => {
