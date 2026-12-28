@@ -5,6 +5,37 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const OPENSSH_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+/// Win32 `ERROR_PIPE_BUSY`: another client is connecting and the next instance is not ready.
+const ERROR_PIPE_BUSY: i32 = 231;
+/// Stay inside `agent_socket::available`'s 1500ms probe timeout.
+const PIPE_BUSY_RETRY_DEADLINE: std::time::Duration = std::time::Duration::from_millis(1100);
+const PIPE_BUSY_RETRY_INITIAL_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+const PIPE_BUSY_RETRY_MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn is_pipe_busy(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(ERROR_PIPE_BUSY)
+}
+
+/// Retry a Windows named-pipe open while the server reports `ERROR_PIPE_BUSY`.
+async fn retry_named_pipe_open<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = std::time::Instant::now() + PIPE_BUSY_RETRY_DEADLINE;
+    let mut delay = PIPE_BUSY_RETRY_INITIAL_DELAY;
+    loop {
+        match open() {
+            Ok(value) => return Ok(value),
+            Err(err) if is_pipe_busy(&err) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(err);
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                tokio::time::sleep(delay.min(remaining)).await;
+                delay = delay.saturating_mul(2).min(PIPE_BUSY_RETRY_MAX_DELAY);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
 
 fn normalize(path: PathBuf) -> Option<PathBuf> {
     let value = path.to_str()?.trim().trim_matches(['"', '\'']).trim();
@@ -65,9 +96,11 @@ pub(super) async fn connect(
             .map_err(|e| io::Error::other(e.to_string()));
     }
     if netcatty_domain::protocol::is_windows_named_pipe_path(&target) {
-        return Ok(Box::new(
-            tokio::net::windows::named_pipe::ClientOptions::new().open(path)?,
-        ));
+        let pipe = retry_named_pipe_open(|| {
+            tokio::net::windows::named_pipe::ClientOptions::new().open(path)
+        })
+        .await?;
+        return Ok(Box::new(pipe));
     }
     let stream = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         let descriptor = match read_descriptor(path).await {
@@ -208,6 +241,72 @@ mod tests {
             assert_eq!(selected.as_deref(), result.map(Path::new));
             assert_eq!(seen, attempts);
         }
+    }
+
+    fn pipe_busy() -> io::Error {
+        io::Error::from_raw_os_error(ERROR_PIPE_BUSY)
+    }
+
+    #[tokio::test]
+    async fn named_pipe_open_succeeds_after_transient_error_pipe_busy() {
+        let attempts = std::cell::Cell::new(0);
+        let opened = retry_named_pipe_open(|| {
+            let next = attempts.get() + 1;
+            attempts.set(next);
+            if next < 3 {
+                Err(pipe_busy())
+            } else {
+                Ok("opened")
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened, "opened");
+        assert_eq!(attempts.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn named_pipe_open_fails_immediately_on_non_busy_errors() {
+        for make_error in [
+            || io::Error::from(io::ErrorKind::NotFound),
+            || io::Error::from(io::ErrorKind::PermissionDenied),
+            || io::Error::from_raw_os_error(2),
+        ] {
+            let attempts = std::cell::Cell::new(0);
+            let expected = make_error();
+            let err = retry_named_pipe_open(|| {
+                attempts.set(attempts.get() + 1);
+                Err::<(), _>(make_error())
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(attempts.get(), 1);
+            assert_eq!(err.kind(), expected.kind());
+            assert_eq!(err.raw_os_error(), expected.raw_os_error());
+        }
+    }
+
+    #[tokio::test]
+    async fn named_pipe_open_returns_error_pipe_busy_when_retry_budget_is_exhausted() {
+        let attempts = std::cell::Cell::new(0);
+        let started = std::time::Instant::now();
+        let err = retry_named_pipe_open(|| {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>(pipe_busy())
+        })
+        .await
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.raw_os_error(), Some(ERROR_PIPE_BUSY));
+        assert!(
+            attempts.get() > 1,
+            "expected retries while the pipe stayed busy, got {} attempt(s)",
+            attempts.get()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "retry wait must stay inside the 1500ms agent probe timeout, elapsed {elapsed:?}"
+        );
     }
 
     #[tokio::test]
