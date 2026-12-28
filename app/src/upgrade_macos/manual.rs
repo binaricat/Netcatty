@@ -133,9 +133,7 @@ fn check_update(state: &Path, app: &Path, fd: Option<i32>) -> io::Result<()> {
             return Err(Error::other("Retained application changed"));
         }
         fingerprint(&old)?;
-        if install::version(&install::field(&old, "CFBundleShortVersionString")?)?
-            >= install::version(&install::field(app, "CFBundleShortVersionString")?)?
-        {
+        if !install::newer(app, &old)? {
             return Err(Error::other("Expected a newer signed application"));
         }
         return Ok(());

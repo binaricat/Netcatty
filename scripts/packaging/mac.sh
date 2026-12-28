@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 app="$PWD/stage/Netcatty.app"
-version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+version=$(plutil -extract NetcattyVersion raw -o - "$app/Contents/Info.plist")
 base="dist/Netcatty-$version-mac-${TARGET_ID#darwin-}"
 work=$(mktemp -d)
 keychain="$work/build.keychain-db"
@@ -43,7 +43,7 @@ plutil -create xml1 "$plist"
 plutil -insert CFBundleIdentifier -string com.netcatty.app.recovery "$plist"
 plutil -insert CFBundlePackageType -string FMWK "$plist"
 plutil -insert CFBundleExecutable -string Squirrel "$plist"
-plutil -insert CFBundleVersion -string "$version" "$plist"
+plutil -insert CFBundleVersion -string "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" "$plist"
 sign "$v/Resources/ShipIt"
 sign "$fw"
 sign "$app/Contents/Frameworks/libcrypto.dylib"

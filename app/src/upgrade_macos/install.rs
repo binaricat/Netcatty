@@ -33,6 +33,32 @@ pub(crate) fn version(s: &str) -> io::Result<[u32; 3]> {
     Ok(result)
 }
 
+// RC bundles share the final's numeric short version. Older signed bundles
+// have only the short version and are stable releases.
+pub(crate) fn bundle_version(app: &Path) -> io::Result<String> {
+    let short = field(app, "CFBundleShortVersionString")?;
+    let full = field(app, "NetcattyVersion").unwrap_or_else(|_| short.clone());
+    if full.split('-').next() != Some(short.as_str()) {
+        return Err(Error::other("Inconsistent bundle version"));
+    }
+    Ok(full)
+}
+
+fn release_order(full: &str) -> io::Result<([u32; 3], u16)> {
+    let Some((core, suffix)) = full.split_once("-rc.") else {
+        return Ok((version(full)?, u16::MAX));
+    };
+    let rc = suffix.parse::<u8>().map_err(Error::other)?;
+    if rc == 0 || rc.to_string() != suffix {
+        return Err(Error::other("Invalid release candidate"));
+    }
+    Ok((version(core)?, rc.into()))
+}
+
+pub(crate) fn newer(candidate: &Path, installed: &Path) -> io::Result<bool> {
+    Ok(release_order(&bundle_version(candidate)?)? > release_order(&bundle_version(installed)?)?)
+}
+
 pub(crate) fn field(app: &Path, key: &str) -> io::Result<String> {
     let out = Command::new("/usr/bin/plutil")
         .args(["-extract", key, "raw", "-o", "-"])
@@ -48,6 +74,8 @@ pub(crate) fn field(app: &Path, key: &str) -> io::Result<String> {
 }
 
 pub(crate) fn validate(app: &Path, next: &Path, expected: &str) -> io::Result<()> {
+    // Automatic updates still require a stable manifest version.
+    version(expected)?;
     validate_bundle(app)?;
     validate_candidate(app, next, expected)
 }
@@ -134,8 +162,8 @@ pub(crate) fn validate_bundle(bundle: &Path) -> io::Result<()> {
 pub(crate) fn validate_candidate(app: &Path, next: &Path, expected: &str) -> io::Result<()> {
     validate_bundle(next)?;
     if field(next, "NetcattyPrivateLab").is_ok()
-        || field(next, "CFBundleShortVersionString")? != expected
-        || version(expected)? <= version(&field(app, "CFBundleShortVersionString")?)?
+        || bundle_version(next)? != expected
+        || release_order(expected)? <= release_order(&bundle_version(app)?)?
         || !Command::new("/usr/sbin/spctl")
             .args(["--assess", "--type", "execute"])
             .arg(next)

@@ -5,6 +5,10 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Netcatty GPUI Preview"
 SetCompressor /SOLID lzma
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetcattyGPUI"
+!include "windows-version.nsh"
+Function .onInit
+  !insertmacro RequireSupportedWindows
+FunctionEnd
 Section
   SetOutPath "$INSTDIR"
   File /r "..\..\stage\Netcatty\*"

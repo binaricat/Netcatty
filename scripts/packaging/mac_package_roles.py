@@ -34,7 +34,10 @@ def inspect(path, arch, migration):
         if (info.get("CFBundleIdentifier"), info.get("CFBundleExecutable"),
                 info.get("NetcattyNativeRuntime")) != ("com.netcatty.app", "Netcatty", "gpui"):
             raise ValueError("Wrong native application identity")
-        version = info["CFBundleShortVersionString"]
+        short = info["CFBundleShortVersionString"]
+        version = info.get("NetcattyVersion", short)
+        if short != version.partition("-rc.")[0] or info.get("CFBundleVersion", short) != version.replace("-rc.", "fc"):
+            raise ValueError("Wrong macOS build version")
         role = "migration-" if migration else ""
         if path.name != f"Netcatty-{version}-{role}mac-{arch}.zip":
             raise ValueError("Wrong macOS archive role/name")

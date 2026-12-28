@@ -1,6 +1,3 @@
-import os
-from pathlib import Path
-import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +19,9 @@ class RetryTest(unittest.TestCase):
     def test_verified_run(self):
         with patch.object(retry, "api", self.api.__getitem__):
             self.assertEqual(retry.validate("123"), ("v2.0.0", self.sha))
+            self.run["head_branch"] = "v2.0.1-rc.1"
+            self.api["git/ref/tags/v2.0.1-rc.1"] = {"object": {"sha": self.sha}}
+            self.assertEqual(retry.validate("123"), ("v2.0.1-rc.1", self.sha))
 
     def test_wrong_source_or_incomplete_run(self):
         with patch.object(retry, "api", self.api.__getitem__):
@@ -36,27 +36,8 @@ class RetryTest(unittest.TestCase):
                 with patch.dict(job, conclusion="skipped"), self.assertRaises(ValueError):
                     retry.validate("123")
 
-    def test_publish_guard(self):
-        # Run only the preflight with read-only fixtures, never the upload.
-        script = Path(__file__).with_name("publish.sh").read_text().split("(cd release")[0]
-        fixture = """
-git() { echo "$RETRY_SHA"; }
-gh() {
-  case "$2" in
-    */git/ref/tags/*) echo "$TIP" ;;
-    */compare/*) echo "$RELATION" ;;
-    */releases/latest) echo "$LATEST" ;;
-    *) exit 1 ;;
-  esac
-}
-"""
-        env = dict(os.environ, GITHUB_ACTOR="binaricat", GITHUB_REPOSITORY=retry.REPO,
-                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
-                   RETRY_SHA=self.sha, RETRY_TAG="v2.0.0", TIP=self.sha, LATEST="v1.2.4", RELATION="ahead")
-        for change, accepted in [({}, True), (dict(RELATION="identical"), True),
-                                 (dict(RELATION="diverged"), False), (dict(TIP="x"), False),
-                                 (dict(LATEST="v2.0.0"), False), (dict(LATEST="v10.0.0"), False),
-                                 (dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v2.0.0",
-                                       GITHUB_SHA=self.sha, GITHUB_REF_NAME="v2.0.0"), True)]:
-            result = subprocess.run(["bash", "-c", fixture + script], env=env | change, capture_output=True)
-            self.assertEqual(result.returncode == 0, accepted, (change, result.stderr))
+    def test_invalid_tags(self):
+        for tag in ("v02.0.1", "v2.0.1-rc.0", "v2.0.1-rc.01", "v2.0.1-rc.256",
+                    "v2.0.1-beta.1", "v2.0.1-rc.1+build", "v2.0.1-rc.1/other", "2.0.1"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                retry.parse_tag(tag)

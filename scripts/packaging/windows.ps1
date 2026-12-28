@@ -1,7 +1,7 @@
 param([switch]$DirectUpgradeCandidate, [switch]$ReleaseBuild)
 
 $ErrorActionPreference = 'Stop'
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "([\d.]+)"').Matches[0].Groups[1].Value
+$version = python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
 if (!$version) { throw 'Missing workspace version' }
 Rename-Item stage/Netcatty/netcatty-gpui.exe Netcatty.exe
 # Ship the x64 redistributable beside the app, including in the portable ZIP.
@@ -15,6 +15,16 @@ $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
 if (!$crt) { throw 'Missing app-local x64 C++ runtime' }
 foreach ($name in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll') {
     Copy-Item (Join-Path $crt.FullName $name) stage/Netcatty/
+}
+# Modern runners supply ICU even when a user's Windows image does not.
+# Check the shared ZIP/installer payload, including app-local dependencies.
+$dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+    Sort-Object FullName -Descending | Select-Object -First 1
+if (!$dumpbin) { throw 'Missing MSVC dumpbin' }
+foreach ($pe in Get-ChildItem stage/Netcatty -File -Recurse -Include *.exe,*.dll) {
+    $deps = & $dumpbin.FullName /nologo /dependents $pe.FullName
+    if ($LASTEXITCODE) { throw "Cannot inspect $pe" }
+    if ($deps -match '^\s*icu(?:uc|in)?\.dll\s*$') { throw "Unexpected Windows ICU dependency in $pe" }
 }
 Compress-Archive -Path stage/Netcatty/* -DestinationPath "dist/Netcatty-$version-win-x64.zip"
 if ($ReleaseBuild) {
@@ -47,6 +57,15 @@ if (($DirectUpgradeCandidate -or $ReleaseBuild) -and $env:GITHUB_ACTIONS -eq 'tr
     if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne $oldHash) { throw 'Invalid 1.2.4 fixture' }
     $p = Start-Process $old -ArgumentList "/S /D=$existing" -Wait -PassThru
     if ($p.ExitCode -or !(Test-Path "$existing/resources/app.asar")) { throw 'Legacy install failed' }
+    # Give just the setup process a down-level OS version, then retry the
+    # same installed copy normally. A guard after uninstall would lose it.
+    $legacyHash = (Get-FileHash "$existing/Netcatty.exe").Hash
+    $p = Start-Process "$folder/Netcatty-$version-win-x64.exe" -ArgumentList '/S --updated' `
+        -Environment @{ __COMPAT_LAYER = 'WIN8RTM' } -Wait -PassThru
+    if ($p.ExitCode -ne 1150 -or !(Test-Path "$existing/resources/app.asar") -or
+        (Get-FileHash "$existing/Netcatty.exe").Hash -ne $legacyHash) {
+        throw 'Unsupported Windows upgrade did not preserve the legacy installation'
+    }
     $p = Start-Process "$folder/Netcatty-$version-win-x64.exe" -ArgumentList '/S --updated' -Wait -PassThru
     if ($p.ExitCode -or (Test-Path "$existing/resources/app.asar")) { throw 'Legacy upgrade failed' }
     if ((Get-FileHash "$existing/Netcatty.exe").Hash -ne (Get-FileHash 'stage/Netcatty/Netcatty.exe').Hash) {

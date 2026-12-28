@@ -70,7 +70,8 @@ async function exercise(version, sources, arch, rosetta) {
     const executor = { async request({ hostname, path }) {
       assert.equal(hostname, 'github.com')
       requests.push(path)
-      if (path === `${base}.atom`) return `<feed><entry><title>Lab</title><link href="${base}/tag/v${candidateVersion}"/></entry></feed>`
+      // A newer manual-only RC may lead the Atom feed, never /latest.
+      if (path === `${base}.atom`) return `<feed><entry><title>RC</title><link href="${base}/tag/v99.0.0-rc.1"/></entry><entry><title>Lab</title><link href="${base}/tag/v${candidateVersion}"/></entry></feed>`
       if (path === `${base}/latest`) return JSON.stringify({ tag_name: `v${candidateVersion}`, assets: listed.map(name => ({ name })) })
       assert.equal(path, download + 'latest-mac.yml')
       if (!listed.includes('latest-mac.yml')) throw new (dependencies('builder-util-runtime').HttpError)(404)
@@ -81,6 +82,7 @@ async function exercise(version, sources, arch, rosetta) {
     const provider = new GitHubProvider({ owner: 'binaricat', repo: 'Netcatty' },
       { currentVersion: version, allowPrerelease: false }, { platform: 'darwin', executor })
     const info = await provider.getLatestVersion()
+    assert.equal(info.tag, `v${candidateVersion}`)
     assert.deepEqual(requests, [`${base}.atom`, `${base}/latest`, download + 'latest-mac.yml'])
     return MacUpdater.prototype.doDownloadUpdate.call({
       debug() {}, _logger: { info() {}, warn() {} },

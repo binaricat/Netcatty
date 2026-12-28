@@ -145,6 +145,8 @@ def main():
             stage_mac_tls(stage, required)
             shutil.copy2(ROOT / "app" / "assets" / "brand" / "Netcatty.icns", resources / "Netcatty.icns")
             package = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]
+            version = package["version"]
+            short, _, rc = version.partition("-rc.")
             with (stage / "Contents" / "Info.plist").open("wb") as info:
                 plistlib.dump({"CFBundleName": "Netcatty", "CFBundleExecutable": staged_exe,
                                "NetcattyNativeRuntime": "gpui",
@@ -155,8 +157,9 @@ def main():
                                    for name, scheme in (("SSH URL", "ssh"), ("Telnet URL", "telnet"),
                                                         ("JumpServer URL", "jms"))
                                ],
-                               "CFBundleIconFile": "Netcatty.icns", "CFBundleVersion": package["version"],
-                               "CFBundleShortVersionString": package["version"],
+                               "CFBundleIconFile": "Netcatty.icns", "NetcattyVersion": version,
+                               "CFBundleVersion": f"{short}fc{rc}" if rc else short,
+                               "CFBundleShortVersionString": short,
                                # Let macOS reclaim large transient allocations immediately.
                                "LSEnvironment": {"MallocLargeCache": "0"},
                                "NSHighResolutionCapable": True}, info)
