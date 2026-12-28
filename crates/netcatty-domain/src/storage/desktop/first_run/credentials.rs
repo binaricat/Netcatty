@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
     let state = load(root)?;
-    decrypt(&state, blob).map(Zeroizing::new)
+    state.decrypt(blob).map(Zeroizing::new)
 }
 
 pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
@@ -101,7 +101,7 @@ pub(super) fn open_file_passphrases(
             let blob = BASE64.decode(text.strip_prefix("enc:v1:").ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
             if source.is_none() { source = Some(load(root)?); }
-            let value = decrypt(source.as_ref().ok_or_else(invalid)?, &blob)?;
+            let value = source.as_ref().ok_or_else(invalid)?.decrypt(&blob)?;
             if value.is_empty() || value.starts_with("enc:") { return Err(invalid()); }
             value
         };
@@ -123,7 +123,7 @@ pub(super) fn reprotect_ai(
     let mut source = None;
     super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
         if source.is_none() { source = Some(load(root)?); }
-        decrypt(source.as_ref().ok_or_else(invalid)?, blob).map(Zeroizing::new)
+        source.as_ref().ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
     })?;
     let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
         .and_then(Value::as_object).ok_or_else(invalid)?;
@@ -190,7 +190,7 @@ pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), 
                 if source.is_none() {
                     source = Some(load(root)?);
                 }
-                let plain = decrypt(source.as_ref().ok_or_else(invalid)?, &blob)?;
+                let plain = source.as_ref().ok_or_else(invalid)?.decrypt(&blob)?;
                 if plain.is_empty() || plain.starts_with("enc:") {
                     return Err(invalid());
                 }
@@ -205,7 +205,10 @@ pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), 
 }
 
 #[cfg(windows)]
-fn load(root: &Path) -> Result<Vec<u8>, DomainError> {
+struct Source(Vec<u8>);
+
+#[cfg(windows)]
+fn load(root: &Path) -> Result<Source, DomainError> {
     use std::io::Read;
     let file = windows_io::open(&root.join("Local State")).map_err(|_| invalid())?;
     let mut state = Vec::new();
@@ -215,62 +218,211 @@ fn load(root: &Path) -> Result<Vec<u8>, DomainError> {
     if state.len() > 4_194_304 {
         return Err(invalid());
     }
-    Ok(state)
+    Ok(Source(state))
 }
 
 #[cfg(windows)]
-fn decrypt(state: &[u8], blob: &[u8]) -> Result<String, DomainError> {
-    windows_io::decrypt_field(state, blob).map_err(|_| invalid())
+impl Source {
+    fn decrypt(&self, blob: &[u8]) -> Result<String, DomainError> {
+        windows_io::decrypt_field(&self.0, blob).map_err(|_| invalid())
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn load(_: &Path) -> Result<Zeroizing<[u8; 16]>, DomainError> {
-    use secret_service::{EncryptionType, blocking::SecretService};
+struct Source {
+    keys: Vec<Zeroizing<[u8; 16]>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Source {
+    fn decrypt(&self, blob: &[u8]) -> Result<String, DomainError> {
+        self.keys
+            .iter()
+            .find_map(|key| decrypt(key, blob).ok())
+            .ok_or_else(invalid)
+    }
+
+    fn primary_key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
+        self.keys
+            .first()
+            .map(|key| Zeroizing::new(**key))
+            .ok_or_else(invalid)
+    }
+}
+
+#[cfg(target_os = "linux")]
+const CHROME_SAFE_STORAGE_SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
+
+#[cfg(target_os = "linux")]
+fn derive_key(password: &[u8]) -> Zeroizing<[u8; 16]> {
+    let mut key = Zeroizing::new([0; 16]);
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1, &mut *key);
+    key
+}
+
+#[cfg(target_os = "linux")]
+fn load(_: &Path) -> Result<Source, DomainError> {
     fn unavailable() -> DomainError {
         DomainError::SecretStore(
-            "Unlock the original Netcatty keyring and retry. Shared KWallet keys are unsupported."
-                .into(),
+            "Unlock the original Netcatty keyring or KWallet and retry.".into(),
         )
     }
-    // The blocking D-Bus client owns its runtime. Never unlock or create a key here.
-    std::thread::spawn(|| {
-        let service = SecretService::connect(EncryptionType::Dh).map_err(|_| unavailable())?;
-        // Neither KDE nor v11 identifies the owner. Never try a shared Chromium key.
-        let expected = [
-            ("application", ELECTRON_NAME),
-            ("xdg:schema", "chrome_libsecret_os_crypt_password_v2"),
-        ];
-        let items = service
-            .search_items(expected.into())
-            .map_err(|_| unavailable())?;
-        let [item] = items.unlocked.as_slice() else {
-            return Err(unavailable());
-        };
-        if !items.locked.is_empty() || item.is_locked().map_err(|_| unavailable())? {
-            return Err(unavailable());
+    // Electron on Linux stores its v11 safeStorage key in the desktop keyring.
+    // Depending on the backend it lives under Netcatty's own entry or Chromium's
+    // shared entry (KWallet keeps the latter in "Chromium Keys"). Collect every
+    // candidate from this user's session; actual decryption selects the key.
+    // The blocking D-Bus clients own their runtime. Never unlock or create a key here.
+    let passwords = std::thread::spawn(|| {
+        let mut passwords = secret_service_passwords();
+        passwords.extend(kwallet_passwords());
+        passwords
+    })
+    .join()
+    .map_err(|_| unavailable())?;
+    if passwords.is_empty() {
+        return Err(unavailable());
+    }
+    let mut keys: Vec<Zeroizing<[u8; 16]>> = Vec::new();
+    for password in passwords {
+        let key = derive_key(&password);
+        if !keys.iter().any(|existing| **existing == *key) {
+            keys.push(key);
         }
-        let attributes = item.get_attributes().map_err(|_| unavailable())?;
+    }
+    Ok(Source { keys })
+}
+
+#[cfg(target_os = "linux")]
+fn secret_service_passwords() -> Vec<Zeroizing<Vec<u8>>> {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
+        return Vec::new();
+    };
+    let mut passwords = Vec::new();
+    for application in [ELECTRON_NAME, "chromium"] {
+        let expected = [
+            ("application", application),
+            ("xdg:schema", CHROME_SAFE_STORAGE_SCHEMA),
+        ];
+        let Ok(items) = service.search_items(expected.into()) else {
+            continue;
+        };
+        let [item] = items.unlocked.as_slice() else {
+            continue;
+        };
+        if !items.locked.is_empty() || item.is_locked().unwrap_or(true) {
+            continue;
+        }
+        let Ok(attributes) = item.get_attributes() else {
+            continue;
+        };
         if !expected
             .iter()
             .all(|(name, value)| attributes.get(*name).map(String::as_str) == Some(*value))
         {
-            return Err(unavailable());
+            continue;
         }
-        let password = Zeroizing::new(item.get_secret().map_err(|_| unavailable())?);
-        if password.is_empty() {
-            return Err(unavailable());
+        let Ok(password) = item.get_secret() else {
+            continue;
+        };
+        if !password.is_empty() {
+            passwords.push(Zeroizing::new(password));
         }
-        let mut key = Zeroizing::new([0; 16]);
-        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&password, b"saltysalt", 1, &mut *key);
-        Ok(key)
-    })
-    .join()
-    .map_err(|_| unavailable())?
+    }
+    passwords
+}
+
+#[cfg(target_os = "linux")]
+fn kwallet_passwords() -> Vec<Zeroizing<Vec<u8>>> {
+    use zbus::blocking::Connection;
+    const APP: &str = ELECTRON_NAME;
+    const ENTRIES: [(&str, &str); 2] = [
+        ("netcatty Keys", "netcatty Safe Storage"),
+        ("Chromium Keys", "Chromium Safe Storage"),
+    ];
+    let Ok(connection) = Connection::session() else {
+        return Vec::new();
+    };
+    let mut passwords = Vec::new();
+    for (service, path) in [
+        ("org.kde.kwalletd6", "/modules/kwalletd6"),
+        ("org.kde.kwalletd5", "/modules/kwalletd5"),
+    ] {
+        let Ok(reply) = connection.call_method(
+            Some(service),
+            path,
+            Some("org.kde.KWallet"),
+            "localWallet",
+            &(),
+        ) else {
+            continue;
+        };
+        let Ok(wallet) = reply.body().deserialize::<String>() else {
+            continue;
+        };
+        if wallet.is_empty() {
+            continue;
+        }
+        // Do not prompt to unlock or open a wallet in the background.
+        let Ok(reply) = connection.call_method(
+            Some(service),
+            path,
+            Some("org.kde.KWallet"),
+            "isOpen",
+            &(wallet.as_str(),),
+        ) else {
+            continue;
+        };
+        if !reply.body().deserialize::<bool>().unwrap_or(false) {
+            continue;
+        }
+        let Ok(reply) = connection.call_method(
+            Some(service),
+            path,
+            Some("org.kde.KWallet"),
+            "open",
+            &(wallet.as_str(), 0i64, APP),
+        ) else {
+            continue;
+        };
+        let Ok(handle) = reply.body().deserialize::<i32>() else {
+            continue;
+        };
+        if handle < 0 {
+            continue;
+        }
+        for (folder, entry) in ENTRIES {
+            let Ok(reply) = connection.call_method(
+                Some(service),
+                path,
+                Some("org.kde.KWallet"),
+                "readEntry",
+                &(handle, folder, entry, APP),
+            ) else {
+                continue;
+            };
+            let Ok(value) = reply.body().deserialize::<Vec<u8>>() else {
+                continue;
+            };
+            if !value.is_empty() {
+                passwords.push(Zeroizing::new(value));
+            }
+        }
+        let _ = connection.call_method(
+            Some(service),
+            path,
+            Some("org.kde.KWallet"),
+            "close",
+            &(handle, false, APP),
+        );
+        break;
+    }
+    passwords
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn seal(doc: &mut Value) -> Result<(), DomainError> {
-    seal_with(doc, || load(Path::new("")))
+    seal_with(doc, || load(Path::new(""))?.primary_key())
 }
 
 #[cfg(target_os = "linux")]
@@ -315,4 +467,37 @@ fn decrypt(key: &[u8; 16], blob: &[u8]) -> Result<String, DomainError> {
     std::str::from_utf8(plain)
         .map(str::to_owned)
         .map_err(|_| invalid())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_import_accepts_the_key_that_decrypts_the_profile() {
+        let mut doc = json!({
+            "hosts": [{"password": "correct horse"}],
+            "groupConfigs": [],
+            "keys": [],
+            "identities": [],
+            "proxyProfiles": [{"config": {"password": "battery staple"}}]
+        });
+        seal_with(&mut doc, || Ok(derive_key(b"chromium-shared-key"))).unwrap();
+        let encrypted = doc["hosts"][0]["password"].as_str().unwrap();
+        assert!(encrypted.starts_with("enc:v1:"));
+        let blob = BASE64
+            .decode(encrypted.strip_prefix("enc:v1:").unwrap())
+            .unwrap();
+        let source = Source {
+            keys: vec![
+                derive_key(b"netcatty-only-key"),
+                derive_key(b"chromium-shared-key"),
+            ],
+        };
+        assert_eq!(source.decrypt(&blob).unwrap(), "correct horse");
+        let wrong = Source {
+            keys: vec![derive_key(b"netcatty-only-key")],
+        };
+        assert!(wrong.decrypt(&blob).is_err());
+    }
 }

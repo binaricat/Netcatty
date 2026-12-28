@@ -44,6 +44,7 @@ icu_decimal = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio.workspace = true
 secret-service = "5.2"
+zbus = { version = "5", default-features = false, features = ["blocking-api"] }
 rusty-leveldb = { version = "4.0.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
