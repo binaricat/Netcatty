@@ -24,7 +24,7 @@ use crate::chrome::vault::known_hosts::{
     view_text_callback, VaultLiveInput,
 };
 use crate::model::{VAULT_GRID_CARD_HEIGHT, VAULT_LIST_ROW_HEIGHT};
-use crate::theme::{NetcattyTokens, ResolvedThemeMode, MONO_FONT_FAMILY};
+use crate::theme::{NetcattyTokens, ResolvedThemeMode};
 use crate::ui_bridge::{
     render_vertical_resize_handle, to_ui_tokens, ResizeLayoutGlobal, ResizeTarget, UiInputRegistry,
 };

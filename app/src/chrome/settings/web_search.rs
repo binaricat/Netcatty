@@ -9,7 +9,6 @@ use crate::runtime::web_search::{self as store, Edit};
 use gpui_kit::component::input::{InputEvent, InputState};
 use netcatty_transport::web_search::{Config, Provider};
 use netcatty_forms::{NcInput, NcInputSize};
-use netcatty_ui::prelude::*;
 
 pub(super) struct Form {
     pub config: Config,

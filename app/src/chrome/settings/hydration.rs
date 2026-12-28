@@ -120,7 +120,9 @@ pub fn build_github_issue_url(version: &str, platform: &str) -> String {
     url
 }
 
-pub use netcatty_domain::locale::{match_supported_locale, resolve_supported_locale, SUPPORTED_UI_LOCALES};
+pub use netcatty_domain::locale::{resolve_supported_locale, SUPPORTED_UI_LOCALES};
+#[cfg(test)]
+pub use netcatty_domain::locale::match_supported_locale;
 
 pub(crate) fn hydrate_appearance_from_runtime(
     appearance: &Entity<AppearanceStore>,

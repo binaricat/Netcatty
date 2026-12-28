@@ -103,14 +103,17 @@ mod view_render;
 
 pub use helpers::*;
 pub use netcatty_domain::locale::resolve_supported_locale;
-pub use search_catalog::{filter_settings_search_catalog, SettingsPlatform};
+pub use search_catalog::SettingsPlatform;
+#[cfg(test)]
+pub use search_catalog::filter_settings_search_catalog;
 pub(crate) use hydration::saved_http_proxy;
 pub use hydration::{
     build_github_issue_url, migrate_legacy_command_blocklist, normalize_command_timeout_sec,
     normalize_max_iterations, normalize_tool_output_max_chars, official_default_command_blocklist,
-    official_legacy_command_blocklist, sanitize_proxy_url, toggle_select_popover_id,
+    sanitize_proxy_url, toggle_select_popover_id,
 };
-pub use state_defaults::build_settings_window_options;
+#[cfg(test)]
+pub use hydration::official_legacy_command_blocklist;
 pub use types::*;
 
 #[allow(unused_imports)]

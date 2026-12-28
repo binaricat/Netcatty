@@ -33,7 +33,7 @@ use parking_lot::Mutex;
 
 use crate::chrome::distro_avatar::{AvatarSize, render_host_distro_badge};
 use crate::chrome::protocol_visuals::{
-    BLUE_500, TEAL_500, protocol_colors, render_protocol_badge, render_protocol_icon,
+    protocol_colors, render_protocol_icon,
 };
 mod tab_overflow;
 pub use tab_overflow::*;

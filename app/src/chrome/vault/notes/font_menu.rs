@@ -13,10 +13,6 @@ use netcatty_ui::i18n::Messages;
 const DEFAULT_STACK: &str = "SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New";
 const NOTE_FONT_ROW_PITCH_PX: f32 = 26.0;
 
-pub(crate) fn cached_system_font_names(cx: &mut App) -> Vec<String> {
-    crate::theme::terminal_appearance::cached_system_font_names(cx)
-}
-
 struct NoteFont {
     id: String,
     label: String,

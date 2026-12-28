@@ -322,6 +322,7 @@ pub fn set_vault_nav_item_visibility(
     }
 }
 
+#[cfg(test)]
 pub fn toggle_vault_nav_item_visibility(
     config: &VaultNavConfig,
     id: &str,
@@ -479,6 +480,7 @@ pub fn is_plugin_view_badge_visible(badge: Option<&PluginViewBadgeDisplay>) -> b
     badge.is_some_and(crate::chrome::plugins::is_plugin_view_badge_visible)
 }
 
+#[cfg(test)]
 pub fn format_plugin_view_badge_aria_text(badge: Option<&PluginViewBadgeDisplay>) -> Option<String> {
     badge.and_then(crate::chrome::plugins::format_plugin_view_badge_aria_text)
 }

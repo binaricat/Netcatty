@@ -6,7 +6,6 @@ use crate::ui_bridge::to_ui_tokens;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_forms::NcInput;
-use netcatty_ui::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;

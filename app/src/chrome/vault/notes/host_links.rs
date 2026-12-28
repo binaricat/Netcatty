@@ -531,8 +531,3 @@ pub fn classify_note_link_action(
     None
 }
 
-use netcatty_notes_core::{
-    extract_note_headings, normalize_note_heading_text, parse_inline_spans, parse_markdown_blocks,
-    InlineSpan, MarkdownBlock, NoteHeadingItem,
-};
-

@@ -101,12 +101,13 @@ pub use display_config::*;
 pub use pane_root::{DesktopPaneHost, render_remote_desktop_pane};
 pub use shared_and_ai::*;
 pub use state::{
-    close_session_state, initialize_host_settings, is_local_macos_app_shortcut,
+    close_session_state, initialize_host_settings,
     map_pointer_to_remote_framebuffer, release_all_inputs,
     remote_desktop_canvas_spec, resolve_bar_density, resolve_keystroke_wire_code,
-    scaling_mode_description, scaling_mode_label, special_key_sequence, RemoteDesktopCanvasKind,
-    RemoteDesktopCanvasSpec, RemoteDesktopQuality, RemoteDesktopSpecialKey, ToolbarBarDensity,
+    scaling_mode_label, RemoteDesktopCanvasKind, RemoteDesktopQuality, ToolbarBarDensity,
 };
+#[cfg(test)]
+pub use state::{is_local_macos_app_shortcut, special_key_sequence, RemoteDesktopSpecialKey};
 pub use types::*;
 
 #[allow(unused_imports)]

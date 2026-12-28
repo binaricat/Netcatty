@@ -324,6 +324,7 @@ pub fn is_probeable_editor_preset(preset: &str) -> bool {
 /// Build the user-visible terminal theme gallery list (`04a-055`/`169`/`170`/`171`/`201`):
 /// uses the 184 `user_visible_themes()` (excluding the 14 hidden `ui-*` themes) PLUS
 /// user custom themes from `AppearanceStore::custom_themes()`.
+#[cfg(test)]
 pub fn build_terminal_theme_gallery(
     custom_themes: &[netcatty_domain::appearance::TerminalTheme],
 ) -> Vec<netcatty_terminal::themes::TerminalTheme> {
@@ -442,6 +443,7 @@ pub fn format_special_suffix_chord(
 }
 
 /// Format a modifier-only chord for `switch-tab-1-9` (official `SettingsShortcutsTab.test.tsx`).
+#[cfg(test)]
 pub fn format_modifier_only_tab_shortcut(modifiers: &Modifiers, is_macos: bool) -> Option<String> {
     if !modifiers.platform && !modifiers.control && !modifiers.alt && !modifiers.shift {
         return None;

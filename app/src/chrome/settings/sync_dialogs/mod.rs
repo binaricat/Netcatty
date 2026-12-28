@@ -26,6 +26,5 @@ mod key_dialogs;
 mod unlock_and_backup_dialogs;
 
 pub(crate) use key_dialogs::*;
-pub(crate) use unlock_and_backup_dialogs::*;
 #[allow(unused_imports)]
 use self::{key_dialogs::*, unlock_and_backup_dialogs::*};

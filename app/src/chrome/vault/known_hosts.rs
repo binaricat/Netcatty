@@ -43,8 +43,6 @@ mod state;
 mod toolbar;
 mod render;
 
-pub use editor_widgets_a::*;
-pub use editor_widgets_b::*;
 pub use state::*;
 pub use render::*;
 #[allow(unused_imports)]
