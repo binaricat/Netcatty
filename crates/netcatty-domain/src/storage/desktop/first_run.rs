@@ -1,6 +1,7 @@
 //! First-run snapshot. Do not adopt executable agent definitions or cloud sign-ins.
 mod collections;
 mod credentials;
+pub(super) use credentials::open_backup as open_sync_password;
 mod retry;
 mod health;
 #[cfg(target_os = "linux")]
@@ -39,7 +40,6 @@ pub(super) struct Db {
 }
 
 impl Db {
-    #[cfg(test)]
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
         let (source, rows) = indexed_db::local_storage(root).map_err(|_| invalid())?;
         Ok(Self {
@@ -57,7 +57,7 @@ impl Db {
     }
 }
 
-fn electron_root() -> Option<PathBuf> {
+pub(super) fn electron_root() -> Option<PathBuf> {
     #[cfg(windows)]
     return crate::profile_directory::electron_directory();
     #[cfg(target_os = "linux")]
@@ -179,7 +179,7 @@ impl FileVaultStore {
         Ok(true)
     }
 
-    fn import_verifier(record: &Value) -> Result<crate::crypto::AppLockVerifier, DomainError> {
+    pub(super) fn import_verifier(record: &Value) -> Result<crate::crypto::AppLockVerifier, DomainError> {
         let verifier: crate::crypto::AppLockVerifier = serde_json::from_value(record["passwordVerifier"].clone()).map_err(|_| invalid())?;
         if record["enabled"] != true || !verifier.valid()
             || serde_json::to_value(&verifier).map_err(|_| invalid())? != record["passwordVerifier"]
@@ -341,6 +341,9 @@ impl FileVaultStore {
         }
         let mut partial = false;
         let mut envelope = Self::recover_preferences(&data.db, &self.root_dir, &mut partial)?;
+        if let Ok(Some(raw)) = data.db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG) {
+            envelope.local_ui.insert("desktopSyncSource".into(), json!(backup_codec::digest(raw.as_bytes())));
+        }
         if self.device.is_some() {
             envelope.settings.external_mcp_enabled =
                 persistent_mcp_enabled(&data.db, &envelope, root, dirs::config_dir().as_deref());

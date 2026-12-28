@@ -49,16 +49,21 @@ impl NetcattyShell {
         let runtime = self.sync_runtime.clone();
         cx.spawn(async move |this, cx| {
             // Queue behind an older epoch, then recheck before reading any secret.
-            let runtime = runtime.lock_owned().await;
+            let mut runtime = runtime.lock_owned().await;
             let Ok(Some(task)) = this.update(cx, |shell, cx| {
                 let lock = shell.app_lock_runtime.read(cx);
                 if shell.app_locked || lock.is_locked() || lock.version() != epoch
-                    || !runtime.can_restore_session()
+                    || (!runtime.desktop_pending && !runtime.can_restore_session())
                 {
                     return None;
                 }
+                let hosts: Vec<String> = if runtime.desktop_pending && !cfg!(target_os = "macos") {
+                    shell.vault_runtime.as_ref()?.snapshot().payload.hosts.iter().map(|h| h.id.clone()).collect()
+                } else { Vec::new() };
                 Some(cx.background_executor().spawn(async move {
-                    let candidate = runtime.prepare_session();
+                    let candidate = if runtime.desktop_pending {
+                        runtime.prepare_desktop(&hosts).ok().flatten()
+                    } else { runtime.prepare_session() };
                     (runtime, candidate)
                 }))
             }) else { return };
@@ -160,7 +165,7 @@ impl NetcattyShell {
                     modified
                 }
             });
-            let connected_map = crate::runtime::cloud_connections::list(&settings);
+            let connected_map = crate::runtime::cloud_connections::automatic(&settings, false);
             let primary_provider = netcatty_domain::sync::pick_connected_auto_sync_provider(
                 connected_map.keys().map(String::as_str),
             );

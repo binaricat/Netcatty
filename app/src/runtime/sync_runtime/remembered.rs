@@ -23,7 +23,138 @@ impl SyncRuntime {
                 .is_some_and(|root| root.join("checkpoints") == self.state.checkpoints_dir)
         {
             self.remembered = Some(Arc::new(ProfileSecrets::current("sync-unlock")));
+            self.desktop_pending = self.state.master_key_config.is_none();
         }
+    }
+
+    pub(crate) fn prepare_desktop(
+        &mut self,
+        hosts: &[String],
+    ) -> Result<Option<RememberedSession>, DomainError> {
+        use crate::runtime::settings_runtime::SettingsRuntime;
+        use netcatty_domain::storage::DesktopSync;
+        let root = self
+            .state
+            .checkpoints_dir
+            .parent()
+            .ok_or(DomainError::DecryptionFailed)?;
+        let mut settings = SettingsRuntime::open_in_dir(root.into())?;
+        let verifier = settings
+            .app_lock_verifier()
+            .filter(|_| settings.is_app_lock_configured())
+            .cloned();
+        let source = settings.local_ui("desktopSyncSource");
+        let handoff = DesktopSync::load(root, verifier.as_ref(), source, hosts)?;
+        self.adopt_desktop(&mut settings, handoff)
+    }
+
+    fn adopt_desktop(
+        &mut self,
+        settings: &mut crate::runtime::settings_runtime::SettingsRuntime,
+        handoff: Option<netcatty_domain::storage::DesktopSync>,
+    ) -> Result<Option<RememberedSession>, DomainError> {
+        if !self.desktop_pending || self.state.master_key_config.is_some() {
+            return Ok(None);
+        }
+        let lock = self.state_lock()?;
+        if let Err(error) = self.assert_saved_config(None) {
+            // Another process may have configured sync while we read the desktop
+            // profile. Adopt its complete locked replica, never the stale password.
+            let Some(mut saved) = Self::load_existing(self.state.checkpoints_dir.clone())
+                .filter(|rt| rt.state.master_key_config.is_some())
+            else {
+                return Err(error);
+            };
+            saved.remembered = self.remembered.take();
+            saved.include_chat_history = self.include_chat_history;
+            saved.plugin_host = std::mem::take(&mut self.plugin_host);
+            saved.schedule = std::mem::take(&mut self.schedule);
+            std::mem::swap(
+                &mut saved.security_generation,
+                &mut self.security_generation,
+            );
+            *self = saved;
+            return Ok(None);
+        }
+        let Some(handoff) = handoff else {
+            self.desktop_pending = false;
+            return Ok(None);
+        };
+        // Never pair an inherited verifier with a native replica or active sign-in.
+        if self.state.local_version != 0
+            || self.state.last_synced_base.is_some()
+            || self.encrypted_base.is_some()
+            || self.encrypted_replica_store.is_some()
+            || self.awaiting_download.is_some()
+            || !self.remote_anchors.is_empty()
+        {
+            return Err(DomainError::DecryptionFailed);
+        }
+        settings.try_update_envelope(|env| {
+            if env
+                .local_ui
+                .get("cloudProviderConnections")
+                .is_some_and(|v| !v.as_object().is_some_and(|m| m.is_empty()))
+            {
+                return Err(DomainError::DecryptionFailed);
+            }
+            env.local_ui
+                .entry("desktopSyncDrafts".into())
+                .or_insert(handoff.drafts);
+            let extras = &mut env.settings.extras;
+            if !extras.contains_key("syncConfig") {
+                let prefs = extras
+                    .entry("syncPrefs".into())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(map) = prefs.as_object_mut() {
+                    for (key, value) in handoff.preferences.as_object().into_iter().flatten() {
+                        if key == "autoSyncEnabled" && map.contains_key("autoSync") {
+                            continue;
+                        }
+                        map.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(strategy) = settings
+            .settings()
+            .extras
+            .get("syncPrefs")
+            .and_then(|p| p["syncStrategy"].as_str())
+        {
+            self.state.strategy =
+                netcatty_domain::sync::normalize_cloud_sync_strategy(Some(strategy));
+        }
+        self.state.master_key_config = Some(handoff.config.clone());
+        if let Err(error) = self.persist_state_locked() {
+            self.state.master_key_config = None;
+            return Err(error);
+        }
+        self.desktop_pending = false;
+        self.state.security_state = SecurityState::Locked;
+        let Some(password) = handoff.password else {
+            return Ok(None);
+        };
+        let Some(key) = self
+            .crypto
+            .unlock_master_key_config(&password, &handoff.config)
+        else {
+            return Ok(None);
+        };
+        // One handoff only. Explicit native lock/forget must survive restart even
+        // though the original Electron password file is intentionally untouched.
+        if let Some(store) = &self.remembered {
+            if matches!(store.get_secret(SLOT), Ok(None)) {
+                let _ = store.set_secret(SLOT, &password);
+            }
+        }
+        Ok(Some(RememberedSession {
+            _lock: lock,
+            key,
+            password,
+            base: None,
+        }))
     }
 
     pub(super) fn remember_locked(&self, password: &str) {
@@ -108,6 +239,82 @@ mod tests {
     }
 
     #[test]
+    fn desktop_gate_is_verified_before_restore_and_never_replaces_native_state() {
+        use crate::runtime::settings_runtime::SettingsRuntime;
+        use netcatty_domain::storage::DesktopSync;
+        let pass = "desktop fixture pass";
+        let config = WebCryptoCompatibleCrypto
+            .create_master_key_config(pass, 123)
+            .unwrap();
+        let source = |password: &str| DesktopSync {
+            config: config.clone(),
+            preferences: serde_json::json!({"autoSyncEnabled":true,"autoSyncInterval":11}),
+            drafts: serde_json::json!({"webdav":{"endpoint":"https://example.invalid/"}}),
+            password: Some(Zeroizing::new(password.to_owned())),
+        };
+        for remembered in [pass, "stale password"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let system = Arc::new(MemorySecretStore::default());
+            let mut settings = SettingsRuntime::open_in_dir(root.into()).unwrap();
+            settings
+                .update_settings(|s| {
+                    s.extras.insert(
+                        "syncPrefs".into(),
+                        serde_json::json!({"autoSyncEnabled":false}),
+                    );
+                })
+                .unwrap();
+            let mut rt = open(root, system.clone());
+            rt.desktop_pending = true;
+            assert!(rt.unlock_master_key("different").is_err());
+            let candidate = rt
+                .adopt_desktop(&mut settings, Some(source(remembered)))
+                .unwrap();
+            assert!(rt.unlocked_credentials().is_none());
+            assert_eq!(candidate.is_some(), remembered == pass);
+            assert!(!settings.auto_sync_enabled());
+            assert_eq!(
+                settings.settings().extras["syncPrefs"]["autoSyncInterval"],
+                11
+            );
+            assert!(crate::runtime::cloud_connections::list(&settings).is_empty());
+            if let Some(session) = candidate {
+                rt.restore_session(session);
+            }
+            let mut next = open(root, system.clone());
+            assert_eq!(next.state.master_key_config.as_ref(), Some(&config));
+            assert_eq!(next.prepare_session().is_some(), remembered == pass);
+            assert!(next.unlock_master_key("wrong").is_err());
+            next.unlock_master_key(pass).unwrap();
+            assert!(next.lock_master_key());
+            assert!(open(root, system).prepare_session().is_none());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        let mut stale = SyncRuntime::new(dir.path().join("checkpoints"));
+        stale.desktop_pending = true;
+        let mut native = SyncRuntime::new(dir.path().join("checkpoints"));
+        native.unlock_master_key("newer native password").unwrap();
+        assert!(
+            stale
+                .adopt_desktop(&mut settings, Some(source(pass)))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(stale.state.security_state, SecurityState::Locked);
+        assert!(stale.unlock_master_key(pass).is_err());
+        stale.unlock_master_key("newer native password").unwrap();
+        assert_eq!(
+            SyncRuntime::new(dir.path().join("checkpoints"))
+                .state
+                .master_key_config,
+            native.state.master_key_config
+        );
+        assert!(!settings.settings().extras.contains_key("syncPrefs"));
+    }
+
+    #[test]
     fn reopen_verifies_key_and_restores_encrypted_base_until_explicit_lock() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -138,9 +345,10 @@ mod tests {
         assert!(next.unlocked_credentials().is_some());
         let mut other = open(root, system.clone());
         other.set_device_name("Another process").unwrap();
-        assert!(next
-            .assert_saved_config(next.state.master_key_config.as_ref())
-            .is_err());
+        assert!(
+            next.assert_saved_config(next.state.master_key_config.as_ref())
+                .is_err()
+        );
         assert!(next.lock_master_key());
         assert!(!next.can_restore_session());
         assert!(open(root, system).prepare_session().is_none());
@@ -170,12 +378,14 @@ mod tests {
         let wrong = open(root, system);
         assert!(wrong.prepare_session().is_none());
         assert!(wrong.unlocked_credentials().is_none());
-        assert!(wrong
-            .remembered
-            .as_ref()
-            .unwrap()
-            .get_secret(SLOT)
-            .unwrap()
-            .is_none());
+        assert!(
+            wrong
+                .remembered
+                .as_ref()
+                .unwrap()
+                .get_secret(SLOT)
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -47,6 +47,19 @@ impl SyncRuntime {
     /// `tombstones`, `strategy`, and `master_key_config` across app restarts.
     pub fn new(checkpoints_dir: PathBuf) -> Self {
         let state_path = Self::state_file_path(&checkpoints_dir);
+        if let Some(runtime) = Self::load_existing(checkpoints_dir.clone()) {
+            return runtime;
+        }
+        let mut runtime = Self::empty(checkpoints_dir);
+        runtime.history = history::load(&runtime.state.checkpoints_dir);
+        if state_path.try_exists().unwrap_or(true) || runtime.persist_state().is_err() {
+            runtime.desktop_pending = true;
+        }
+        runtime
+    }
+
+    pub(super) fn load_existing(checkpoints_dir: PathBuf) -> Option<Self> {
+        let state_path = Self::state_file_path(&checkpoints_dir);
         if let Ok(raw) = fs::read_to_string(&state_path) {
             if let Ok(persisted) = serde_json::from_str::<PersistedSyncRuntimeState>(&raw) {
                 let security_state = if persisted.master_key_config.is_some() {
@@ -54,7 +67,8 @@ impl SyncRuntime {
                 } else {
                     SecurityState::NoKey
                 };
-                return Self {
+                return Some(Self {
+                    desktop_pending: false,
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
                     review_snapshot: None,
@@ -93,18 +107,15 @@ impl SyncRuntime {
                         checkpoints_dir,
                     },
                     crypto: WebCryptoCompatibleCrypto,
-                };
+                });
             }
         }
-
-        let mut runtime = Self::empty(checkpoints_dir);
-        runtime.history = history::load(&runtime.state.checkpoints_dir);
-        let _ = runtime.persist_state();
-        runtime
+        None
     }
 
     fn empty(checkpoints_dir: PathBuf) -> Self {
         Self {
+            desktop_pending: false,
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,
@@ -342,6 +353,8 @@ impl SyncRuntime {
 
     pub fn unlock_master_key(&mut self, password: &str) -> Result<DerivedMasterKey, DomainError> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
+        if self.desktop_pending { return Err(DomainError::DecryptionFailed); }
+        let configured = self.state.master_key_config.is_some();
         // Reopening the gate after another process synced reloads its committed replica.
         if let Ok(raw)=fs::read(Self::state_file_path(&self.state.checkpoints_dir)) {
             let saved:PersistedSyncRuntimeState=serde_json::from_slice(&raw).map_err(|e|DomainError::Storage(e.to_string()))?;
@@ -352,6 +365,9 @@ impl SyncRuntime {
                 self.remembered = remembered;
                 self.include_chat_history=chats;
             }
+        }
+        if self.desktop_pending || configured != self.state.master_key_config.is_some() {
+            return Err(DomainError::DecryptionFailed);
         }
         let config = self.state.master_key_config.as_ref();
         let (key, created_config) = if let Some(config) = config {

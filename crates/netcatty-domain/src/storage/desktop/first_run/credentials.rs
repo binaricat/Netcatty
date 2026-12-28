@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 pub(super) mod recovery;
 pub(super) use recovery::open_file_passphrases;
 
-pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
+pub(in crate::storage::desktop) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
     let state = load(root)?;
     state.decrypt(blob).map(Zeroizing::new)
 }

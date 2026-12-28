@@ -23,6 +23,7 @@ mod db;
 #[path = "desktop/test_db.rs"]
 mod db;
 mod display;
+pub(super) mod sync_handoff;
 #[cfg(target_os = "macos")]
 mod fields;
 mod indexed_db;
@@ -229,6 +230,7 @@ impl Desktop {
             && !reader.contains("netcatty_connection_logs_v1")?
             && !reader.contains(REMOTE_CERTS)?
             && !reader.contains(REMOTE_AUDIT)?
+            && !reader.contains(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG)?
             && !reader.read(SESSION_RESTORE)?
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .is_some_and(|v| v["version"] == 1 && v["activeTabId"].is_string()

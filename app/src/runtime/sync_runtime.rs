@@ -189,6 +189,7 @@ static SHARED_SYNC_RUNTIMES: OnceLock<SyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex
 
 /// Orchestrates zero-knowledge cloud sync, safety guards, durable sync metadata, and encrypted local backups.
 pub struct SyncRuntime {
+    pub(crate) desktop_pending: bool,
     awaiting_download: Option<reset::Recovery>,
     pub(crate) plugin_host: super::cloud_connections::plugin::Host,
     pub(crate) schedule: Schedule,

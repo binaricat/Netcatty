@@ -104,8 +104,7 @@ fn build_mirror_provider(
     Ok(provider)
 }
 
-fn mirrors(host: &cloud_connections::plugin::Host, settings: &SettingsRuntime, vault: &VaultRuntime) -> Result<Vec<Mirror>, DomainError> {
-    let mut connections = cloud_connections::list(settings);
+fn mirrors(host: &cloud_connections::plugin::Host, mut connections: BTreeMap<String, Connection>, vault: &VaultRuntime) -> Result<Vec<Mirror>, DomainError> {
     let mut mirrors = Vec::new();
     let plugins = if connections.keys().any(|id| netcatty_domain::models::is_plugin_cloud_provider_id(id)) {
         host.upgrade().ok_or_else(||DomainError::SyncBlocked(cloud_connections::plugin::UNAVAILABLE.into()))?
@@ -161,7 +160,11 @@ impl SyncRuntime {
             if automatic.is_some() { return Ok(()); }
             return Err(DomainError::SyncBlocked("Review one provider in Sync settings after restoring history.".into()));
         }
-        let mut mirrors = mirrors(&self.plugin_host, settings, vault)?;
+        let replica = self.replica_status(&key)?.0;
+        let connections = if automatic.is_some() {
+            cloud_connections::automatic(settings, replica)
+        } else { cloud_connections::list(settings) };
+        let mut mirrors = mirrors(&self.plugin_host, connections, vault)?;
         if mirrors.is_empty() {
             return Err(DomainError::SyncBlocked(
                 "Connect a cloud provider first.".into(),
@@ -173,7 +176,7 @@ impl SyncRuntime {
             .get("syncPrefs")
             .and_then(|p| p["chatHistory"].as_bool())
             .unwrap_or(false);
-        if self.replica_status(&key)?.0 {
+        if replica {
             for mirror in &mut mirrors {
                 stop::checkpoint()?;
                 mirror.refresh_if_needed(settings, vault, false).await?;
@@ -475,12 +478,12 @@ impl SyncRuntime {
         if self.replica_paused || self.gist_restore_pending {
             return Ok(CloudInspection::Paused);
         }
-        let mirrors = mirrors(&self.plugin_host, settings, vault)?;
+        let replica = self.replica_status(&key)?.0;
+        let mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
         let Some(first) = mirrors.first() else {
             return Ok(CloudInspection::Paused);
         };
         let local = vault.cloud_payload()?;
-        let replica = self.replica_status(&key)?.0;
         if let Some(dav) = mirrors.iter().find(|m| m.id == "webdav") {
             if (self.schedule.webdav_review_required || self.webdav_review(dav.provider.as_ref())?.is_some())
                 && (replica || mirrors.len() == 1 || !local.has_vault_entities())
@@ -597,9 +600,10 @@ impl SyncRuntime {
                 "The local vault changed. Review recovery again.".into(),
             ));
         }
-        let mut mirrors = mirrors(&self.plugin_host, settings, vault)?;
+        let replica = self.replica_status(&key)?.0;
+        let mut mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
         let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
-        if self.replica_status(&key)?.0 {
+        if replica {
             let preview = self
                 .preview_replica_recovery(&providers, &password, &key)
                 .await?;
