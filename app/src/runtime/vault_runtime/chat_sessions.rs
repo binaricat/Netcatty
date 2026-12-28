@@ -197,7 +197,7 @@ impl ChatSessionStore {
                 _ => true,
             }
         });
-        self.save_with_task_evidence(record, expected, cap, false, replacement.then(Vec::new))
+        self.save_with_task_evidence(record, expected, cap, false, replacement.then(Vec::new)).map(|(merged,_)| merged)
     }
 
     /// `task_update`: None leaves existing evidence untouched, empty revokes
@@ -209,12 +209,13 @@ impl ChatSessionStore {
         cap: Option<usize>,
         task_capture: bool,
         mut task_update: Option<Vec<String>>,
-    ) -> Result<Option<Value>, DomainError> {
+    ) -> Result<(Option<Value>, bool), DomainError> {
         if let Some(limit) = cap {
             netcatty_catty_core::retain_messages(&mut record, limit);
         }
         let mut merged = None;
         let mut pending_task = None;
+        let mut task_warning = false;
         let id = record["id"].clone();
         let conflict = || DomainError::Storage("Chat conflict. Reopen History and review before retrying.".into());
         self.edit_chats(|latest| {
@@ -270,16 +271,19 @@ impl ChatSessionStore {
                     if scope_changed || task_update.as_ref().is_some_and(Vec::is_empty) {
                         self.forget_task_evidence(key)?;
                     } else if let Some(excerpts) = task_update.as_deref() {
-                        pending_task = self.stage_task_evidence(saved, excerpts);
+                        match self.stage_task_evidence(saved, excerpts) {
+                            Ok(proof) => pending_task = proof,
+                            Err(()) => task_warning = true,
+                        }
                     }
                 }
             }
             Ok(())
         })?;
         if let Some(proof) = pending_task {
-            super::chat_proof::publish(proof);
+            task_warning |= !super::chat_proof::publish_task_evidence(proof);
         }
-        Ok(merged)
+        Ok((merged,task_warning))
     }
     pub(crate) fn merge_cloud_histories(
         &self,

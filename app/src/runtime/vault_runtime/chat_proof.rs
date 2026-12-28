@@ -17,6 +17,13 @@ struct TaskEvidence {
     excerpts: Vec<String>,
 }
 
+pub(super) struct PendingTaskProof {
+    key: String,
+    value: String,
+    path: std::path::PathBuf,
+    bytes: Vec<u8>,
+}
+
 fn task_account(root: &Path, id: &str, slot: u8) -> String {
     format!("task-v1-{}-{slot}", account(root, id))
 }
@@ -119,13 +126,11 @@ fn read_task_slot(root: &Path, row: &Value, slot: u8) -> Result<Option<TaskEvide
     Ok(Some(record))
 }
 
-fn newest_task(root: &Path, row: &Value, staging: bool) -> Result<Option<(u8, TaskEvidence)>, ()> {
-    let a = read_task_slot(root,row,0);
-    let b = read_task_slot(root,row,1);
-    // Never overwrite a slot we could not inspect during a credential outage.
-    // On read, a separately authenticated older slot still remains usable.
-    if staging && (a.is_err() || b.is_err()) { return Err(()); }
-    match (a.ok().flatten(),b.ok().flatten()) {
+fn newest_task(root: &Path, row: &Value) -> Result<Option<(u8, TaskEvidence)>, ()> {
+    // An unreadable newer slot may contain a later amendment. Fail closed
+    // to visible user rows instead of replaying a possibly superseded task.
+    // Neither file is changed, so the prior proof remains recoverable.
+    match (read_task_slot(root,row,0)?,read_task_slot(root,row,1)?) {
         (Some(a), Some(b)) => {
             if a.sequence == b.sequence { return Err(()); }
             Ok(Some(if a.sequence > b.sequence { (0,a) } else { (1,b) }))
@@ -162,32 +167,33 @@ impl ChatSessionStore {
     /// Require the same root/chat/scope and independently stored credential
     /// proof; tampered, missing, copied or malformed sidecars are inert.
     pub(crate) fn authenticated_task_evidence(&self, row: &Value) -> Option<Vec<String>> {
-        newest_task(self.0.root_dir(),row,false).ok().flatten().map(|(_,record)|record.excerpts)
+        newest_task(self.0.root_dir(),row).ok().flatten().map(|(_,record)|record.excerpts)
     }
 
     /// Stage only new authoritative quotes during an actual retention write.
     /// Write the inactive slot, so an aborted vault commit or failed keyring
     /// publication cannot erase the last authenticated generation. An invalid
     /// unpublished slot is reusable, but its contents are never trusted.
-    pub(super) fn stage_task_evidence(&self, row: &Value, newly_dropped: &[String]) -> Option<(String, String)> {
-        let id = row["id"].as_str()?;
+    pub(super) fn stage_task_evidence(&self, row: &Value, newly_dropped: &[String]) -> Result<Option<PendingTaskProof>, ()> {
+        let id = row["id"].as_str().ok_or(())?;
         let root = self.0.root_dir();
-        let (slot, sequence, previous) = match newest_task(root,row,true).ok()? {
-            Some((active,record)) => (1-active,record.sequence.checked_add(1)?,record.excerpts),
+        let (slot, sequence, previous) = match newest_task(root,row)? {
+            Some((active,record)) => (1-active,record.sequence.checked_add(1).ok_or(())?,record.excerpts),
             None => (0,1,Vec::new()),
         };
         let excerpts = netcatty_transport::AiTurnRequest::retained_user_excerpts(
             previous.iter().chain(newly_dropped).map(String::as_str),
         );
-        if excerpts == previous { return None; }
+        if excerpts == previous { return Ok(None); }
         let key = task_account(root,id,slot);
         let nonce = *uuid::Uuid::new_v4().as_bytes();
         let record = TaskEvidence { sequence, nonce, excerpts };
-        let digest = task_digest(root,row,&record)?;
-        let bytes = serde_json::to_vec(&record).ok()?;
-        if bytes.len() as u64 > TASK_MAX_FILE { return None; }
-        crate::runtime::settings_runtime::write_atomic(&root.join(TASK_DIR).join(&key), &bytes).ok()?;
-        Some((key, proof(&nonce, digest)))
+        let digest = task_digest(root,row,&record).ok_or(())?;
+        let bytes = serde_json::to_vec(&record).map_err(|_| ())?;
+        if bytes.len() as u64 > TASK_MAX_FILE { return Err(()); }
+        let path = root.join(TASK_DIR).join(&key);
+        crate::runtime::settings_runtime::write_atomic(&path, &bytes).map_err(|_| ())?;
+        Ok(Some(PendingTaskProof { key, value:proof(&nonce,digest), path, bytes }))
     }
 
     pub(super) fn forget_summary(&self, id: &str) -> Result<(), DomainError> {
@@ -218,6 +224,15 @@ impl ChatSessionStore {
 
 pub(super) fn publish((key, value): (String, String)) {
     credential(key, Some(value));
+}
+
+pub(super) fn publish_task_evidence(pending: PendingTaskProof) -> bool {
+    // A concurrent save or deletion may have replaced/revoked this slot
+    // before the post-commit proof could publish. Never report that as saved.
+    let still_staged = || read_task_file(&pending.path).as_deref() == Some(pending.bytes.as_slice());
+    still_staged()
+        && credential_result(pending.key.clone(),Some(pending.value.clone())).is_ok()
+        && still_staged()
 }
 
 fn proof(nonce: &[u8], digest: [u8; 32]) -> String {
@@ -322,9 +337,9 @@ fn task_evidence_rotation_keeps_last_authenticated_generation() {
     let store = ChatSessionStore::new(root.clone());
     let row = serde_json::json!({"id":"fixture","agentId":"catty","title":"fixture","updatedAt":1,"scope":{"type":"global"},"messages":[]});
     store.save(row.clone(),None).unwrap();
-    let stage = |text: &str| store.stage_task_evidence(&row,&[text.to_owned()]).unwrap();
+    let stage = |text: &str| store.stage_task_evidence(&row,&[text.to_owned()]).unwrap().unwrap();
     let evidence = || store.authenticated_task_evidence(&row).unwrap_or_default();
-    publish(stage("Use batch B3"));
+    assert!(publish_task_evidence(stage("Use batch B3")));
     assert_eq!(evidence(),["Use batch B3"]);
     let other_root = root.with_file_name("copied-profile");
     let other_store = ChatSessionStore::new(other_root.clone());
@@ -338,33 +353,54 @@ fn task_evidence_rotation_keeps_last_authenticated_generation() {
     // The vault commit never happened: authenticated previous slot survives.
     let _unpublished = stage("Use batch B4");
     assert_eq!(evidence(),["Use batch B3"]);
-    publish(stage("Use batch B4"));
+    assert!(publish_task_evidence(stage("Use batch B4")));
     assert_eq!(evidence(),["Use batch B3","Use batch B4"]);
     // Credential publication to inactive slot fails. Last authenticated slot
     // remains readable, and a later authoritative eviction can repair it.
     let blocked = stage("Use batch B3");
-    let path = keyring.join(&blocked.0);
+    let path = keyring.join(&blocked.key);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    publish(blocked);
-    assert_eq!(evidence(),["Use batch B3","Use batch B4"]);
+    assert!(!publish_task_evidence(blocked));
+    assert!(evidence().is_empty(),"unreadable newer proof must not replay a stale task");
     fs::remove_dir(&path).unwrap();
-    publish(stage("Use batch B3"));
+    assert_eq!(evidence(),["Use batch B3","Use batch B4"],"previous authenticated file is still recoverable");
+    assert!(publish_task_evidence(stage("Use batch B3")));
     assert_eq!(evidence(),["Use batch B3","Use batch B4","Use batch B3"]);
     // Late proof publication cannot recreate a revoked slot.
     let late = stage("Use batch B5");
     store.delete("fixture").unwrap();
-    publish(late);
+    assert!(!publish_task_evidence(late));
     store.save(row.clone(),None).unwrap();
     assert!(evidence().is_empty());
     // First-ever publication failure cannot permanently block new evidence.
     let first = stage("Unpublished task");
-    let path = keyring.join(&first.0);
+    let path = keyring.join(&first.key);
     if path.is_file() { fs::remove_file(&path).unwrap(); }
     fs::create_dir(&path).unwrap();
-    publish(first);
+    assert!(!publish_task_evidence(first));
     assert!(evidence().is_empty());
     fs::remove_dir(&path).unwrap();
-    publish(stage("New authoritative task"));
+    assert!(publish_task_evidence(stage("New authoritative task")));
+    assert_eq!(evidence(),["New authoritative task"]);
+    // A genuine vault save still commits when keyring publication is blocked.
+    // It returns a separate warning rather than silently losing cold evidence.
+    let blocked_key = task_account(&root,"fixture",1);
+    let path = keyring.join(blocked_key);
+    if path.is_file() { fs::remove_file(&path).unwrap(); }
+    fs::create_dir(&path).unwrap();
+    let before = store.read().unwrap().remove(0);
+    let mut proposed = before.clone();
+    proposed["messages"] = serde_json::json!([{"id":"new","role":"user","content":"new visible request","timestamp":2}]);
+    let (_,warning) = store.save_with_task_evidence(proposed.clone(),Some(&before),Some(500),true,Some(vec!["New evicted amendment".into()])).unwrap();
+    assert!(warning);
+    assert_eq!(store.read().unwrap(),[proposed.clone()]);
+    assert!(evidence().is_empty());
+    let mut next = proposed.clone();
+    next["messages"].as_array_mut().unwrap().push(serde_json::json!({"id":"next","role":"user","content":"next visible request","timestamp":3}));
+    let (_,warning) = store.save_with_task_evidence(next.clone(),Some(&proposed),Some(500),true,Some(vec!["Another evicted amendment".into()])).unwrap();
+    assert!(warning,"staging unavailable must also be reported, not silently lost");
+    assert_eq!(store.read().unwrap(),[next]);
+    fs::remove_dir(path).unwrap();
     assert_eq!(evidence(),["New authoritative task"]);
 }

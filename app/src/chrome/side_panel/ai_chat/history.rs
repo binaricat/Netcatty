@@ -475,11 +475,11 @@ impl LiveChatSession {
         scope: &ChatScope,
         settings_dir: Option<&std::path::Path>,
         recovery: &recovery::Queue,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let prior = self.source.as_deref();
         let mut record = self.record(scope);
         if prior == Some(&record) && self.stored.as_ref().is_some_and(|stored| stored["externalSessionId"] == record["externalSessionId"]) {
-            return Ok(());
+            return Ok(None);
         }
         let settings = settings_dir.and_then(|dir| SettingsRuntime::open_in_dir(dir.to_owned()).ok());
         let cap = settings.as_ref().map_or(Some(200), SettingsRuntime::local_message_cap);
@@ -542,7 +542,7 @@ impl LiveChatSession {
         } else {
             store.has_task_evidence(&self.id).then(Vec::new)
         };
-        let merged = store
+        let (merged, task_warning) = store
             .save_with_task_evidence((*stored).clone(), self.stored.as_deref(), cap, evidence_allowed, task_update)
             .map_err(|error| {
                 let copy = ChatSessionStore::conflict_record(self.record(scope));
@@ -554,6 +554,7 @@ impl LiveChatSession {
                     }
                 }
             })?;
+        let warning = task_warning.then(|| "Chat saved, but older task excerpts could not be authenticated. They may be unavailable after reopening.".to_owned());
         if let Some(row) = merged {
             let mut fresh = Self::from_record(row).expect("validated merged chat");
             fresh.messages = fresh.open_messages();
@@ -563,7 +564,7 @@ impl LiveChatSession {
                 if let Some(current) = live.remove(&message.id) { *message = current; }
             }
             *self = fresh;
-            return Ok(());
+            return Ok(warning);
         }
         if trimmed {
             let keep = full["messages"]
@@ -578,7 +579,7 @@ impl LiveChatSession {
         }
         self.stored = Some(stored);
         self.source = Some(full);
-        Ok(())
+        Ok(warning)
     }
 
 }
@@ -799,9 +800,16 @@ impl LiveAiPanelRuntime {
         {
             return true;
         }
-        if let Err(error) = session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
-            self.panel_command_note = Some(error);
-            return false;
+        match session.save(store, &self.scope, self.settings_dir.as_deref(), &self.recovery) {
+            Ok(Some(warning)) => {
+                crate::chrome::overlays::toast_warning(warning.clone(), Some("Catty".into()));
+                self.panel_command_note = Some(warning);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.panel_command_note = Some(error);
+                return false;
+            }
         }
         self.reply.messages.clone_from(&session.messages);
         true
