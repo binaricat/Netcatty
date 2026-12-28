@@ -32,7 +32,7 @@ on:
         default: false
       signed_zip_only_test:
         type: boolean
-        description: Build only a signed and notarized ARM64 updater ZIP for an isolated update test, not a Release
+        description: Build only a signed and notarized ARM64 legacy migration ZIP for an isolated Electron update test, not a Release
         default: false
   push:
     branches: [main]
@@ -493,6 +493,9 @@ jobs:
         with:
           name: netcatty-darwin-arm64-${{ needs.select-targets.outputs.release == 'true' && 'release' || 'developer-id' }}
           path: signed/arm64
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
       - name: Verify legacy metadata generator
         run: python3 -m unittest discover -s scripts/packaging -p test_legacy_mac_metadata.py
       - name: Generate legacy Mac channel candidate
@@ -501,6 +504,13 @@ jobs:
           python3 scripts/packaging/legacy-mac-metadata.py --version "$version" \
             --release-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --x64 signed/x64 --arm64 signed/arm64 --output dist/latest-mac.yml
+          # Exercise the exact generated feed using each architecture's actual
+          # pinned old updater, including genuine candidate SHA512 and size.
+          for arch in x64 arm64; do
+            python3 scripts/packaging/check-electron-mac-feed.py \
+              "signed/$arch/Netcatty-$version-migration-mac-$arch.zip" \
+              --arch "$arch" --feed dist/latest-mac.yml
+          done
           (cd dist && sha256sum latest-mac.yml > SHA256SUMS)
       - uses: actions/upload-artifact@v7.0.2
         with:

@@ -5,12 +5,16 @@ come from that same hash-verified ASAR, not a mutable npm download.
 """
 import argparse
 import json
+import hashlib
+import shutil
+import zipfile
+import mac_package_roles
 from pathlib import Path
 import subprocess
 import tempfile
 
 
-def run(asar):
+def run(asar, feed=None):
     with asar.open("rb") as stream, tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         header = stream.read(16)
@@ -50,11 +54,36 @@ def run(asar):
         visit(index["files"]["node_modules"], root / "node_modules")
         (root / "package.json").write_text("{}")
         subprocess.run(["node", Path(__file__).resolve().parents[1] / "test-lab/mac-release-selection.cjs",
-                        root, asar, "1.2.4"], check=True)
+                        root, asar, "1.2.4", *([feed] if feed else [])], check=True)
+
+
+def check_migration(migration, arch, feed):
+    # Metadata generation already measured the artifact; recheck the pinned
+    # nested reference before extracting the original updater without macOS.
+    mac_package_roles.inspect(migration, arch, True)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        old = root / "reference.zip"
+        with zipfile.ZipFile(migration) as outer, outer.open(mac_package_roles.BACKUP) as src, old.open("xb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        with old.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != mac_package_roles.ROLLBACK[arch]:
+                raise ValueError("Extracted old reference ZIP differs from pinned hash")
+        asar = root / "app.asar"
+        with zipfile.ZipFile(old) as inner, inner.open(mac_package_roles.APP + "Contents/Resources/app.asar") as src, asar.open("xb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        run(asar, feed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("asar", type=Path)
+    parser.add_argument("input", type=Path, help="verified app.asar or migration ZIP with --arch")
+    parser.add_argument("--arch", choices=mac_package_roles.ROLLBACK)
+    parser.add_argument("--feed", type=Path)
     args = parser.parse_args()
-    run(args.asar)
+    if args.arch:
+        if not args.feed:
+            parser.error("--arch requires --feed")
+        check_migration(args.input, args.arch, args.feed)
+    else:
+        run(args.input, args.feed)

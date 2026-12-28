@@ -77,33 +77,36 @@ esac
 # components BEFORE sealing the outer envelope; never modify a sealed app.
 migration="$work/migration/Netcatty.app"
 [[ ! -e "$res/rollback.zip" && ! -L "$res/rollback.zip" ]]
-if [[ ${2:-} != --zip-only ]]; then
-  mkdir -p "$work/migration"
-  ditto "$app" "$migration"
-  # Even ad-hoc CI tests carry the authentic offline rescue bytes, but their
-  # outer signature is never eligible for a production Electron update.
-  rollback="$migration/Contents/Resources/rollback.zip"
-  curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$rollback"
-  echo "$rollback_digest  $rollback" | shasum -a 256 -c -
-  ditto -xk "$rollback" "$work/verified-rollback"
-  python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
-  spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
-  python3 scripts/packaging/check-electron-mac-feed.py "$work/verified-rollback/Netcatty.app/Contents/Resources/app.asar"
+mkdir -p "$work/migration"
+ditto "$app" "$migration"
+# Even ad-hoc CI tests carry the authentic offline rescue bytes, but their
+# outer signature is never eligible for a production Electron update.
+rollback="$migration/Contents/Resources/rollback.zip"
+curl -fsSL --retry 4 "https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-mac-$arch.zip" -o "$rollback"
+echo "$rollback_digest  $rollback" | shasum -a 256 -c -
+ditto -xk "$rollback" "$work/verified-rollback"
+python3 scripts/check-macos-handoff.py "$work/verified-rollback/Netcatty.app"
+spctl -a -t exec -vv "$work/verified-rollback/Netcatty.app"
+python3 scripts/packaging/check-electron-mac-feed.py "$work/verified-rollback/Netcatty.app/Contents/Resources/app.asar"
+migration_zip="dist/Netcatty-$version-migration-mac-$arch.zip"
+if [[ ${2:-} == --zip-only ]]; then
+  # Preserve the existing private signed Electron handoff lab: exactly one
+  # full migration ZIP, with the real offline rescue and all recovery tests.
+  [[ "$identity" != - ]]
+  complete_bundle "$migration" migration
+  ditto -c -k --keepParent "$migration" "$migration_zip"
+  exit 0
 fi
 complete_bundle "$app" native
 ditto -c -k --keepParent "$app" "$base.zip"
-if [[ ${2:-} == --zip-only ]]; then
-  [[ "$identity" != - ]]  # Explicit signed native lab ZIP, never a release.
-  exit 0
-fi
 complete_bundle "$migration" migration
-ditto -c -k --keepParent "$migration" "dist/Netcatty-$version-migration-mac-$arch.zip"
+ditto -c -k --keepParent "$migration" "$migration_zip"
 python3 scripts/package-macos-dmg.py --app "$app" --output "$base.dmg"
 if [[ "$identity" != - ]]; then
   codesign --timestamp -s "$identity" "$base.dmg"
   notarize "$base.dmg" "$base.dmg"
 fi
-python3 scripts/packaging/mac_package_roles.py "$base.zip" "dist/Netcatty-$version-migration-mac-$arch.zip" "$arch"
+python3 scripts/packaging/mac_package_roles.py "$base.zip" "$migration_zip" "$arch"
 # Inspect the actual mounted DMG as well, not merely the input stage.
 mkdir "$work/mount"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$base.dmg"

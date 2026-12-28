@@ -14,15 +14,15 @@ ditto -xk "$root/reference.zip" "$root/old"
 version=$(plutil -extract CFBundleShortVersionString raw -o - stage/Netcatty.app/Contents/Info.plist)
 native="dist/Netcatty-$version-mac-$arch.zip"
 migration="dist/Netcatty-$version-migration-mac-$arch.zip"
-ditto -xk "$native" "$root/native"
-native_app="$root/native/Netcatty.app"
-test ! -e "$native_app/Contents/Resources/rollback.zip"
-python3 scripts/check-macos-handoff.py "$root/old/Netcatty.app" "$native_app"
-"$native_app/Contents/MacOS/Netcatty" --check-bundled-assets
-if [[ ${SIGNED_ZIP_ONLY_TEST:-false} == true ]]; then
-  exit 0 # Private signed native ZIP-only lab, not a migration package.
+native_app=""
+if [[ ${SIGNED_ZIP_ONLY_TEST:-false} != true ]]; then
+  ditto -xk "$native" "$root/native"
+  native_app="$root/native/Netcatty.app"
+  [[ ! -e "$native_app/Contents/Resources/rollback.zip" && ! -L "$native_app/Contents/Resources/rollback.zip" ]]
+  python3 scripts/check-macos-handoff.py "$root/old/Netcatty.app" "$native_app"
+  "$native_app/Contents/MacOS/Netcatty" --check-bundled-assets
+  python3 scripts/packaging/mac_package_roles.py "$native" "$migration" "$arch"
 fi
-python3 scripts/packaging/mac_package_roles.py "$native" "$migration" "$arch"
 ditto -xk "$migration" "$root/new"
 export NETCATTY_OLD_FIXTURE="$root/old/Netcatty.app"
 export NETCATTY_SIGNED_FIXTURE="$root/new/Netcatty.app"
@@ -69,4 +69,6 @@ cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_re
 # The native successor proof must use the actual slim candidate: no legacy
 # rescue archive is present, and it must retain the exact signed prior native
 # receipt instead of accepting a manually overwritten bundle.
-NETCATTY_SIGNED_FIXTURE="$native_app" cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1
+# The private signed ZIP-only legacy lab retains its prior full fixture and
+# runs this sixth test too. Standard split packages test the actual slim app.
+NETCATTY_SIGNED_FIXTURE="${native_app:-$NETCATTY_SIGNED_FIXTURE}" cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1
