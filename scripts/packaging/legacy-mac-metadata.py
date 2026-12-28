@@ -14,9 +14,10 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import mac_package_roles
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
-ASSETS = (("x64", "zip"), ("arm64", "zip"), ("x64", "dmg"), ("arm64", "dmg"))
+ASSETS = (("x64", "zip"), ("arm64", "zip"))
 
 
 def checked_file(root: Path, name: str) -> tuple[int, str]:
@@ -64,9 +65,13 @@ def create(version: str, release_date: str, x64: Path, arm64: Path) -> str:
         raise ValueError("Pass separate CI artifact directories for each architecture")
     files = []
     for arch, extension in ASSETS:
-        name = f"Netcatty-{version}-mac-{arch}.{extension}"
+        name = f"Netcatty-{version}-migration-mac-{arch}.{extension}"
         try:
             size, digest = checked_file(roots[arch], name)
+            # Exact migration name plus pinned rollback content: a mislabeled
+            # slim ZIP must never be offered to the legacy updater.
+            if mac_package_roles.inspect(roots[arch] / name, arch, True)[0] != version:
+                raise ValueError("Migration bundle version mismatch")
         except OSError as error:
             raise ValueError(f"Missing or unreadable artifact {name}") from error
         files.append((name, size, digest))
@@ -92,7 +97,7 @@ def main() -> None:
         parser.error("Output must be named latest-mac.yml")
     content = create(args.version, args.release_date, args.x64, args.arm64)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    # Publish the metadata file locally only after all four assets validate.
+    # Publish the metadata file locally only after both migration assets validate.
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=args.output.parent, delete=False) as temp:
         temp.write(content)
         temp.flush()

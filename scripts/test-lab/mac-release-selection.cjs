@@ -33,8 +33,9 @@ function modules(archive, version) {
 
 const base = '/binaricat/Netcatty/releases'
 const download = `${base}/download/v2.0.0/`
-// The real, public ZIP names are shared by both update channels.
-const published = arch => `Netcatty-2.0.0-mac-${arch}.zip`
+// The Electron feed intentionally lists only migration ZIPs. Canonical native ZIPs are decoys.
+const published = arch => `Netcatty-2.0.0-migration-mac-${arch}.zip`
+const native = arch => `Netcatty-2.0.0-mac-${arch}.zip`
 // A hypothetical obsolete alias is a decoy; never ship it.
 const obsoleteAlias = arch => `Netcatty-GPUI-2.0.0-macos-${arch}.zip`
 const sha512 = name => createHash('sha512').update(name).digest('base64')
@@ -58,7 +59,7 @@ async function exercise(version, sources, arch, rosetta) {
   const { MacUpdater } = load('MacUpdater')
   const cpu = rosetta ? 'arm64' : arch
   const released = [published('x64'), published('arm64')]
-  const assets = [...released, obsoleteAlias('arm64'), obsoleteAlias('x64'), 'latest-mac.yml',
+  const assets = [...released, native("arm64"), native("x64"), obsoleteAlias('arm64'), obsoleteAlias('x64'), 'latest-mac.yml',
     'netcatty-gpui-update-v1.json', 'netcatty-gpui-update-v1.json.sig']
   async function select(files, listed = assets, fallback = published('x64')) {
     const requests = []
@@ -92,6 +93,9 @@ async function exercise(version, sources, arch, rosetta) {
   await assert.rejects(select(released, assets.filter(n => n !== 'latest-mac.yml')), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' })
   // The provider does not test existence. A missing object still generates the original URL.
   assert.equal(await select(released, assets.filter(n => n !== published(cpu))), published(cpu))
+  // This old updater would accept a canonical slim ZIP if it were in the
+  // feed. The producer must never list one; merely uploading it is safe.
+  assert.equal(await select([native(cpu), ...released]), native(cpu))
   assert.equal(await select([obsoleteAlias(cpu), ...released]), obsoleteAlias(cpu))
   assert.equal(await select([...released, obsoleteAlias(cpu)]), published(cpu))
   assert.equal(await select([], assets, obsoleteAlias(cpu)), obsoleteAlias(cpu))

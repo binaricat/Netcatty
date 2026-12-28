@@ -3,6 +3,9 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
+from test_mac_package_roles import fixture
+import mac_package_roles
 
 import release
 
@@ -20,6 +23,18 @@ class NativeRelease(unittest.TestCase):
             directory.mkdir()
             for name in names + ["recording-tools-source.tar"]:
                 (directory / name).write_bytes(name.encode())
+        # Tiny ZIPs with exact role/layout, substitute only the pinned hash
+        # for test bytes; all production role validation is exercised.
+        self.addCleanup(patch.stopall)
+        patch.dict(mac_package_roles.ROLLBACK, {
+            arch: mac_package_roles.hashlib.sha256(arch.encode()).hexdigest()
+            for arch in ("x64", "arm64")
+        }).start()
+        for arch in ("x64", "arm64"):
+            names = self.assets["darwin-" + arch]
+            folder = self.folder("darwin-" + arch)
+            fixture(folder / names[0], backup=None)
+            fixture(folder / names[2], backup=arch.encode())
         linux = runpy.run_path(str(Path(__file__).with_name("linux-electron-feed.py")))
         for cpu, arch in (("arm64", "aarch64"), ("x64", "x86_64")):
             linux["build_manifest"](self.folder("linux-" + cpu), self.version, arch, 0)
@@ -55,7 +70,7 @@ class NativeRelease(unittest.TestCase):
         self.assertFalse((self.out / "builder-debug.yml").exists())
         uploaded = [dict(name=p.name, size=p.stat().st_size, digest="sha256:" + release.digest(p).hexdigest(),
                          state="uploaded") for p in self.out.iterdir()]
-        self.assertEqual(len(uploaded), 25)
+        self.assertEqual(len(uploaded), 27)
         release.verify_upload(self.out, uploaded)
         with self.assertRaises(ValueError):
             release.verify_upload(self.out, uploaded[:-1])
@@ -81,4 +96,18 @@ class NativeRelease(unittest.TestCase):
     def test_refuse_broken_download_link(self):
         self.notes = self.notes.replace("win-x64.exe", "missing.exe")
         with self.assertRaisesRegex(ValueError, "links"):
+            self.stage()
+
+    def test_refuse_migration_payload_in_canonical_zip(self):
+        folder = self.folder("darwin-x64")
+        fixture(folder / self.assets["darwin-x64"][0], backup=b"x64")
+        self.sums(folder)
+        with self.assertRaisesRegex(ValueError, "Unexpected rollback"):
+            self.stage()
+
+    def test_refuse_slim_payload_in_migration_zip(self):
+        folder = self.folder("darwin-x64")
+        fixture(folder / self.assets["darwin-x64"][2], backup=None)
+        self.sums(folder)
+        with self.assertRaisesRegex(ValueError, "Missing regular legacy rollback"):
             self.stage()

@@ -11,6 +11,7 @@ import runpy
 import stat
 import subprocess
 import tempfile
+import sys
 import zipfile
 from pathlib import Path
 
@@ -47,8 +48,9 @@ def manifest(root, reference=False):
         name = lines[i][9:]
         digest = lines[i+1].removeprefix('    sha512: ')
         size = lines[i+2].removeprefix('    size: ')
-        require(name not in files and re.fullmatch(
-            rf'Netcatty-{re.escape(version)}-mac-(arm64|x64)\.(zip|dmg)', name)
+        pattern = (rf'Netcatty-{re.escape(version)}-mac-(arm64|x64)\.(zip|dmg)'
+                   if reference else rf'Netcatty-{re.escape(version)}-migration-mac-(arm64|x64)\.zip')
+        require(name not in files and re.fullmatch(pattern, name)
             and lines[i+1] == '    sha512: ' + digest and len(base64.b64decode(digest, validate=True)) == 64
             and lines[i+2] == '    size: ' + size and size.isdecimal(), 'invalid or duplicate file')
         files[name] = (int(size), digest)
@@ -58,6 +60,9 @@ def manifest(root, reference=False):
     require(legacy in files and legacy.endswith('.zip') and lines[i] == 'path: ' + legacy
             and lines[i+1] == 'sha512: ' + files[legacy][1]
             and re.fullmatch(r"releaseDate: '[0-9T:.Z-]+'", lines[-1]), 'invalid legacy ZIP mapping')
+    if not reference:
+        expected = [f'Netcatty-{version}-migration-mac-{arch}.zip' for arch in ('x64', 'arm64')]
+        require(list(files) == expected and legacy == expected[0], 'wrong migration channel roles')
     return version, files
 
 
@@ -97,17 +102,18 @@ def unpack(path, dest):
     return dest / APP
 
 
-def bundle(app, version, arch, rollback=None):
+def bundle(app, version, arch, rollback=None, *, native=False):
     require(not app.is_symlink(), 'linked application')
     executable = 'Netcatty'
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     require(info['CFBundleExecutable'] == executable, 'wrong executable')
-    require((info.get('NetcattyNativeRuntime') == 'gpui') if rollback else ('NetcattyNativeRuntime' not in info), 'wrong runtime marker')
+    native = native or rollback is not None
+    require((info.get('NetcattyNativeRuntime') == 'gpui') if native else ('NetcattyNativeRuntime' not in info), 'wrong runtime marker')
     paths = [app / 'Contents/MacOS' / executable, app / HELPER]
     for path in paths:
         require(path.is_file() and path.resolve() == app.resolve() / path.relative_to(app)
                 and os.access(path, os.X_OK) and not path.stat().st_mode & 0o6022, 'unsafe executable')
-    actual, arches = inspect(app, TEAM, bool(rollback))
+    actual, arches = inspect(app, TEAM, native)
     require(actual == tuple(map(int, version.split('.'))) and arches == {arch}, 'version or architecture mismatch')
     subprocess.run(['codesign', '--verify', '--strict', '-R=' + TEAM, paths[1]], check=True)
     subprocess.run(['spctl', '--assess', '--type', 'execute', app], check=True)
@@ -115,6 +121,9 @@ def bundle(app, version, arch, rollback=None):
         backup = app / 'Contents/Resources/rollback.zip'
         require(backup.is_file() and backup.resolve() == app.resolve() / backup.relative_to(app), 'missing rollback')
         compare_backup(backup, rollback)
+    elif native:
+        backup = app / 'Contents/Resources/rollback.zip'
+        require(not backup.exists() and not backup.is_symlink(), 'unexpected native rollback')
     return [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
 
 
@@ -129,18 +138,34 @@ def compare_backup(backup, rollback):
 
 def check(root, cpu, tmp, previous=None):
     version, files = manifest(root, reference=previous is None)
-    # An arm64 Mac falls back to x64 if there are no arm64 rows at all.
-    if previous is not None:
-        for target in ('arm64', 'x64'):
-            name = f'Netcatty-{version}-mac-{target}.zip'
-            require(name in files and (root / name).is_file(), f'missing release ZIP: {name}')
     arch = 'x86_64' if cpu == 'x64' else cpu
     archive, image = [root / f'Netcatty-{version}-mac-{cpu}.{ext}' for ext in ('zip', 'dmg')]
-    for path in (archive, image):
-        media(path, files[path.name])
+    rollback = None
+    if previous:
+        # Unlike Electron builder reference media, GPUI uses direct SHA512
+        # entries, not differential blockmaps. The migration URLs are exclusive.
+        sys.path.insert(0, str(Path(__file__).with_name('packaging')))
+        import mac_package_roles
+        for target in ('x64', 'arm64'):
+            name = f'Netcatty-{version}-migration-mac-{target}.zip'
+            path = root / name
+            require(path.is_file(), f'missing release ZIP: {name}')
+            with path.open('rb') as stream:
+                digest = base64.b64encode(hashlib.file_digest(stream, 'sha512').digest()).decode()
+            require((path.stat().st_size, digest) == files[name], 'migration manifest mismatch')
+            mac_package_roles.verify(root / f'Netcatty-{version}-mac-{target}.zip', path, target)
+        migration = unpack(root / f'Netcatty-{version}-migration-mac-{cpu}.zip', tmp / 'migration')
+        rollback = migration / 'Contents/Resources/rollback.zip'
+        with rollback.open('rb') as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == mac_package_roles.ROLLBACK[cpu],
+                    'extracted rollback differs from pinned Electron ZIP')
+        bundle(migration, version, arch, rollback)
+        subprocess.run(['python3', handoff, previous[1], migration], check=True)
+    else:
+        for path in (archive, image):
+            media(path, files[path.name])
     app = unpack(archive, tmp / 'zip')
-    rollback = previous[0] if previous else None
-    binaries = bundle(app, version, arch, rollback)
+    binaries = bundle(app, version, arch, native=previous is not None)
     if previous:
         subprocess.run(['python3', handoff, previous[1], app], check=True)
     mount = tmp / 'mount'
@@ -149,7 +174,7 @@ def check(root, cpu, tmp, previous=None):
     subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, image], check=True)
     try:
         installed = mount / APP
-        require(bundle(installed, version, arch, rollback) == binaries,
+        require(bundle(installed, version, arch, native=previous is not None) == binaries,
                 'DMG and ZIP executables differ')
         if previous:
             subprocess.run(['python3', handoff, previous[1], installed], check=True)

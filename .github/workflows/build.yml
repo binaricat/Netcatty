@@ -451,7 +451,8 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          ditto -xk dist/Netcatty-*.zip "$work"
+          version=$(plutil -extract CFBundleShortVersionString raw -o - stage/Netcatty.app/Contents/Info.plist)
+          ditto -xk "dist/Netcatty-$version-mac-x64.zip" "$work"
           app="$work/Netcatty.app"
           codesign --verify --deep --strict "$app"
           [[ "$(lipo -archs "$app/Contents/MacOS/Netcatty")" == x86_64 ]]

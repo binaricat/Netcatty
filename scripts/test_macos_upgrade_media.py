@@ -24,7 +24,7 @@ class UpgradeMedia(unittest.TestCase):
         self.root = Path(tmp.name)
 
     def test_media_binding(self):
-        path = self.root / 'Netcatty-2.0.0-mac-arm64.zip'
+        path = self.root / 'Netcatty-2.0.0-migration-mac-arm64.zip'
         path.write_bytes(b'abc')
         digest = base64.b64encode(hashlib.sha512(b'abc').digest()).decode()
         check = base64.b64encode(hashlib.blake2b(b'abc', digest_size=18).digest()).decode()
@@ -34,19 +34,20 @@ class UpgradeMedia(unittest.TestCase):
         yml = self.root / 'latest-mac.yml'
         text = (f'version: 2.0.0\nfiles:\n  - url: {path.name}\n    sha512: {digest}\n    size: 3\n'
                 f"path: {path.name}\nsha512: {digest}\nreleaseDate: '2026-12-23T00:00:00Z'\n")
-        yml.write_text(text)
+        row = text.split('files:\n')[1].split('path: ')[0]
+        full = text.replace(row, row.replace('arm64', 'x64') + row).replace(
+            'path: ' + path.name, 'path: ' + path.name.replace('arm64', 'x64'))
+        yml.write_text(full)
         expected = p['manifest'](self.root)[1][path.name]
         p['media'](path, expected)
+        for bad in [text, text.replace('arm64', 'x64'),
+                    full.replace('-migration-', '-')]:
+            yml.write_text(bad)
+            with self.assertRaises(ValueError):
+                p['manifest'](self.root)
+        yml.write_text(full)
         with self.assertRaisesRegex(ValueError, 'missing release ZIP: .*x64.zip'):
             p['check'](self.root, 'arm64', self.root, previous=True)
-        yml.write_text(text.replace('arm64', 'x64'))
-        with self.assertRaisesRegex(ValueError, 'missing release ZIP: .*arm64.zip'):
-            p['check'](self.root, 'x64', self.root, previous=True)
-        row = text.split('files:\n')[1].split('path: ')[0]
-        yml.write_text(text.replace(row, row + row.replace('arm64', 'x64')))
-        with self.assertRaisesRegex(ValueError, 'missing release ZIP: .*x64.zip'):
-            p['check'](self.root, 'arm64', self.root, previous=True)
-        yml.write_text(text)
         for wrong in [(4, digest), (3, 'bad')]:
             with self.assertRaisesRegex(ValueError, 'manifest mismatch'):
                 p['media'](path, wrong)
@@ -54,9 +55,9 @@ class UpgradeMedia(unittest.TestCase):
             path.write_bytes(bad)
             with self.assertRaises(ValueError):
                 p['media'](path, expected)
-        for bad in [text.replace(row, row + row.replace(path.name, 'Netcatty-GPUI-2.0.0-macos-arm64.zip')),
-                    text.replace('url: ', 'url: ../'), text.replace('.zip', '.dmg'),
-                    text.replace('path: ', 'path: other-'), text + 'version: 1.2.3\n']:
+        for bad in [full.replace(row, row + row.replace(path.name, 'Netcatty-GPUI-2.0.0-macos-arm64.zip')),
+                    full.replace('url: ', 'url: ../'), full.replace('.zip', '.dmg'),
+                    full.replace('path: ', 'path: other-'), full + 'version: 1.2.3\n']:
             yml.write_text(bad)
             with self.assertRaises(ValueError):
                 p['manifest'](self.root)
@@ -144,7 +145,10 @@ class UpgradeMedia(unittest.TestCase):
             backup.write_bytes(b'wrong')
             with self.assertRaisesRegex(ValueError, 'rollback differs'):
                 bundle(app, '2.0.0', 'arm64', old)
+            with self.assertRaisesRegex(ValueError, 'unexpected native rollback'):
+                bundle(app, '2.0.0', 'arm64', native=True)
             backup.unlink()
+            bundle(app, '2.0.0', 'arm64', native=True)
             with self.assertRaisesRegex(ValueError, 'missing rollback'):
                 bundle(app, '2.0.0', 'arm64', old)
 
