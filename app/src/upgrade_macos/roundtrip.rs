@@ -67,7 +67,7 @@ fn mac_content_roundtrip() {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("fixture-only"), "Netcatty").unwrap();
         let script = base.join("roundtrip.cjs");
-        crate::upgrade_macos::write_roundtrip_script(&script).unwrap();
+        super::super::write_roundtrip_script(&script).unwrap();
         let electron = |mode: &str| {
             assert!(
                 Command::new(std::env::var_os("NETCATTY_TEST_ELECTRON").unwrap())
