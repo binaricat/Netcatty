@@ -14,7 +14,7 @@ use netcatty_ui::prelude::{
 
 use crate::chrome::sftp::SftpBoundInput;
 use crate::chrome::sftp::host_picker::render_host_picker;
-use crate::chrome::sftp::column_layout::{ColumnWidths, SftpColumnKey};
+use crate::chrome::sftp::column_layout::{ColumnWidths, SftpColumnKey, SftpColumnVisibility};
 use crate::chrome::sftp::connected_hosts::SftpConnectedHostEntry;
 use crate::chrome::sftp::state::{
     HostPickerEntry, SFTP_COLUMN_HEADER_HEIGHT, SFTP_FOCUS_INDICATOR_SIZE, SFTP_TAB_BAR_HEIGHT,

@@ -488,11 +488,13 @@ pub(super) fn render_column_header<V: 'static>(
     state: &SftpWorkspaceState,
     side: SftpPaneSide,
     tab: &SftpTabState,
+    sort_strip: bool,
     on_action: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     let p = side.id_prefix();
-    let vis = state.column_visibility;
+    let sidebar = side == SftpPaneSide::Sidebar;
+    let vis = if sidebar { SftpColumnVisibility::default() } else { state.column_visibility };
     let pane = state.pane(side);
     let on_menu = on_action.clone();
     let on_menu_key = on_action.clone();
@@ -500,27 +502,30 @@ pub(super) fn render_column_header<V: 'static>(
     // The first cell starts at the header's 16px inset, even after resizing.
     let anchor = std::rc::Rc::new(std::cell::Cell::new(Point::<Pixels>::default()));
     let measured = anchor.clone();
-    div()
-        .on_children_prepainted(move |bounds, _, _| {
+    let header = div()
+        .when(!sidebar, |header| header.on_children_prepainted(move |bounds, _, _| {
             if let Some(name) = bounds.first() {
                 measured.set(point(name.origin.x, name.center().y));
             }
-        })
+        }))
         .id(SharedString::from(format!("sftp-col-header-{p}")))
         .debug_selector(move || format!("sftp-col-header-{p}"))
-        .focusable()
-        .tab_index(0)
-        .aria_label(netcatty_ui::i18n::Messages::current(cx).text("sftp.columns.configure"))
         .w_full()
-        .h(px(SFTP_COLUMN_HEADER_HEIGHT))
         .flex_shrink_0()
-        .px(px(16.))
+        .px(if sidebar { column_padding(side, vis.size, tab.density) } else { px(16.) })
         .bg(tokens.secondary.alpha(0.10))
         .border_b_1()
         .border_color(tokens.border.alpha(0.40))
         .flex()
         .flex_row()
         .items_center()
+        .when(sort_strip, |el| el.flex_wrap().justify_between());
+    let header = if sidebar {
+        header
+    } else {
+        header.focusable()
+        .tab_index(0)
+        .aria_label(netcatty_ui::i18n::Messages::current(cx).text("sftp.columns.configure"))
         .on_mouse_down(MouseButton::Right, cx.listener(move |view, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             on_menu(view, SftpAction::OpenColumnMenu(side,event.position), window, cx);
@@ -535,13 +540,15 @@ pub(super) fn render_column_header<V: 'static>(
                 on_menu_key(view, SftpAction::OpenColumnMenu(side, anchor.get()), window, cx);
             }
         }))
+    };
+    header.when(!sort_strip, |el| el.h(px(SFTP_COLUMN_HEADER_HEIGHT)))
         .child(render_sort_header_cell(
             format!("sftp-col-name-{p}"),
             SftpSortField::Name,
             SftpColumnKey::Name,
             false,
             tokens,
-            side,
+            sort_strip,
             pane,
             tab,
             on_action.clone(),
@@ -554,7 +561,7 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Modified,
                 false,
                 tokens,
-                side,
+                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -568,7 +575,7 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Size,
                 true,
                 tokens,
-                side,
+                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -582,7 +589,7 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Type,
                 true,
                 tokens,
-                side,
+                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -596,7 +603,7 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Owner,
                 true,
                 tokens,
-                side,
+                sort_strip,
                 pane,
                 tab,
                 on_action,
@@ -612,12 +619,13 @@ pub(super) fn render_sort_header_cell<V: 'static>(
     column: SftpColumnKey,
     align_right: bool,
     tokens: &NetcattyTokens,
-    side: SftpPaneSide,
+    sort_strip: bool,
     pane: &SftpPaneState,
     tab: &SftpTabState,
     on_action: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let side = pane.side;
     let active = tab.sort_field == field;
     let fg = tokens.foreground;
     let muted = tokens.muted_foreground;
@@ -631,7 +639,6 @@ pub(super) fn render_sort_header_cell<V: 'static>(
         .relative()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
-        .h_full()
         .flex()
         .flex_row()
         .items_center()
@@ -648,7 +655,11 @@ pub(super) fn render_sort_header_cell<V: 'static>(
             on_action(view, SftpAction::SortBy { side, field }, window, cx);
         }));
 
-    let cell = column_track(cell, side, tab.column_widths, column);
+    let cell = if sort_strip {
+        cell.h(px(28.)).flex_shrink_0().justify_center().px(px(4.))
+    } else {
+        column_track(cell.h_full(), side, tab.column_widths, column)
+    };
 
     let key = match column {
         SftpColumnKey::Name => "sftp.columns.name",
@@ -657,7 +668,11 @@ pub(super) fn render_sort_header_cell<V: 'static>(
         SftpColumnKey::Type => "sftp.columns.kind",
         SftpColumnKey::Owner => "sftp.columns.owner",
     };
-    let label = netcatty_ui::i18n::Messages::current(cx).text(key).to_uppercase();
+    let label = netcatty_ui::i18n::Messages::current(cx).text(key);
+    if sort_strip {
+        // Reserve the arrow so toggling a sort never moves the next target.
+        return cell.child(label).child(arrow().when(!active, |el| el.invisible()));
+    }
     // Reserve the resize gutter inside the track. Padding the flex item itself
     // inflates its zero basis and prevents Modified from shrinking to zero.
     let trailing_arrow = active && !align_right;
@@ -665,7 +680,7 @@ pub(super) fn render_sort_header_cell<V: 'static>(
         .min_w_0()
         .truncate()
         .when(column != SftpColumnKey::Owner && !trailing_arrow, |el| el.mr(px(8.)))
-        .child(label);
+        .child(label.to_uppercase());
     cell.when(active && align_right, |el| el.child(arrow()))
         .child(caption)
         .when(trailing_arrow, |el| el.child(arrow().mr(px(8.))))
