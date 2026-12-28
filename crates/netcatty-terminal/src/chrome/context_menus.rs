@@ -407,7 +407,7 @@ where
         row_indices: Vec::new(),
         cx,
     };
-    let mut menu = pointer_menu_panel(192., colors)
+    let menu = pointer_menu_panel(192., colors)
         .child(items.row(
             if show_host_info_bar {
                 IconName::Eye

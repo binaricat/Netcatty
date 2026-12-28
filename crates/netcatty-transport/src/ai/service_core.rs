@@ -15,6 +15,8 @@ impl CattyAiService {
             redact_mcp_output: true,
             summary_recovery: Default::default(),
             summary_chat: None,
+            successful_summary: Default::default(),
+            summary_epoch: None,
             privacy_bridge: Arc::new(crate::ai_model_privacy::PolicyModelPrivacyBridge::new()),
         })
     }
@@ -23,10 +25,14 @@ impl CattyAiService {
         &self,
         config: Option<netcatty_domain::ai_privacy::AiPrivacyConfig>,
     ) -> Result<(), String> {
-        self.privacy_bridge.set_policy(config)
+        if config.as_ref().is_some_and(|policy| policy.enabled) { self.clear_successful_summary(); }
+        let result = self.privacy_bridge.set_policy(config);
+        if result.is_err() { self.clear_successful_summary(); }
+        result
     }
 
     pub fn mark_privacy_invalid(&self) {
+        self.clear_successful_summary();
         self.privacy_bridge.mark_invalid();
     }
 
@@ -37,6 +43,14 @@ impl CattyAiService {
     /// A chat turn reuses the connection pool and live privacy policy, but
     /// receives its own tool registry and command policy.
     pub fn for_chat_turn(&self, blocklist: Option<Vec<String>>, chat_id: &str) -> Self {
+        self.for_scoped_chat_turn(blocklist, chat_id, None, "")
+    }
+
+    /// Successful memoization is opt-in with an explicit trusted local profile
+    /// and target scope. Unscoped callers still get the existing failure cache.
+    pub fn for_scoped_chat_turn(&self, blocklist: Option<Vec<String>>, chat_id: &str, profile: Option<&std::path::Path>, scope: &str) -> Self {
+        let summary_scope = profile.and_then(|path| summary_recovery::success_scope(path, scope, chat_id));
+        let summary_epoch = self.successful_summary.lock().begin(summary_scope);
         Self {
             client: self.client.clone(),
             mcp_servers: RwLock::new(HashMap::new()),
@@ -45,8 +59,14 @@ impl CattyAiService {
             redact_mcp_output: self.redact_mcp_output,
             summary_recovery: self.summary_recovery.clone(),
             summary_chat: (!chat_id.is_empty()).then(|| chat_id.to_owned()),
+            successful_summary: self.successful_summary.clone(),
+            summary_epoch,
             privacy_bridge: self.privacy_bridge.clone(),
         }
+    }
+
+    pub fn clear_successful_summary(&self) {
+        self.successful_summary.lock().clear();
     }
 
     pub fn set_command_blocklist(&self, blocklist: Option<Vec<String>>) {

@@ -591,7 +591,14 @@ impl LiveAiPanelRuntime {
         false
     }
 
+    pub(super) fn revoke_successful_summary(&self) {
+        if let Some(service) = self.summary_service.upgrade() {
+            service.clear_successful_summary();
+        }
+    }
+
     pub(super) fn leave_chat(&mut self) {
+        self.revoke_successful_summary();
         if self.compacting {
             self.stop_active_stream();
         }
@@ -608,11 +615,13 @@ impl LiveAiPanelRuntime {
 
     pub(super) fn discard_background_reply(&mut self, id: &str) {
         if let Some(mut reply) = self.background_replies.remove(id) {
+            self.revoke_successful_summary();
             reply.stop();
         }
     }
 
     pub(super) fn stop_saved_reply(&mut self, id: &str) {
+        self.revoke_successful_summary();
         if self.active_session_id.as_deref() == Some(id) {
             let agent = self.visible_agent(AiAgentKind::Catty).0;
             self.stop_and_save(agent);

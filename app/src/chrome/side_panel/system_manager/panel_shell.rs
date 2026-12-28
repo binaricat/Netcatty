@@ -4,7 +4,6 @@ use crate::chrome::distro_avatar::{
     render_host_distro_badge_with_override, AvatarSize, HostAvatarOverride,
 };
 
-pub(super) const CYAN_500: u32 = 0x06B6D4;
 pub(super) const ORANGE_500: u32 = 0xF97316;
 
 

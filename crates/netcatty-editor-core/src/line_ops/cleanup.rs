@@ -78,11 +78,11 @@ pub fn join_lines(text: &str, ranges: &[Span]) -> Option<LineEdit> {
         if let Some(previous) = groups.last_mut() {
             let row = line_start(text, range.start);
             let previous_row = line_start(text, previous.end);
-            if previous.is_empty() && previous_row == row {
+            if std::ops::Range::is_empty(previous) && previous_row == row {
                 *previous = range;
                 continue;
             }
-            if row <= previous_row || previous.is_empty() && row == line_end(text, previous.end) {
+            if row <= previous_row || std::ops::Range::is_empty(previous) && row == line_end(text, previous.end) {
                 previous.end = previous.end.max(range.end);
                 continue;
             }

@@ -153,6 +153,7 @@ impl SyncRuntime {
         progress: &mut ProfileProgress,
         automatic: Option<Tick>,
     ) -> Result<(), DomainError> {
+        stop::checkpoint()?;
         let (key, password) = self.unlocked_credentials().ok_or_else(|| {
             DomainError::SyncBlocked("Unlock the master key to sync this vault".into())
         })?;
@@ -174,7 +175,9 @@ impl SyncRuntime {
             .unwrap_or(false);
         if self.replica_status(&key)?.0 {
             for mirror in &mut mirrors {
+                stop::checkpoint()?;
                 mirror.refresh_if_needed(settings, vault, false).await?;
+                stop::checkpoint()?;
             }
             let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
             let verified = match self
@@ -217,6 +220,10 @@ impl SyncRuntime {
         let mut inspect = automatic == Some(Tick::Inspect) && mirrors.len() > 1;
         let mut errors = Vec::new();
         for mirror in &mut mirrors {
+            if let Err(stopped) = stop::next_unit() {
+                if errors.is_empty() { return Err(stopped); }
+                break;
+            }
             if automatic.is_some() && mirror.id == "webdav"
                 && (self.schedule.webdav_review_required || self.webdav_review(mirror.provider.as_ref())?.is_some())
             {
@@ -234,6 +241,7 @@ impl SyncRuntime {
                     continue;
                 }
             }
+            stop::checkpoint()?;
             let before = vault.cloud_payload()?;
             // An unchanged or unreachable first mirror says nothing about the others.
             // Once a change starts a sync, keep the existing downstream merge order.
@@ -262,6 +270,10 @@ impl SyncRuntime {
                     }
                     Ok(CloudInspection::Changed) => inspect = false,
                     Ok(_) => return Err(DomainError::SyncBlocked("Review recovery again.".into())),
+                    Err(DomainError::SyncStopped) => {
+                        if errors.is_empty() { return Err(DomainError::SyncStopped); }
+                        break;
+                    }
                     Err(error) => {
                         progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
                         errors.push((&mirror.connection.name, error));
@@ -329,6 +341,10 @@ impl SyncRuntime {
                     if recovering {
                         break;
                     }
+                }
+                Err(DomainError::SyncStopped) => {
+                    if errors.is_empty() { return Err(DomainError::SyncStopped); }
+                    break;
                 }
                 Err(error) => {
                     progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
@@ -448,6 +464,7 @@ impl SyncRuntime {
         vault: &VaultRuntime,
         settings: &SettingsRuntime,
     ) -> Result<CloudInspection, DomainError> {
+        stop::checkpoint()?;
         let (key, password) = self
             .unlocked_credentials()
             .ok_or_else(|| DomainError::SyncBlocked("Unlock sync first.".into()))?;
@@ -501,10 +518,8 @@ impl SyncRuntime {
         let pkey = cloud_key_rotation::provider_key(mirror.provider.as_ref());
         let credentials = &mirror.credentials;
         let current_resource_id = credentials.sync_resource_id(pkey);
-        let Some(file) = mirror
-            .provider
-            .pull_verified()
-            .await
+        let Some(file) = stop::read(mirror.provider.pull_verified())
+            .await?
             .map_err(|e| DomainError::Storage(e.to_string()))?
         else {
             let decision = decide_remote_changed(

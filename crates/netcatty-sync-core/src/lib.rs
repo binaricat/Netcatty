@@ -140,6 +140,14 @@ impl Schedule {
         self.last_check = last_check;
     }
 
+    /// A user stop is neither a failure nor an acknowledgement of edits.
+    /// Keep the last comparison and pending edits; avoid immediately resuming.
+    pub fn stopped(&mut self, now: Instant) {
+        self.running = false;
+        self.visible_check = false;
+        self.retry_at = Some(now + Duration::from_secs(30));
+    }
+
     pub fn completed(
         &mut self,
         now: Instant,
@@ -165,6 +173,22 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_round_keeps_pending_edits_and_does_not_consume_failure_budget() {
+        let mut schedule = Schedule::default();
+        let now = Instant::now();
+        schedule.manual_success(now);
+        let old = SystemTime::now();
+        assert_eq!(schedule.due(now, Some(old), true, 5), None);
+        let edited = old + Duration::from_secs(1);
+        assert_eq!(schedule.due(now, Some(edited), true, 5), None);
+        assert_eq!(schedule.due(now + Duration::from_secs(3), Some(edited), true, 5), Some(Tick::Edits));
+        schedule.stopped(now + Duration::from_secs(3));
+        assert_eq!(schedule.due(now + Duration::from_secs(32), Some(edited), true, 5), None);
+        assert_eq!(schedule.due(now + Duration::from_secs(33), Some(edited), true, 5), Some(Tick::Edits));
+        assert_eq!(schedule.failures, 0);
+    }
+
     #[test]
     fn intermittent_failures_retry_then_wait_for_a_successful_manual_sync() {
         let mut clock = Schedule::default();

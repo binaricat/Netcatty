@@ -1,5 +1,7 @@
 //! Netcatty native desktop application.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app_icon;
 mod assets;
 mod chrome;
@@ -23,6 +25,8 @@ mod shell;
 mod theme;
 mod tokio_bridge;
 mod ui_bridge;
+#[cfg(windows)]
+mod windows_cli_console;
 #[cfg(all(target_os = "macos", not(all(test, feature = "ui-tests"))))]
 mod upgrade_macos;
 mod upgrade_startup;
@@ -171,6 +175,8 @@ pub fn macos_traffic_light_position() -> Option<Point<Pixels>> {
 compile_error!("native-successor-lab requires macOS with the normal production startup gate");
 
 fn main() {
+    #[cfg(windows)]
+    windows_cli_console::attach_for_cli();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native-successor-lab")) {
         #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
         {

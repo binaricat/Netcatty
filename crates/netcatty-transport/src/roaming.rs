@@ -7,7 +7,6 @@ use bytes::Bytes;
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 

@@ -21,41 +21,6 @@ pub fn render_editor_view<V: 'static>(
     render_editor_view_with_chrome(tokens, state, EditorChromeMode::Tab, on_action, cx)
 }
 
-/// Render `TextEditorTabView` positioned shell (`components/editor/TextEditorTabView.tsx:36-47,123-126`, `sftp-105`):
-/// `absolute top-0 right-0 bottom-0 min-h-0 flex flex-col bg-background` offset by `host_tree_layout_width`,
-/// keeping the host tree sidebar visible alongside editor tabs and hiding inactive tabs non-interactively.
-pub fn render_editor_tab_shell<V: 'static>(
-    tokens: &NetcattyTokens,
-    state: &CodeEditorState,
-    is_visible: bool,
-    host_tree_layout_width: f32,
-    animate_layout: bool,
-    on_action: impl Fn(&mut V, EditorAction, &mut Window, &mut Context<V>) + Clone + 'static,
-    cx: &mut Context<V>,
-) -> impl IntoElement {
-    let shell = get_text_editor_tab_shell_style(is_visible, host_tree_layout_width, animate_layout);
-    div()
-        .id("text-editor-tab-shell")
-        .debug_selector(|| "text-editor-tab-shell".into())
-        .absolute()
-        .top_0()
-        .right_0()
-        .bottom_0()
-        .left(px(shell.left_px))
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .bg(tokens.background)
-        .when(shell.hidden, |el| el.invisible())
-        .child(render_editor_view_with_chrome(
-            tokens,
-            state,
-            EditorChromeMode::Tab,
-            on_action,
-            cx,
-        ))
-}
-
 /// Render the editor view with an explicit `EditorChromeMode` (`Tab`, `Modal`, or `Window`).
 pub fn render_editor_view_with_chrome<V: 'static>(
     tokens: &NetcattyTokens,

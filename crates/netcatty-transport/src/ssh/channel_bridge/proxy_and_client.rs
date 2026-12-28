@@ -727,7 +727,7 @@ impl ReadWriteClone for std::os::unix::net::UnixStream {
     }
 }
 
-pub(super) fn run_proxy_over_std_stream<S: ReadWriteClone>(
+fn run_proxy_over_std_stream<S: ReadWriteClone>(
     mut stream: S,
     token: &str,
     target_host: &str,

@@ -313,13 +313,16 @@ pub(super) fn render_sync_status_and_backups(
     };
     let partial = messages.text("cloudSync.changeKey.partial");
     let localized_status = super::super::sync_feedback::status(&view.state, messages);
-    let status = if view.state.sync_webdav_key_pending
+    let stop = view.stop_sync_status();
+    let status = if stop == Some(true) { messages.text("sync.stopping") }
+    else if view.state.sync_webdav_key_pending
         && !view.state.sync_last_status.starts_with(partial)
     {
         partial
     } else {
         &localized_status
     };
+    let stop_label = messages.text(match stop { Some(true) => "sync.stopping", Some(false) => "sync.stopSync", None => "sync.syncNow" });
     let status_row = setting_row(
         tokens,
         messages.text("cloudSync.status.title"),
@@ -327,10 +330,10 @@ pub(super) fn render_sync_status_and_backups(
         render_outline_button(
             "sync-now-btn",
             tokens,
-            messages.text("sync.syncNow"),
+            stop_label,
             Some(IconName::RefreshCw),
             |this, _, cx| {
-                this.start_manual_sync(cx);
+                if !this.request_stop_sync(cx) { this.start_manual_sync(cx); }
             },
             cx,
         ),

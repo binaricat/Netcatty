@@ -650,6 +650,54 @@ fn app_lock_configured_in_settings_covers_the_open_editor_and_unlocks_from_setti
 }
 
 #[::core::prelude::v1::test]
+fn toolbar_stop_stalled_read_keeps_pending_and_can_sync_again() {
+    use crate::chrome::settings::sync_overview::{header, set_pending};
+    use crate::runtime::cloud_connections::{self, Connection, SyncProviderCredentials};
+    use std::{sync::atomic::Ordering, time::{Duration, Instant}};
+    let dir = tempfile::tempdir().unwrap();
+    let io = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (endpoint, stored, stalled) = io.block_on(crate::runtime::sync_runtime::tests::mock_stalled_gist());
+    let (app, shell, mut main) = super::ui_test_support::offline_window(dir.path());
+    app.background_executor.allow_parking();
+    main.update(|_, cx| shell.update(cx, |s, cx| {
+        let vault = s.vault_runtime.as_mut().unwrap();
+        let mut data = vault.portable_payload().unwrap();
+        data.custom_groups.push("disposable-stop-fixture".into());
+        vault.replace_payload(data).unwrap();
+        let settings = s.settings_runtime.as_mut().unwrap();
+        cloud_connections::remember(settings, vault, "github", &SyncProviderCredentials {
+            github_token: "test-only".into(), github_gist_id: "gist-mock-1".into(), github_api_base: endpoint,
+            ..Default::default()
+        }, Connection { name: "GitHub".into(), ..Default::default() }).unwrap();
+        s.sync_runtime.try_lock().unwrap().unlock_master_key("stop fixture").unwrap();
+        set_pending(settings, true, cx);
+    }));
+    let read = |ui: &mut VisualTestContext| ui.update(|_, cx| header(shell.read(cx).settings_runtime.as_ref(), None, cx));
+    let wait = |ui: &mut VisualTestContext, predicate: &dyn Fn(&crate::chrome::overlays::SyncPopoverSummary) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            ui.run_until_parked();
+            ui.update(|w, cx| w.render_frame(cx));
+            if predicate(&read(ui)) { break; }
+            assert!(Instant::now() < deadline, "status: {:?}", read(ui));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    click(&mut main, "top-tabs-sync");
+    click(&mut main, "sync-popover-sync-now-btn");
+    wait(&mut main, &|s| s.stop == Some(false) && stalled.load(Ordering::SeqCst));
+    click(&mut main, "sync-popover-sync-now-btn");
+    wait(&mut main, &|s| !s.is_syncing);
+    let stopped = read(&mut main);
+    assert!(stopped.pending_edits); assert!(stopped.error_message.is_none()); assert!(stored.lock().is_none());
+    click(&mut main, "sync-popover-sync-now-btn");
+    wait(&mut main, &|s| !s.is_syncing && s.remote_version == Some(1));
+    assert!(read(&mut main).error_message.is_none());
+    assert!(stored.lock().as_ref().is_some_and(|file| !file.contains("disposable-stop-fixture")));
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
 fn toolbar_cloud_account_contacts_provider_syncs_reopens_and_disconnects() {
     use super::ui_test_support::scroll_click;
     use crate::chrome::settings::sync_overview::header;

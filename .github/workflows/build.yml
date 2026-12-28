@@ -51,9 +51,10 @@ jobs:
     outputs:
       release: ${{ steps.guard.outputs.release }}
       matrix: ${{ steps.targets.outputs.matrix }}
+      intel: ${{ steps.targets.outputs.intel }}
+      other: ${{ steps.targets.outputs.other }}
     steps:
       - uses: actions/checkout@v7.0.1
-        if: github.ref_type == 'tag'
         with:
           persist-credentials: false
       - id: guard
@@ -78,39 +79,10 @@ jobs:
           SIGN_MAC: ${{ inputs.sign_mac || false }}
           ZIP_ONLY: ${{ inputs.signed_zip_only_test || false }}
           TRUSTED_LAB_REF: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && github.ref == 'refs/heads/migration/gpui-desktop' }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          targets = {
-              "darwin-arm64": "macos-15",
-              "darwin-x64": "macos-15-intel",
-              "win32-x64": "windows-latest",
-              "linux-x64": "ubuntu-24.04",
-              "linux-arm64": "ubuntu-24.04-arm",
-          }
-          selected = os.environ["REQUESTED_TARGET"]
-          if selected not in ("all", "macos") and selected not in targets:
-              raise SystemExit("Invalid native package target")
-          successor = os.environ["LAB_SUCCESSOR"] == "true"
-          source = os.environ["LAB_SOURCE"] == "true"
-          signed = os.environ["SIGN_MAC"] == "true"
-          zip_only = os.environ["ZIP_ONLY"] == "true"
-          if (successor or source or zip_only) and os.environ["TRUSTED_LAB_REF"] != "true":
-              raise SystemExit("Lab builds require a trusted manual migration-ref run")
-          if source and (successor or selected != "darwin-arm64" or not signed):
-              raise SystemExit("Native lab source must be a signed ARM64 Mac-only source run")
-          if zip_only and (selected != "darwin-arm64" or not signed):
-              raise SystemExit("ZIP-only is restricted to signed ARM64 Mac update labs")
-          if successor and (selected in ("all", "macos") or selected.startswith("darwin-")) and not signed:
-              raise SystemExit("Mac lab successors must be signed")
-          matrix = {"include": [dict(os=runner, target=target) for target, runner in targets.items()
-                                if selected == "all" or selected == target
-                                or (selected == "macos" and target.startswith("darwin-"))]}
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
-          PYTHON
+        run: python3 scripts/packaging/select-targets.py
   build:
     needs: select-targets
+    if: needs.select-targets.outputs.other == 'true'
     name: package-${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
@@ -311,9 +283,201 @@ jobs:
         name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
         run: bash scripts/packaging/check-upgrade.sh
 
+  compile-intel:
+    needs: select-targets
+    if: needs.select-targets.outputs.intel == 'true'
+    name: compile-darwin-x64-on-arm64
+    runs-on: macos-15
+    timeout-minutes: 150
+    outputs:
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_NET_RETRY: '6'
+      RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
+      RUST_TOOLCHAIN: '1.100.1'
+      NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set isolated patch successor version
+        if: inputs.lab_successor
+        run: python3 scripts/test-lab/bump-native-successor-version.py
+      - name: Compile Intel desktop on Apple Silicon
+        env:
+          VITE_SYNC_GITHUB_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GITHUB_CLIENT_ID || '' }}
+          VITE_SYNC_GOOGLE_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GOOGLE_CLIENT_ID || '' }}
+          VITE_SYNC_GOOGLE_CLIENT_SECRET: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GOOGLE_CLIENT_SECRET || '' }}
+          VITE_SYNC_ONEDRIVE_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_ONEDRIVE_CLIENT_ID || '' }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          if [[ "$RELEASE_BUILD" == true ]]; then
+            : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
+          fi
+          command -v nasm || brew install nasm
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin
+          extra=()
+          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
+      - name: Compile Intel recovery launcher on Apple Silicon
+        run: |
+          extra=()
+          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
+      - name: Upload non-release Cargo timing reports
+        if: success() && env.RELEASE_BUILD != 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cargo-timings-darwin-x64
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: error
+          retention-days: 7
+      # Cold cross-compile beats the native warm build; do not add another
+      # GiB-scale cache until an explicit migration of the old Intel cache.
+      - name: Record exact Intel binary provenance
+        run: |
+          mkdir intel-handoff
+          cp target/x86_64-apple-darwin/release/{netcatty-gpui,macos_recovery} intel-handoff/
+          python3 scripts/packaging/intel-handoff.py create intel-handoff
+      - id: handoff
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: internal-intel-binaries-${{ github.run_attempt }}
+          path: intel-handoff/
+          if-no-files-found: error
+          retention-days: 1
+
+  package-intel:
+    needs: [select-targets, compile-intel]
+    name: package-darwin-x64
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_NET_RETRY: '6'
+      RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
+      TARGET_ID: darwin-x64
+      RUST_TOOLCHAIN: '1.100.1'
+      NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
+      SIGNED_ZIP_ONLY_TEST: ${{ inputs.signed_zip_only_test || false }}
+      WRITE_MEDIA_CACHE: ${{ !inputs.lab_successor && !inputs.native_successor_lab_source && github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set isolated patch successor version
+        if: inputs.lab_successor
+        run: python3 scripts/test-lab/bump-native-successor-version.py
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+      - name: Prepare actual Intel package dependencies
+        run: |
+          [[ "$(uname -m)" == x86_64 ]]
+          command -v nasm || brew install nasm
+          test -f "$(brew --prefix)/opt/openssl@3/lib/libssl.3.dylib" || brew install openssl@3
+          python3 -c 'import tomllib'
+      - name: Prepare native clients
+        run: node scripts/prepare-roaming-clients.cjs
+      - name: Restore recording tools cache
+        uses: actions/cache/restore@v6.1.0
+        id: media
+        with:
+          path: |
+            resources/media
+            target/media-tools/*/recording-tools-source.tar
+          key: media-v1-darwin-x64-${{ hashFiles('scripts/prepare-recording-tools.py') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: python3 scripts/prepare-recording-tools.py --resources resources
+      - if: failure()
+        run: tail -n 30 target/media-tools/*/*.log || true
+      - name: Save verified recording tools cache on long-lived refs
+        if: success() && env.WRITE_MEDIA_CACHE == 'true' && steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            resources/media
+            target/media-tools/*/recording-tools-source.tar
+          key: ${{ steps.media.outputs.cache-primary-key }}
+      - name: Require the immutable handoff artifact ID
+        env:
+          HANDOFF_ID: ${{ needs.compile-intel.outputs.artifact-id }}
+        run: '[[ "$HANDOFF_ID" =~ ^[1-9][0-9]*$ ]]'
+      - name: Download exact current-run cross-compiled binaries
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.compile-intel.outputs.artifact-id }}
+          path: intel-handoff
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Validate provenance and stage on Intel
+        run: |
+          python3 scripts/packaging/intel-handoff.py verify intel-handoff
+          mkdir -p target/release dist
+          install -m 755 intel-handoff/netcatty-gpui target/release/netcatty-gpui
+          install -m 755 intel-handoff/macos_recovery target/release/macos_recovery
+          cp target/media-tools/*/recording-tools-source.tar dist/
+          python3 scripts/stage-native-app.py --output stage/Netcatty.app
+          if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then
+            plutil -insert NetcattyPrivateLab -string native-successor-v1 stage/Netcatty.app/Contents/Info.plist
+          fi
+      - if: ${{ !inputs.sign_mac && env.RELEASE_BUILD != 'true' }}
+        run: bash scripts/packaging/mac.sh
+      - if: env.RELEASE_BUILD == 'true' || (inputs.sign_mac && github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop'))
+        name: Developer ID signing and notarization
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          args=(--sign)
+          if [[ "$SIGNED_ZIP_ONLY_TEST" == true ]]; then args+=(--zip-only); fi
+          bash scripts/packaging/mac.sh "${args[@]}"
+      - name: Verify extracted package on native Intel
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          ditto -xk dist/Netcatty-*.zip "$work"
+          app="$work/Netcatty.app"
+          codesign --verify --deep --strict "$app"
+          [[ "$(lipo -archs "$app/Contents/MacOS/Netcatty")" == x86_64 ]]
+          [[ "$(lipo -archs "$app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt")" == x86_64 ]]
+          PATH="" "$app/Contents/MacOS/Netcatty" --check-bundled-assets
+      - name: Digest artifacts
+        run: |
+          cd dist
+          ls Netcatty-*
+          python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: netcatty-darwin-x64-${{ env.RELEASE_BUILD == 'true' && 'release' || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || inputs.sign_mac && 'developer-id' || 'preview' }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - if: (env.RELEASE_BUILD == 'true' || inputs.sign_mac) && !inputs.lab_successor && !inputs.native_successor_lab_source
+        name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          bash scripts/packaging/check-upgrade.sh
+
   legacy-mac-metadata:
     # Always keep both architectures together in one channel.
-    needs: [select-targets, build]
+    needs: [select-targets, build, package-intel]
     if: needs.select-targets.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop'))
     runs-on: ubuntu-24.04
     steps:
@@ -353,7 +517,7 @@ jobs:
 
   publish:
     concurrency: publish-stable
-    needs: [select-targets, build, legacy-mac-metadata, release-tests]
+    needs: [select-targets, build, package-intel, legacy-mac-metadata, release-tests]
     if: needs.select-targets.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -365,6 +529,7 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
+          pattern: netcatty-*
       - name: Check packages and prepare release notes
         run: |
           node .github/scripts/generate-release-note.js
@@ -399,6 +564,7 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           path: tagged/artifacts
+          pattern: netcatty-*
           run-id: ${{ inputs.retry_publish_run }}
           github-token: ${{ github.token }}
       - name: Check packages and prepare release notes

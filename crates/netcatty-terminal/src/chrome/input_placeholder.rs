@@ -2,7 +2,7 @@
 //! terminal field further scales it instead of using the global muted color.
 use gpui_kit::base::input::{InputBaseState, InputEditorStyle, InputModeKind};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::{canvas, AppContext, Entity, Hsla, IntoElement, Styled};
+use gpui_kit::{canvas, Entity, Hsla, IntoElement, Styled};
 
 pub(super) const SEARCH: f32 = 0.4;
 pub(super) const COMPOSE: f32 = 0.7;

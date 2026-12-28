@@ -399,6 +399,7 @@ struct LiveAiPanelRuntime {
     model_picker_providers_view: bool,
     // Conversations (empty on fresh start; zero hardcoded fixtures)
     history_store:Option<ChatSessionStore>,
+    summary_service: std::sync::Weak<CattyAiService>,
     recovery: recovery::Queue,
     scope:ChatScope,
     terminal_chat_selections:HashMap<String,String>,
@@ -467,7 +468,7 @@ impl Default for LiveAiPanelRuntime {
             external_threads: HashMap::new(),
             model_picker_providers_view: false,
             recovery: Default::default(),
-            history_store:None, scope:Default::default(),terminal_chat_selections:Default::default(),renaming:None,history_search:Default::default(),manager:Default::default(),
+            history_store:None, summary_service:std::sync::Weak::new(), scope:Default::default(),terminal_chat_selections:Default::default(),renaming:None,history_search:Default::default(),manager:Default::default(),
             draft_files: Vec::new(),
             selected_user_skills: Vec::new(),
             draft_generation: 0,
@@ -588,3 +589,7 @@ pub(crate) fn plugin_mounts(cx: &App) -> Vec<String> {
             panel.plugin.as_ref().map(|_| panel.scope.composer_key(None))
         }).collect()
 }
+
+#[cfg(test)]
+#[path = "ai_chat/summary_cache_tests.rs"]
+mod summary_cache_tests;

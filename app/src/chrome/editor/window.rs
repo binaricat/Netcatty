@@ -22,14 +22,6 @@ pub const EDITOR_WINDOW_TAB_BAR_HEIGHT: f32 = 32.0;
 pub const EDITOR_WINDOW_HEADER_HEIGHT: f32 = 40.0;
 /// Official macOS traffic-light spacer (`w-[72px]`, `EditorWindowPage.tsx:321`).
 pub const EDITOR_WINDOW_MAC_TRAFFIC_LIGHT_SPACER_W: f32 = 72.0;
-/// Official debounce interval for `reportDetachedEditorDirty` (`150ms`, `EditorWindowPage.tsx:113`).
-pub const DETACHED_DIRTY_REPORT_DEBOUNCE_MS: u64 = 150;
-
-/// Platform helper matching `EditorWindowPage.tsx:31`.
-pub const fn is_mac_platform() -> bool {
-    cfg!(target_os = "macos")
-}
-
 /// Compute OS window title matching `EditorWindowTitle` (`EditorWindowPage.tsx:176-193`,
 /// `EditorWindowPage.performance.test.ts:113,121,126`).
 pub fn compute_editor_window_title(

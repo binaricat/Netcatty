@@ -66,7 +66,6 @@ use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_ui::overlay::Z_DIALOG_POPOVER;
-use netcatty_forms::{NcInput, NcInputSize};
 use netcatty_ui::prelude::{
     NcButton, NcButtonSize, NcButtonVariant, NcCodeEditor, NcPopover,
     RADIUS_MD, RADIUS_SM, UiTokens, Z_POPOVER,
@@ -74,24 +73,24 @@ use netcatty_ui::prelude::{
 
 pub use dialogs::{
     FileOpenerAction, FileOpenerDialogState, FileOpenerSelection, PendingCloseTarget,
-    PendingUnsavedPrompt, UnsavedChangesPromptState, UnsavedChoice, render_file_opener_dialog,
+    UnsavedChangesPromptState, UnsavedChoice, render_file_opener_dialog,
     render_text_editor_modal_shell, render_unsaved_changes_dialog,
 };
 use netcatty_editor_core::{LineEnding, get_text_editor_content_stats, split_utf8_bom};
 #[cfg(test)]
 use netcatty_editor_core::TextEditorContentStats;
 pub use file_utils::{
-    BINARY_EXTENSIONS, EditorHotkeyScheme, EditorKeyBinding, EditorPasteEdit, EditorPasteRange,
-    FileAssociation, FileAssociationStore, FileOpenerType, KeyChord,
-    MAX_BUILTIN_SFTP_EDITOR_BYTES, SUPPORTED_LANGUAGE_TABLE, SupportedLanguage, SystemAppInfo,
-    TextEditorActionConfig, TextEditorActionRegistry,
-    TextEditorTabShellStyle, assert_sftp_file_fits_builtin_editor,
-    build_monaco_paste_edits, get_file_extension, get_language_id, get_language_name,
+    FileAssociationStore, FileOpenerType, SUPPORTED_LANGUAGE_TABLE, SystemAppInfo,
+    assert_sftp_file_fits_builtin_editor, get_language_id, get_language_name,
     get_supported_languages, get_text_editor_tab_shell_style,
-    has_file_extension, is_code_file_name, is_known_binary_file, is_primary_modifier_w_binding,
-    is_text_editor_command_w_enabled, language_badge_for_id, language_id_to_gpui_slug,
-    language_id_to_monaco, matches_editor_key_binding,
-    normalize_posix_path, resolve_language_id,
+    is_known_binary_file, language_badge_for_id, language_id_to_gpui_slug,
+    language_id_to_monaco, normalize_posix_path, resolve_language_id,
+};
+#[cfg(test)]
+use file_utils::{
+    EditorHotkeyScheme, EditorKeyBinding, EditorPasteRange, MAX_BUILTIN_SFTP_EDITOR_BYTES,
+    TextEditorActionConfig, TextEditorActionRegistry, build_monaco_paste_edits, get_file_extension,
+    has_file_extension, is_code_file_name, is_text_editor_command_w_enabled,
 };
 pub use save_coordinator::{
     EditorSavingState, EditorTabSaveRegistry, EditorViewState, SaveFinishDecision,
@@ -99,17 +98,14 @@ pub use save_coordinator::{
     TextEditorSaveCoordinator, can_promote_text_editor, create_text_editor_modal_snapshot,
     is_text_editor_read_only,
 };
-pub use syntax::{
-    IniToken, IniTokenKind, NginxToken, NginxTokenKind, compute_nginx_fold_ranges,
-    editor_highlighter_factory, tokenize_ini, tokenize_nginx,
-};
+pub use syntax::editor_highlighter_factory;
+#[cfg(test)]
+use syntax::{NginxTokenKind, compute_nginx_fold_ranges, tokenize_nginx};
 pub use window::{
-    DETACHED_DIRTY_REPORT_DEBOUNCE_MS, EDITOR_WINDOW_HEADER_HEIGHT,
-    EDITOR_WINDOW_MAC_TRAFFIC_LIGHT_SPACER_W, EDITOR_WINDOW_TAB_BAR_HEIGHT,
-    EditorWindowControlAction, compute_editor_window_title, format_editor_window_tab_label,
-    is_mac_platform, render_editor_window_controls, render_editor_window_page,
-    render_editor_window_tab_bar,
+    EditorWindowControlAction, compute_editor_window_title, render_editor_window_page,
 };
+#[cfg(test)]
+use window::format_editor_window_tab_label;
 
 use crate::chrome::protocol_visuals::{
     AMBER_400, BLUE_400, EMERALD_400, SKY_400, TEAL_400, VIOLET_400,
@@ -128,11 +124,10 @@ mod render_toolbar;
 mod render_find_footer;
 
 pub use types::*;
-pub use surface_widgets::{detect_language, gpui_language_slug, release_closed_editor_surfaces};
-pub use render_pane::{
-    render_editor_overlays, render_editor_tab_shell, render_editor_view,
-    render_editor_view_with_chrome,
-};
+pub use surface_widgets::release_closed_editor_surfaces;
+#[cfg(test)]
+use surface_widgets::detect_language;
+pub use render_pane::{render_editor_overlays, render_editor_view};
 pub(crate) use render_pane::{editor_close_shortcut, render_editor_pane_for_tab};
 #[allow(unused_imports)]
 use self::{

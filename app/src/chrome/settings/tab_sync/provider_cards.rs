@@ -57,7 +57,8 @@ pub(super) fn render_provider_card(
     };
     let display_error = p.last_error.as_deref().map(|err| provider_error(pid, &name, err, messages));
     let subtitle = provider_subtitle(p, available, last_sync_ms, display_error.as_deref(), messages);
-    let busy = messages.text(if p.connected { "sync.syncing" } else { "cloudSync.provider.connecting" });
+    let can_stop = p.connected && p.busy && view.stop_sync_status() == Some(false);
+    let busy = messages.text(if p.connected && view.stop_sync_status() == Some(true) { "sync.stopping" } else if p.connected { "sync.syncing" } else { "cloudSync.provider.connecting" });
 
     let config_label = messages.text(if p.expanded { "common.close" } else { "cloudSync.provider.configure" });
     // Connected services expose several actions. Keep the name and
@@ -277,11 +278,13 @@ pub(super) fn render_provider_card(
                             row.child(NcButton::new(SharedString::from(format!("sync-provider-sync-{pid}")), ui)
                                 .variant(NcButtonVariant::Ghost)
                                 .size(NcButtonSize::Sm).gap_px(px(4.)).font_size(px(14.))
-                                .disabled(view.state.sync_providers.iter().any(|item| item.busy)
-                                    || view.state.sync_manual_review.is_some() || view.state.sync_blocked_finding.is_some())
-                                .icon(IconName::RefreshCw).loading(p.busy)
-                                .label(messages.text("cloudSync.provider.sync"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.sync_one_provider(idx, cx))))
+                                .disabled(!can_stop && (view.state.sync_providers.iter().any(|item| item.busy)
+                                    || view.stop_sync_status().is_some() || view.state.sync_manual_review.is_some() || view.state.sync_blocked_finding.is_some()))
+                                .icon(IconName::RefreshCw).loading(p.busy && !can_stop)
+                                .label(messages.text(if can_stop { "sync.stopSync" } else if p.busy && view.stop_sync_status() == Some(true) { "sync.stopping" } else { "cloudSync.provider.sync" }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if can_stop { this.request_stop_sync(cx); } else { this.sync_one_provider(idx, cx); }
+                                })))
                         })
                         .when(pid == "github" && p.connected, |row| {
                             row.child(

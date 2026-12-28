@@ -51,7 +51,117 @@ pub(super) fn valid_reference_path(path: &str) -> bool {
     !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
 }
 
+// The Electron Vault local-shell factory is a different connection type from
+// SSH to localhost. Same-account migration can preserve a known interactive
+// shell, but must never admit arbitrary executables, executable arguments or
+// startup commands through the network-host allowlist.
+fn local_shell(record: &Value, current_os: &str) -> bool {
+    let Some(fields) = record.as_object() else {
+        return false;
+    };
+    if record["hostname"] != "localhost" || record["username"] != "" {
+        return false;
+    }
+    let Some(os) = record["os"].as_str() else {
+        return false;
+    };
+    if !matches!(os, "windows" | "linux" | "macos") {
+        return false;
+    }
+    if !fields.iter().all(|(name, value)| {
+        value.is_null()
+            || match name.as_str() {
+                "id" | "label" | "hostname" | "username" | "group" | "os" | "protocol"
+                | "localShellName" | "localShellIcon" | "notes" => {
+                    value.as_str().is_some_and(|s| !s.contains('\0'))
+                }
+                "tags" | "createdAt" | "pinned" | "lastConnectedAt" | "order" => true,
+                "localShell" | "localShellArgs" | "localStartDir" => true,
+                // Electron v1.2.4 applies these fixed local-host UI normalization values
+                // after creation. They are not SSH credentials or routing policy.
+                "authPolicyVersion" => value == 1,
+                // The old getHostOsSelection returns auto for a newly created
+                // Linux host, while Windows/macOS persist the matching OS.
+                "osOverride" => value == os || (os == "linux" && value == "auto"),
+                "distro" => value == "",
+                "startupCommand" => value == "",
+                _ => false,
+            }
+    }) {
+        return false;
+    }
+    let shell = match fields.get("localShell") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s,
+        _ => return false,
+    };
+    if !shell.is_empty() && os != current_os {
+        return false;
+    }
+    let args = match fields.get("localShellArgs") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(args)) => args.as_slice(),
+        _ => return false,
+    };
+    let stock_args = match (os, shell) {
+        (_, "") | ("windows", "cmd") => args.is_empty(),
+        ("windows", "powershell" | "pwsh") => args.is_empty() || args == [Value::from("-NoLogo")],
+        ("windows", "git-bash" | "cygwin") => {
+            args.is_empty() || args == [Value::from("--login"), Value::from("-i")]
+        }
+        ("linux" | "macos", "bash" | "zsh" | "fish" | "ksh" | "sh") => {
+            args.is_empty() || args == [Value::from("-l")]
+        }
+        _ => false,
+    };
+    stock_args
+        && match fields.get("localStartDir") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(dir)) => {
+                (dir.is_empty() || dir == "~" || os == current_os) && safe_local_directory(dir, os)
+            }
+            _ => false,
+        }
+}
+
+fn safe_local_directory(dir: &str, os: &str) -> bool {
+    if dir.is_empty() || dir == "~" {
+        return true;
+    }
+    if dir.trim() != dir
+        || dir.chars().any(char::is_control)
+        || dir.split(['/', '\\']).any(|part| part == "..")
+    {
+        return false;
+    }
+    if os == "windows"
+        && dir
+            .split(['/', '\\'])
+            .any(|part| part.ends_with(['.', ' ']) || part.contains(['"', '<', '>', '|', '?', '*']))
+    {
+        return false;
+    }
+    if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+        return !rest.starts_with(['/', '\\']) && !rest.contains(':');
+    }
+    if os == "windows" {
+        let bytes = dir.as_bytes();
+        // Local drive-absolute only: no device namespace, UNC, drive-relative
+        // paths, or alternate data streams.
+        bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\')
+            && !dir[2..].contains(':')
+    } else {
+        dir.starts_with('/') && !dir.starts_with("//")
+    }
+}
+
 fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: bool) -> bool {
+    if record["protocol"] == "local" {
+        return !group && same_profile && local_shell(record, std::env::consts::OS);
+    }
     record.as_object().is_some_and(|fields| {
         fields.iter().all(|(name, v)| {
             if v.is_null() {

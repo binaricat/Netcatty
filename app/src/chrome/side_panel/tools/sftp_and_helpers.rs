@@ -10,18 +10,6 @@ pub(super) const SCRIPTS_NEW_NAME_KEY: &str = "sp.scripts.new_name";
 pub(super) const SCRIPTS_NEW_PKG_KEY: &str = "sp.scripts.new_pkg";
 pub(super) const SCRIPTS_NEW_CMD_KEY: &str = "sp.scripts.new_cmd";
 
-pub(super) fn mini_icon_btn_dispatch(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    active: bool,
-    disabled: bool,
-    tokens: &NetcattyTokens,
-    action: SidePanelAction,
-    dispatch: SidePanelDispatcher,
-) -> Stateful<Div> {
-    mini_icon_btn_dispatch_sized(id, icon, 13.0, active, disabled, tokens, action, dispatch)
-}
-
 pub(super) fn mini_icon_btn_dispatch_sized(
     id: impl Into<ElementId>,
     icon: IconName,
@@ -160,53 +148,6 @@ pub(super) fn mini_icon_btn<V: 'static>(
             }))
         })
         .child(Icon::new(icon).size(px(13.)))
-}
-
-pub(super) fn panel_empty_state(
-    tokens: &NetcattyTokens,
-    icon: IconName,
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
-) -> AnyElement {
-    let fg = tokens.foreground;
-    let muted = tokens.muted_foreground;
-    div()
-        .flex_1()
-        .min_h(px(132.0))
-        .w_full()
-        .px(px(16.0))
-        .py(px(24.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded_full()
-                .bg(tokens.secondary.alpha(0.55))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(px(15.0)).text_color(muted)),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(muted)
-                .text_center()
-                .child(subtitle.into()),
-        )
-        .into_any_element()
 }
 
 // ---------------------------------------------------------------------------

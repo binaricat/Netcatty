@@ -94,6 +94,14 @@ impl LiveAiPanelRuntime {
         }
         let next = state.history_scope();
         let switched = self.scope.kind() != next.kind() || self.scope.target != next.target;
+        // Match the memo's exact target identity even when the enclosing
+        // terminal PanelKey has not changed (workspace member/focus changes).
+        if switched || self.scope.host_ids != next.host_ids
+            || self.scope.members != next.members || self.scope.focused_member != next.focused_member
+            || self.scope.plugin_owner != next.plugin_owner
+        {
+            self.revoke_successful_summary();
+        }
         let owner = state.read_tools.as_ref().map(|b| b.1);
         self.draft_owner = Some((input_owner, owner));
         if switched {

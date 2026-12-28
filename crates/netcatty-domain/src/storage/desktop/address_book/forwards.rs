@@ -19,7 +19,7 @@ pub(in crate::storage::desktop) fn transfer(
     let targets = payload
         .hosts
         .iter()
-        .filter(|h| h.serial_config.is_none())
+        .filter(|h| h.serial_config.is_none() && h.protocol.as_ref().is_none_or(|p| p.as_str() != "local"))
         .map(|h| h.id.as_str())
         .collect::<HashSet<_>>();
     let mut rules = rows

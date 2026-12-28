@@ -1,6 +1,5 @@
 use super::*;
 
-pub const EDITOR_TAB_BAR_HEIGHT: f32 = 32.0;
 pub const EDITOR_TOOLBAR_HEIGHT: f32 = 36.0;
 pub const EDITOR_FOOTER_HEIGHT: f32 = 33.0;
 /// Official default font size (`TextEditorPane.tsx:628`: `fontSize: 14`).
@@ -415,16 +414,6 @@ impl EditorTab {
     /// `""` -> 1, `"one\ntwo\n"` -> 3.
     pub fn line_count(&self) -> usize {
         get_text_editor_content_stats(&self.content).line_count
-    }
-
-    /// Official character count (`getTextEditorContentStats`, `sftp-068`).
-    pub fn char_count(&self) -> usize {
-        get_text_editor_content_stats(&self.content).char_count
-    }
-
-    /// Official code-file detection (`EditorWindowTabBar.tsx:7`, `sftp-053`).
-    pub fn is_code_file(&self) -> bool {
-        is_code_file_name(&self.title)
     }
 
     /// Official `tabIsDirty` (`editorTabStore.ts:45-46`).

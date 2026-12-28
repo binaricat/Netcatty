@@ -24,6 +24,7 @@ pub(crate) fn sync_visible_panel(state: &AiChatPanelState, visible: bool, window
         if let Some(dir) = state.settings_dir.as_deref() { agent_discovery::ensure(dir,false,cx); }
     }
     if let Some(old) = selected.update(cx, |value,_|std::mem::replace(value,current)) {
+        if let Some(global) = cx.try_global::<AiPanelRuntimeGlobal>() { global.service.clear_successful_summary(); }
         if let Some(panel)=cx.try_global::<AiPanelRuntimeGlobal>().and_then(|g| g.by_terminal.get(&old)) {
             let mut panel = panel.lock();
             panel.close_popovers();
@@ -78,7 +79,15 @@ pub(super) fn ensure_ai_runtime(input_owner: gpui_kit::WindowId,
             Arc::new(Mutex::new(panel))
         })
         .clone();
-    panel.lock().update_visible_scope(input_owner, state, cx);
+    {
+        let mut runtime = panel.lock();
+        let memo_service = Arc::downgrade(&service);
+        if !runtime.summary_service.ptr_eq(&memo_service) {
+            runtime.revoke_successful_summary();
+            runtime.summary_service = memo_service;
+        }
+        runtime.update_visible_scope(input_owner, state, cx);
+    }
     (panel, service)
 }
 
@@ -111,6 +120,7 @@ pub(super) fn release_panel(input_owner: gpui_kit::WindowId, state: &AiChatPanel
     if !cx.has_global::<AiPanelRuntimeGlobal>() {
         return;
     }
+    cx.global::<AiPanelRuntimeGlobal>().service.clear_successful_summary();
     let owner = state.read_tools.as_ref().map(|b| b.1);
     let key = (owner, state.settings_dir.clone(), workspace.to_owned());
     if let Some(runtime) = cx

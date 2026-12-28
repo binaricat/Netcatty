@@ -16,10 +16,13 @@ use netcatty_ui::prelude::{NcButton, NcButtonSize, NcButtonVariant, UiTokens, RA
 mod validation;
 pub use validation::*;
 mod retention;
+#[cfg(test)]
 pub use retention::*;
 mod input;
+#[cfg(test)]
 pub use input::*;
 mod popover;
+#[cfg(test)]
 pub use popover::*;
 mod render;
 pub use render::*;
