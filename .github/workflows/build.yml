@@ -210,6 +210,7 @@ jobs:
           extra=()
           if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
           cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
+          cargo "+$RUST_TOOLCHAIN" test --locked --release -p netcatty-macos-recovery --bin macos_recovery protected_upgrade_orders_signed_bundle_versions
       - name: Upload non-release Cargo timing reports
         if: success() && env.RELEASE_BUILD != 'true'
         uses: actions/upload-artifact@v7.0.2

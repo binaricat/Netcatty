@@ -126,10 +126,7 @@ pub(super) fn protect(base: &Path, app: &Path, candidate: &Path, rescue: &Path) 
     let source = controlled::source_id(app)?;
     let old = fingerprint(app)?;
     let new = fingerprint(candidate)?;
-    if old == new
-        || install::version(&install::field(candidate, "CFBundleShortVersionString")?)?
-            <= install::version(&install::field(app, "CFBundleShortVersionString")?)?
-    {
+    if old == new || !install::newer(candidate, app)? {
         return Err(Error::other("Expected a newer signed candidate"));
     }
     let parent = rescue.parent().unwrap();
@@ -217,8 +214,7 @@ pub(super) fn authorize_launch(base: &Path, app: &Path, rescue: &Path) -> io::Re
         || fs::read_to_string(rescue.join("binding"))? != binding_for(base, app, &copy)?
         || fingerprint(app)? != new
         || fingerprint(&copy)? != old
-        || install::version(&install::field(app, "CFBundleShortVersionString")?)?
-            <= install::version(&install::field(&copy, "CFBundleShortVersionString")?)?
+        || !install::newer(app, &copy)?
     {
         return Err(Error::other(
             "No matching pre-install protection; keep both profiles",

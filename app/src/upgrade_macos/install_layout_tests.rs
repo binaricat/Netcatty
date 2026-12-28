@@ -2,6 +2,37 @@ use super::*;
 use std::env;
 
 #[test]
+fn protected_upgrade_orders_signed_bundle_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = |name: &str, full: Option<&str>| {
+        let app = dir.path().join(name);
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        let extra = full.map_or_else(String::new, |v| {
+            format!("<key>NetcattyVersion</key><string>{v}</string>")
+        });
+        fs::write(
+            app.join("Contents/Info.plist"),
+            format!("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>2.0.1</string>{extra}</dict></plist>"),
+        )
+        .unwrap();
+        app
+    };
+    let rc = bundle("early", Some("2.0.1-rc.2"));
+    let later = bundle("later", Some("2.0.1-rc.10"));
+    let stable = bundle("stable", Some("2.0.1"));
+    let legacy = bundle("legacy", None);
+    assert!(newer(&later, &rc).unwrap());
+    assert!(newer(&stable, &later).unwrap());
+    assert!(!newer(&rc, &stable).unwrap());
+    assert!(!newer(&stable, &legacy).unwrap());
+    assert!(newer(&bundle("wrong", Some("2.0.2-rc.1")), &rc).is_err());
+    for bad in ["2.0.1-rc.0", "2.0.1-rc.01", "2.0.1-rc.256"] {
+        assert!(release_order(bad).is_err());
+    }
+    assert!(version("2.0.1-rc.1").is_err());
+}
+
+#[test]
 fn native_executable_requires_a_real_executable_at_the_expected_path() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().canonicalize().unwrap().join("helper");
