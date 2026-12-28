@@ -538,10 +538,6 @@ pub(crate) fn available_fonts(
     system_font_snapshot(cx).terminal_fonts
 }
 
-pub(crate) fn cached_system_font_names(cx: &mut gpui_kit::App) -> Vec<String> {
-    (*system_font_snapshot(cx).families).clone()
-}
-
 pub(crate) fn refresh_system_fonts_if_initialized(cx: &mut gpui_kit::App) {
     if cx.has_global::<SystemFontCache>() {
         let cache = cx.global_mut::<SystemFontCache>();

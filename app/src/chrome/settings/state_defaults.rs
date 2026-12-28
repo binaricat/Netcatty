@@ -414,10 +414,7 @@ impl Default for SettingsState {
     }
 }
 
-pub use search_catalog::{
-    SETTINGS_SEARCH_CATALOG, SettingsPlatform, SettingsSearchEntry, SettingsSearchHit,
-    filter_settings_search_catalog,
-};
+pub use search_catalog::{SettingsSearchEntry, SettingsSearchHit};
 
 pub fn build_settings_window_options(
     window_background: WindowBackgroundAppearance,

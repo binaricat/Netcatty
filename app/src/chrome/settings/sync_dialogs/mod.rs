@@ -26,6 +26,10 @@ mod key_dialogs;
 mod unlock_and_backup_dialogs;
 
 pub(crate) use key_dialogs::*;
-pub(crate) use unlock_and_backup_dialogs::*;
+// Keep the existing Settings-only visibility of the shared backup dialogs.
+pub(in crate::chrome::settings) use unlock_and_backup_dialogs::{
+    format_local_backup_time, local_backup_counts_text, local_backup_reason_text,
+    render_clear_backups_dialog, render_restore_confirm_dialog, render_unlock_master_key_dialog,
+};
 #[allow(unused_imports)]
 use self::{key_dialogs::*, unlock_and_backup_dialogs::*};

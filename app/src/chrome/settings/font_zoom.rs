@@ -1,5 +1,5 @@
 use super::{resolve_shortcuts, sections::app_shortcut_defaults, HotkeyScheme};
-use gpui_kit::{App, AppContext};
+use gpui_kit::App;
 use netcatty_domain::models::AppSettings;
 use netcatty_terminal::input::font_zoom::{Bindings, Zoom};
 

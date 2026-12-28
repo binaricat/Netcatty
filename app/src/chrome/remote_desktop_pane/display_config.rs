@@ -242,6 +242,7 @@ pub fn split_windows_user_domain(
     }
 }
 
+#[cfg(test)]
 pub use netcatty_domain::remote_desktop::{format_vnc_display_number, parse_vnc_port_or_display};
 
 /// Official `parseRdpDimensionDraft` (`domain/remoteDesktop.ts:30-36`).

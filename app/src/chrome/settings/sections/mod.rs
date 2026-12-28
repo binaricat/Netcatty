@@ -19,14 +19,14 @@ use std::collections::HashMap;
 use crate::chrome::settings::{
     HotkeyScheme, PluginsSubView, SUPPORTED_UI_LOCALES, SettingsTab,
     SettingsWindowView, ShortcutRecordingTarget, TerminalThemeFilter, build_github_issue_url,
-    parse_font_weight_number, parse_hex_or_hsl_to_token,
+    parse_hex_or_hsl_to_token,
     resolve_shortcuts, resolve_supported_locale, special_suffix_for_binding,
     tab_ai, tab_sftp, tab_sync, tab_system,
 };
 use netcatty_settings_core::reset_builtin_keyword_highlight_rules;
 use crate::theme::{
     AccentMode, MONO_FONT_FAMILY, NetcattyTokens, OFFICIAL_ACCENT_PRESETS, ResolvedThemeMode,
-    ThemeModePreference, hsl, hsl_from_token,
+    ThemeModePreference, hsl_from_token,
     resolve_readable_foreground_for_hsl, ui_themes_for_mode,
 };
 use crate::ui_bridge::{UiInputRegistry, to_ui_tokens};

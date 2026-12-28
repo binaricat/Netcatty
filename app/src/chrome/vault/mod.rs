@@ -41,7 +41,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_forms::NcInputSize;
 use netcatty_ui::prelude::{
-    NcButton, NcButtonSize, NcButtonVariant, NcCheckbox, NcDialog, RADIUS_SM,
+    NcButton, NcButtonVariant, NcCheckbox, NcDialog, RADIUS_SM,
 };
 
 use crate::chrome::protocol_visuals::{

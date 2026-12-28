@@ -25,7 +25,7 @@ use netcatty_ui::markdown_editor::{
     BlockEditorEvent, BlockEditorState, BlockId, BlockKind, BlockPosition, BlockSelection,
     CapturedRange,
 };
-use netcatty_forms::{NcInput, NcInputSize};
+use netcatty_forms::NcInputSize;
 use netcatty_ui::prelude::*;
 
 use crate::chrome::protocol_visuals::EMERALD_500;
@@ -44,7 +44,6 @@ use crate::ui_bridge::{
 pub(super) mod typography;
 mod font_menu;
 mod reading;
-pub(crate) use font_menu::cached_system_font_names;
 
 
 mod canvas;
@@ -71,7 +70,7 @@ pub use netcatty_notes_core::{
     parse_markdown_blocks, InlineSpan, MarkdownBlock, NoteHeadingItem,
 };
 pub use host_links::*;
-pub use markdown_ops::{wrap_markdown_syntax, MarkdownAction, WrapMarkdownResult};
+pub use markdown_ops::{wrap_markdown_syntax, MarkdownAction};
 pub use types::*;
 pub use view_render::render_notes_view;
 

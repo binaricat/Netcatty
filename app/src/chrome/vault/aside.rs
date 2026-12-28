@@ -25,10 +25,10 @@ use netcatty_domain::models::EnvVar;
 use netcatty_transport::serial::{SerialPortSummary, list_serial_port_infos};
 use netcatty_forms::{NcInput, NcInputSize, NcMultilineTextarea};
 use netcatty_ui::prelude::{
-    EMERALD_500, NcAsidePanel, NcBadge, NcButton, NcButtonSize, NcButtonVariant, NcCheckbox,
+    NcAsidePanel, NcBadge, NcButton, NcButtonSize, NcButtonVariant, NcCheckbox,
     NcCollapsible, NcCombobox, NcComboboxOption, NcConfirmDialog, NcDialog, NcMultiCombobox,
     NcSectionCard, NcSegmentItem, NcSegmentedControl, NcSelectOption, NcSelectPopover,
-    NcSelectTrigger, NcSwitch, NcSwitchSize, RADIUS_MD, RADIUS_SM, RED_500, UiTokens,
+    NcSelectTrigger, NcSwitch, NcSwitchSize, RADIUS_MD, RADIUS_SM, UiTokens,
 };
 
 pub(crate) mod authenticator;

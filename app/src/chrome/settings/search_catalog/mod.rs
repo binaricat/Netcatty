@@ -89,6 +89,7 @@ fn aliases(id: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub fn filter_settings_search_catalog(
     query: &str,
     platform: SettingsPlatform,

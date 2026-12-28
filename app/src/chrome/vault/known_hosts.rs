@@ -43,8 +43,15 @@ mod state;
 mod toolbar;
 mod render;
 
-pub use editor_widgets_a::*;
-pub use editor_widgets_b::*;
+// These editor widgets are shared by sibling Vault pages, not the rest of the app.
+pub(in crate::chrome::vault) use editor_widgets_a::{
+    LiveTextCallback, VaultLiveInput, get_block_editor_entity, get_code_editor_entity,
+    live_input_value, remove_vault_editor_prefix, render_popover_dismiss_backdrop,
+    vault_header_icon_chevron_btn, view_text_callback, watch_textarea_edits,
+};
+pub(in crate::chrome::vault) use editor_widgets_b::{
+    VaultBorderlessTitleInput, VaultLiveCodeEditor, VaultLiveMarkdownEditor, VaultLiveTextarea,
+};
 pub use state::*;
 pub use render::*;
 #[allow(unused_imports)]
