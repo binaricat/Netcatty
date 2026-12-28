@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import io
 import json
 import unittest
@@ -70,3 +70,22 @@ class RetentionTests(unittest.TestCase):
     def test_request_costs_are_independent_of_size(self):
         self.assertEqual(gc.costs(8 * gc.GB, 10_000_000, 1_000_000), 0)
         self.assertAlmostEqual(gc.costs(7 * gc.GB, 10_000_001, 1_000_001), 4.86)
+
+    @patch.object(gc, "reports", return_value=[])
+    @patch.object(gc, "building", return_value=False)
+    @patch.object(gc.time, "time", return_value=NOW)
+    def test_sweep_scopes_deletes_and_defers_for_builds(self, clock, active, reports):
+        old, new = item("a", 15), item("b", 2)
+        s3 = Mock()
+        with patch.object(gc, "inventory", return_value=[old, new]) as inventory:
+            self.assertIn("to delete: 1", gc.maintain(s3, preview=True))
+            s3.put_object.assert_not_called()
+            active.return_value = True
+            self.assertIn("deferred", gc.maintain(s3, preview=False))
+            s3.delete_objects.assert_not_called()
+            active.return_value = False
+            inventory.side_effect = [[old, new], [new]]
+            s3.delete_objects.return_value = {}
+            self.assertIn("deleted: 1", gc.maintain(s3, preview=False))
+            s3.delete_objects.assert_called_once_with(Bucket="netcatty-sccache", Delete={
+                "Objects": [{"Key": old["Key"]}], "Quiet": True})

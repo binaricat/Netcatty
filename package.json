@@ -30,5 +30,11 @@
     "ssh2": "1.17.0",
     "tsx": "4.21.0",
     "typescript": "5.9.3"
+  },
+  "allowScripts": {
+    "esbuild@0.27.2": true,
+    "cpu-features@0.0.10": true,
+    "ssh2@1.17.0": true,
+    "fsevents@2.3.3": true
   }
 }

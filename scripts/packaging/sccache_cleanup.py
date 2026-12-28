@@ -124,14 +124,20 @@ def maintain(s3, preview):
                 raise RuntimeError("R2 did not delete all selected objects")
     sizes = {o["Key"]: o["Size"] for o in objects}
     freed = sum(sizes[key] for key in keys)
-    after = before - freed if preview else sum(o["Size"] for o in inventory(s3))
+    if preview:
+        after = before - freed
+    else:
+        remaining = inventory(s3)
+        after = sum(o["Size"] for o in remaining)
+        if set(keys).intersection(o["Key"] for o in remaining):
+            raise RuntimeError("Selected cache entries still present after deletion")
     reads = sum(v[1] for v in state["requests"].values())
     writes = sum(v[2] for v in state["requests"].values())
-    return "\n".join([
+    return "\n\n".join([
         "## Netcatty R2 cache" + (" (preview only)" if preview else ""),
         "Build in progress. Deletion deferred." if active else "",
         f"Storage: {before / GB:.6f} → {after / GB:.6f} GB",
-        f"Objects selected: {len(keys)} · space reclaimed: {freed:,} bytes",
+        f"Objects {'to delete' if preview else 'deleted'}: {len(keys)} · space reclaimed: {freed:,} bytes",
         f"Reported operations (last 30 days): ~{reads:,} reads / ~{writes:,} writes",
         f"Estimated monthly cost: ${costs(after, reads, writes):.2f} at current size and reported usage.",
         "Storage limits do not cap requests. Assumes the whole account free tier is available "
