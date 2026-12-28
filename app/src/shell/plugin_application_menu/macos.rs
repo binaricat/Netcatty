@@ -70,6 +70,14 @@ fn main_menu(app: &NSApplication, mtm: MainThreadMarker, cx: &App) -> Retained<N
     main
 }
 
+pub(super) fn ensure_default_menu(cx: &App) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let _ = main_menu(&app, mtm, cx);
+}
+
 fn icon(row: &HostCommandContribution, dark: bool, cx: &App) -> Option<Retained<NSImage>> {
     let data = if let Some(png) = row.icon_png(dark) {
         NSData::with_bytes(png)

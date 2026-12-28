@@ -81,7 +81,9 @@ pub(crate) fn refresh_plugin_application_menu(cx: &mut App) {
     {
         // Detach first so a queued click cannot address a replacement item.
         menu.native.take();
-        if !menu.rows.is_empty() {
+        let has_rows = !menu.rows.is_empty();
+        macos::ensure_default_menu(cx);
+        if has_rows {
             let installed = macos::Installed::new(cx);
             cx.global_mut::<ApplicationMenu>().native = installed;
         }
