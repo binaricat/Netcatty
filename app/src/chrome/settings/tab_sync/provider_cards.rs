@@ -59,7 +59,19 @@ pub(super) fn render_provider_card(
         _ => false,
     };
     let display_error = p.last_error.as_deref().map(|err| provider_error(pid, &name, err, messages));
-    let subtitle = provider_subtitle(p, available, last_sync_ms, display_error.as_deref(), messages);
+    // A retained address is also normal after an explicit disconnect. Even an
+    // empty native roster supersedes the desktop connection status.
+    let needs_login = pid == "webdav" && !p.connected && !p.busy && display_error.is_none()
+        && view.settings_runtime.as_ref().is_some_and(|settings| {
+            settings.local_ui::<serde_json::Value>("cloudProviderConnections").is_none()
+                && settings.local_ui::<serde_json::Value>("desktopSyncDrafts")
+                    .is_some_and(|drafts| drafts["webdav"]["wasConnected"] == true)
+        });
+    let subtitle = if needs_login {
+        messages.text("cloudSync.task.credentials").into()
+    } else {
+        provider_subtitle(p, available, last_sync_ms, display_error.as_deref(), messages)
+    };
     let can_stop = p.connected && p.busy && view.stop_sync_status() == Some(false);
     let busy = messages.text(if p.connected && view.stop_sync_status() == Some(true) { "sync.stopping" } else if p.connected { "sync.syncing" } else { "cloudSync.provider.connecting" });
 

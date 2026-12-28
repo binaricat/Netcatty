@@ -92,6 +92,9 @@ fn drafts(db: &Db) -> Value {
             }
             drafts[name][*field] = text.into();
         }
+        if name == "webdav" && row["status"] == "connected" {
+            drafts[name]["wasConnected"] = true.into();
+        }
         if name == "s3" && row["config"]["forcePathStyle"] == true {
             drafts[name]["forcePathStyle"] = true.into();
         }
@@ -348,7 +351,7 @@ mod tests {
         );
         assert_eq!(
             drafts(&db),
-            json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice"},"s3":{"bucket":"test"}})
+            json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice","wasConnected":true},"s3":{"bucket":"test"}})
         );
         let mut raw = json!({"kdf":"PBKDF2","salt":BASE64.encode([2;32]),"verificationHash":BASE64.encode([3;32]),"createdAt":123,"unknown":true});
         assert!(config(&raw.to_string()).is_ok());

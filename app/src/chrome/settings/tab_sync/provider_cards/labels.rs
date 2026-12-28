@@ -41,14 +41,6 @@ pub(super) fn provider_subtitle(
             None => time,
         };
     }
-    if p.id == "webdav"
-        && !p.busy
-        && !p.creds.webdav_url.is_empty()
-        && p.creds.webdav_password.is_empty()
-        && p.creds.webdav_token.is_empty()
-    {
-        return labels.text("cloudSync.task.credentials").into();
-    }
     labels
         .text(if p.busy {
             "cloudSync.provider.connecting"
