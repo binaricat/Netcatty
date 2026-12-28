@@ -5,7 +5,8 @@ RUN set -eu; \
     nasm=''; if [ "$(uname -m)" = x86_64 ]; then nasm=nasm; fi; \
     dnf --enablerepo=powertools --setopt=install_weak_deps=False --setopt=tsflags=nodocs -y install \
         gcc gcc-c++ make perl-core $nasm cmake clang clang-libs pkgconf-pkg-config python3.11 \
-        git tar xz gzip diffutils patch openssl-devel alsa-lib-devel libxkbcommon-x11-devel \
+        git tar xz gzip diffutils patch which openssl-devel alsa-lib-devel libxkbcommon-x11-devel \
         libxcb-devel libX11-devel libXi-devel libXrender-devel wayland-devel fontconfig-devel \
         dbus-devel systemd-devel vulkan-loader-devel gtk3-devel libzstd-devel zlib-devel; \
+    if [ -n "$nasm" ]; then which nasm; fi; \
     dnf clean all
