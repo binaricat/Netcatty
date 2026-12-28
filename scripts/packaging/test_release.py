@@ -150,6 +150,7 @@ source "$0"
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"release create {tag} --draft --verify-tag --prerelease={str(rc).lower()} --latest=false", log)
+                self.assertIn(f"--title {tag} --notes-file release_notes.md", log)
                 self.assertIn(f"PATCH repos/binaricat/Netcatty/releases/42 -F draft=false -F prerelease={str(rc).lower()} -f make_latest={str(not rc).lower()}", log)
                 if rc:
                     self.assertIn("releases/latest", log.split("PATCH")[1])

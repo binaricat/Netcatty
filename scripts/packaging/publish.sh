@@ -35,7 +35,7 @@ python3 "$policy" --inventory "$tag"
 existing=$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
 [[ -z "$existing" ]] || exit 1
 gh release create "$tag" --draft --verify-tag --prerelease="$prerelease" --latest=false \
-  --title "Netcatty $tag" --notes-file release_notes.md
+  --title "$tag" --notes-file release_notes.md
 id=$(gh release view "$tag" --json databaseId,isDraft,isPrerelease,tagName \
   --jq "select(.isDraft and .isPrerelease == $prerelease and .tagName == \"$tag\") | .databaseId")
 [[ $id =~ ^[1-9][0-9]*$ ]] || exit 1
