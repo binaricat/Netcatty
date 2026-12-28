@@ -89,19 +89,25 @@ impl SyncRuntime {
         }
         let result = provider.push_checked(wire, condition).await;
         let is_webdav = cloud_key_rotation::provider_key(provider) == "webdav";
+        // A server error can arrive after a committed create. Keep the ordinary
+        // reservation unless the transport positively identifies a probe failure.
         let webdav_review_pause = matches!(result, Err(TransportError::WebDavPreconditionFailed))
+            || (is_webdav && creating && result.is_err())
             || (is_webdav
                 && matches!(
                     result,
                     Err(TransportError::Protocol(_) | TransportError::Unsupported(_))
                 ));
         if webdav_review_pause {
-            let failed_probe = creating && matches!(&result, Err(TransportError::Unsupported(reason))
-                if reason == WebDavSyncProvider::PROBE_FAILED);
-            if let Some(previous) = reservation.as_ref().filter(|_| failed_probe).or(reviewed) {
+            let failed_probe = matches!(result, Err(TransportError::WebDavCreateProbe(_)));
+            let previous = match &reservation {
+                Some(pause) => failed_probe.then_some(pause),
+                None => reviewed,
+            };
+            if let Some(previous) = previous {
                 let _lock = self.state_lock().map_err(io)?;
                 if WebDavReview::read(previous.path.clone()).map_err(io)?.as_ref() == Some(previous) {
-                    let generation = if reservation.is_some() && failed_probe {
+                    let generation = if failed_probe {
                         [WebDavReview::CREATE_PROBE, &previous.generation].concat()
                     } else {
                         uuid::Uuid::new_v4().as_bytes().to_vec()

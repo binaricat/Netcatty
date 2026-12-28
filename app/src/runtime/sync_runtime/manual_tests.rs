@@ -1798,6 +1798,8 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     enum ServerMode {
         StrictCas,
         IgnorePreconditions,
+        Probe503,
+        CommitThen503,
         Conflict409,
     }
 
@@ -1886,7 +1888,9 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                             (204, "No Content", None, Vec::new())
                         }
                         "PUT" => {
-                            if probes.lock().insert(path.clone()) {
+                            if cur_mode == ServerMode::Probe503 {
+                                (503, "Service Unavailable", None, Vec::new())
+                            } else if probes.lock().insert(path.clone()) {
                                 (201, "Created", None, Vec::new())
                             } else if cur_mode == ServerMode::IgnorePreconditions {
                                 (204, "No Content", None, Vec::new())
@@ -1919,7 +1923,9 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                                 if ok {
                                     let created = cur.is_none();
                                     *cur = Some(body);
-                                    if created {
+                                    if cur_mode == ServerMode::CommitThen503 {
+                                        (503, "Service Unavailable", None, Vec::new())
+                                    } else if created {
                                         (201, "Created", None, Vec::new())
                                     } else {
                                         (204, "No Content", None, Vec::new())
@@ -2011,18 +2017,24 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     )
     .unwrap();
     let local = vault_a.cloud_payload().unwrap();
-    *mode.lock() = ServerMode::IgnorePreconditions;
-    for _ in 0..2 {
+    for (failure, reason) in [
+        (ServerMode::IgnorePreconditions, "conditional PUT"),
+        (ServerMode::Probe503, "503"),
+    ] {
+        *mode.lock() = failure;
         let (_, remote, condition) = rt_a
             .pull_for_review(provider_a.as_ref(), &creds, &local, password)
             .await.unwrap();
         let error = rt_a
             .push_payload(provider_a.clone(), &local, &key_a, remote.as_ref(), condition.as_ref(), false)
             .await.unwrap_err();
-        assert!(error.to_string().contains("conditional PUT"), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
         assert_eq!(target_puts(), 0);
     }
     *mode.lock() = ServerMode::StrictCas;
+    // Drop the in-memory pause so the background check must use durable state.
+    rt_a.schedule.manual_success(std::time::Instant::now());
+    assert_eq!(rt_a.inspect_profile(&vault_a, &settings_a).await.unwrap(), CloudInspection::Paused);
     assert!(rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), Some(Tick::Edits))
         .await.is_err());
     let mut peer = local.clone();
@@ -2352,6 +2364,23 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
         CloudInspection::Paused,
         "409 Conflict / Protocol upload failure pause must persist across restarts"
     );
+
+    // A 503 after storing the target is not a failed probe. Even another 404
+    // must not authorize a second create after restarting.
+    *stored.lock() = None;
+    let (mut rt, _, mut vault, mut settings) = open_profile("uncertain", true);
+    vault.replace_payload(local).unwrap();
+    *mode.lock() = ServerMode::CommitThen503;
+    let before = target_puts();
+    let err = rt.sync_profile(&mut vault, &mut settings, &mut ProfileProgress::default(), None).await.unwrap_err();
+    assert!(err.to_string().contains("503"));
+    assert!(stored.lock().take().is_some());
+    drop((rt, vault, settings));
+    *mode.lock() = ServerMode::StrictCas;
+    let (mut rt, _, mut vault, mut settings) = open_profile("uncertain", false);
+    assert_eq!(rt.inspect_profile(&vault, &settings).await.unwrap(), CloudInspection::Paused);
+    assert!(rt.sync_profile(&mut vault, &mut settings, &mut ProfileProgress::default(), None).await.is_err());
+    assert_eq!(target_puts(), before + 1);
 
     server.abort();
 }

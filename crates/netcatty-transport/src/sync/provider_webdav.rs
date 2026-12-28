@@ -187,13 +187,11 @@ impl WebDavSyncProvider {
         Ok((Some(file), condition))
     }
 
-    pub const PROBE_FAILED: &'static str =
-        "WebDAV conditional PUT could not be verified. Upload stopped; check server support.";
-
     // A server may silently ignore conditional headers. Test a deliberately false
     // condition on a disposable sibling, never on the user's backup.
     pub(super) async fn check_conditional_put(&self, target: &str, replacing: bool) -> Result<(), TransportError> {
-        let unsupported = || TransportError::Unsupported(Self::PROBE_FAILED.into());
+        let unsupported = || TransportError::Unsupported(
+            "WebDAV conditional PUT could not be verified. Upload stopped; check server support.".into());
         let mut probe = url::Url::parse(target).map_err(|_| unsupported())?;
         if probe.query().is_some() || probe.fragment().is_some() || probe.path().ends_with('/') {
             return Err(unsupported());
@@ -561,7 +559,13 @@ impl CloudSyncService for WebDavSyncProvider {
         }
         let body = serde_json::to_vec(file)
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
-        self.check_conditional_put(&target, condition.existing.is_some()).await?;
+        self.check_conditional_put(&target, condition.existing.is_some()).await.map_err(|error| {
+            if condition.is_create() {
+                TransportError::WebDavCreateProbe(error.to_string())
+            } else {
+                error
+            }
+        })?;
         let put = self.client.put(&target).header(CONTENT_TYPE, "application/json");
         let request = match &condition.existing {
             Some((etag, len)) => put.header("If-Match", etag).body(pad_body_to_at_least(&body, *len)),
