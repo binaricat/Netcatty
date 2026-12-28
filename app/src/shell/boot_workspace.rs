@@ -931,6 +931,7 @@ impl NetcattyShell {
             terminal_screen_exports:Default::default(),
             quick_script_editor: None,
             script_library: Default::default(),
+            cwd_probe_policies: HashMap::new(),
             script_triggers,
             script_recorder,
             active_script_handles: HashMap::new(),
