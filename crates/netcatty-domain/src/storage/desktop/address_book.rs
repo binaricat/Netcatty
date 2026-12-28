@@ -3,6 +3,7 @@
 //! Stripping just a proxy, jump host or login policy can change the destination.
 pub(super) mod forwards;
 mod routes;
+mod same_profile;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -45,8 +46,6 @@ fn desktop_options(value: &Value, rdp: bool) -> bool {
     })
 }
 
-// Host and GroupConfig preserve unknown fields via serde(flatten). Only
-// explicitly reviewed settings may cross this device-storage boundary.
 pub(super) fn valid_reference_path(path: &str) -> bool {
     !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
 }
@@ -158,10 +157,9 @@ fn safe_local_directory(dir: &str, os: &str) -> bool {
     }
 }
 
-fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: bool) -> bool {
-    if record["protocol"] == "local" {
-        return !group && same_profile && local_shell(record, std::env::consts::OS);
-    }
+// External backups can come from another device. Restrict them independently
+// of the wire-compatible same-account reader.
+fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
     record.as_object().is_some_and(|fields| {
         fields.iter().all(|(name, v)| {
             if v.is_null() {
@@ -192,8 +190,6 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: 
                 ),
                 "authMethod" => matches!(v.as_str(), Some("auto" | "password" | "key" | "certificate")),
                 "identityId" | "telnetIdentityId" | "identityFileId" => v.is_string(),
-                "identityFilePaths" => same_profile && v.as_array().is_some_and(|paths|
-                    paths.iter().all(|p| p.as_str().is_some_and(valid_reference_path))),
                 "agentForwarding" | "x11Forwarding" | "legacyAlgorithms" | "skipEcdsaHostKey" => {
                     v == false
                 }
@@ -289,6 +285,13 @@ fn transfer_checked(
         .iter()
         .map(|p| p.id.as_str())
         .collect::<HashSet<_>>();
+    let accepts = |item: &Value, group: bool| {
+        if same_profile {
+            same_profile::valid_route(item, group, &proxies)
+        } else {
+            portable(item, group, &proxies)
+        }
+    };
     let missing_global = global_proxy.is_some_and(|id| !proxies.contains(id));
     let total = hosts.len();
     let config_count = configs.len();
@@ -300,12 +303,16 @@ fn transfer_checked(
             continue;
         };
         let key = normalize_group_path(path);
-        if !canonical(path) || !seen.insert(key.clone()) || !portable(&item, true, &proxies, same_profile) {
+        if !canonical(path) || !seen.insert(key.clone()) || !accepts(&item, true) {
             blocked.insert(key);
             continue;
         }
         match serde_json::from_value::<GroupConfig>(item) {
             Ok(mut config) => {
+                if same_profile && !same_profile::valid_group(&config) {
+                    blocked.insert(key);
+                    continue;
+                }
                 config.sanitize_for_vault();
                 candidates.push(config);
             }
@@ -330,7 +337,7 @@ fn transfer_checked(
     let duplicates = routes::duplicates(&hosts);
     let mut imported = Vec::new();
     for mut item in hosts {
-        if !portable(&item, false, &proxies, same_profile) {
+        if !accepts(&item, false) {
             continue;
         }
         let serial = item["protocol"] == "serial";
@@ -339,6 +346,9 @@ fn transfer_checked(
         let Ok(mut host) = serde_json::from_value::<Host>(item) else {
             continue;
         };
+        if same_profile && !same_profile::normalize_host(&mut host) {
+            continue;
+        }
         if serial {
             // Electron mirrors baud in port, including rates above u16::MAX.
             // Use the same legacy fill as the sync reader. Named pipes can contain spaces.

@@ -19,6 +19,8 @@ mod mac_fonts;
 #[cfg(all(target_os = "macos", any(test, not(feature = "ui-tests"))))]
 mod mac_vault_choice;
 mod main_window;
+#[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+mod migration_recovery;
 mod model;
 mod runtime;
 mod shell;
@@ -382,92 +384,67 @@ fn main() {
                     .set_level(rfd::MessageLevel::Error).show();
                 std::process::exit(1);
             }
-            #[cfg(all(target_os = "linux", not(feature = "ui-tests")))]
-            match netcatty_domain::FileVaultStore::default_isolated().and_then(|s| s.locked_import_required()) {
-                Ok(true) => return locked_import::show(cx),
-                Err(_) => return linux_prompt::import_failed("Cannot verify the original lock. System unlock and unknown lock formats are unsupported. Keep both profiles and reopen the previous version.", cx),
-                Ok(false) => (),
-            }
-            #[cfg(all(any(target_os = "linux", windows), not(feature = "ui-tests")))]
-            if let Err(error) = crate::runtime::vault_runtime::VaultRuntime::import_desktop_snapshot(confirm_forward_start) {
-                let message = if matches!(error, netcatty_domain::DomainError::UnsupportedTotpPrompt) {
-                    UNSUPPORTED_TOTP_MESSAGE
-                } else if matches!(error, netcatty_domain::DomainError::InterruptedVaultApply) {
-                    INTERRUPTED_RESTORE
-                } else if cfg!(target_os = "linux") && matches!(error, netcatty_domain::DomainError::SecretStore(_)) {
-                    "Netcatty could not safely access credentials. Your original profile is unchanged.\n\nShared Chromium entry in KWallet: unlocking cannot enable import. Keep the profile and wallet. Close this window and use the previous version under the same account.\n\nNetcatty-only Secret Service entry: quit the previous app, unlock the original keyring, allow access and saving, then restart Netcatty.\n\n无法安全访问凭据，原资料未修改。\n\n若使用 KWallet 共享 Chromium 条目，解锁也无法导入。请保留原资料和钱包，关闭此窗口，用原账户继续使用原版本。\n\n若使用 Netcatty 专属 Secret Service 条目，请退出原版本，解锁原密钥环并允许读写，再重启当前版本。"
-                } else {
-                    "Netcatty could not import the complete profile. It may be locked, in use or contain unsupported records. The original profile is unchanged. Close the other app and restart to retry.\n无法完整导入 Netcatty 资料。资料可能已锁定、正在使用或包含不支持的记录。原资料未修改。请关闭其他版本后重启重试。"
-                };
-                #[cfg(target_os = "linux")]
-                return linux_prompt::import_failed(message, cx);
+            // The normal shell creates settings, vault data and runtime services.
+            // Keep that entire continuation behind the first-run transaction gate.
+            let continue_boot = move |from_recovery: bool, cx: &mut App| {
+                let start_hidden = start_hidden && !from_recovery;
                 #[cfg(windows)]
-                {
-                    rfd::MessageDialog::new().set_title("Netcatty")
-                        .set_description(message)
-                        .set_level(rfd::MessageLevel::Warning).show();
-                    std::process::exit(1);
+                if let Some(launch) = &explorer { launch.init(cx); }
+                let appearance = init_appearance(cx);
+                let (main, shell) = open_main_window(appearance, start_hidden, cx)
+                    .unwrap_or_else(|_| {
+                        #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
+                        if upgrade_pending() { upgrade_failed(); }
+                        panic!("Failed to open Netcatty window")
+                    });
+                #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
+                if upgrade_pending() {
+                    main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
+                    }).unwrap_or_else(|_| upgrade_failed());
                 }
-            }
-            #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
-            upgrade_startup::begin_or_exit(
-                || Ok(()),
-                || netcatty_domain::FileVaultStore::default_isolated()
-                    .and_then(|store| store.desktop_import_pending()).map_err(|e| e.to_string()),
-                upgrade_failed,
-            );
-            #[cfg(windows)]
-            if let Some(launch) = &explorer { launch.init(cx); }
-            let appearance = init_appearance(cx);
-            let (main, shell) = open_main_window(appearance, start_hidden, cx)
-                .unwrap_or_else(|_| {
-                    #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
-                    if upgrade_pending() { upgrade_failed(); }
-                    panic!("Failed to open Netcatty window")
-                });
-            #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
-            if upgrade_pending() {
-                main.update(cx, |_, window, cx| {
-                    shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
-                }).unwrap_or_else(|_| upgrade_failed());
-            }
-            #[cfg(target_os = "linux")]
-            let native_links = inbox.map(|inbox| inbox.receive());
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let startup_request = native_links.as_ref().is_some_and(|queue| !queue.is_empty());
-            #[cfg(windows)]
-            let startup_request = explorer.as_ref().is_some_and(|launch| launch.has_startup_requests());
-            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-            let startup_request = false;
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if let Some(links) = native_links {
-                let owner = shell.downgrade();
-                cx.spawn(async move |cx| {
-                    while let Ok(url) = links.recv().await {
-                        cx.update(crate::shell::tray::show_main);
-                        if owner.update(cx, |shell, cx| shell.enqueue_ssh_link(url, cx)).is_err() {
-                            break;
+                #[cfg(target_os = "linux")]
+                let native_links = inbox.map(|inbox| inbox.receive());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let startup_request = native_links.as_ref().is_some_and(|queue| !queue.is_empty());
+                #[cfg(windows)]
+                let startup_request = explorer.as_ref().is_some_and(|launch| launch.has_startup_requests());
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                let startup_request = false;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(links) = native_links {
+                    let owner = shell.downgrade();
+                    cx.spawn(async move |cx| {
+                        while let Ok(url) = links.recv().await {
+                            cx.update(crate::shell::tray::show_main);
+                            if owner.update(cx, |shell, cx| shell.enqueue_ssh_link(url, cx)).is_err() {
+                                break;
+                            }
                         }
-                    }
-                }).detach();
-            }
-            #[cfg(windows)]
-            if let Some(launch) = explorer { launch.listen(&shell, cx); }
-            NetcattyShell::schedule_startup_landing(&shell, startup_request, cx);
-            crate::shell::tray::install(main, shell, cx);
-            if start_hidden {
-                crate::shell::auto_launch::ensure_recoverable(cx);
-            }
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            {
-                let timer = cx.background_executor().timer(std::time::Duration::from_millis(350));
-                cx.background_executor()
-                    .spawn(async move {
-                        timer.await;
-                        trim_allocator_heap();
-                    })
-                    .detach();
-            }
+                    }).detach();
+                }
+                #[cfg(windows)]
+                if let Some(launch) = explorer { launch.listen(&shell, cx); }
+                NetcattyShell::schedule_startup_landing(&shell, startup_request, cx);
+                crate::shell::tray::install(main, shell, cx);
+                if start_hidden {
+                    crate::shell::auto_launch::ensure_recoverable(cx);
+                }
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                {
+                    let timer = cx.background_executor().timer(std::time::Duration::from_millis(350));
+                    cx.background_executor()
+                        .spawn(async move {
+                            timer.await;
+                            trim_allocator_heap();
+                        })
+                        .detach();
+                }
+            };
+            #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+            migration_recovery::start(continue_boot, cx);
+            #[cfg(not(all(any(windows, target_os = "linux"), not(feature = "ui-tests"))))]
+            continue_boot(false, cx);
         });
 }
 

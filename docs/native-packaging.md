@@ -8,6 +8,22 @@ The [build-packages workflow](../.github/workflows/build.yml) verifies pull requ
 | Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
 | Linux x86_64 and aarch64 | AppImage, DEB, RPM, pacman | Native packages for testing on isolated hosts. Verify desktop and system libraries on the target distribution. |
 
+## First launch from Electron on Windows and Linux
+
+Test the packaged executable with a copy of a synthetic 1.2.4 profile and
+default features. The `ui-tests` feature bypasses the first-run gate. Include
+an SSH host with SFTP sudo enabled and local, remote and dynamic forwards
+with auto-start off. Verify the IDs, settings and destinations after a cold
+restart. A dynamic rule has no fixed destination. Compare the original
+LevelDB files by SHA256 before and after the native launch.
+
+Keep Electron open on a second copy. The native app should show **Profile
+recovery** and leave the native vault, settings and first-window receipt
+absent. Fully quit Electron and choose **Retry** or press Enter. The main
+window should open in the same process. A corrupt database or a rule pointing
+to a missing host should keep the recovery window open. Keep both profile
+directories and any existing recovery files intact.
+
 ## Stable tags
 
 Merge through a reviewed PR, including a version-matched

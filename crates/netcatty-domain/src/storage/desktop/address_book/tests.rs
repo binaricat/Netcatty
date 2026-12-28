@@ -473,3 +473,148 @@ fn linux_factory_auto_os_and_stock_login_shell_are_valid_without_cross_os_relaxa
         assert_eq!(data.hosts[1].local_shell_args.as_ref().unwrap(), &["-l"]);
     }
 }
+
+#[test]
+fn sftp_sudo_imports_boolean_values_for_hosts_only() {
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![
+            host("enabled", json!({"sftpSudo": true})),
+            host("disabled", json!({"sftpSudo": false})),
+            host("invalid", json!({"sftpSudo": "true"})),
+        ],
+        vec![json!({"path": "GroupSudo", "sftpSudo": true})],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 2);
+    assert_eq!(report.skipped_hosts, 1);
+    assert_eq!(report.skipped_group_configs, 1);
+    assert!(data.group_configs.is_empty());
+    assert_eq!(data.hosts[0].id, "enabled");
+    assert_eq!(data.hosts[0].sftp_sudo, Some(true));
+    assert_eq!(data.hosts[1].id, "disabled");
+    assert_eq!(data.hosts[1].sftp_sudo, Some(false));
+}
+
+#[test]
+fn same_profile_business_settings_are_not_external_backup_permissions() {
+    let fields = json!({
+        "protocol":"ssh", "group":"Fleet", "sftpSudo":true,
+        "protocols":[{"protocol":"telnet","enabled":true,"port":2323,"theme":"night"}],
+        "startupCommand":"echo fixture","startupCommandRunMode":"paste",
+        "loginScriptId":"login","connectScriptIds":["login","after"],
+        "environmentVariables":[{"name":"LANG","value":"C"}],
+        "agentForwarding":true,"x11Forwarding":true,
+        "outputTriggers":[{"id":"trigger","pattern":"ready","scriptId":"after"}]
+    });
+    let group = json!({"path":"Fleet","startupCommand":"echo group","loginScriptId":"login",
+        "legacyAlgorithms":true,"agentForwarding":true,"theme":"dark"});
+    let mut row = host("app", fields.clone());
+    row["autoOpenSftpPanel"] = json!(true);
+    row["ephemeral"] = json!(false);
+    row["backedBySavedHost"] = json!(true);
+    row["singleChannelSsh"] = json!(true);
+    let mut data = SyncPayload::default();
+    let report = transfer_same_profile(
+        &mut data,
+        vec![row],
+        vec![group.clone()],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.imported_hosts, 1);
+    let saved = serde_json::to_value(&data.hosts[0]).unwrap();
+    for (name, expected) in fields.as_object().unwrap() {
+        assert_eq!(&saved[name], expected, "{name}");
+    }
+    for name in [
+        "ephemeral",
+        "autoOpenSftpPanel",
+        "backedBySavedHost",
+        "singleChannelSsh",
+    ] {
+        assert!(saved.get(name).is_none());
+    }
+    assert_eq!(serde_json::to_value(&data.group_configs[0]).unwrap(), group);
+    let report = transfer(
+        &mut data,
+        vec![
+            host("sudo", json!({"sftpSudo":true})),
+            host("command", json!({"startupCommand":"echo fixture"})),
+        ],
+        vec![group],
+        vec![],
+        vec![],
+        None,
+    );
+    assert_eq!(report.skipped_hosts, 2);
+    assert_eq!(report.skipped_group_configs, 1);
+}
+
+#[test]
+fn same_profile_does_not_admit_opaque_execution_or_redirect_routes() {
+    let mut data = SyncPayload::default();
+    let rows = [
+        json!({"futureCommand":"unknown"}),
+        json!({"protocol":"plugin:other"}),
+        json!({"protocols":[{"protocol":"telnet","port":23,"enabled":true,"command":"unknown"}]}),
+        json!({"proxyConfig":{"type":"http","host":"proxy","port":80,"command":"unknown"}}),
+        json!({"proxyProfileId":"missing"}),
+        json!({"hostChain":{"hostIds":["missing"]}}),
+        json!({"rdpConfig":{"password":"plain"}}),
+    ];
+    let rows = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| host(&i.to_string(), v))
+        .collect();
+    let report = transfer_same_profile(&mut data, rows, vec![], vec![], vec![], None);
+    assert_eq!(report.imported_hosts, 0);
+}
+
+#[test]
+fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
+    let mut data = SyncPayload::default();
+    transfer_same_profile(
+        &mut data,
+        vec![host("ssh", json!({}))],
+        vec![],
+        vec![],
+        vec![],
+        None,
+    );
+    let rule = |kind: &str, id: &str| {
+        json!({
+            "id":kind,"label":kind,"type":kind,"localPort":18181,"bindAddress":"127.0.0.1",
+            "remoteHost":"","hostId":id,"createdAt":1,"autoStart":true,"autoReconnect":true,
+            "status":"active","error":"old"
+        })
+    };
+    let dynamic = rule("dynamic", "ssh");
+    assert_eq!(
+        forwards::transfer(&mut data, vec![dynamic.clone()], |_| panic!()),
+        1
+    );
+    let skipped = forwards::transfer_same_profile(
+        &mut data,
+        vec![dynamic, rule("local", "ssh"), rule("remote", "ssh")],
+        |_| panic!(),
+    );
+    assert_eq!(skipped, 2);
+    let saved = &data.port_forwarding_rules[0];
+    assert_eq!(saved.remote_host, None);
+    assert_eq!(saved.auto_start, Some(false));
+    assert_eq!(saved.auto_reconnect, Some(true));
+    assert_eq!(saved.status, crate::models::PortForwardStatus::Inactive);
+    assert!(saved.error.is_none());
+    let dangling = rule("dynamic", "missing");
+    assert_eq!(
+        forwards::transfer_same_profile(&mut data, vec![dangling], |_| panic!()),
+        1
+    );
+    assert!(data.port_forwarding_rules.is_empty());
+}

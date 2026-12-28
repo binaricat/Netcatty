@@ -10,15 +10,24 @@ pub(crate) fn pending() -> bool {
     PENDING.load(Ordering::Acquire)
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn begin_or_exit(
     recover: fn() -> Result<(), String>,
     is_pending: fn() -> Result<bool, String>,
     failed: fn() -> !,
 ) {
-    let upgrading = recover()
-        .and_then(|()| is_pending())
-        .unwrap_or_else(|_| failed());
+    begin(recover, is_pending).unwrap_or_else(|_| failed());
+}
+
+// First-run desktop import may keep its recovery window open and retry this
+// exact gate. The signed macOS/update health callers retain begin_or_exit.
+pub(crate) fn begin(
+    recover: impl FnOnce() -> Result<(), String>,
+    is_pending: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    let upgrading = recover().and_then(|()| is_pending())?;
     PENDING.store(upgrading, Ordering::Release);
+    Ok(())
 }
 
 pub(crate) fn commit_or_exit(commit: fn() -> Result<(), String>, failed: fn() -> !) {
@@ -60,6 +69,21 @@ mod tests {
                 commit_or_exit(|| Err("synthetic".into()), || panic!("exit"));
             });
             assert!(failed.is_err() && pending());
+            commit_or_exit(|| Ok(()), || panic!("unexpected failure"));
+        });
+    }
+
+    #[test]
+    fn retryable_preflight_does_not_clear_pending_receipt() {
+        isolated_health_case(|| {
+            assert!(pending());
+            assert_eq!(
+                begin(|| Ok(()), || Err("unreadable receipt".into())),
+                Err("unreadable receipt".into()),
+            );
+            assert!(pending());
+            begin(|| Ok(()), || Ok(true)).unwrap();
+            assert!(pending());
             commit_or_exit(|| Ok(()), || panic!("unexpected failure"));
         });
     }
