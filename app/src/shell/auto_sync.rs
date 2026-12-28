@@ -65,7 +65,9 @@ impl NetcattyShell {
                     let candidate = if importing {
                         runtime.prepare_desktop(&hosts).ok().flatten()
                     } else { runtime.prepare_session() };
-                    let imported = importing && !runtime.desktop_pending;
+                    // An intervening app lock defers publication to prepare_session.
+                    let imported = (importing && !runtime.desktop_pending)
+                        || (runtime.desktop_webdav_pending && candidate.is_some());
                     (runtime, candidate, imported)
                 }))
             }) else { return };
