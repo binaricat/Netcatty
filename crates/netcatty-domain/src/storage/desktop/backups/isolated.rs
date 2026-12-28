@@ -96,9 +96,6 @@ impl History {
                     "Cannot verify or unlock the original backup. Close the other app, unlock the original account's keyring and retry. Shared Chromium keys are not supported.".into(),
                 ),
             })
-        }).map_err(|e| match e {
-            DomainError::Storage(reason) => DomainError::Storage(format!("{reason} Try another complete backup.")),
-            other => other,
         })?;
         if !payload.extras.is_empty() {
             return Err(incomplete());
@@ -117,7 +114,7 @@ impl History {
 }
 
 fn incomplete() -> DomainError {
-    DomainError::Storage("Backup has missing dependencies, protected placeholders or unsupported fields. Choose a complete backup or restore it in the original Netcatty app.".into())
+    DomainError::IncompleteBackup
 }
 
 // Validate the original graph before filling absent collections from this device.

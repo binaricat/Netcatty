@@ -62,18 +62,18 @@ impl SettingsWindowView {
                 );
             }
             Err(error) => {
-                let message = if matches!(
-                    error,
-                    netcatty_domain::DomainError::InterruptedVaultApply
-                ) {
-                    "Finish the interrupted restore in the original Netcatty app, close it, then refresh and retry.".to_owned()
-                } else if error
-                    .to_string()
-                    .contains(netcatty_domain::storage::VAULT_BACKUP_DECRYPT_FAILED)
-                {
-                    m.text("cloudSync.localBackups.decryptFailed").to_string()
-                } else {
-                    error.to_string()
+                use netcatty_domain::DomainError;
+                let message = match error {
+                    DomainError::IncompleteBackup => {
+                        self.backup_controls.incomplete.insert(selected.file_digest);
+                        m.text("cloudSync.localBackups.incomplete").to_owned()
+                    }
+                    DomainError::InterruptedVaultApply => m.text("cloudSync.localBackups.interrupted").to_owned(),
+                    DomainError::Crypto(_) | DomainError::DecryptionFailed => {
+                        m.text("cloudSync.localBackups.decryptFailed").to_owned()
+                    }
+                    _ if selected.is_electron() => m.text("cloudSync.localBackups.unavailable").to_owned(),
+                    _ => error.to_string(),
                 };
                 crate::chrome::overlays::toast_error(
                     message,

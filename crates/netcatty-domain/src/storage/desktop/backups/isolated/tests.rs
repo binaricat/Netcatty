@@ -30,7 +30,9 @@ fn released_local_payloads_reopen_without_erasing_uncollected_data() {
 fn fixture() -> Value {
     json!({
         "hosts":[{"id":"j","hostname":"jump.invalid","label":"Jump","password":"marker-j"},
-            {"id":"h","hostname":"target.invalid","label":"Target","hostChain":{"hostIds":["j"]},"identityId":"i","proxyProfileId":"p"}],
+            {"id":"h","hostname":"target.invalid","label":"Target","hostChain":{"hostIds":["j"]},"identityId":"i","proxyProfileId":"p",
+             "protocols":[{"protocol":"telnet","enabled":true,"port":2323}],
+             "environmentVariables":[{"name":"LANG","value":"C"}]}],
         "keys":[{"id":"k","type":"ED25519","label":"test","privateKey":"marker-k","passphrase":"marker-pass","created":1,"category":"key","source":"imported"}],
         "identities":[{"id":"i","username":"demo","label":"id","authMethod":"key","keyId":"k","password":"marker-i","created":1}],
         "proxyProfiles":[{"id":"p","label":"proxy","createdAt":1,"config":{"type":"socks5","host":"proxy.invalid","port":1080,"password":"marker-p"}}],
@@ -133,6 +135,16 @@ fn rejects_incomplete_graph_and_unreviewed_fields_as_a_unit() {
     let mut bad = fixture();
     bad["hosts"][1]["futureSecret"] = "unsupported".into();
     assert!(validate(&bad).is_err());
+    for (field, value) in [
+        ("protocols", json!([{"protocol":"local"}])),
+        ("protocols", json!([{"protocol":"mosh","moshServerPath":"custom"}])),
+        ("protocols", json!([{"protocol":"ssh","command":"unknown"}])),
+        ("environmentVariables", json!([{"name":"A","value":"B","unknown":true}])),
+    ] {
+        let mut bad = fixture();
+        bad["hosts"][1][field] = value;
+        assert!(validate(&bad).is_err(), "{field}");
+    }
     let mut bad = fixture();
     bad["futureRoot"] = json!({"opaque":true});
     assert!(validate(&bad).is_err());
@@ -380,6 +392,9 @@ fn exercise_restore(sample: Option<&Value>) {
             assert!(result.value.as_ref() == Some(expected));
         }
     } else {
+        for field in ["protocols", "environmentVariables", "hostChain", "identityId", "proxyProfileId"] {
+            assert_eq!(restored["hosts"][1][field], fixture()["hosts"][1][field]);
+        }
         assert_eq!(restored["noteGroups"], json!(["local-only"]));
         assert_eq!(restored["knownHosts"][0]["id"], "local");
         assert_eq!(restored["aiSessions"][0]["id"], "local");

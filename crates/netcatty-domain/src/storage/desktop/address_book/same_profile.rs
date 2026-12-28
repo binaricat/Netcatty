@@ -194,14 +194,18 @@ struct Companion {
     extras: std::collections::BTreeMap<String, Value>,
 }
 
-fn companion(entry: &Value) -> bool {
+pub(super) fn companion(entry: &Value, same_profile: bool) -> bool {
     use serde::Deserialize;
     Companion::deserialize(entry).is_ok_and(|entry| {
-        entry.extras.iter().all(|(k, v)| metadata(k, v))
-            && !matches!(
-                entry.protocol,
-                BuiltInHostProtocol::Local | BuiltInHostProtocol::Serial
-            )
+        if matches!(entry.protocol, BuiltInHostProtocol::Local | BuiltInHostProtocol::Serial) {
+            return false;
+        }
+        if same_profile {
+            entry.extras.iter().all(|(k, v)| metadata(k, v))
+        } else {
+            // A backup cannot supply a custom executable or extension fields.
+            entry.mosh_server_path.as_deref().is_none_or(str::is_empty) && entry.extras.is_empty()
+        }
     })
 }
 
@@ -251,7 +255,7 @@ pub(super) fn normalize_host(host: &mut Host) -> bool {
                     "keywordHighlightRules" => value.is_array(),
                     "protocols" => value
                         .as_array()
-                        .is_some_and(|rows| rows.iter().all(companion)),
+                        .is_some_and(|rows| rows.iter().all(|row| companion(row, true))),
                     "hostChaining" | "proxy" => value == "",
                     _ => metadata(key, value),
                 }

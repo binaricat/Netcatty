@@ -6,6 +6,7 @@ use netcatty_settings_core::backup_retention;
 
 pub(crate) struct BackupControls {
     pub(crate) scroll: ScrollHandle,
+    pub(crate) incomplete: std::collections::HashSet<[u8; 32]>,
     pub(crate) restore_cancel: FocusHandle,
     pub(crate) restore_apply: FocusHandle,
     pub(crate) restore_close: FocusHandle,
@@ -29,6 +30,7 @@ impl BackupControls {
     pub(crate) fn new(cx: &App) -> Self {
         Self {
             scroll: ScrollHandle::new(),
+            incomplete: Default::default(),
             restore_cancel: cx.focus_handle(),
             restore_apply: cx.focus_handle(),
             restore_close: cx.focus_handle(),
@@ -315,7 +317,14 @@ pub(super) fn render_local_backups_panel(
                         .text_color(muted)
                         .child(reason),
                 )
-                .when(backup.is_electron(), |row| row.child(caption("Compatible".to_owned(), muted)))
+                .when(backup.is_electron(), |row| {
+                    let label = if view.backup_controls.incomplete.contains(&backup.file_digest) {
+                        m.text("cloudSync.localBackups.incompatible")
+                    } else {
+                        m.text("cloudSync.localBackups.legacy")
+                    };
+                    row.child(caption(label.to_owned(), muted))
+                })
                 .when_some(backup.versions.sync_data_version, |row, version| {
                     row.child(caption(format!("v{version}"), muted))
                 })

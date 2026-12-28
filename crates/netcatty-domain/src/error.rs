@@ -17,6 +17,9 @@ pub enum DomainError {
     #[error("previous vault restore was interrupted")]
     InterruptedVaultApply,
 
+    #[error("backup contains missing dependencies, protected placeholders or unsupported fields")]
+    IncompleteBackup,
+
     #[cfg(target_os = "macos")]
     #[error("the previously linked profile is missing or incomplete")]
     MissingDesktopProfile,

@@ -272,6 +272,15 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 "hostChain" => v
                     .as_object()
                     .is_some_and(|map| map.len() == 1 && v["hostIds"].is_array()),
+                "protocols" => !group && v.as_array().is_some_and(|rows| {
+                    rows.iter().all(|row| same_profile::companion(row, false))
+                }),
+                // EnvVar has no flattened extras. Do not silently discard fields.
+                "environmentVariables" => v.as_array().is_some_and(|rows| {
+                    rows.iter().all(|row| row.as_object().is_some_and(|fields| {
+                        fields.len() == 2 && row["name"].is_string() && row["value"].is_string()
+                    }))
+                }),
                 "username" | "port" | "deviceType" | "order" | "notes" | "savePassword"
                 | "directProxy" | "charset" | "telnetEnabled" | "telnetPort" | "telnetUsername"
                 | "theme" | "themeOverride" | "fontFamily" | "fontFamilyOverride" | "fontSize"
