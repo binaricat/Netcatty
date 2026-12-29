@@ -38,7 +38,6 @@ fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
     }
     open_profile().map(Route::Ready).map_err(|error| match error {
         _ if crate::upgrade_pending() => LaunchFailure::Update,
-        netcatty_domain::DomainError::MissingDesktopProfile => LaunchFailure::MissingProfile,
         netcatty_domain::DomainError::InterruptedVaultApply => LaunchFailure::InterruptedRestore,
         _ => LaunchFailure::Storage,
     })

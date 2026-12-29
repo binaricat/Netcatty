@@ -17,9 +17,6 @@ pub enum DomainError {
     #[error("previous vault restore was interrupted")]
     InterruptedVaultApply,
 
-    #[error("the previously linked profile is missing or incomplete")]
-    MissingDesktopProfile,
-
     #[error("sync stopped")]
     SyncStopped,
 

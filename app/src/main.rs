@@ -16,8 +16,6 @@ mod locked_import;
 mod linux_ssh;
 #[cfg(target_os = "macos")]
 mod mac_fonts;
-#[cfg(all(target_os = "macos", any(test, not(feature = "ui-tests"))))]
-mod mac_vault_choice;
 mod main_window;
 #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
 mod migration_recovery;
@@ -48,7 +46,6 @@ fn launch_failed(reason: upgrade_macos::LaunchFailure) -> ! {
             "Netcatty could not access its application files.\n\nNetcatty 无法访问本机应用文件。",
         LaunchFailure::UnverifiedBuild =>
             "Netcatty could not verify this copy as an official release. Please use an official download.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。",
-        LaunchFailure::MissingProfile => crate::mac_vault_choice::MISSING,
         LaunchFailure::InterruptedRestore =>
             "The previous vault restore was interrupted. Netcatty has preserved the original data.\n\n上次恢复资料库时意外中断。Netcatty 已保留原资料。",
         LaunchFailure::Storage =>

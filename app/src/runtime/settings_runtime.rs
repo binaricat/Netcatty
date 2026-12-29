@@ -32,8 +32,7 @@ use crate::model::{WorkTabItem, WorkTabKind};
 pub(crate) use netcatty_domain::models::SETTINGS_FILE_NAME;
 const SESSION_RESTORE_FILE_NAME: &str = "session-restore.json";
 
-/// Persists `AppSettings`, App Lock verifier, and Session Restore snapshots atomically
-/// inside the isolated `netcatty-gpui/` application data directory.
+/// Access settings, the app lock and saved sessions in the mounted profile.
 pub struct SettingsRuntime {
     root_dir: PathBuf,
     envelope: SettingsDiskEnvelope,

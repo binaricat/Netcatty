@@ -14,7 +14,6 @@ pub(crate) const SUPERVISED: &str = "--confirm-app-update";
 pub(crate) enum LaunchFailure {
     Startup,
     UnverifiedBuild,
-    MissingProfile,
     InterruptedRestore,
     Storage,
     Update,
