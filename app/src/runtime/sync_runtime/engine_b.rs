@@ -281,7 +281,22 @@ impl SyncRuntime {
         let chats=if self.include_chat_history {
             let mut participating=local_payload.clone();
             participating.ai_sessions.get_or_insert_with(Vec::new);
-            if let Some(remote)=known_remote.filter(|remote|remote.ai_sessions.is_some()) {
+            // A direct upload merges only chats. Keep this provider's chat deletions
+            // too, even before we have a baseline. Reliability metadata below
+            // deduplicates them and removes records for recreated sessions.
+            use netcatty_domain::models::CloudSyncPayloadEntityKey::AiSessions;
+            let remote_deletions = known_remote.and_then(|r| r.sync_meta.as_ref())
+                .filter(|m| m.deletions.iter().any(|d| d.entity_type == AiSessions));
+            if let Some(remote) = remote_deletions {
+                if let Some(meta) = &mut cloud_input.sync_meta {
+                    meta.deletions.extend(remote.deletions.iter().filter(|d| d.entity_type == AiSessions).cloned());
+                } else {
+                    let mut meta = remote.clone();
+                    meta.deletions.retain(|d| d.entity_type == AiSessions);
+                    cloud_input.sync_meta = Some(meta);
+                }
+            }
+            if let Some(remote) = known_remote.filter(|r| r.ai_sessions.is_some() || remote_deletions.is_some()) {
                 merge_sync_payloads(baseline,&participating,remote,MergeSyncPayloadsOptions{
                     preserve_deletions:is_preserve_deletions_strategy(self.state.strategy)
                 }).payload.ai_sessions
