@@ -29,6 +29,7 @@ mod fields;
 mod indexed_db;
 mod preferences;
 mod seed;
+mod recordings;
 #[cfg(target_os = "macos")]
 mod records;
 mod hosts;

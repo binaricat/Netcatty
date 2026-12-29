@@ -12,29 +12,25 @@ impl NetcattyShell {
             .playback
             .controls_focus
             .get_or_insert_with(|| cx.focus_handle());
-        let poster = replay.logs.first().and_then(|l| {
-            if let Some(clip) = replay.playback.clip(l) {
-                clip.has_thumbnail
-                    .unwrap_or(false)
-                    .then_some(clip.id.as_str())
-            } else {
-                l.desktop.as_ref().and_then(|m| m.thumbnail_id.as_deref())
-            }
-        });
+        let Some(log) = replay.logs.first() else { return };
+        let poster = if let Some(clip) = replay.playback.clip(log) {
+            clip.has_thumbnail.unwrap_or(false).then_some(clip.id.as_str())
+        } else {
+            log.desktop.as_ref().and_then(|m| m.thumbnail_id.as_deref())
+        };
         if replay.playback.poster.as_ref().map(|(id, _)| id.as_str()) != poster {
             replay.playback.poster = poster.map(|id| {
                 let path = self
                     .vault_runtime
                     .as_ref()
-                    .and_then(|v| playback::clip_path(v.root_dir(), id).ok())
-                    .map(|p| p.with_extension("jpg"))
+                    .and_then(|v| playback::read_path(v.root_dir(), &log.id, id, true).ok())
                     .filter(|p| {
                         std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
                     });
                 (id.to_owned(), path)
             });
         }
-        let Some(clip) = replay.logs.first().and_then(|l| replay.playback.clip(l)) else {
+        let Some(clip) = replay.playback.clip(log) else {
             return;
         };
         let id = clip.id.clone();
@@ -52,7 +48,7 @@ impl NetcattyShell {
         let Some(v) = self.vault_runtime.as_ref() else {
             return;
         };
-        let path = match playback::clip_path(v.root_dir(), &id) {
+        let path = match playback::read_path(v.root_dir(), &log.id, &id, false) {
             Ok(path) => path,
             Err(e) => {
                 state.status = MediaStatus::Error(e);
@@ -204,7 +200,7 @@ impl NetcattyShell {
                 let Some(v) = self.vault_runtime.as_ref() else {
                     return;
                 };
-                let path = match playback::clip_path(v.root_dir(), &selected) {
+                let path = match playback::read_path(v.root_dir(), &log.id, &selected, false) {
                     Ok(p) => p,
                     Err(e) => {
                         toast_error(e, None);
