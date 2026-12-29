@@ -86,6 +86,34 @@ fn open(i: usize) -> SidePanelAction {
 }
 
 #[::core::prelude::v1::test]
+fn browser_bookmark_drawer_replaces_only_a_cramped_start_page() {
+    let mut app = TestAppContext::single();
+    let (view, ui) = fixture(&mut app, true);
+    for width in [420., 660., 659.] {
+        ui.simulate_resize(size(px(width), px(390.)));
+        ui.update(|w, cx| w.render_frame(cx));
+        let page = ui.debug_bounds("host-browser-panel").unwrap();
+        assert_eq!(page.size.width, px(if width == 660. { 280. } else { 0. }));
+        assert_eq!(ui.debug_bounds("hb-speeddial-b0").is_some(), width == 660.);
+        assert!(ui.debug_bounds("hb-drawer-open-b0").is_some());
+    }
+    ui.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.panel.bookmarks.clear();
+            cx.notify();
+        })
+    });
+    ui.update(|w, cx| w.render_frame(cx));
+    assert!(ui.debug_bounds("hb-add-app-toggle").is_none());
+    click(ui, "hb-bookmarks-close");
+    assert!(ui.debug_bounds("hb-add-app-toggle").is_some());
+    assert_eq!(
+        ui.debug_bounds("host-browser-panel").unwrap().size.width,
+        px(659.)
+    );
+}
+
+#[::core::prelude::v1::test]
 fn browser_bookmark_keyboard_grid_reveals_virtual_rows_and_reverses() {
     let mut app = TestAppContext::single();
     let (view, ui) = fixture(&mut app, false);
