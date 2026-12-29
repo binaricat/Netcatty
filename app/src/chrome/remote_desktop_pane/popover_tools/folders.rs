@@ -76,6 +76,7 @@ pub(super) fn render<V: 'static>(
         );
     };
     let add = control.clone();
+    let history = session.folder_history.clone();
     let prompt = text("remoteDesktop.sharedFolders.session");
     body = body.child(
         header.child(
@@ -100,6 +101,7 @@ pub(super) fn render<V: 'static>(
                     });
                     let weak = weak.clone();
                     let add = add.clone();
+                    let history = history.clone();
                     cx.spawn(async move |cx| {
                         let Ok(Ok(Some(paths))) = rx.await else {
                             return;
@@ -113,6 +115,8 @@ pub(super) fn render<V: 'static>(
                                     error
                                 };
                                 crate::chrome::overlays::toast_error(error, None);
+                            } else if let Some(history) = history {
+                                history.dismiss(path);
                             }
                             cx.notify();
                         });
@@ -122,7 +126,12 @@ pub(super) fn render<V: 'static>(
         ),
     );
     let folders = control.folders();
-    if folders.is_empty() {
+    let pending = session
+        .folder_history
+        .as_ref()
+        .map(|h| h.pending())
+        .unwrap_or_default();
+    if folders.is_empty() && pending.is_empty() {
         body = body.child(
             div()
                 .text_color(muted)
@@ -137,7 +146,8 @@ pub(super) fn render<V: 'static>(
                 .child(text("remoteDesktop.sharedFolders.empty")),
         );
     }
-    let count = folders.len();
+    let mut count = folders.len();
+    let active: Vec<_> = folders.iter().map(|f| f.path.clone()).collect();
     let mut list = div().flex().flex_col().gap(px(6.));
     for (index, folder) in folders.into_iter().enumerate() {
         let [trash, save, access] = session.overflow.folder_controls(index, cx);
@@ -168,6 +178,8 @@ pub(super) fn render<V: 'static>(
         let tooltip = format!("{label} · {}", folder.name);
         let group = SharedString::from(format!("rd-share-{id}"));
         let full_path = path.clone();
+        let history = session.folder_history.clone();
+        let removed_path = folder.path.clone();
         list = list.child(
             div()
                 .group(group.clone())
@@ -236,6 +248,8 @@ pub(super) fn render<V: 'static>(
                                     w.focus(&after_remove, cx);
                                     if let Err(error) = remove.remove(id) {
                                         crate::chrome::overlays::toast_error(error, None);
+                                    } else if let Some(h) = &history {
+                                        h.dismiss(&removed_path);
                                     }
                                     let _ = weak_remove.update(cx, |_, cx| cx.notify());
                                 }),
@@ -329,6 +343,73 @@ pub(super) fn render<V: 'static>(
                                     ),
                                 ),
                         ),
+                ),
+        );
+    }
+    for row in pending {
+        if active
+            .iter()
+            .any(|path| path == std::path::Path::new(&row.path))
+        {
+            continue;
+        }
+        count += 1;
+        let path = row.path.clone();
+        let label = if row.read_only {
+            format!(
+                "{} · {}",
+                row.name,
+                text("remoteDesktop.sharedFolders.readOnly")
+            )
+        } else {
+            row.name.clone()
+        };
+        let history = session.folder_history.clone();
+        let dismiss_path = path.clone();
+        let weak = cx.weak_entity();
+        list = list.child(
+            div()
+                .flex_shrink_0()
+                .p(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(tokens.border.alpha(0.6))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(
+                            NcButton::new(
+                                SharedString::from(format!("rd-history-{}", row.device_id)),
+                                ui,
+                            )
+                            .variant(NcButtonVariant::Ghost)
+                            .size(NcButtonSize::IconXs)
+                            .icon(IconName::X)
+                            .accessibility_label(text("remoteDesktop.sharedFolders.remove"))
+                            .on_click(move |_, _, cx| {
+                                if let Some(h) = &history {
+                                    h.dismiss(std::path::Path::new(&dismiss_path));
+                                }
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("rd-history-path", row.device_id))
+                        .truncate()
+                        .text_size(px(11.))
+                        .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+                        .child(row.path.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(muted)
+                        .text_size(px(11.))
+                        .child(text("remoteDesktop.sharedFolders.history")),
                 ),
         );
     }

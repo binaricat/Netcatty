@@ -2546,6 +2546,7 @@
   "remoteDesktop.recording.started": "已開始錄製工作階段",
   "remoteDesktop.recording.unsupported": "目前環境不支援工作階段錄製",
   "remoteDesktop.sharedFolders.remember": "下次連線時自動共享",
+  "remoteDesktop.sharedFolders.history": "尚未共用。如需共用，請按「新增」重新選取此資料夾。",
   "remoteDesktop.sharedFolders.session": "新增資料夾，僅限本次連線",
   "remoteDesktop.sharedFolders.writeHint": "Windows：從 \\\\tsclient 存取。關閉唯讀後，遠端桌面可修改、重新命名或刪除檔案。",
   "remoteDesktop.sharedFolders.off": "尚未開啟共享。請使用 TLS 重新連線後選擇資料夾。",

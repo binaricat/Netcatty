@@ -737,6 +737,10 @@ impl NetcattyShell {
                             );
                         }
                     }
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    crate::chrome::remote_desktop_pane::folder_history::bind(
+                        &session_id, saved.as_ref(), cfg.drive_profile.as_ref(), cx,
+                    );
                     let display = if r.and_then(|r| r.resolution_mode) == Some(netcatty_domain::models::RdpResolutionMode::Fixed) {
                         cfg.width = r.and_then(|r| r.width).unwrap_or(1920).clamp(640, 8192) as u16 & !1;
                         cfg.height = r.and_then(|r| r.height).unwrap_or(1080).clamp(480, 8192) as u16 & !1;

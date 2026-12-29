@@ -2546,6 +2546,7 @@
   "remoteDesktop.recording.started": "Session recording started",
   "remoteDesktop.recording.unsupported": "Session recording is not supported in this environment",
   "remoteDesktop.sharedFolders.remember": "Share on reconnect",
+  "remoteDesktop.sharedFolders.history": "Not shared. Use Add to select this folder again.",
   "remoteDesktop.sharedFolders.session": "Add a folder for this connection only",
   "remoteDesktop.sharedFolders.writeHint": "Open \\\\tsclient in Windows. Turning off read-only allows changes, including file deletion.",
   "remoteDesktop.sharedFolders.off": "Sharing is off. Reconnect with TLS, then choose a folder.",

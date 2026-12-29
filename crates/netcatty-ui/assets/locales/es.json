@@ -2546,6 +2546,7 @@
   "remoteDesktop.recording.started": "Grabación de sesión iniciada",
   "remoteDesktop.recording.unsupported": "La grabación de sesiones no es compatible en este entorno",
   "remoteDesktop.sharedFolders.remember": "Compartir al reconectar",
+  "remoteDesktop.sharedFolders.history": "Sin compartir. Usa Añadir para volver a elegir esta carpeta.",
   "remoteDesktop.sharedFolders.session": "Añadir carpeta solo para esta conexión",
   "remoteDesktop.sharedFolders.writeHint": "Abre \\\\tsclient en Windows. Sin el modo de solo lectura se pueden modificar y borrar archivos.",
   "remoteDesktop.sharedFolders.off": "No se comparten carpetas. Vuelve a conectarte con TLS y elige una carpeta.",

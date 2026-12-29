@@ -23,7 +23,7 @@ impl RestrictedShare {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriveProfile(PathBuf);
 impl DriveProfile {
     pub fn for_host(root: &Path, id: &str, host: &str, cfg: &RdpConfig) -> Option<Self> {

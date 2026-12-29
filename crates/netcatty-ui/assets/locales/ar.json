@@ -2756,6 +2756,7 @@
   "remoteDesktop.display.monitorAll": "الكل",
   "remoteDesktop.sharedFolders.title": "المجلدات المشتركة (RDPDR)",
   "remoteDesktop.sharedFolders.remember": "مشاركة عند إعادة الاتصال",
+  "remoteDesktop.sharedFolders.history": "غير مشترك. استخدم «إضافة» لتحديد هذا المجلد مجددًا.",
   "remoteDesktop.sharedFolders.session": "إضافة مجلد لهذا الاتصال فقط",
   "remoteDesktop.sharedFolders.writeHint": "افتح \\\\tsclient في Windows. يسمح تعطيل وضع القراءة فقط بتعديل الملفات وحذفها.",
   "remoteDesktop.sharedFolders.off": "المشاركة معطلة. أعد الاتصال باستخدام TLS ثم اختر مجلدًا.",

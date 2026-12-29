@@ -83,6 +83,8 @@ mod monitors;
 mod canvas;
 mod dialogs;
 mod display_config;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) mod folder_history;
 mod overlays;
 mod pane_root;
 mod popover_actions;

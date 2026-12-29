@@ -1,6 +1,7 @@
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteDesktopSharedFolder {
     pub id: String,
     pub device_id: u32,
@@ -678,4 +679,3 @@ pub fn export_remote_desktop_audit_json(session_id: Option<&str>) -> String {
 // ============================================================================
 // Canvas Layout Spec, Quality Tiers, Toolbar Density & Special Key Helpers
 // ============================================================================
-

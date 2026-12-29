@@ -2546,6 +2546,7 @@
   "remoteDesktop.recording.started": "已开始录制会话",
   "remoteDesktop.recording.unsupported": "当前环境不支持会话录制",
   "remoteDesktop.sharedFolders.remember": "下次连接时自动共享",
+  "remoteDesktop.sharedFolders.history": "尚未共享。如需共享，请点“添加”重新选择此文件夹。",
   "remoteDesktop.sharedFolders.session": "添加文件夹，仅本次连接有效",
   "remoteDesktop.sharedFolders.writeHint": "Windows：在 \\\\tsclient 中访问。关闭只读后，远程桌面可修改、重命名和删除文件。",
   "remoteDesktop.sharedFolders.off": "共享未开启。请使用 TLS 重新连接，再选择文件夹。",

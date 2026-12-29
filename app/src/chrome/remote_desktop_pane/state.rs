@@ -303,6 +303,8 @@ pub(super) struct RemoteDesktopSessionUi {
     pub(super) canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) last_layout_request: Rc<Cell<Option<(u16,u16)>>>,
     pub(super) pending_vnc_resize: Rc<Cell<Option<Instant>>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(super) folder_history: Option<Rc<folder_history::History>>,
     pub(super) endpoint: Option<(String,u16)>,
 }
 
@@ -396,6 +398,8 @@ impl RemoteDesktopSessionUi {
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             pending_vnc_resize: Default::default(),
             last_layout_request: Rc::new(Cell::new(None)),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            folder_history: None,
             endpoint: None,
         }
     }

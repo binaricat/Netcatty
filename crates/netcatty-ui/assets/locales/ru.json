@@ -2546,6 +2546,7 @@
   "remoteDesktop.recording.started": "Запись сессии начата",
   "remoteDesktop.recording.unsupported": "Запись сессий не поддерживается в этой среде",
   "remoteDesktop.sharedFolders.remember": "При подключении",
+  "remoteDesktop.sharedFolders.history": "Доступ закрыт. Нажмите «Добавить» и выберите папку заново.",
   "remoteDesktop.sharedFolders.session": "Добавить папку только для этого сеанса",
   "remoteDesktop.sharedFolders.writeHint": "Путь в Windows — \\\\tsclient. Если выключить режим чтения, можно изменять и удалять файлы.",
   "remoteDesktop.sharedFolders.off": "Общий доступ отключён. Подключитесь повторно с TLS и выберите папку.",

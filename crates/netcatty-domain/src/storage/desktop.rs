@@ -9,6 +9,7 @@ mod ai;
 pub(super) mod backups;
 mod chat;
 mod completions;
+mod folder_history;
 pub(super) mod browser;
 pub(super) mod address_book;
 #[cfg(any(target_os = "linux", windows))]
