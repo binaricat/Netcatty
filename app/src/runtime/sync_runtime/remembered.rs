@@ -41,13 +41,14 @@ impl SyncRuntime {
             .parent()
             .ok_or(DomainError::DecryptionFailed)?;
         let mut settings = SettingsRuntime::open_in_dir(root.into())?;
-        let handoff = Self::read_desktop(&settings, hosts)?;
+        let handoff = Self::read_desktop(&settings, hosts, true)?;
         self.adopt_desktop(&mut settings, handoff)
     }
 
     fn read_desktop(
         settings: &SettingsRuntime,
         hosts: &[String],
+        credentials: bool,
     ) -> Result<Option<DesktopSync>, DomainError> {
         let verifier = settings
             .app_lock_verifier()
@@ -65,6 +66,7 @@ impl SyncRuntime {
             source,
             &receipts,
             hosts,
+            credentials,
         )
     }
 
@@ -167,7 +169,7 @@ impl SyncRuntime {
         }
         self.desktop_pending = false;
         self.state.security_state = SecurityState::Locked;
-        let Some(password) = handoff.password.take() else {
+        let Some(password) = handoff.password.clone() else {
             return Ok(None);
         };
         let Some(key) = self
@@ -215,6 +217,36 @@ impl SyncRuntime {
             && self.state.master_key_config.is_some()
     }
 
+    // RC3 saved the verifier and drafts independently of the provider roster.
+    // A later connection or disconnect suppresses credential reads, not CRDT.
+    pub(super) fn previous_desktop(&self, hosts: &[String], password: Option<&str>) -> Option<DesktopSync> {
+        if self.remembered.is_none() || self.awaiting_download.is_some() || self.state.local_version != 0
+            || !self.remote_anchors.is_empty() || self.encrypted_base.is_some()
+        {
+            return None;
+        }
+        let root = self.state.checkpoints_dir.parent()?;
+        let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
+        settings.local_ui::<serde_json::Value>("desktopSyncDrafts")?;
+        if settings.local_ui::<bool>("desktopConnectionsChecked") == Some(true) {
+            return None;
+        }
+        let credentials = password.is_some()
+            && settings.local_ui::<serde_json::Value>("cloudProviderConnections").is_none();
+        if !credentials && (self.encrypted_replica_store.is_some() || self.pending_desktop_replica.is_some()) {
+            return None;
+        }
+        let mut handoff = Self::read_desktop(&settings, hosts, credentials).ok()??;
+        if self.state.master_key_config.as_ref() != Some(&handoff.config) {
+            return None;
+        }
+        if !credentials || handoff.password.as_ref().map(|p| p.as_str()) != password {
+            handoff.replica.as_ref()?;
+            handoff.password = None;
+        }
+        Some(handoff)
+    }
+
     // The caller holds the runtime mutex through the final app-lock check.
     // Never call unlock_master_key here: it can create a new configuration.
     pub(crate) fn prepare_session(&self, hosts: &[String]) -> Option<RememberedSession> {
@@ -241,23 +273,7 @@ impl SyncRuntime {
             None if self.state.last_synced_base.is_some() => return None,
             None => None,
         };
-        let desktop = (|| {
-            let root = self.state.checkpoints_dir.parent()?;
-            let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
-            settings.local_ui::<serde_json::Value>("desktopSyncDrafts")?;
-            if settings.local_ui::<bool>("desktopConnectionsChecked") == Some(true)
-                || settings
-                    .local_ui::<serde_json::Value>("cloudProviderConnections")
-                    .is_some()
-            {
-                return None;
-            }
-            let handoff = Self::read_desktop(&settings, hosts).ok()??;
-            if &handoff.config != config || handoff.password.as_deref() != Some(&*password) {
-                return None;
-            }
-            Some(handoff)
-        })();
+        let desktop = self.previous_desktop(hosts, Some(&password));
         Some(RememberedSession {
             _lock: lock,
             key,
@@ -290,11 +306,13 @@ impl SyncRuntime {
                 && self.encrypted_base.is_none()
             {
                 // RC3 saved the verifier but not the encrypted desktop copies.
-                if self.encrypted_replica_store.is_none() && handoff.replica.is_some() {
+                if self.encrypted_replica_store.is_none() && self.pending_desktop_replica.is_none() && handoff.replica.is_some() {
                     self.pending_desktop_replica = handoff.replica.take();
                     if self.persist_state_locked().is_err() { return; }
                 }
-                let _ = self.restore_desktop_profile(settings, vault, &handoff);
+                if handoff.password.is_some() {
+                    let _ = self.restore_desktop_profile(settings, vault, &handoff);
+                }
             }
         }
         // The pending ciphertext itself fences legacy sync on failure.

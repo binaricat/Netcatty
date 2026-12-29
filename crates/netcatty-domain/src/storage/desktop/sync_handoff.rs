@@ -247,6 +247,7 @@ impl DesktopSync {
         source: Option<[u8; 32]>,
         receipts: &Value,
         hosts: &[String],
+        credentials: bool,
     ) -> Result<Option<Self>, DomainError> {
         if crate::profile_directory::profile_directory().as_deref() != Some(local) {
             return Err(invalid());
@@ -330,6 +331,7 @@ impl DesktopSync {
                     .unwrap_or(false)
             }
         };
+        let trusted = trusted && credentials;
         let password = trusted
             .then(|| password(&data))
             .flatten()

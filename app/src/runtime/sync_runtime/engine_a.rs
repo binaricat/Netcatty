@@ -393,6 +393,9 @@ impl SyncRuntime {
             self.set_master_key_config(new_config)?;
         }
         self.unlock_sync_base(&key)?;
+        if configured && self.pending_desktop_replica.is_none() && self.encrypted_replica_store.is_none() {
+            self.pending_desktop_replica = self.previous_desktop(&[], None).and_then(|d| d.replica);
+        }
         if self.pending_desktop_replica.is_some() {
             let _lock = self.state_lock()?;
             self.assert_saved_config(self.state.master_key_config.as_ref())?;
