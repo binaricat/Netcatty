@@ -79,6 +79,10 @@ pub(super) fn load(boot: Boot, authorized: Option<AuthorizedImport>, previous: O
             }
         }
         let task = cx.background_executor().spawn(async move {
+            // Stay detached until CURRENT's descriptor is back. The ordinary
+            // startup check then verifies the lock and reads the database anew.
+            #[cfg(target_os = "linux")]
+            probe_profile(FileVaultStore::default_isolated)?.wait_for_desktop_manifest().await?;
             probe_profile(|| {
                 #[cfg(any(windows, target_os = "linux"))]
                 if let Some(import) = import { import()?; }

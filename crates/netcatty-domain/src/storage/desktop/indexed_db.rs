@@ -230,6 +230,43 @@ pub(super) fn wait_for_history(root: &Path) -> Result<()> {
     Source::database_with_lock(root, PATH, b"idb_cmp1", true).map(drop)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let storage = root.join("Local Storage");
+    let db = storage.join("leveldb");
+    let current = db.join("CURRENT");
+    if !current.try_exists().map_err(|_| ())? { return Ok(()); }
+    let missing = || -> Result<bool> {
+        if !current.try_exists().map_err(|_| ())? { return Ok(true); }
+        let mut bytes = Vec::new();
+        open(&current)?.take(129).read_to_end(&mut bytes).map_err(|_| ())?;
+        ensure(bytes.len() <= 128)?;
+        let path = db.join(level::manifest_name(&bytes)?);
+        Ok(matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+    };
+    if !missing()? { return Ok(()); }
+    // Restore can swap entire directories. Subscribe parent first and rebuild
+    // the watches on change, without holding the database lock or polling.
+    let dirs = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::DONT_FOLLOW | WatchFlags::ONLYDIR;
+    loop {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(|_| ())?;
+        inotify::add_watch(&fd, root.parent().ok_or(())?, dirs).map_err(|_| ())?;
+        for path in [root, &storage, &db] {
+            let flags = if path == db { (dirs - WatchFlags::CREATE) | WatchFlags::CLOSE_WRITE } else { dirs };
+            match inotify::add_watch(&fd, path, flags) {
+                Ok(_) => (),
+                Err(rustix::io::Errno::NOENT) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        if !missing()? { return Ok(()); }
+        let events = async_io::Async::new(fd).map_err(|_| ())?;
+        events.read_with(|fd| rustix::io::read(fd, &mut [0u8; 4096]).map_err(Into::into))
+            .await.map_err(|_| ())?;
+    }
+}
+
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
     let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;
