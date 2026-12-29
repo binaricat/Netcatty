@@ -627,6 +627,8 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
     };
     // Four separate messages. The wire value alone exceeds both former limits.
     let mut big = old_chat("big", 9);
+    big["scope"] = json!({"type":"terminal","targetId":"closed"});
+    big["scopeLabel"] = "Archived terminal".into();
     big["messages"] = Value::Array((0..4).map(|i| {
         let mut msg = json!({"id":i,"role":"user","attachments":[{}]});
         msg["attachments"][0]["base64Data"] = Value::String("ABCD".repeat(4 * 1024 * 1024));
@@ -671,6 +673,7 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
     let index = store.chat_history(None).unwrap();
     assert!(index.deferred.contains("big"));
     assert_eq!(index.rows.len(), 2);
+    assert_eq!(index.rows[0]["scopeLabel"], "Archived terminal");
     assert!(index.rows[0]["messages"][0].get("attachments").is_none());
     assert_eq!(store.read_chat("big").unwrap().unwrap()["messages"].as_array().unwrap().len(), 4);
     let rows = store.read_chats().unwrap();

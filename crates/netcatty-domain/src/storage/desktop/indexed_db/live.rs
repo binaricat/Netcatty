@@ -166,6 +166,7 @@ impl Transaction {
                                 "id" | "title"
                                     | "agentId"
                                     | "scope"
+                                    | "scopeLabel"
                                     | "scopeDangling"
                                     | "workspaceNameSnapshot"
                                     | "createdAt"
