@@ -147,8 +147,11 @@ impl FileVaultStore {
     // Called under the vault lock after journal recovery, independently of row
     // count growth. Do not replay settings, credentials or other collections.
     pub(super) fn backfill_existing(&self, root: &Path) -> Result<(), DomainError> {
-        let done = self.root_dir.join(".electron-metadata-v1");
-        if done.try_exists().map_err(|_| invalid())?
+        // Each backfill owns its own completion record. Only skip opening
+        // Chromium when none of the independent consumers still need it.
+        let sources_done = self.root_dir.join(".electron-metadata-v1");
+        let sources_pending = !sources_done.try_exists().map_err(|_| invalid())?;
+        if !sources_pending
             || self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?
             || !root.join("Local Storage/leveldb/CURRENT").is_file()
         {
@@ -168,12 +171,10 @@ impl FileVaultStore {
         let mut unpacked = vault.clone();
         electron::unpack(&mut unpacked)?;
         let snapshot: VaultSnapshot = serde_json::from_value(unpacked).map_err(|_| invalid())?;
-        let missing_sources = !snapshot.payload.extras.contains_key("managedSources")
+        let missing_sources = sources_pending && snapshot.local_restore_id.is_none()
+            && !snapshot.payload.extras.contains_key("managedSources")
             && snapshot.payload.hosts.iter().any(|h| h.managed_source_id.is_some())
             && !self.root_dir.join("managed-ssh-files.json").try_exists().map_err(|_| invalid())?;
-        if !missing_sources || snapshot.local_restore_id.is_some() {
-            return Self::write_atomic(&done, b"1");
-        }
         let db = Db::open(root)?;
         check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
         let hosts: Vec<Value> = db.read("netcatty_hosts_v1")?.map(|raw| serde_json::from_str(&raw))
@@ -190,15 +191,24 @@ impl FileVaultStore {
         };
         // 2.0.0 consumed its receipt. Require a surviving local association;
         // a recorded master configuration mismatch always vetoes a match.
-        if let Some(source) = settings["localUi"].get("desktopSyncSource") {
-            let raw = db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG)?.ok_or_else(invalid)?;
-            if source != &json!(backup_codec::digest(raw.as_bytes())) {
-                return Self::write_atomic(&done, b"1");
-            }
-        } else if !snapshot.payload.hosts.iter().any(matches_host) {
-            return Self::write_atomic(&done, b"1");
+        let same_profile = if let Some(source) = settings["localUi"].get("desktopSyncSource") {
+            db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG)?
+                .is_some_and(|raw| source == &json!(backup_codec::digest(raw.as_bytes())))
+        } else {
+            snapshot.payload.hosts.iter().any(matches_host)
+        };
+        if !same_profile {
+            if sources_pending { Self::write_atomic(&sources_done, b"1")?; }
+            return Ok(());
         }
         if !unlocked(root)? { return Ok(()); }
+
+        // Only the missing source table is eligible. An existing empty table
+        // means the user detached it, not that this upgrade missed it.
+        if !missing_sources {
+            if sources_pending { Self::write_atomic(&sources_done, b"1")?; }
+            return Ok(());
+        }
         let mut sources = db.managed_sources().unwrap_or_default();
         sources.retain(|source| snapshot.payload.hosts.iter().any(|h| {
             let Some(old) = hosts.get(h.id.as_str()) else { return false };
@@ -216,7 +226,7 @@ impl FileVaultStore {
             vault["payload"]["managedSources"] = sources.into();
             Self::write_atomic(&self.vault_file_path(), &serde_json::to_vec_pretty(&vault).map_err(|_| invalid())?)?;
         }
-        Self::write_atomic(&done, b"1")
+        Self::write_atomic(&sources_done, b"1")
     }
 
     pub fn desktop_import_incomplete(root: &Path) -> bool {
