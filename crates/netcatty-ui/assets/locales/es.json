@@ -1,4 +1,5 @@
 {
+  "cloudSync.localProfileError": "Netcatty no pudo leer o actualizar los datos locales de forma segura. Comprueba que otra instancia no esté usando este perfil y que tengas permisos de lectura y escritura.",
   "profile.openError": "No se pudieron abrir los datos locales. Comprueba los permisos y vuelve a abrir Netcatty.",
   "profile.loading": "Cargando la bóveda…",
   "profile.invalidPort": "Introduce un puerto de host válido (1–65535) antes de conectarte.",

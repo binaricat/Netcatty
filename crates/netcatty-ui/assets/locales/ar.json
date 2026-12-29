@@ -1,4 +1,5 @@
 {
+  "cloudSync.localProfileError": "تعذّر على Netcatty قراءة البيانات المحلية أو تحديثها بأمان. تأكد من عدم استخدام نسخة أخرى من Netcatty لهذا الملف الشخصي ومن توفر أذونات القراءة والكتابة لديك.",
   "monitor.systemDisks": "أقسام النظام ({count})",
   "monitor.systemDisksAlert": "تجاوز استخدام قسم النظام 80%؛ تم التوسيع تلقائيًا.",
   "monitor.diskIoTotal": "الإجمالي",

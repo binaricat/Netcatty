@@ -1,4 +1,5 @@
 {
+  "cloudSync.localProfileError": "Netcatty 无法安全读写本机数据。请检查是否有其他 Netcatty 实例正在使用这份数据，并确认你有读写权限。",
   "profile.openError": "无法打开本机数据，请检查系统授权后重启 Netcatty。",
   "profile.loading": "正在读取资料库…",
   "profile.invalidPort": "请先将主机端口设为 1 至 65535 之间的整数，再连接。",

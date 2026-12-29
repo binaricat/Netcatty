@@ -1,4 +1,5 @@
 {
+  "cloudSync.localProfileError": "Netcatty couldn’t safely read or update local data. Check that no other copy of Netcatty is using this profile and that you have read and write access.",
   "profile.openError": "Unable to open your local data. Check system access and reopen Netcatty.",
   "profile.loading": "Loading your vault…",
   "profile.invalidPort": "Enter a valid host port (1–65535) before connecting.",

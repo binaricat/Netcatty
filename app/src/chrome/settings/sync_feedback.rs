@@ -35,8 +35,12 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
         return m.text("profile.partialImport").into();
     }
+    if message == "storage error: Cannot safely read or update the Netcatty desktop profile." {
+        return m.text("cloudSync.localProfileError").into();
+    }
     // Locally generated messages may have already gone through i18n.
     for key in [
+        "cloudSync.localProfileError",
         "cloudSync.conflict.decryptFailed",
         "cloudSync.revisionHistory.decryptFailed",
         "cloudSync.revisionHistory.revisionNotFound",
