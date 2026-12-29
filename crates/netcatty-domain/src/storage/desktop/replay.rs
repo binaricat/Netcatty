@@ -1,4 +1,4 @@
-//! Electron keeps only the log list and replay revision in Local Storage.
+//! Electron can retain inline output alongside its IndexedDB replay store.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,9 +51,8 @@ impl Desktop {
                 let mut log: crate::models::ConnectionLog =
                     serde_json::from_value(row).map_err(|_| invalid())?;
                 log.extras.remove(MARKER);
-                if ids.contains(log.id.as_str()) {
+                if log.terminal_data.is_none() && ids.contains(log.id.as_str()) {
                     log.extras.insert(MARKER.into(), Value::Bool(true));
-                    log.terminal_data = None;
                 }
                 visible.push(serde_json::to_value(log).map_err(|_| invalid())?);
             }
@@ -141,18 +140,22 @@ fn replay_changes(
     for row in next {
         let fields = row.as_object_mut().ok_or_else(invalid)?;
         let marker = fields.remove(MARKER) == Some(Value::Bool(true));
-        let text = fields.remove("terminalData");
         let id = fields
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(invalid)?;
-        let before = old.remove(id);
-        if let Some(Value::String(data)) = text {
-            changes.insert(id.to_owned(), Some(data));
+            .ok_or_else(invalid)?.to_owned();
+        let before = old.remove(id.as_str());
+        if before.is_some_and(|r| r["terminalData"].is_string())
+            && fields.get("terminalData").is_some_and(Value::is_string)
+        {
+            continue;
+        }
+        if let Some(Value::String(data)) = fields.remove("terminalData") {
+            changes.insert(id, Some(data));
         } else if !marker
             && before.is_some_and(|r| r[MARKER] == true || r["terminalData"].is_string())
         {
-            changes.insert(id.to_owned(), None);
+            changes.insert(id, None);
         }
     }
     changes.extend(old.into_keys().map(|id| (id.to_owned(), None)));
@@ -161,8 +164,8 @@ fn replay_changes(
 
 #[test]
 fn replay_edits_keep_unloaded_entries_and_strip_native_fields() {
-    let before = json!([{"id":"saved",MARKER:true},{"id":"expired",MARKER:true},{"id":"gone"}]);
-    let mut next = json!([{"id":"saved",MARKER:true,"saved":true},{"id":"expired"},{"id":"added","terminalData":"abc"}]);
+    let before = json!([{"id":"saved",MARKER:true},{"id":"expired",MARKER:true},{"id":"gone"},{"id":"inline","terminalData":"original"}]);
+    let mut next = json!([{"id":"saved",MARKER:true,"saved":true},{"id":"expired"},{"id":"added","terminalData":"abc"},{"id":"inline","terminalData":"original"}]);
     let changes = replay_changes(before.as_array().unwrap(), next.as_array_mut().unwrap()).unwrap();
     assert_eq!(
         json!(changes),
@@ -170,6 +173,6 @@ fn replay_edits_keep_unloaded_entries_and_strip_native_fields() {
     );
     assert_eq!(
         next,
-        json!([{"id":"saved","saved":true},{"id":"expired"},{"id":"added"}])
+        json!([{"id":"saved","saved":true},{"id":"expired"},{"id":"added"},{"id":"inline","terminalData":"original"}])
     );
 }

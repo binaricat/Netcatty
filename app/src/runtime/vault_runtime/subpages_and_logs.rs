@@ -440,12 +440,9 @@ impl VaultRuntime {
         let mut prune_logs = false;
         self.store.edit_snapshot(|latest| {
             let logs = &mut latest.connection_logs;
-            let previous_blobs: std::collections::HashSet<String> = if native {
-                logs.iter().filter(|log| secret_seal::has_log_blob(log))
-                    .map(|log| log.id.clone()).collect()
-            } else {
-                Default::default()
-            };
+            let previous_blobs: std::collections::HashSet<String> = logs.iter()
+                .filter(|log| if native { secret_seal::has_log_blob(log) } else { log.terminal_data.is_some() })
+                .map(|log| log.id.clone()).collect();
             let inserted = edit(logs)?;
             netcatty_domain::session_log::apply_connection_history_limits_with_replays(
                 logs, inserted,
@@ -461,7 +458,11 @@ impl VaultRuntime {
             }
             committed = logs.clone();
             if !native {
-                secret_seal::project_connection_logs_for_disk(&mut committed);
+                for log in &mut committed {
+                    if log.terminal_data.is_some() && !previous_blobs.contains(&log.id) {
+                        secret_seal::project_connection_logs_for_disk(std::slice::from_mut(log));
+                    }
+                }
             }
             Ok(())
         })?;
