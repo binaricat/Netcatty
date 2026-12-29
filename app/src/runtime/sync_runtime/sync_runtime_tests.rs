@@ -370,10 +370,10 @@ pub(crate) mod tests {
             token: "fixture".into(), gist_id: Some("gist-mock-1".into()), filename: None, api_base: Some(url),
         }).unwrap();
         let mut remote = SyncPayload::default();
-        remote.ai_sessions = Some(vec![serde_json::json!({"id":"remote","messages":[]})]);
+        remote.ai_sessions = Some(vec![serde_json::json!({"id":"remote","updatedAt":11,"messages":[]})]);
         let mut local = SyncPayload::default();
         local.custom_groups.push("local edit".into());
-        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","messages":[]})]);
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","updatedAt":23,"messages":[]})]);
         vault.replace_payload(local).unwrap();
         let before = vault.cloud_payload().unwrap();
         rt.include_chat_history = false;
