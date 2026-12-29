@@ -11,19 +11,22 @@ struct Logs {
     visible: Vec<Value>,
     hidden: Vec<Value>,
     revision: Value,
+    malformed_list: bool,
 }
 
 impl Desktop {
     fn replay_metadata(&self) -> Result<Logs, DomainError> {
-        let read = |key| -> Result<Option<Value>, DomainError> {
-            Ok(self
-                .db
-                .read_optional(key, || None)?
-                .map(|s| serde_json::from_str(&s).unwrap_or(Value::Null)))
+        // An unreadable revision still marks the old Local Storage map as stale.
+        let reader = self as &dyn seed::Reader;
+        let rev = reader.read(REV)?;
+        let legacy = if rev.is_none() {
+            reader.json::<Value>(LEGACY)?
+        } else {
+            None
         };
-        let rev = read(REV)?;
-        let legacy = if rev.is_none() { read(LEGACY)? } else { None };
-        let revision = rev.unwrap_or_default();
+        let revision = rev
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_default();
         let ids: BTreeSet<_> = revision["ids"]
             .as_array()
             .into_iter()
@@ -32,13 +35,23 @@ impl Desktop {
             .collect();
         let mut visible = Vec::new();
         let mut hidden = Vec::new();
-        if let Some(Value::Array(rows)) = read(LOGS)? {
+        let raw = self.db.read_optional(LOGS, || Some(String::new()))?;
+        let rows = raw
+            .as_deref()
+            .map(serde_json::from_str::<Vec<Value>>)
+            .transpose();
+        let malformed_list = rows.is_err();
+        if malformed_list {
+            reader.malformed();
+        }
+        if let Ok(Some(rows)) = rows {
             for original in rows {
                 let mut row = original.clone();
                 seed::normalize_recording_refs(&mut row);
                 if !row["id"].as_str().is_some_and(|id| !id.trim().is_empty())
                     || !seed::repair_log(&mut row)
                 {
+                    reader.malformed();
                     hidden.push(original);
                     continue;
                 }
@@ -62,6 +75,7 @@ impl Desktop {
             visible,
             hidden,
             revision,
+            malformed_list,
         })
     }
 
@@ -89,9 +103,13 @@ impl Desktop {
             visible,
             hidden,
             revision,
+            malformed_list,
         } = self.replay_metadata()?;
         if next == visible {
             return Ok(BTreeMap::new());
+        }
+        if malformed_list {
+            return Err(invalid());
         }
         let mut changes = replay_changes(&visible, &mut next)?;
         next.extend(hidden);
