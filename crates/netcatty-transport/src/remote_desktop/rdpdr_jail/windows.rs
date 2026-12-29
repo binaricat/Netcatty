@@ -233,6 +233,54 @@ impl RestrictedShare {
         }
         let source = self.leaf(old)?;
         let dest = self.leaf(new)?;
+        if source.path.parent() == dest.path.parent() {
+            use windows_sys::Wdk::Storage::FileSystem::{
+                FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
+            };
+            use windows_sys::Win32::Foundation::GENERIC_READ;
+            use windows_sys::Win32::Storage::FileSystem::DELETE;
+            use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+            // A full destination path reopens the pinned parent for writing on
+            // Windows. Rename within that parent using just the validated leaf.
+            let name: Vec<u16> = dest.path.file_name().ok_or(Error::Denied)?
+                .encode_wide().collect();
+            let file = OpenOptions::new()
+                .access_mode(GENERIC_READ | DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&source.path)
+                .map_err(translate)?;
+            validate(&file)?;
+
+            let bytes = std::mem::size_of_val(name.as_slice());
+            let size = std::mem::size_of::<FILE_RENAME_INFORMATION>() + bytes;
+            let size = u32::try_from(size).map_err(|_| Error::Denied)?;
+            let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+            let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+            let mut status = IO_STATUS_BLOCK::default();
+            // SAFETY: the pointer-aligned buffer holds the header and all UTF-16
+            // bytes. RootDirectory stays null. The handle is synchronous and
+            // both buffers live until the operation completes.
+            let result = unsafe {
+                (*info).Anonymous.ReplaceIfExists = replace;
+                (*info).FileNameLength = bytes as u32;
+                std::ptr::copy_nonoverlapping(
+                    name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast(), name.len(),
+                );
+                NtSetInformationFile(
+                    file.as_raw_handle(),
+                    &mut status,
+                    info.cast(),
+                    size,
+                    FileRenameInformation,
+                )
+            };
+            if result != 0 {
+                return Err(Error::Denied);
+            }
+            return Ok(segments(new)?.join("/"));
+        }
         self.stat_entry(old)?;
         if replace {
             std::fs::rename(&source.path, &dest.path).map_err(translate)?;
@@ -284,4 +332,27 @@ impl RestrictedShare {
 }
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+#[test]
+fn local_rename_keeps_the_parent_pinned_and_respects_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("source"), b"new").unwrap();
+    let target = "\u{6587}\u{4ef6}.txt";
+    std::fs::write(root.join(target), b"old").unwrap();
+    let ro = RestrictedShare::new(&root, true).unwrap();
+    assert!(ro.rename_entry("source", target, true).is_err());
+    let rw = RestrictedShare::new(&root, false).unwrap();
+    assert!(rw.rename_entry("source", "../outside", true).is_err());
+    assert!(rw.rename_entry("source", target, false).is_err());
+    assert_eq!(std::fs::read(root.join(target)).unwrap(), b"old");
+    assert_eq!(rw.rename_entry("source", target, true).unwrap(), target);
+    assert_eq!(std::fs::read(root.join(target)).unwrap(), b"new");
+    assert!(!root.join("source").try_exists().unwrap());
+    drop(ro);
+    assert!(std::fs::rename(&root, tmp.path().join("moved")).is_err());
+    drop(rw);
+    std::fs::rename(&root, tmp.path().join("moved")).unwrap();
 }
