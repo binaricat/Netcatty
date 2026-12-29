@@ -232,6 +232,15 @@ async fn host_key_verifier_handles_accept_all_save_rekey_and_mismatch() {
     assert!(ev_rx_all.try_recv().is_err());
     assert!(store.lookup("verify-unit.invalid", 2222, "ssh-ed25519").is_none());
 
+    struct Disputed;
+    impl HostKeyStore for Disputed {
+        fn lookup(&self, _: &str, _: u16, _: &str) -> Option<KnownHostRecord> { None }
+        fn has_conflict(&self, _: &str, _: u16, _: &str) -> bool { true }
+        fn save(&self, _: KnownHostRecord) { panic!("must not overwrite disputed history") }
+    }
+    let (mut disputed, _) = make_handler(HostKeyPolicy::AcceptNew, Arc::new(Disputed));
+    assert!(!disputed.check_server_key(&wrap(&key1)).await.unwrap());
+
     // 2. Prompt + AcceptAndSave persists to store and pins for rekey.
     let (mut h_prompt, ev_rx_prompt) = make_handler(HostKeyPolicy::Prompt, store.clone());
     let responder = tokio::spawn(async move {

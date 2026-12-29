@@ -26,11 +26,14 @@ fn only_consistent_history_populates_ssh_trust() {
     for rows in [[&first, &conflict, &second], [&conflict, &second, &first]] {
         store.load(&rows.map(Clone::clone));
         assert!(store.lookup_by_host_port("host", 2222).is_empty());
+        assert!(store.has_conflict("host", 2222, "ssh-ed25519"));
+        assert!(!store.has_conflict("host", 22, "ssh-ed25519"));
     }
     let mut inconsistent = conflict;
     inconsistent.fingerprint = Some(netcatty_domain::credentials::fingerprint_from_public_key(Some(key)));
     store.load(&[inconsistent]);
     assert!(store.records_for_reuse().is_empty());
+    assert!(store.has_conflict("host", 2222, "ssh-ed25519"));
 }
 
 fn wait(

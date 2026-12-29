@@ -7,7 +7,8 @@ use netcatty_transport::{
 use std::collections::HashMap;
 
 pub(super) struct TrustedHostKeys {
-    records: parking_lot::RwLock<HashMap<(String, u16, String), KnownHostRecord>>,
+    // A present selector without a usable record is disputed, not new.
+    records: parking_lot::RwLock<HashMap<(String, u16, String), Option<KnownHostRecord>>>,
     saved: async_channel::Sender<KnownHostRecord>,
 }
 impl TrustedHostKeys {
@@ -56,10 +57,9 @@ impl TrustedHostKeys {
         use netcatty_transport::ssh::system_known_hosts::{fingerprint_from_public_key, get_known_host_fingerprint};
         let mut records = self.records.write();
         records.clear();
-        let mut ambiguous = std::collections::HashSet::new();
         for h in hosts {
             let key = normalize_known_host_key(&h.hostname, h.port, &h.key_type);
-            if key.0.is_empty() || key.0 == "(hashed)" || ambiguous.contains(&key) {
+            if key.0.is_empty() || key.0 == "(hashed)" || matches!(records.get(&key), Some(None)) {
                 continue;
             }
             let mut record = KnownHostRecord {
@@ -74,29 +74,33 @@ impl TrustedHostKeys {
             // Never let insertion order resolve conflicting history, including
             // a third matching row after two disagreeing ones.
             if fp.is_empty() || fp != fingerprint_from_public_key(&h.public_key)
-                || records.get(&key).is_some_and(|prior| {
+                || records.get(&key).and_then(Option::as_ref).is_some_and(|prior| {
                     prior.fingerprint_sha256 != record.fingerprint_sha256
                         || prior.public_key_openssh.split_whitespace().take(2)
                             .ne(h.public_key.split_whitespace().take(2))
                 })
             {
-                records.remove(&key);
-                ambiguous.insert(key);
+                records.insert(key, None);
             } else {
-                records.entry(key).or_insert(record);
+                records.entry(key).or_insert(Some(record));
             }
         }
     }
 }
 impl HostKeyStore for TrustedHostKeys {
     fn records_for_reuse(&self) -> Vec<KnownHostRecord> {
-        self.records.read().values().cloned().collect()
+        self.records.read().values().flatten().cloned().collect()
+    }
+
+    fn has_conflict(&self, h: &str, p: u16, k: &str) -> bool {
+        matches!(self.records.read().get(&normalize_known_host_key(h, p, k)), Some(None))
     }
 
     fn lookup(&self, h: &str, p: u16, k: &str) -> Option<KnownHostRecord> {
         self.records
             .read()
             .get(&normalize_known_host_key(h, p, k))
+            .and_then(Option::as_ref)
             .cloned()
     }
     fn lookup_by_host_port(&self, h: &str, p: u16) -> Vec<KnownHostRecord> {
@@ -105,13 +109,13 @@ impl HostKeyStore for TrustedHostKeys {
             .read()
             .iter()
             .filter(|((host, port, _), _)| host == &want_host && *port == p)
-            .map(|(_, record)| record.clone())
+            .filter_map(|(_, record)| record.clone())
             .collect()
     }
     fn save(&self, r: KnownHostRecord) {
         self.records.write().insert(
             normalize_known_host_key(&r.hostname, r.port, &r.key_type),
-            r.clone(),
+            Some(r.clone()),
         );
         let _ = self.saved.try_send(r);
     }

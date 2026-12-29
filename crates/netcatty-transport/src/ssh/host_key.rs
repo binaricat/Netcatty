@@ -37,6 +37,10 @@ pub fn normalize_known_host_hostname(hostname: &str) -> String {
 pub trait HostKeyStore: Send + Sync {
     fn lookup(&self, hostname: &str, port: u16, key_type: &str) -> Option<KnownHostRecord>;
     fn save(&self, record: KnownHostRecord);
+    /// Conflicting local history cannot be trusted or treated as first contact.
+    fn has_conflict(&self, _hostname: &str, _port: u16, _key_type: &str) -> bool {
+        false
+    }
     fn records_for_reuse(&self) -> Vec<KnownHostRecord> {
         Vec::new()
     }
@@ -536,4 +540,3 @@ pub fn is_totp_prompt(prompt: &str) -> bool {
 // ---------------------------------------------------------------------------
 // russh Client Handler (HostKey Pinning, Disconnect Broadcast, Remote Forward)
 // ---------------------------------------------------------------------------
-
