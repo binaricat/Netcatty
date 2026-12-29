@@ -343,6 +343,14 @@ impl FileVaultStore {
         let mut envelope = Self::recover_preferences(&data.db, &self.root_dir, &mut partial)?;
         if let Ok(Some(raw)) = data.db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG) {
             envelope.local_ui.insert("desktopSyncSource".into(), json!(backup_codec::digest(raw.as_bytes())));
+            use crate::models::SyncStorageKeys as Keys;
+            let mut oauth = json!({});
+            for (name, key) in [("github", Keys::PROVIDER_GITHUB), ("google", Keys::PROVIDER_GOOGLE), ("onedrive", Keys::PROVIDER_ONEDRIVE)] {
+                if let Ok(Some(row)) = data.db.read(key) {
+                    oauth[name] = json!(backup_codec::digest(row.as_bytes()));
+                }
+            }
+            envelope.local_ui.insert("desktopOAuthSources".into(), oauth);
             // Pin the complete encrypted row, including the path and account, until app unlock.
             if let Ok(Some(row)) = data.db.read(crate::models::SyncStorageKeys::PROVIDER_WEBDAV) {
                 envelope.local_ui.insert("desktopWebDavSource".into(), json!(backup_codec::digest(row.as_bytes())));

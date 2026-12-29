@@ -55,6 +55,7 @@ impl SyncRuntime {
             .cloned();
         let source = settings.local_ui("desktopSyncSource");
         let receipts = serde_json::json!({
+            "oauth": settings.local_ui::<serde_json::Value>("desktopOAuthSources"),
             "webdav": settings.local_ui::<serde_json::Value>("desktopWebDavSource"),
             "drafts": settings.local_ui::<serde_json::Value>("desktopSyncDrafts"),
         });
@@ -134,7 +135,10 @@ impl SyncRuntime {
                     .or_insert_with(|| serde_json::json!({}));
                 if let Some(map) = prefs.as_object_mut() {
                     for (key, value) in handoff.preferences.as_object().into_iter().flatten() {
-                        if key == "autoSyncEnabled" && map.contains_key("autoSync") {
+                        // Chat consent is applied only after password and lock verification.
+                        if key == "chatHistory"
+                            || (key == "autoSyncEnabled" && map.contains_key("autoSync"))
+                        {
                             continue;
                         }
                         map.entry(key.clone()).or_insert_with(|| value.clone());
@@ -209,7 +213,7 @@ impl SyncRuntime {
 
     // The caller holds the runtime mutex through the final app-lock check.
     // Never call unlock_master_key here: it can create a new configuration.
-    pub(crate) fn prepare_session(&self) -> Option<RememberedSession> {
+    pub(crate) fn prepare_session(&self, hosts: &[String]) -> Option<RememberedSession> {
         if !self.can_restore_session() {
             return None;
         }
@@ -244,7 +248,7 @@ impl SyncRuntime {
             {
                 return None;
             }
-            let handoff = Self::read_desktop(&settings, &[]).ok()??;
+            let handoff = Self::read_desktop(&settings, hosts).ok()??;
             if &handoff.config != config || handoff.password.as_deref() != Some(&*password) {
                 return None;
             }
@@ -274,8 +278,14 @@ impl SyncRuntime {
         if let (Some(handoff), Some((settings, vault))) = (candidate.desktop, profile) {
             // The shell has rechecked the lock epoch. A missing keychain must
             // not prevent unlocking the vault or require a startup prompt.
-            if settings.root_dir().join("checkpoints") == self.state.checkpoints_dir {
-                let _ = cloud_connections::desktop::inherit(settings, vault, handoff);
+            if settings.root_dir().join("checkpoints") == self.state.checkpoints_dir
+                && vault.root_dir() == settings.root_dir()
+                && self.state.local_version == 0
+                && self.remote_anchors.is_empty()
+                && self.awaiting_download.is_none()
+                && self.encrypted_base.is_none()
+            {
+                let _ = self.restore_desktop_profile(settings, vault, &handoff, &candidate.key);
             }
         }
         self.state.last_synced_base = candidate.base;
@@ -283,6 +293,45 @@ impl SyncRuntime {
         self.bump_security_generation();
         self.state.security_state = SecurityState::Unlocked;
         self.unlocked = Some((candidate.key, candidate.password));
+    }
+
+    fn restore_desktop_profile(
+        &mut self,
+        settings: &mut SettingsRuntime,
+        vault: &VaultRuntime,
+        handoff: &DesktopSync,
+        key: &DerivedMasterKey,
+    ) -> Result<(), DomainError> {
+        // Keep the fresh device UUID: Electron can still write dots with its
+        // original counter. Only the human-readable label follows the user.
+        let name = self.state.device_name.clone();
+        let paused = self.replica_paused;
+        let mut imported = false;
+        if let Some((enabled, copies)) = &handoff.replica {
+            if self.encrypted_replica_store.is_none() {
+                self.encrypted_replica_store = Some(convergent::desktop_replica(copies, key)?);
+                self.replica_paused = !enabled;
+                imported = true;
+            }
+        }
+        if let Some(label) = handoff
+            .device_name
+            .as_ref()
+            .filter(|_| name == get_default_device_name())
+        {
+            self.state.device_name = label.clone();
+        }
+        if imported || name != self.state.device_name {
+            if let Err(error) = self.persist_state_locked() {
+                self.state.device_name = name;
+                if imported {
+                    self.encrypted_replica_store = None;
+                    self.replica_paused = paused;
+                }
+                return Err(error);
+            }
+        }
+        cloud_connections::desktop::inherit(settings, vault, handoff)
     }
 }
 
@@ -308,10 +357,13 @@ mod tests {
             .unwrap();
         let source = |password: &str| DesktopSync {
             config: config.clone(),
-            preferences: serde_json::json!({"autoSyncEnabled":true,"autoSyncInterval":11}),
+            preferences: serde_json::json!({"autoSyncEnabled":true,"autoSyncInterval":11,"chatHistory":true}),
             drafts: serde_json::json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"digest"}}),
             password: Some(Zeroizing::new(password.to_owned())),
             webdav_password: Some(Zeroizing::new(" provider fixture ".into())),
+            oauth: Vec::new(),
+            device_name: Some("Studio Mac".into()),
+            replica: None,
         };
         for remembered in [pass, "stale password"] {
             let dir = tempfile::tempdir().unwrap();
@@ -344,6 +396,8 @@ mod tests {
                 let vault = VaultRuntime::open_in_dir(root.into(), true).unwrap();
                 rt.restore_session(session, Some((&mut settings, &vault)));
                 let mut fresh = SettingsRuntime::open_in_dir(root.into()).unwrap();
+                assert_eq!(fresh.settings().extras["syncPrefs"]["chatHistory"], true);
+                assert_eq!(rt.state.device_name, "Studio Mac");
                 let slot = &cloud_connections::list(&fresh)["webdav"].credential_slot;
                 let creds = vault
                     .cloud_credentials::<cloud_connections::SyncProviderCredentials>(slot)
@@ -356,24 +410,22 @@ mod tests {
                 );
                 assert_eq!(creds.webdav_url, "https://example.invalid/dav");
                 assert!(cloud_connections::automatic(&fresh, false).is_empty());
-                assert!(
-                    !fs::read_to_string(root.join("settings.json"))
-                        .unwrap()
-                        .contains("provider fixture")
-                );
+                assert!(!fs::read_to_string(root.join("settings.json"))
+                    .unwrap()
+                    .contains("provider fixture"));
                 cloud_connections::disconnect(&mut fresh, &vault, "webdav").unwrap();
                 let mut cold = open(root, system.clone());
-                let session = cold.prepare_session().unwrap();
+                let session = cold.prepare_session(&[]).unwrap();
                 cold.restore_session(session, Some((&mut fresh, &vault)));
                 assert!(cloud_connections::list(&fresh).is_empty());
             }
             let mut next = open(root, system.clone());
             assert_eq!(next.state.master_key_config.as_ref(), Some(&config));
-            assert_eq!(next.prepare_session().is_some(), remembered == pass);
+            assert_eq!(next.prepare_session(&[]).is_some(), remembered == pass);
             assert!(next.unlock_master_key("wrong").is_err());
             next.unlock_master_key(pass).unwrap();
             assert!(next.lock_master_key());
-            assert!(open(root, system).prepare_session().is_none());
+            assert!(open(root, system).prepare_session(&[]).is_none());
         }
         let dir = tempfile::tempdir().unwrap();
         let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
@@ -381,12 +433,10 @@ mod tests {
         stale.desktop_pending = true;
         let mut native = SyncRuntime::new(dir.path().join("checkpoints"));
         native.unlock_master_key("newer native password").unwrap();
-        assert!(
-            stale
-                .adopt_desktop(&mut settings, Some(source(pass)))
-                .unwrap()
-                .is_none()
-        );
+        assert!(stale
+            .adopt_desktop(&mut settings, Some(source(pass)))
+            .unwrap()
+            .is_none());
         assert_eq!(stale.state.security_state, SecurityState::Locked);
         assert!(stale.unlock_master_key(pass).is_err());
         stale.unlock_master_key("newer native password").unwrap();
@@ -406,7 +456,7 @@ mod tests {
         let system = Arc::new(MemorySecretStore::default());
         let pass = "synthetic session password";
         let mut first = open(root, system.clone());
-        assert!(first.prepare_session().is_none());
+        assert!(first.prepare_session(&[]).is_none());
         let key = first.unlock_master_key(pass).unwrap();
         let mut base = SyncPayload::default();
         base.custom_groups.push("group".into());
@@ -421,22 +471,21 @@ mod tests {
             fs::read_to_string(SyncRuntime::state_file_path(&root.join("checkpoints"))).unwrap();
         assert!(!state.contains(pass));
         let unavailable = open(root, Arc::new(MemorySecretStore::default()));
-        assert!(unavailable.prepare_session().is_none());
+        assert!(unavailable.prepare_session(&[]).is_none());
         let mut next = open(root, system.clone());
-        let pending = next.prepare_session().unwrap();
+        let pending = next.prepare_session(&[]).unwrap();
         assert!(next.unlocked_credentials().is_none());
         next.restore_session(pending, None);
         assert_eq!(next.state.last_synced_base, Some(base));
         assert!(next.unlocked_credentials().is_some());
         let mut other = open(root, system.clone());
         other.set_device_name("Another process").unwrap();
-        assert!(
-            next.assert_saved_config(next.state.master_key_config.as_ref())
-                .is_err()
-        );
+        assert!(next
+            .assert_saved_config(next.state.master_key_config.as_ref())
+            .is_err());
         assert!(next.lock_master_key());
         assert!(!next.can_restore_session());
-        assert!(open(root, system).prepare_session().is_none());
+        assert!(open(root, system).prepare_session(&[]).is_none());
     }
 
     #[test]
@@ -450,9 +499,9 @@ mod tests {
         first.unlock_master_key(old).unwrap();
         let prior = open(root, system.clone());
         first.rotate_master_key(old, new).unwrap();
-        assert!(prior.prepare_session().is_none());
+        assert!(prior.prepare_session(&[]).is_none());
         let mut next = open(root, system.clone());
-        let pending = next.prepare_session().unwrap();
+        let pending = next.prepare_session(&[]).unwrap();
         next.restore_session(pending, None);
         assert!(next.unlocked_credentials().is_some_and(|(_, p)| *p == new));
         next.remembered
@@ -461,16 +510,14 @@ mod tests {
             .set_secret(SLOT, old)
             .unwrap();
         let wrong = open(root, system);
-        assert!(wrong.prepare_session().is_none());
+        assert!(wrong.prepare_session(&[]).is_none());
         assert!(wrong.unlocked_credentials().is_none());
-        assert!(
-            wrong
-                .remembered
-                .as_ref()
-                .unwrap()
-                .get_secret(SLOT)
-                .unwrap()
-                .is_none()
-        );
+        assert!(wrong
+            .remembered
+            .as_ref()
+            .unwrap()
+            .get_secret(SLOT)
+            .unwrap()
+            .is_none());
     }
 }

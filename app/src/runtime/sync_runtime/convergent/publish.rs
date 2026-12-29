@@ -61,7 +61,13 @@ impl SyncRuntime {
         } else {
             None
         };
-        let edits = legacy::diff_legacy(baseline, &local).map_err(blocked)?;
+        let mut edits = legacy::diff_legacy(baseline, &local).map_err(blocked)?;
+        if records.local_snapshot.is_none() && records.providers.is_empty() {
+            // A newly attached Electron replica has no native observation yet.
+            // Missing local rows are not evidence of a deliberate deletion.
+            use netcatty_domain::convergent_sync::types::ConvergentMutation::*;
+            edits.retain(|edit| !matches!(edit, EntityDelete { .. } | StringEntryDelete { .. } | SettingDelete { .. }));
+        }
         let mut local_state =
             apply_mutations(&replica, &self.state.device_id, &edits, stamp()).map_err(blocked)?;
         let mut canonical = local_state.clone();

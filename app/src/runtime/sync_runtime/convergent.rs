@@ -33,6 +33,29 @@ struct Observation {
     state: Option<ConvergentSyncStateV2>,
 }
 
+pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Result<Vec<u8>, DomainError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Replica {
+        schema_version: u8,
+        updated_at: i64,
+        state: ConvergentSyncStateV2,
+    }
+    // Electron mirrors the encrypted IDB row in localStorage. Prefer IDB on ties.
+    let latest = copies.iter().filter_map(|encoded| {
+        let blob = STANDARD.decode(encoded).ok()?;
+        let (iv, ciphertext) = blob.split_at_checked(12)?;
+        let raw = zeroize::Zeroizing::new(WebCryptoCompatibleCrypto::decrypt_raw(ciphertext, &key.raw_key, iv.try_into().ok()?).ok()?);
+        let replica: Replica = serde_json::from_slice(&raw).ok()?;
+        if replica.schema_version != 2 { return None; }
+        netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(&replica.state).ok()?;
+        Some(replica)
+    }).max_by_key(|r| r.updated_at).ok_or(DomainError::DecryptionFailed)?;
+    let records = Records { replica: Some(latest.state), ..Default::default() };
+    WebCryptoCompatibleCrypto::encrypt_gzip_blob(&shared_baselines::encode(&records)?, &key.raw_key)
+}
+
 pub(crate) struct Prepared {
     pub plan: Plan,
     pub local: Value,

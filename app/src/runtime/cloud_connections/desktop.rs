@@ -4,6 +4,44 @@ use serde_json::{Value, json};
 
 fn connections(handoff: &DesktopSync) -> BTreeMap<String, (SyncProviderCredentials, Connection)> {
     let mut rows = BTreeMap::new();
+    for login in &handoff.oauth {
+        let mut creds = SyncProviderCredentials::default();
+        let name = match login.provider {
+            "github" => {
+                creds.github_token = login.access.to_string();
+                creds.github_gist_id = login.resource.clone();
+                "GitHub Gist"
+            }
+            "google" => {
+                creds.google_access_token = login.access.to_string();
+                creds.google_refresh_token = login.refresh.to_string();
+                creds.google_token_expires_at_ms = login.expires;
+                creds.google_file_id = login.resource.clone();
+                "Google Drive"
+            }
+            "onedrive" => {
+                creds.onedrive_access_token = login.access.to_string();
+                creds.onedrive_refresh_token = login.refresh.to_string();
+                creds.onedrive_token_expires_at_ms = login.expires;
+                // Graph's cached item ID may point outside approot after a move.
+                // Native reads and writes both resolve the authorized app path.
+                creds.onedrive_folder_or_file = "netcatty-vault.json".into();
+                "OneDrive"
+            }
+            _ => continue,
+        };
+        rows.insert(
+            login.provider.into(),
+            (
+                creds,
+                Connection {
+                    name: name.into(),
+                    account: Some(login.account.clone()),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
     let draft = &handoff.drafts["webdav"];
     if let Some(secret) = &handoff.webdav_password {
         let mut creds = SyncProviderCredentials {
@@ -38,7 +76,7 @@ fn connections(handoff: &DesktopSync) -> BTreeMap<String, (SyncProviderCredentia
 pub(crate) fn inherit(
     settings: &mut SettingsRuntime,
     vault: &VaultRuntime,
-    handoff: DesktopSync,
+    handoff: &DesktopSync,
 ) -> Result<(), DomainError> {
     if settings.root_dir() != vault.root_dir() {
         return Err(DomainError::DecryptionFailed);
@@ -47,11 +85,14 @@ pub(crate) fn inherit(
     let result = settings.try_update_envelope(|disk| {
         // An empty roster records an explicit disconnect. RC3 stored the same
         // destination fields without the later `wasConnected` display hint.
-        if disk.local_ui.contains_key(KEY) || !disk.local_ui.contains_key("desktopSyncDrafts") {
+        if disk.local_ui.contains_key(KEY)
+            || !disk.local_ui.contains_key("desktopSyncDrafts")
+            || disk.local_ui.get("desktopConnectionsChecked") == Some(&Value::Bool(true))
+        {
             return Err(DomainError::DecryptionFailed);
         }
         let saved = &disk.local_ui["desktopSyncDrafts"];
-        for (id, (credentials, mut connection)) in connections(&handoff) {
+        for (id, (credentials, mut connection)) in connections(handoff) {
             let mut draft = handoff.drafts[&id].clone();
             if let Some(fields) = draft.as_object_mut() {
                 if saved[&id].get("wasConnected").is_none() {
@@ -67,6 +108,16 @@ pub(crate) fn inherit(
         }
         if !roster.is_empty() {
             disk.local_ui.insert(KEY.into(), json!(roster));
+        }
+        if let Some(enabled) = handoff.preferences["chatHistory"].as_bool() {
+            let prefs = disk
+                .settings
+                .extras
+                .entry("syncPrefs".into())
+                .or_insert_with(|| json!({}));
+            if let Some(fields) = prefs.as_object_mut() {
+                fields.entry("chatHistory").or_insert(enabled.into());
+            }
         }
         disk.local_ui
             .insert("desktopConnectionsChecked".into(), Value::Bool(true));

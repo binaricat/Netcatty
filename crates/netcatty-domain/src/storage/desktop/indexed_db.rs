@@ -344,6 +344,21 @@ impl Decoder<'_> {
     }
 }
 
+pub(super) fn sync_blob(root: &Path, name: &str) -> Result<Option<String>> {
+    let mut source = Source::new(root)?;
+    let rows = level::live(&mut source)?;
+    let Some((db, table)) = store(&rows, "netcatty_sync_blobs", "blobs")? else { return Ok(None) };
+    for (key, value) in &rows {
+        let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else { continue };
+        if string(&mut tail)? != name || !tail.is_empty() { continue; }
+        let mut decoder = Decoder { source: &mut source, rows: &rows, limit: MAX_TOTAL, nodes: 16 };
+        let record = decoder.decode(key, value, MAX_TOTAL)?;
+        ensure(record["key"] == name)?;
+        return Ok(Some(record["value"].as_str().ok_or(())?.to_owned()));
+    }
+    Ok(None)
+}
+
 #[derive(Default)]
 struct Imported {
     migration_completed: bool,

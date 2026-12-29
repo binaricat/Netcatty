@@ -40,6 +40,17 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             if UiInputRegistry::contains(input_owner, "settings.sync.github.api_base", cx) {
                 creds.github_api_base = UiInputRegistry::value(input_owner, "settings.sync.github.api_base", cx);
             }
+            // A masked token authorized for GitHub must not follow an API
+            // base edit to a different server.
+            let api = |s: &str| match s.trim().trim_end_matches('/') {
+                "" => "https://api.github.com".to_owned(),
+                value => value.to_owned(),
+            };
+            if api(&creds.github_api_base) != api(&existing.github_api_base)
+                && creds.github_token == existing.github_token
+            {
+                creds.github_token.clear();
+            }
         }
         "webdav" => {
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.token", cx) {

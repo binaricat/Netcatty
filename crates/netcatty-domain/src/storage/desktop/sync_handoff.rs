@@ -1,4 +1,4 @@
-//! Read only the installed desktop's sync gate and bound WebDAV login. Never import a
+//! Read only the installed desktop's sync gate and built-in logins. Never import a
 //! remote revision, merge base or a credential from an exported vault.
 use super::*;
 use crate::models::{MasterKeyConfig, SyncConstants, SyncStorageKeys as Keys};
@@ -13,6 +13,61 @@ pub struct DesktopSync {
     pub drafts: Value,
     pub password: Option<Zeroizing<String>>,
     pub webdav_password: Option<Zeroizing<String>>,
+    pub oauth: Vec<DesktopOAuth>,
+    pub device_name: Option<String>,
+    pub replica: Option<(bool, Vec<String>)>,
+}
+
+pub struct DesktopOAuth {
+    pub provider: &'static str,
+    pub account: String,
+    pub resource: String,
+    pub access: Zeroizing<String>,
+    pub refresh: Zeroizing<String>,
+    pub expires: Option<i64>,
+}
+
+fn oauth(data: &Desktop, provider: &'static str, row: &Value) -> Option<DesktopOAuth> {
+    let tokens = &row["tokens"];
+    let account = &row["account"];
+    if row["provider"] != provider
+        || !matches!(
+            row["status"].as_str(),
+            Some("connected" | "syncing" | "error")
+        )
+        || !tokens["tokenType"].as_str()?.eq_ignore_ascii_case("bearer")
+    {
+        return None;
+    }
+    let open = |field: &str| {
+        let text = tokens[field].as_str()?.strip_prefix("enc:v1:")?;
+        if text.len() > 65536 {
+            return None;
+        }
+        open_secret(data, text)
+            .filter(|s| !s.is_empty() && !s.starts_with("enc:") && !s.contains(char::is_control))
+    };
+    let id = account["id"].as_str()?.trim();
+    let resource = row["resourceId"].as_str().unwrap_or_default();
+    if id.is_empty()
+        || !resource
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'!'))
+    {
+        return None;
+    }
+    Some(DesktopOAuth {
+        provider,
+        account: account["email"]
+            .as_str()
+            .or_else(|| account["name"].as_str())
+            .unwrap_or(id)
+            .to_owned(),
+        resource: resource.into(),
+        access: open("accessToken")?,
+        refresh: open("refreshToken").unwrap_or_default(),
+        expires: tokens["expiresAt"].as_i64(),
+    })
 }
 
 fn config(raw: &str) -> Result<MasterKeyConfig, DomainError> {
@@ -38,9 +93,13 @@ fn read(db: &Db, key: &str) -> Option<Value> {
 }
 
 fn preferences(db: &Db) -> Value {
-    let prefs = read(db, Keys::SYNC_PREFERENCES).unwrap_or_default();
-    let old = read(db, Keys::SYNC_CONFIG).unwrap_or_default();
-    let get = |k: &str| prefs.get(k).unwrap_or(&old[k]);
+    // Electron coalesces whole objects. A stale legacy autoSync must not
+    // override the default-off setting of a partial split preference object.
+    let prefs = read(db, Keys::SYNC_PREFERENCES)
+        .filter(Value::is_object)
+        .or_else(|| read(db, Keys::SYNC_CONFIG))
+        .unwrap_or_default();
+    let get = |k: &str| &prefs[k];
     let mut result = json!({});
     if let Some(auto) = get("autoSync").as_bool() {
         result["autoSyncEnabled"] = auto.into();
@@ -61,7 +120,10 @@ fn preferences(db: &Db) -> Value {
 fn webdav_was_connected(row: &Value) -> bool {
     row["provider"] == "webdav"
         && row["config"].is_object()
-        && matches!(row["status"].as_str(), Some("connected" | "syncing" | "error"))
+        && matches!(
+            row["status"].as_str(),
+            Some("connected" | "syncing" | "error")
+        )
 }
 
 fn drafts(db: &Db) -> Value {
@@ -115,7 +177,8 @@ fn drafts(db: &Db) -> Value {
 fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
     let cfg = &row["config"];
     let endpoint = draft["endpoint"].as_str()?;
-    let user = draft["username"].as_str()?;
+    let user = draft["username"].as_str().unwrap_or_default();
+    let token = cfg["authType"] == "token";
     let url = url::Url::parse(endpoint).ok()?;
     let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
     let secure = url.scheme() == "https"
@@ -123,22 +186,27 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
     if !webdav_was_connected(row)
         || row["resourceId"] != "/netcatty-vault.json"
         || row["account"]["id"] != host
-        || row["account"]["name"] != format!("{user}@{host}")
+        || row["account"]["name"]
+            != (if user.is_empty() {
+                host.to_owned()
+            } else {
+                format!("{user}@{host}")
+            })
         || !secure
         || endpoint.contains('\\')
         || endpoint.trim() != endpoint
-        || user.is_empty()
+        || (!token && user.is_empty())
         || user.trim() != user
         || user.contains(':')
         || cfg["endpoint"] != endpoint
-        || cfg["username"] != user
+        || cfg["username"] != draft["username"]
         || cfg["authType"] != draft["authType"]
-        || !matches!(cfg["authType"].as_str(), Some("basic" | "digest"))
+        || !matches!(cfg["authType"].as_str(), Some("basic" | "digest" | "token"))
         || !matches!(cfg.get("allowInsecure"), None | Some(Value::Bool(false)))
     {
         return None;
     }
-    cfg["password"]
+    cfg[if token { "token" } else { "password" }]
         .as_str()?
         .strip_prefix("enc:v1:")
         .filter(|s| !s.is_empty() && s.len() <= 65536)
@@ -267,28 +335,90 @@ impl DesktopSync {
             .flatten()
             .filter(|p| !p.is_empty());
         let drafts = drafts(&data.db);
-        let webdav_password = password.as_ref().and_then(|_| {
-            let raw = data.db.read(Keys::PROVIDER_WEBDAV).ok()??;
-            // RC3 pinned the master configuration and destination draft but
-            // did not hash the WebDAV row. Never ignore a newer receipt.
-            #[cfg(any(windows, target_os = "linux"))]
-            if source.is_none() || if receipts["webdav"].is_null() {
-                !receipts["drafts"]["webdav"].is_object()
-            } else {
-                receipts["webdav"] != json!(backup_codec::digest(raw.as_bytes()))
-            } {
-                return None;
+        let mut preferences = preferences(&data.db);
+        let mut oauth_rows = Vec::new();
+        let mut replica = None;
+        let mut legacy_selected = false;
+        if password.is_some() {
+            if let Some(enabled) = read(&data.db, "netcatty_cloud_sync_ai_sessions_v1")
+                .and_then(|v| v["enabled"].as_bool())
+            {
+                preferences["chatHistory"] = enabled.into();
             }
-            let row = serde_json::from_str(&raw).ok()?;
-            open_secret(&data, webdav_field(&row, &drafts["webdav"])?)
-                .filter(|p| !p.is_empty() && !p.starts_with("enc:"))
-        });
+            let mode = read(&data.db, "netcatty_convergent_sync_config_v2").unwrap_or_default();
+            if mode["initialized"] == true {
+                let mut copies = Vec::new();
+                let key = "netcatty_convergent_sync_replica_v2";
+                if let Some(Value::String(encoded)) = read(&data.db, key) {
+                    copies.push(encoded);
+                }
+                if let Ok(Some(encoded)) = indexed_db::sync_blob(&data.root, key) {
+                    copies.push(encoded);
+                }
+                replica = Some((mode["enabled"] == true, copies));
+            }
+            // Match enforceLegacySingleProviderConnected even if the first
+            // selected login cannot be opened. Never activate its fallback.
+            for (name, key) in [
+                ("github", Keys::PROVIDER_GITHUB),
+                ("google", Keys::PROVIDER_GOOGLE),
+                ("onedrive", Keys::PROVIDER_ONEDRIVE),
+            ] {
+                let Some(raw) = data.db.read(key).ok().flatten() else {
+                    continue;
+                };
+                let Ok(row) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if row["tokens"].is_null() {
+                    continue;
+                }
+                if replica.is_none() && legacy_selected {
+                    break;
+                }
+                legacy_selected = replica.is_none();
+                #[cfg(any(windows, target_os = "linux"))]
+                if receipts["oauth"].is_object()
+                    && receipts["oauth"][name] != json!(backup_codec::digest(raw.as_bytes()))
+                {
+                    continue;
+                }
+                if let Some(login) = oauth(&data, name, &row) {
+                    oauth_rows.push(login);
+                }
+            }
+        }
+        let webdav_password = password
+            .as_ref()
+            .filter(|_| !legacy_selected)
+            .and_then(|_| {
+                let raw = data.db.read(Keys::PROVIDER_WEBDAV).ok()??;
+                // RC3 pinned the master configuration and destination draft but
+                // did not hash the WebDAV row. Never ignore a newer receipt.
+                #[cfg(any(windows, target_os = "linux"))]
+                if if receipts["webdav"].is_null() {
+                    source.is_some() && !receipts["drafts"]["webdav"].is_object()
+                } else {
+                    receipts["webdav"] != json!(backup_codec::digest(raw.as_bytes()))
+                }
+                {
+                    return None;
+                }
+                let row = serde_json::from_str(&raw).ok()?;
+                open_secret(&data, webdav_field(&row, &drafts["webdav"])?)
+                    .filter(|p| !p.is_empty() && !p.starts_with("enc:"))
+            });
         if browser::lock_record(&data.root)? != lock {
             return Err(invalid());
         }
         Ok(Some(Self {
             config,
-            preferences: preferences(&data.db),
+            preferences,
+            device_name: read(&data.db, Keys::DEVICE_NAME)
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control)),
+            oauth: oauth_rows,
+            replica,
             drafts,
             password,
             webdav_password,
@@ -335,6 +465,11 @@ mod tests {
         row["config"]["endpoint"] = draft["endpoint"].clone();
         row["config"]["allowInsecure"] = true.into();
         assert!(webdav_field(&row, &draft).is_none());
+        row["config"] = json!({"endpoint":draft["endpoint"],"authType":"token","token":"enc:v1:YWJj"});
+        row["account"]["name"] = json!("example.invalid:8443");
+        assert_eq!(webdav_field(&row, &row["config"]), Some("YWJj"));
+        row["config"]["token"] = json!("plaintext");
+        assert!(webdav_field(&row, &row["config"]).is_none());
     }
 
     #[test]
@@ -365,7 +500,7 @@ mod tests {
         let db = Db::open(&root).unwrap();
         assert_eq!(
             preferences(&db),
-            json!({"autoSyncEnabled":false,"autoSyncInterval":17,"syncStrategy":"preferCloud"})
+            json!({"autoSyncEnabled":false,"syncStrategy":"preferCloud"})
         );
         assert_eq!(
             drafts(&db),

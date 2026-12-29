@@ -57,14 +57,14 @@ impl NetcattyShell {
                 {
                     return None;
                 }
-                let hosts: Vec<String> = if runtime.desktop_pending && !cfg!(target_os = "macos") {
-                    shell.vault_runtime.as_ref()?.snapshot().payload.hosts.iter().map(|h| h.id.clone()).collect()
+                let hosts: Vec<String> = if !cfg!(target_os = "macos") {
+                    shell.vault_runtime.iter().flat_map(|v| &v.snapshot().payload.hosts).map(|h| h.id.clone()).collect()
                 } else { Vec::new() };
                 Some(cx.background_executor().spawn(async move {
                     let importing = runtime.desktop_pending;
                     let candidate = if importing {
                         runtime.prepare_desktop(&hosts).ok().flatten()
-                    } else { runtime.prepare_session() };
+                    } else { runtime.prepare_session(&hosts) };
                     // An intervening app lock defers publication to prepare_session.
                     let imported = (importing && !runtime.desktop_pending)
                         || candidate.as_ref().is_some_and(SyncRuntime::importing_desktop);
