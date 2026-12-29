@@ -891,10 +891,12 @@ fn installed_bookmarks_round_trip_the_electron_file_only() {
     failed["shellHistory"] = json!(false);
     assert!(store.write_json(failed).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(store.vault_modified(), None);
     store.edit_snapshot(|s| {
         s.payload.browser_bookmarks.as_mut().unwrap()[0].title = "After".into();
         Ok(())
     }).unwrap();
+    assert!(store.vault_modified().is_some());
     raw[0]["title"] = "After".into();
     assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), raw);
     let file = root.join("extra.json");

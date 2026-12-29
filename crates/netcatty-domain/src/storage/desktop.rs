@@ -113,6 +113,7 @@ pub(super) struct Desktop {
     slots: Mutex<records::Slots>,
     other: Arc<dyn SecretStore>,
     view: Mutex<Value>,
+    vault_modified: Mutex<Option<std::time::SystemTime>>,
     blocked_sessions: std::collections::HashSet<String>,
     cold_transfers: OnceLock<std::sync::Arc<std::collections::HashSet<String>>>,
     pending_repair: Mutex<Option<String>>,
@@ -272,6 +273,7 @@ impl Desktop {
             slots: Mutex::new(slots),
             other,
             view: Mutex::new(view),
+            vault_modified: Mutex::default(),
             blocked_sessions,
             cold_transfers: OnceLock::new(),
             pending_repair: Mutex::default(),
@@ -425,6 +427,7 @@ impl Desktop {
                 }
             }
         }
+        let changed = !updates.is_empty();
         if installed {
             let preferences = self.incoming_preferences(&mut doc["payload"]["settings"])?;
             for &(name, field) in LOCAL_METADATA {
@@ -473,6 +476,9 @@ impl Desktop {
         }
         slots.extend(repaired_slots);
         dirty.clear();
+        if changed || current["bookmarkRevision"] != next["bookmarkRevision"] {
+            *self.vault_modified.lock().unwrap() = Some(std::time::SystemTime::now());
+        }
         *current = next;
         Ok(())
     }
@@ -484,6 +490,13 @@ const LOCAL_METADATA: &[(&str, &str)] = &[
 ];
 
 impl FileVaultStore {
+    pub fn vault_modified(&self) -> Option<std::time::SystemTime> {
+        if let Some(data) = &self.desktop {
+            return *data.vault_modified.lock().unwrap();
+        }
+        fs::metadata(self.vault_file_path()).ok()?.modified().ok()
+    }
+
     pub fn desktop_lock_record(root: &Path) -> Result<Value, DomainError> {
         browser::lock_record(root)
     }

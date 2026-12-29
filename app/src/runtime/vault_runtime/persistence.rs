@@ -384,7 +384,7 @@ impl VaultRuntime {
     }
 
     pub(crate) fn vault_modified(&self) -> Option<std::time::SystemTime> {
-        std::fs::metadata(self.store.vault_file_path()).ok()?.modified().ok()
+        self.store.vault_modified()
     }
 
     pub fn root_dir(&self) -> &Path {
