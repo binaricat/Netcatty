@@ -4,6 +4,60 @@ use super::*;
 pub(crate) mod tests {
     use super::*;
     pub(crate) use super::manual::tests::{drive_write_server, read_only_snapshots};
+
+    #[test]
+    fn unread_host_is_not_a_deletion_in_either_sync_format() {
+        use netcatty_domain::convergent_sync::{legacy::diff_legacy, types::ConvergentMutation};
+        let host = |id: &str| Host {
+            id: id.into(), hostname: format!("{id}.invalid"), label: id.into(), ..Default::default()
+        };
+        let base = SyncPayload {
+            hosts: vec![host("unread"), host("edited"), host("removed")], ..Default::default()
+        };
+        let mut outgoing = SyncPayload { hosts: vec![host("edited")], ..Default::default() };
+        outgoing.hosts[0].label = "new label".into();
+        let unread = std::collections::HashSet::from(["unread".to_owned()]);
+        retain_unread_hosts(&mut outgoing.hosts, &base.hosts, &unread, |h| &h.id);
+        assert_eq!(outgoing.hosts[0], base.hosts[0]);
+        assert_eq!(outgoing.hosts[1].label, "new label");
+        let published = with_sync_reliability_meta(&outgoing, Some(&base), None, 42);
+        let deletions = published.sync_meta.unwrap().deletions;
+        assert_eq!(deletions.len(), 1);
+        assert_eq!(deletions[0].id, "removed");
+        let edits = diff_legacy(&serde_json::to_value(base).unwrap(), &serde_json::to_value(outgoing).unwrap()).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityUpsert { entity_id, .. } if entity_id == "edited")));
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityDelete { entity_id, .. } if entity_id == "removed")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unreadable_checkpoint_keeps_desktop_authentication_but_blocks_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+        let _vault = netcatty_domain::storage::FileVaultStore::desktop_fixture(&root, root.clone(), true).unwrap();
+        let path = root.join("checkpoints");
+        let mut first = SyncRuntime::new(path.clone());
+        first.remembered = Some(Arc::new(first.desktop().unwrap()));
+        first.unlock_master_key("fixture").unwrap();
+        first.set_device_name("Lab Mac").unwrap();
+        drop(first);
+        let file = SyncRuntime::state_file_path(&path);
+        fs::write(&file, b"{damaged").unwrap();
+        let mut reopened = SyncRuntime::new(path);
+        assert!(!reopened.desktop_pending);
+        assert_eq!(reopened.state.device_name, "Lab Mac");
+        reopened.remembered = Some(Arc::new(reopened.desktop().unwrap()));
+        assert!(reopened.prepare_session().is_some());
+        assert!(reopened.unlock_master_key("wrong").is_err());
+        let key = reopened.unlock_master_key("fixture").unwrap();
+        assert!(reopened.validate_key(&key).is_err());
+        assert!(reopened.publication_guard().is_err());
+        assert!(reopened.persist_state().is_err());
+        assert_eq!(fs::read(file).unwrap(), b"{damaged");
+    }
+
     #[tokio::test]
     async fn b5_paused_rotation_must_not_export_restored_data() {
         if let Some(root) = std::env::var_os("NETCATTY_B5_RESTORE_CHILD") {
@@ -72,14 +126,15 @@ pub(crate) mod tests {
         reopened.unlock_master_key("fixture original").unwrap();
     }
     #[test]
-    fn master_key_survives_restart_rejects_wrong_password_and_protects_legacy_base() {
+    fn master_key_survives_restart_rejects_wrong_password_and_protects_base() {
         let dir=std::env::temp_dir().join(format!("netcatty-sync-master-{}",uuid::Uuid::new_v4()));
         let mut runtime=SyncRuntime::new(dir.clone());
-        let mut legacy=SyncPayload::default();
-        legacy.custom_groups.push("private-sync-marker".into());
-        runtime.state.last_synced_base=Some(legacy.clone());
-        runtime.persist_state().unwrap();
+        let mut base=SyncPayload::default();
+        base.custom_groups.push("private-sync-marker".into());
         let first=runtime.unlock_master_key("unique fixture password").unwrap();
+        runtime.encrypted_base=Some(SyncRuntime::encrypt_base(&base,&first).unwrap());
+        runtime.state.last_synced_base=Some(base.clone());
+        runtime.persist_state().unwrap();
         let path=SyncRuntime::state_file_path(&dir);
         let raw=fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("private-sync-marker"));
@@ -95,7 +150,7 @@ pub(crate) mod tests {
         let second=runtime.unlock_master_key("unique fixture password").unwrap();
         assert_eq!(first.salt,second.salt);
         assert_eq!(&*first.raw_key,&*second.raw_key);
-        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&legacy));
+        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&base));
         fs::remove_dir_all(dir).unwrap();
     }
 

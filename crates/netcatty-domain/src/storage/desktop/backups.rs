@@ -1,14 +1,9 @@
-//! The Electron directory is an additional read-only source for Restore.
-//! Native retention and cleanup only enumerate the native backup directory.
+//! Backup files belong to the mounted profile and use its safeStorage key.
 use super::*;
 use zeroize::Zeroizing;
 
-#[cfg(target_os = "macos")]
-use super::Desktop as History;
 #[cfg(any(windows, target_os = "linux"))]
 pub(super) mod isolated;
-#[cfg(any(windows, target_os = "linux"))]
-use isolated::History;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,17 +34,14 @@ fn record(path: &Path) -> Result<(Record, u64, [u8; 32]), DomainError> {
             item.reason.as_str(),
             "before_restore" | "app_version_change"
         )
-        || !matches!(
-            item.payload_encoding.as_str(),
-            "safeStorage-gzip-v1" | "safeStorage-v1" | "plain-json-v1"
-        )
+        || item.payload_encoding != "safeStorage-gzip-v1"
     {
         return Err(invalid());
     }
     Ok((item, raw.len() as u64, backup_codec::digest(&raw)))
 }
 
-impl History {
+impl Desktop {
     pub(in crate::storage) fn owns_backup(&self, path: &Path) -> bool {
         path.parent() == Some(self.root.join("vault-backups").as_path())
             && path
@@ -58,7 +50,7 @@ impl History {
                 .is_some_and(|s| s.starts_with("vault-backup-") && s.ends_with(".json"))
     }
 
-    fn backup_directory(&self) -> Option<PathBuf> {
+    pub(in crate::storage) fn backup_directory(&self) -> Option<PathBuf> {
         let path = self.root.join("vault-backups");
         #[cfg(any(windows, target_os = "linux"))]
         isolated::check_directory(&self.root, &path).ok()?;
@@ -106,54 +98,15 @@ impl History {
         });
     }
 
-    #[cfg(target_os = "macos")]
     pub(in crate::storage) fn read_payload(
         &self,
         path: &Path,
         expected: Option<[u8; 32]>,
         current: &SyncPayload,
     ) -> Result<SyncPayload, DomainError> {
-        if !self.owns_backup(path) || self.backup_directory().is_none() {
-            return Err(invalid());
-        }
-        let (r, _, digest) = record(path)?;
-        backup_codec::verify(expected, digest)?;
-        self.decode(r, current, |data| {
-            self.fields
-                .open(&format!("enc:v1:{data}"))
-                .map(Zeroizing::new)
-                .map_err(|_| DomainError::Crypto(VAULT_BACKUP_DECRYPT_FAILED.into()))
-        })
-    }
-
-    fn decode(
-        &self,
-        r: Record,
-        current: &SyncPayload,
-        open: impl FnOnce(&str) -> Result<Zeroizing<String>, DomainError>,
-    ) -> Result<SyncPayload, DomainError> {
-        let json = if r.payload_encoding == "plain-json-v1" {
-            #[cfg(any(windows, target_os = "linux"))]
-            return Err(DomainError::Storage("Unencrypted backup. Choose an encrypted backup from the original profile.".into()));
-            #[cfg(target_os = "macos")]
-            Zeroizing::new(r.payload_data.into_bytes())
-        } else {
-            let raw = open(&r.payload_data)?;
-            if r.payload_encoding == "safeStorage-gzip-v1" {
-                let compressed =
-                    Zeroizing::new(BASE64.decode(raw.as_bytes()).map_err(|_| invalid())?);
-                Zeroizing::new(backup_codec::expand(&compressed)?)
-            } else {
-                Zeroizing::new(raw.as_bytes().to_vec())
-            }
-        };
-        let mut raw: Value = serde_json::from_slice(&json).map_err(|_| invalid())?;
-        drop(json);
-        #[cfg(any(windows, target_os = "linux"))]
-        isolated::validate(&raw)?;
+        let mut raw: Value = self.read_backup_payload(path, expected)?;
         let map = raw.as_object_mut().ok_or_else(invalid)?;
-        // Electron's importData replaces only supplied arrays. An old backup
-        // that predates a collection must not behave like an explicit [].
+        // Omitted collections are untouched; explicit empty arrays clear them.
         let mut recognized = map
             .get("settings")
             .and_then(Value::as_object)
@@ -172,7 +125,6 @@ impl History {
                 local = Some(serde_json::to_value(current).map_err(|_| invalid())?);
             }
             if let Some(rows) = local.as_mut().and_then(|payload| payload.get_mut(field)) {
-                #[cfg(target_os = "macos")]
                 if matches!(field, "hosts" | "keys" | "identities") {
                     let slots = self.slots.lock().map_err(|_| invalid())?;
                     records::backup_values(&self.fields, field, rows, &slots)?;
@@ -197,7 +149,74 @@ impl History {
         Ok(payload)
     }
 
-    #[cfg(target_os = "macos")]
+}
+
+impl Desktop {
+    pub(in crate::storage) fn backup_dir(&self) -> PathBuf {
+        self.root.join("vault-backups")
+    }
+
+    pub(in crate::storage) fn read_backup_payload<T: serde::de::DeserializeOwned>(
+        &self, path: &Path, expected: Option<[u8; 32]>,
+    ) -> Result<T, DomainError> {
+        if !self.owns_backup(path) || self.backup_directory().is_none() { return Err(invalid()); }
+        check_vault_apply(self.db.read(APPLY_IN_PROGRESS)?)?;
+        let (item, _, digest) = record(path)?;
+        backup_codec::verify(expected, digest)?;
+        let raw = Zeroizing::new(self.fields.open(&format!("enc:v1:{}", item.payload_data))
+            .map_err(|_| DomainError::Crypto(VAULT_BACKUP_DECRYPT_FAILED.into()))?);
+        let compressed = Zeroizing::new(BASE64.decode(raw.as_bytes()).map_err(|_| invalid())?);
+        let json = Zeroizing::new(backup_codec::expand(&compressed)?);
+        serde_json::from_slice(&json).map_err(|_| invalid())
+    }
+
+    pub(in crate::storage) fn write_backup(
+        &self, payload: &SyncPayload, label: &str, versions: BackupVersions, newest: Option<&VaultBackupInfo>,
+    ) -> Result<PathBuf, DomainError> {
+        // Omission means preserve on import. Full backups must also undo additions.
+        let mut wire = serde_json::to_value(payload).map_err(|_| invalid())?;
+        if payload.known_hosts.is_empty() { wire["knownHosts"] = json!([]); }
+        if payload.browser_bookmarks.is_none() { wire["browserBookmarks"] = json!([]); }
+        let timestamp = std::mem::replace(&mut wire["syncedAt"], json!(0));
+        if let Some(newest) = newest {
+            if let Ok(mut previous) = self.read_backup_payload::<Value>(&newest.path, Some(newest.file_digest)) {
+                if let Some(time) = previous.get_mut("syncedAt") { *time = json!(0); }
+                if previous == wire { return Ok(newest.path.clone()); }
+            }
+        }
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&wire).map_err(|_| invalid())?));
+        wire["syncedAt"] = timestamp;
+        let compressed = Zeroizing::new(backup_codec::compress_json(&wire)?);
+        let encoded = Zeroizing::new(BASE64.encode(&*compressed));
+        let sealed = self.fields.seal(&encoded)?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp_millis();
+        let counts = BackupCounts::of(payload);
+        let mut item = serde_json::to_value(versions.sanitized()).map_err(|_| invalid())?;
+        let fields = item.as_object_mut().ok_or_else(invalid)?;
+        fields.retain(|_, v| !v.is_null());
+        fields.extend(json!({
+            "formatVersion":1, "id":id, "createdAt":now, "fingerprint":fingerprint,
+            "reason":if label == "app_version_change" { label } else { "before_restore" },
+            "payloadEncoding":"safeStorage-gzip-v1",
+            "payloadData":sealed.strip_prefix("enc:v1:").ok_or_else(invalid)?,
+            "preview":{
+                "hostCount":counts.hosts, "keyCount":counts.keys, "snippetCount":counts.snippets,
+                "noteCount":counts.notes, "identityCount":counts.identities,
+                "portForwardingRuleCount":counts.port_forwards, "aiSessionCount":counts.ai_sessions,
+                "settingCount":counts.settings
+            }
+        }).as_object().unwrap().clone());
+        let dir = self.backup_dir();
+        fs::create_dir_all(&dir).map_err(|_| invalid())?;
+        #[cfg(any(windows, target_os = "linux"))]
+        isolated::check_directory(&self.root, &dir).map_err(|_| invalid())?;
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) { return Err(invalid()); }
+        let path = dir.join(format!("vault-backup-{now}-{id}.json"));
+        FileVaultStore::write_atomic(&path, &serde_json::to_vec(&item).map_err(|_| invalid())?)?;
+        Ok(path)
+    }
+
     pub(in crate::storage) fn backup_snapshot(
         &self,
         snapshot: &VaultSnapshot,
@@ -230,10 +249,8 @@ impl History {
         serde_json::from_value(doc).map_err(|_| invalid())
     }
 
-    #[cfg(target_os = "macos")]
     pub(in crate::storage) fn restore_snapshot(
         &self,
-        store: &FileVaultStore,
         candidate: &mut VaultSnapshot,
     ) -> Result<(), DomainError> {
         let mut doc = serde_json::to_value(&*candidate).map_err(|_| invalid())?;
@@ -245,8 +262,11 @@ impl History {
                 records::unpack(&self.fields, field, rows, &mut restored)?;
             }
         }
-        let normalized = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
-        self.commit(store, doc, Some(restored))?;
+        let mut normalized: VaultSnapshot = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
+        self.commit(doc, Some(restored))?;
+        // The next window merge reads vault records, not the restore patch.
+        normalized.payload.raw_settings_json = None;
+        normalized.payload.settings = None;
         *candidate = normalized;
         Ok(())
     }

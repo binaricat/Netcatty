@@ -3,16 +3,11 @@
 #[allow(dead_code)]
 #[path = "../../../app/src/upgrade_macos.rs"]
 mod upgrade_macos;
-#[cfg(all(test, target_os = "macos"))]
-#[path = "../../../app/src/upgrade_startup.rs"]
-mod upgrade_startup;
 
 #[cfg(target_os = "macos")]
 mod macos_recovery {
     mod legacy;
-    mod prepare;
     mod rescue;
-    mod salvage;
     mod waiting;
     use super::upgrade_macos;
     use std::ffi::CString;
@@ -48,212 +43,128 @@ mod macos_recovery {
         if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
             return Err(Error::last_os_error());
         }
-        #[cfg(test)]
-        successor::interrupt("after-swap");
         File::open(app.parent().unwrap())?.sync_all()?;
         File::open(previous.parent().unwrap())?.sync_all()
     }
 
-    #[cfg(test)]
-    fn supervise(
-        base: &Path,
-        app: &Path,
-        previous: &Path,
-        candidate: &mut Command,
-    ) -> io::Result<()> {
-        let state = base.join(".netcatty-upgrade");
-        let lock = File::open(app)?;
-        lock.try_lock().map_err(|_| Error::other("Launcher busy"))?;
-        let fresh = !state.try_exists()?;
-        if fresh {
-            // Squirrel supplies only the destination, never the source build.
-            rescue::authorize_launch(base, app, previous.parent().unwrap())?;
+    // An anonymous socket belongs to this launch only. A stale file cannot
+    // signal readiness, and an interrupted installer leaves no profile work.
+    fn launch(mut command: Command) -> io::Result<bool> {
+        use std::io::Read;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+        use std::time::{Duration, Instant};
+        let (mut reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        let mut child = match command
+            .stdin(OwnedFd::from(writer))
+            .process_group(0)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return Ok(false),
+        };
+        drop(command);
+        let started = Instant::now();
+        let mut notice = None;
+        loop {
+            // Read after checking exit so an immediate quit after the first
+            // window cannot turn a successful launch into a rollback.
+            let exited = child.try_wait()?.is_some();
+            let mut byte = [0];
+            match reader.read(&mut byte) {
+                Ok(1) if byte == *b"1" => return Ok(true),
+                Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
+                _ if exited => return Ok(false),
+                _ => (),
+            }
+            if notice.is_none() && started.elapsed() >= Duration::from_secs(10) {
+                notice = Some(waiting::notify());
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
-        let _source_locks = prepare::stage(base, app, previous)?;
-        monitor(base, app, previous, candidate, lock, fresh)
     }
 
-    fn monitor(
-        base: &Path,
-        app: &Path,
-        previous: &Path,
-        candidate: &mut Command,
-        lock: File,
-        fresh: bool,
-    ) -> io::Result<()> {
-        let state = base.join(".netcatty-upgrade");
-        let receipt = state.join("rollback-inode");
-        let identity = |path: &Path| -> io::Result<String> {
-            let meta = path.symlink_metadata()?;
-            Ok(format!("{}:{}", meta.dev(), meta.ino()))
+    fn monitor(app: &Path, previous: &Path, installed: File, retained: File) -> io::Result<()> {
+        let unchanged = |path: &Path, lock: &File| -> io::Result<()> {
+            let expected = lock.metadata()?;
+            let actual = path.symlink_metadata()?;
+            if (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
+                return Err(Error::other("Application changed during installation"));
+            }
+            Ok(())
         };
-        if receipt.try_exists()? {
-            let expected = fs::read_to_string(&receipt)?;
-            if identity(app)? == expected {
-                verify(app)?;
-                legacy::verify_transaction_rescue(
-                    &state,
-                    previous.parent().unwrap(),
-                    app,
-                    previous,
-                )?;
-                File::open(app.parent().unwrap())?.sync_all()?;
-                return File::open(previous.parent().unwrap())?.sync_all();
-            }
-            if identity(previous)? != expected {
-                return Err(Error::other("Recovery bundle changed"));
-            }
-            verify(previous)?;
-        } else {
-            use std::io::Write;
-            verify(previous)?;
-            let mut file = File::create_new(&receipt)?;
-            file.write_all(identity(previous)?.as_bytes())?;
-            file.sync_all()?;
+        unchanged(app, &installed)?;
+        install::validate_bundle(app)?;
+        let mut command = Command::new(app.join(MAIN));
+        command.arg(upgrade_macos::SUPERVISED);
+        if !launch(command)? {
+            rescue::require_stopped_except(app, Some(std::process::id()))?;
+            unchanged(app, &installed)?;
+            unchanged(previous, &retained)?;
+            exchange(app, previous)?;
         }
-        File::open(&state)?.sync_all()?;
-        verify(previous)?;
-        if fresh {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::process::CommandExt;
-            let fd = lock.as_raw_fd();
-            candidate.env(upgrade_macos::handoff::FD, fd.to_string());
-            // Terminal Ctrl-C cancels the helper, never an authorization dialog's owner.
-            candidate
-                .process_group(0)
-                .stdin(std::process::Stdio::null());
-            #[cfg(test)]
-            successor::interrupt("before-spawn");
-            // SAFETY: fcntl is async-signal-safe. Keep the same flock alive in
-            // the child if its supervisor dies before the profile opens.
-            unsafe {
-                candidate.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                        return Err(Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            // A failed spawn never owned the profile. A wait error, however,
-            // cannot establish termination and must not trigger replacement.
-            if let Ok(mut child) = candidate.spawn() {
-                let started = std::time::Instant::now();
-                let mut notice = None;
-                while child.try_wait()?.is_none() {
-                    if state.join("healthy").try_exists()? {
-                        match upgrade_macos::StateLock::acquire(&state) {
-                            Ok(barrier) => {
-                                barrier.sync()?;
-                                // The live candidate inherited this open file description.
-                                // Dropping only our descriptor leaves its flock in place.
-                                return lock.unlock();
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-                            Err(e) => return Err(e),
-                        }
-                    } else if notice.is_none() && started.elapsed().as_secs() >= 10 {
-                        notice = Some(waiting::notify());
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-            }
-        }
-        #[cfg(test)]
-        successor::interrupt("before-rollback");
-        legacy::verify_transaction_rescue(&state, previous.parent().unwrap(), previous, app)?;
-        upgrade_macos::after_exit(base, || {
-            legacy::recheck_transaction_rescue(&state, previous.parent().unwrap(), previous, app)?;
-            exchange(app, previous)
-        })
+        Ok(())
     }
 
     pub fn run() -> io::Result<()> {
         let mut args = std::env::args_os().skip(1);
-        let action = args.next().ok_or_else(|| Error::other("Missing action"))?;
-        if action == "--waiting-panel" {
-            return waiting::panel();
+        match args.next().as_deref().and_then(|action| action.to_str()) {
+            Some("--waiting-panel") => waiting::panel(),
+            Some("--install-after-exit") => successor::run(args.collect()),
+            Some("___launch___") => legacy::launch(args.collect()),
+            Some("--adopt-legacy") => legacy::adopt(args.collect()),
+            _ => Err(Error::other("Expected ShipIt launch request")),
         }
-        if action == "--list-rejected" || action == "--export-rejected" {
-            let base = dirs::data_dir().ok_or_else(|| Error::other("No Application Support"))?;
-            return salvage::run(&base, action == "--list-rejected", args.collect());
-        }
-        if action == "--recover-after-exit" {
-            return successor::resume(args.collect());
-        }
-        if action == "--install-after-exit" {
-            return successor::run(args.collect());
-        }
-        if action == "--install-protected"
-            || action == "--resume-protected"
-            || action == "--check-protected"
-        {
-            let result = rescue::controlled::run(&action, args.collect());
-            if action == "--resume-protected"
-                && matches!(&result, Err(error) if error.kind() == io::ErrorKind::StorageFull)
-            {
-                eprintln!(
-                    "Recovery could not finish. Free space on the application and profile volumes by moving unrelated files. Keep both apps, both profiles and all hidden upgrade folders. Quit Netcatty and retry --resume-protected with the same path."
-                );
-            }
-            return result;
-        }
-        if action == "--protect-before-install" || action == "--restore-before-launch" {
-            return rescue::run(action == "--protect-before-install", args.collect());
-        }
-        if action == "___launch___" {
-            return legacy::launch(args.collect());
-        }
-        if action == "--adopt-legacy" {
-            return legacy::adopt(args.collect());
-        }
-        if action == "--recover-legacy" {
-            return legacy::recover(args.collect());
-        }
-        if action != "--resume-upgrade" {
-            return Err(Error::other("Expected ShipIt launch request"));
-        }
-        let app = fs::canonicalize(args.next().ok_or_else(|| Error::other("Missing bundle"))?)?;
-        let helper = app.join(HELPER);
-        if args.next().is_some() || helper != std::env::current_exe()?.canonicalize()? {
-            return Err(Error::other("Refusing unrelated bundle"));
-        }
-        verify(&app)?;
-        let base = dirs::data_dir().ok_or_else(|| Error::other("No Application Support"))?;
-        let previous = app.parent().unwrap().join(".netcatty-rescue/Netcatty.app");
-        resume_upgrade(&base, &app, &previous)
     }
 
-    fn resume_upgrade(base: &Path, app: &Path, previous: &Path) -> io::Result<()> {
-        let state = base.join(".netcatty-upgrade");
-        if !upgrade_macos::directory(&state)? || !app.ends_with("Netcatty.app") {
-            return Err(Error::other("No recorded upgrade to resume"));
-        }
-        if state.join("handoff").try_exists()? {
-            return successor::recover(base, app);
-        }
-        let lock = File::open(app)?;
-        lock.try_lock().map_err(|_| Error::other(
-            "Netcatty is still active. Finish or cancel authorization and quit Netcatty before retrying. No changes made.",
-        ))?;
-        if !state.join("rollback-inode").symlink_metadata()?.is_file() {
-            return Err(Error::other("Missing rollback receipt"));
-        }
-        monitor(
-            base,
-            app,
-            previous,
-            &mut Command::new(app.join(MAIN)),
-            lock,
-            false,
-        )
+    #[test]
+    #[ignore = "requires staged signed packages"]
+    fn signed_application_exchange() {
+        let root = tempfile::tempdir().unwrap();
+        let copy = |key: &str| {
+            let path = root
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join(key)
+                .join("Netcatty.app");
+            fs::create_dir(path.parent().unwrap()).unwrap();
+            assert!(
+                Command::new("/usr/bin/ditto")
+                    .arg(std::env::var_os(key).unwrap())
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            path
+        };
+        let app = copy("NETCATTY_OLD_FIXTURE");
+        let next = copy("NETCATTY_SIGNED_FIXTURE");
+        let original = app.metadata().unwrap().ino();
+        install::validate_bundle(&next).unwrap();
+        exchange(&app, &next).unwrap();
+        install::validate_bundle(&app).unwrap();
+        assert_eq!(next.metadata().unwrap().ino(), original);
+        exchange(&app, &next).unwrap();
+        assert_eq!(app.metadata().unwrap().ino(), original);
     }
 
-    #[cfg(test)]
-    mod manual_tests;
-    #[cfg(test)]
-    mod tests;
-    #[cfg(test)]
-    mod watchdog_tests;
+    #[test]
+    fn only_this_child_can_confirm_a_successful_launch() {
+        const CHILD: &str = "NETCATTY_TEST_UPDATE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            upgrade_macos::commit_healthy().unwrap();
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env(CHILD, "1");
+        command.args(["--exact", std::thread::current().name().unwrap()]);
+        assert!(launch(command).unwrap());
+        assert!(!launch(Command::new("/usr/bin/true")).unwrap());
+        assert!(!launch(Command::new("/usr/bin/false")).unwrap());
+    }
 }
 
 #[cfg(target_os = "macos")]

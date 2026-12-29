@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_domain::FileVaultStore;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteDesktopSharedFolder {
@@ -22,7 +23,11 @@ impl SharedFoldersStore {
             disk_path: Some(path.clone()),
             folders: HashMap::new(),
         };
-        if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Some(result) = path.parent().and_then(FileVaultStore::desktop_shared_folders) {
+            if let Ok(Some(raw)) = result {
+                store.load_json(&raw);
+            }
+        } else if let Ok(raw) = std::fs::read_to_string(&path) {
             store.load_json(&raw);
         }
         store
@@ -52,17 +57,15 @@ impl SharedFoldersStore {
                 let Some(path) = obj.get("path").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                let device_id = obj
-                    .get("deviceId")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(10) as u32;
-                let read_only = obj
-                    .get("readOnly")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let Some(device_id) = item["deviceId"].as_u64().and_then(|n| u32::try_from(n).ok()) else { continue };
+                let Some(read_only) = item["readOnly"].as_bool() else { continue };
+                if device_id < 10 || [id, name, path].iter().any(|s| s.trim().is_empty())
+                    || list.iter().any(|f: &RemoteDesktopSharedFolder| f.device_id == device_id) {
+                    continue;
+                }
                 list.push(RemoteDesktopSharedFolder {
                     id: id.to_string(),
-                    device_id: device_id.max(10),
+                    device_id,
                     name: name.to_string(),
                     path: path.to_string(),
                     read_only,
@@ -75,7 +78,7 @@ impl SharedFoldersStore {
         self.folders = map;
     }
 
-    pub fn to_json(&self) -> String {
+    fn records(&self) -> serde_json::Value {
         let mut root = serde_json::Map::new();
         for (host_id, list) in &self.folders {
             let arr: Vec<serde_json::Value> = list
@@ -92,14 +95,22 @@ impl SharedFoldersStore {
                 .collect();
             root.insert(host_id.clone(), serde_json::Value::Array(arr));
         }
-        serde_json::to_string_pretty(&serde_json::Value::Object(root))
+        serde_json::Value::Object(root)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(&self.records())
             .unwrap_or_else(|_| "{}".to_string())
     }
 
-    fn persist(&self) {
+    fn persist(&self, host: &str) {
         let Some(path) = self.disk_path.as_ref() else {
             return;
         };
+        if let Some(root) = path.parent().filter(|p| FileVaultStore::desktop_profile_attached(p)) {
+            let _ = FileVaultStore::save_desktop_shared_folders(root, host, &self.records()[host]);
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -132,7 +143,7 @@ impl SharedFoldersStore {
             read_only,
         };
         list.push(folder.clone());
-        self.persist();
+        self.persist(host_id);
         folder
     }
 
@@ -141,7 +152,7 @@ impl SharedFoldersStore {
             let before = list.len();
             list.retain(|f| f.id != folder_id);
             if list.len() != before {
-                self.persist();
+                self.persist(host_id);
                 return true;
             }
         }
@@ -152,7 +163,7 @@ impl SharedFoldersStore {
         if let Some(list) = self.folders.get_mut(host_id) {
             if let Some(f) = list.iter_mut().find(|f| f.id == folder_id) {
                 f.read_only = read_only;
-                self.persist();
+                self.persist(host_id);
                 return true;
             }
         }
@@ -395,24 +406,16 @@ impl AuditLogStore {
             disk_path: Some(path.clone()),
             ring: VecDeque::new(),
         };
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => store.load_json(&raw),
-            #[cfg(target_os = "macos")]
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(raw) = path.parent().and_then(|root| {
-                    netcatty_domain::FileVaultStore::desktop_remote_audit(root).ok().flatten()
-                })
-                {
-                    store.load_electron(&raw);
-                    store.persist();
-                }
+        if let Some(result) = path.parent().and_then(FileVaultStore::desktop_remote_audit) {
+            if let Ok(Some(raw)) = result {
+                store.load_electron(&raw);
             }
-            Err(_) => {}
+        } else if let Ok(raw) = std::fs::read_to_string(&path) {
+            store.load_json(&raw);
         }
         store
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub(super) fn load_electron(&mut self, raw: &str) {
         let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
             return;
@@ -552,6 +555,12 @@ impl AuditLogStore {
         let Some(path) = self.disk_path.as_ref() else {
             return;
         };
+        if let Some(root) = path.parent().filter(|p| FileVaultStore::desktop_profile_attached(p)) {
+            let mut rows = self.json_entries(None);
+            rows.reverse();
+            let _ = FileVaultStore::save_desktop_remote_audit(root, rows);
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -678,4 +687,3 @@ pub fn export_remote_desktop_audit_json(session_id: Option<&str>) -> String {
 // ============================================================================
 // Canvas Layout Spec, Quality Tiers, Toolbar Density & Special Key Helpers
 // ============================================================================
-

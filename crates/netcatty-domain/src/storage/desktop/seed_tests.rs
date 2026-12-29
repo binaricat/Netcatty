@@ -27,6 +27,33 @@ impl Drop for SeedFixture {
     }
 }
 
+#[test]
+fn desktop_session_preserves_omissions_only_for_the_same_session_and_host() {
+    let raw = json!({"version":1,"savedAt":1,"sessions":[
+        {"id":"a","hostId":"h"}, {"id":"b","hostId":"h","protocol":"local","localStartDir":"/b"}
+    ]});
+    let fixture = SeedFixture::new(&[(SESSION_RESTORE, &raw.to_string())]);
+    let db = fixture.db();
+    let read = || serde_json::from_str::<Value>(&db.read(SESSION_RESTORE).unwrap().unwrap()).unwrap();
+    let mut next = raw.clone();
+    next["savedAt"] = 2.into();
+    next["sessions"][0]["protocol"] = "local".into();
+    next["sessions"][0]["localStartDir"] = "/default".into();
+    db.save_session_restore(Some(next.clone())).unwrap();
+    assert_eq!(read(), raw);
+    next["sessions"][1]["localStartDir"] = "/edited".into();
+    next["sessions"].as_array_mut().unwrap().push(json!({"id":"c","hostId":"h","protocol":"ssh"}));
+    db.save_session_restore(Some(next.clone())).unwrap();
+    let mut expected = next.clone();
+    expected["sessions"][0] = raw["sessions"][0].clone();
+    assert_eq!(read(), expected);
+    next["sessions"][0]["hostId"] = "another".into();
+    db.save_session_restore(Some(next.clone())).unwrap();
+    assert_eq!(read(), next);
+    db.save_session_restore(None).unwrap();
+    assert_eq!(db.read(SESSION_RESTORE).unwrap(), None);
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn recovery_keeps_valid_settings_but_never_rebinds_an_orphaned_command() {
@@ -50,7 +77,7 @@ fn recovery_keeps_valid_settings_but_never_rebinds_an_orphaned_command() {
     assert_eq!(settings.theme, "light");
     assert_eq!(settings.terminal_font_size, 17.);
     assert_eq!(settings.ai.global_permission_mode, "observer");
-    assert_eq!(settings.ai.command_blocklist, ["blocked"]);
+    assert_eq!(settings.ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
     assert_eq!(settings.extras["systemPrefs"]["startupLanding"], "vault");
     let terminal = &settings.terminal_settings;
     assert!(terminal.copy_on_select && terminal.verify_host_keys);
@@ -76,13 +103,13 @@ fn undecodable_chromium_value_is_isolated_only_for_snapshot_recovery() {
         ("netcatty_ai_external_mcp_redaction_v1", r#"{"enabled":false}"#),
     ]);
     // Corrupt only the Chromium string tag, not the LevelDB record's CRC.
-    let log = fixture.0.join("Local Storage/leveldb/000002.log");
+    let log = fs::read_dir(fixture.0.join("Local Storage/leveldb")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|s| s == "log")).unwrap();
     let mut bytes = fs::read(&log).unwrap();
     for marker in ["broken-policy", "broken-encoding", "broken-proxy"] {
         let pos = bytes.windows(marker.len()).position(|w| w == marker.as_bytes()).unwrap();
         bytes[pos - 1] = 3;
     }
-    db::write_private_file(&log, &db::fragment(&bytes[7..]));
+    test_db::write_private_file(&log, &test_db::fragment(&bytes[7..]));
     let db = fixture.db();
     assert!(FileVaultStore::standalone_preferences(&db, &fixture.0).is_err());
     let mut partial = false;
@@ -101,7 +128,7 @@ fn undecodable_chromium_value_is_isolated_only_for_snapshot_recovery() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn recovery_preserves_replay_and_valid_history_siblings() {
+fn live_history_preserves_valid_siblings_of_malformed_records() {
     let fixture = SeedFixture::new(&[
         ("netcatty_connection_logs_v1", r#"[false,{
             "id":"log","hostId":"h","hostLabel":"host","hostname":"host.invalid",
@@ -112,23 +139,17 @@ fn recovery_preserves_replay_and_valid_history_siblings() {
         }]"#),
         ("netcatty_connection_log_terminal_data_v1", r#"{"log":"replay"}"#),
         ("netcatty_shell_history_v1", r#"[{}, {"id":"s","command":"ls","hostId":"h","hostLabel":"host","sessionId":"t","timestamp":1}]"#),
-        ("netcatty_ai_sessions_v1", r#"[null,{"id":"chat","title":"kept","scope":{"type":"global"},"agentId":"agent","updatedAt":1,"messages":[]}]"#),
     ]);
-    let data = Desktop {
-        db: fixture.db(), root: fixture.0.clone(),
-        #[cfg(target_os = "linux")]
-        lock_deadline: None,
-    };
+    let secrets = Arc::new(ProfileSecrets::current("test"));
+    let data = Desktop::open(fixture.0.clone(), &fixture.0, secrets.clone(), secrets).unwrap().unwrap();
     let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
-    let mut partial = false;
-    data.recover_history(&mut doc, &mut partial).unwrap();
-    assert!(partial);
-    assert_eq!(doc["payload"]["aiSessions"][0]["id"], "chat");
+    data.read_history(&mut doc).unwrap();
+    assert!(data.incomplete.load(std::sync::atomic::Ordering::Acquire));
     let snapshot: VaultSnapshot = serde_json::from_value(doc).unwrap();
     assert_eq!(snapshot.shell_history.len(), 1);
     assert_eq!(snapshot.connection_logs.len(), 1);
     let log = &snapshot.connection_logs[0];
-    assert_eq!(log.terminal_data.as_deref(), Some("replay"));
+    assert!(log.terminal_data.is_none());
     assert_eq!(log.remote_desktop_meta.as_ref().unwrap().security_label.as_deref(), Some("TLS"));
     assert_eq!(log.remote_desktop_events.as_ref().unwrap().len(), 1);
 }
@@ -211,7 +232,7 @@ fn seed_system_does_not_enable_logs_or_trust_invalid_paths_from_malformed_values
 }
 
 #[test]
-fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
+fn desktop_sftp_reads_device_options_without_transfer_pool_ttl() {
     let download_dir = if cfg!(windows) { "C:/Fixture/Downloads" } else { "/tmp/Downloads" };
     let opener_path = if cfg!(windows) { "C:/Fixture/Editor.exe" } else { "/Applications/Fixture.app" };
     let padded_download_dir = format!(" {download_dir} ");
@@ -252,7 +273,7 @@ fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
     assert_eq!(
         settings.extras["sftpExtras"],
         json!({
-            "downloadDir":download_dir, "idleTtl":"15 minutes", "defaultOpener":"Built-in Editor"
+            "downloadDir":download_dir, "defaultOpener":"Built-in Editor"
         })
     );
     assert_eq!(
@@ -344,7 +365,7 @@ fn desktop_chat_keeps_broken_privacy_visible_without_falling_back() {
     chat::seed(&fixture.db(), &mut initial).unwrap();
     let ai = initial.settings.ai;
     assert_eq!(ai.global_permission_mode, "confirm");
-    assert!(ai.command_blocklist.is_empty());
+    assert!(ai.command_blocklist.is_none());
     assert_eq!(ai.command_timeout, timeout);
     assert_eq!(ai.extras["toolOutputMaxChars"], 200_000);
     assert_eq!(ai.max_iterations, 1000);
@@ -485,7 +506,7 @@ fn backup_retention_matches_desktop_decimal_prefix() {
 }
 
 #[test]
-fn desktop_chat_imports_inactive_mcp_address_drafts_without_enabling_listeners() {
+fn desktop_mcp_http_requires_explicit_device_grants_and_valid_bind() {
     for (listen, client, valid) in [
         (" :: ", " fe80::42%en0 ", true),
         ("::%en0", "0.0.0.0", false),
@@ -499,11 +520,12 @@ fn desktop_chat_imports_inactive_mcp_address_drafts_without_enabling_listeners()
         ]);
         let mut initial = crate::models::SettingsDiskEnvelope::default();
         chat::seed(&fixture.db(), &mut initial).unwrap();
-        let value = initial.local_ui.get("netcatty_ai_external_mcp_http");
+        assert!(!initial.settings.external_mcp_enabled);
+        let value = &initial.local_ui["netcatty_ai_external_mcp_http"];
         if valid {
-            assert_eq!(value.unwrap(), &json!({"enabled":false,"allowCustomBind":false,"listenAddress":"::","clientHost":"fe80::42%en0"}));
+            assert_eq!(value, &json!({"enabled":true,"allowCustomBind":true,"listenAddress":"::","clientHost":"fe80::42%en0"}));
         } else {
-            assert!(value.is_none());
+            assert_eq!(value, &json!({"enabled":false,"allowCustomBind":false}));
         }
     }
 }

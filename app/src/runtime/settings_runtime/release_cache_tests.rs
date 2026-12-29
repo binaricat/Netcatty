@@ -10,116 +10,27 @@ fn desktop_update_opt_out_on_restart() {
     if let Some(dir) = std::env::var_os(CHILD) {
         let root = PathBuf::from(dir);
         assert_eq!(fs::read(root.join("fixture-only")).unwrap(), b"Netcatty");
-        let local = root.join("native");
         let case = std::env::var("NETCATTY_UPDATE_CASE").unwrap();
         let on = [(KEY, "true")];
-        let off = [(KEY, "false")];
-        let hosts = [
-            (
-                "netcatty_hosts_v1",
-                r#"[{"id":"lab","hostname":"lab.invalid","label":"Lab"}]"#,
-            ),
-            (KEY, "true"),
-            ("netcatty_ui_language_v1", "ar"),
-        ];
-        let values: Option<&[(&str, &str)]> = match case.as_str() {
-            "empty" => Some(&[]),
-            "conflict" => Some(&on),
-            "control" | "late" | "saved" | "explicit" => Some(&off),
-            "hosts" => Some(&hosts),
-            _ => None,
-        };
-        FileVaultStore::connect_update_fixture(&root, &local, values).unwrap();
-        let open = || SettingsRuntime::open_in_dir(local.clone()).unwrap();
-        let mut settings = open();
-        let expected = matches!(
-            case.as_str(),
-            "fresh"
-                | "language"
-                | "choose"
-                | "explicit"
-                | "locked"
-                | "bad-lock"
-                | "broken"
-                | "string"
-                | "other"
-                | "reenabled"
-        );
-        assert_eq!(settings.automatic_updates(), expected, "{case}");
-        assert!(
-            SettingsRuntime::open_in_dir(root.join("unrelated"))
-                .unwrap()
-                .automatic_updates()
-        );
-        if case == "hosts" {
-            use netcatty_domain::storage::VaultStore;
-            assert!(FileVaultStore::desktop_profile_attached(&local));
-            let snapshot = FileVaultStore::with_dir(local.clone())
-                .load_snapshot()
-                .unwrap();
-            assert_eq!(snapshot.payload.hosts[0].id, "lab");
-            assert_eq!(settings.settings().ui_language, "ar");
+        FileVaultStore::connect_update_fixture(&root, &root, (case == "first").then_some(&on)).unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(root.clone()).unwrap();
+        assert_eq!(settings.automatic_updates(), case != "disabled");
+        if case != "reenabled" {
+            settings.update_settings(|s| {
+                s.extras.get_mut("systemPrefs").unwrap()["autoUpdateEnabled"] = (case == "disabled").into();
+            }).unwrap();
         }
-        if case == "saved" || case == "explicit" {
-            assert_eq!(settings.settings().ui_language, "fr");
-            assert_eq!(settings.settings().extras["systemPrefs"]["other"], 42);
-        } else if case != "reenabled" {
-            assert!(!local.join(SETTINGS_FILE_NAME).exists());
-        }
-        if matches!(case.as_str(), "language" | "choose" | "enable") {
-            settings
-                .save_window_form(|s| {
-                    s.ui_language = "fr".into();
-                    s.extras.insert("systemPrefs".into(), json!({"other":42}));
-                    if case != "language" {
-                        s.extras.get_mut("systemPrefs").unwrap()["autoUpdateEnabled"] = true.into();
-                    }
-                })
-                .unwrap();
-        } else if matches!(case.as_str(), "saved" | "conflict" | "explicit") {
-            settings
-                .update_settings(|s| s.theme = "dark".into())
-                .unwrap();
-            assert_eq!(open().automatic_updates(), expected);
-        }
+        assert!(!root.join(SETTINGS_FILE_NAME).exists());
         return;
     }
     // A process owns one installed profile. Restart rather than resetting global state.
-    for (first, second) in [
-        ("only", "hosts"),
-        ("empty", ""),
-        ("conflict", ""),
-        ("control", ""),
-        ("fresh", "late"),
-        ("language", "saved"),
-        ("choose", "explicit"),
-        ("locked", ""),
-        ("bad-lock", ""),
-        ("broken", ""),
-        ("string", ""),
-        ("other", ""),
-        ("enable", "reenabled"),
-    ] {
+    {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("source");
-        fs::create_dir_all(root.join("native")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
         fs::write(root.join("fixture-only"), "Netcatty").unwrap();
         fs::write(dir.path().join("auto-update-pref.json"), OFF).unwrap();
-        for case in [first, second].into_iter().filter(|s| !s.is_empty()) {
+        for case in ["first", "disabled", "reenabled"] {
             let pref = root.join("auto-update-pref.json");
-            let lock = root.join("app-lock-settings.json");
-            match case {
-                "fresh" | "language" | "choose" | "control" | "other" => (),
-                "broken" => fs::write(&pref, "{").unwrap(),
-                "string" => fs::write(&pref, r#"{"enabled":"false"}"#).unwrap(),
-                _ => fs::write(&pref, OFF).unwrap(),
-            }
-            if case == "locked" {
-                fs::write(&lock, r#"{"enabled":true}"#).unwrap();
-            }
-            if case == "bad-lock" {
-                fs::write(&lock, "{").unwrap();
-            }
             let before = fs::read(&pref).ok();
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .env(CHILD, &root)

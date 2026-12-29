@@ -144,61 +144,6 @@ fn unreadable_enc_v1_private_key_and_totp_survive_non_secret_edits() {
     assert_eq!(disk["payload"]["hosts"][0]["totp"]["uri"], enc_totp);
 }
 
-#[test]
-fn boot_quarantines_legacy_biometric_and_webauthn_keys_into_legacy_keys_json() {
-    let dir = tempfile::tempdir().unwrap();
-    let raw_vault = serde_json::json!({
-        "schemaVersion": 1,
-        "payload": {
-            "hosts": [],
-            "keys": [
-                {
-                    "id": "legacy-bio",
-                    "label": "Old Biometric",
-                    "type": "ECDSA",
-                    "privateKey": "",
-                    "source": "biometric",
-                    "category": "key",
-                    "created": 1
-                },
-                {
-                    "id": "legacy-webauthn",
-                    "label": "Old WebAuthn",
-                    "type": "ECDSA",
-                    "privateKey": "",
-                    "source": "imported",
-                    "credentialId": "cred-123",
-                    "rpId": "example.com",
-                    "category": "key",
-                    "created": 2
-                },
-                {
-                    "id": "valid-ed25519",
-                    "label": "Valid Key",
-                    "type": "ED25519",
-                    "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nVALID\n-----END OPENSSH PRIVATE KEY-----\n",
-                    "source": "imported",
-                    "category": "key",
-                    "created": 3
-                }
-            ],
-            "snippets": [],
-            "syncedAt": 1
-        }
-    });
-    fs::write(dir.path().join("vault.json"), raw_vault.to_string()).unwrap();
-
-    let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
-    assert_eq!(vault.payload().keys.len(), 1);
-    assert_eq!(vault.payload().keys[0].id, "valid-ed25519");
-
-    let quarantined: Vec<Value> =
-        serde_json::from_slice(&fs::read(dir.path().join(LEGACY_KEYS_FILE)).unwrap()).unwrap();
-    assert_eq!(quarantined.len(), 2);
-    assert!(quarantined.iter().any(|k| k["id"] == "legacy-bio"));
-    assert!(quarantined.iter().any(|k| k["id"] == "legacy-webauthn"));
-}
-
 #[cfg(unix)]
 #[test]
 fn fido_sk_keygen_wires_ssh_askpass_and_handles_pin_prompt_without_python3() {

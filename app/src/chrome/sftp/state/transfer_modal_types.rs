@@ -233,6 +233,13 @@ impl SftpTransferItem {
         self.id.starts_with(IMPORTED_TRANSFER_PREFIX)
     }
 
+    pub(crate) fn blocks_window_close(&self) -> bool {
+        self.details.peer_window.is_none()
+            && self.details.parent_id.is_none()
+            && self.status.is_in_flight()
+            && !self.is_imported_history()
+    }
+
     pub(crate) fn can_dismiss(&self) -> bool {
         self.is_imported_history() || self.status.is_clearable()
     }

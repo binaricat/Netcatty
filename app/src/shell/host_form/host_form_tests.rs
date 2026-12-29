@@ -1100,6 +1100,7 @@ mod live_tests {
                     .unwrap()
                     .clone();
                 assert_eq!(created.group.as_deref(), Some("Dev"));
+                assert_eq!(created.os, std::env::consts::OS);
                 assert_eq!(created.local_start_dir.as_deref(), Some("/tmp"));
                 assert_eq!(created.startup_command.as_deref(), Some("echo hi"));
 
@@ -2572,4 +2573,3 @@ mod live_tests {
         app.quit();
     }
 }
-

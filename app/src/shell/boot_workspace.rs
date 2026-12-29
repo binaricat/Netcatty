@@ -575,8 +575,7 @@ impl NetcattyShell {
         let mut side_panel_state = SidePanelState::default();
         if let Some(settings) = settings_runtime.as_ref() {
             use crate::chrome::side_panel::state::*;
-            if let Some(raw) = settings.local_ui::<serde_json::Value>(TAB_LAYOUT_KEY)
-                .or_else(|| settings.local_ui(TAB_ORDER_KEY)) {
+            if let Some(raw) = settings.local_ui::<serde_json::Value>(TAB_LAYOUT_KEY) {
                 side_panel_state.tab_layout = SidePanelTabLayout::load(&raw);
             }
             match settings.panel_position() {

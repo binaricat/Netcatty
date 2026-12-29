@@ -49,33 +49,26 @@ impl VaultRuntime {
         encrypt_secret_field_with_store(raw, self.provider_keys.as_ref())
             .map_err(DomainError::SecretStore)
     }
-    // Pulls commit AI settings in the same batch as the shared vault. Keep them
-    // out of the native snapshot so a later host edit cannot replay stale keys.
-    pub(super) fn take_shared_ai(
+    // The installed vault snapshot has no settings object. Stage the patch
+    // after the window merge so later vault saves cannot replay it.
+    pub(super) fn take_shared_preferences(
         &self,
         payload: &mut SyncPayload,
-    ) -> serde_json::Map<String, Value> {
-        let mut changes = serde_json::Map::new();
+    ) -> Option<Value> {
         if !self.shares_desktop() {
-            return changes;
+            return None;
         }
-        if let Some(raw) = payload.raw_settings_json.as_mut() {
-            if let Some(ai) = raw.get_mut("ai").and_then(Value::as_object_mut) {
-                for &(_, field) in netcatty_domain::storage::electron::AI {
-                    if let Some(value) = ai.remove(field) {
-                        // Electron clears search on null but ignores null provider/model values.
-                        if !value.is_null() || field == "webSearchConfig" {
-                            changes.insert(field.into(), value);
-                        }
-                    }
+        let typed = payload.settings.take();
+        let mut raw = payload.raw_settings_json.take().or_else(|| serde_json::to_value(typed?).ok())?;
+        if let Some(ai) = raw.get_mut("ai").and_then(Value::as_object_mut) {
+            for &(_, field) in netcatty_domain::storage::electron::AI {
+                // Electron clears search on null but ignores null provider/model values.
+                if field != "webSearchConfig" && ai.get(field).is_some_and(Value::is_null) {
+                    ai.remove(field);
                 }
-                if ai.is_empty() {
-                    raw.as_object_mut().unwrap().remove("ai");
-                }
-                payload.settings = serde_json::from_value(raw.clone()).ok();
             }
         }
-        changes
+        Some(raw)
     }
     pub(super) fn protect_provider_preferences(
         &self,

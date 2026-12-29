@@ -1,6 +1,12 @@
 use super::*;
 use netcatty_domain::importers::HostExport;
 
+// A stale entry in an unrelated credential store must be ignored, even on deletion.
+fn slot(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("ssh:file-passphrase:{:x}", Sha256::digest(path.as_bytes()))
+}
+
 fn fixture(directory: &Path, path: &str, bound: bool, save: Option<bool>) -> VaultRuntime {
     let mut vault = VaultRuntime::open_in_dir(directory.into(), true).unwrap();
     vault.snapshot.payload.keys.push(
@@ -69,7 +75,7 @@ fn conflicting_or_unreadable_values_warn_once_per_path() {
     vault.snapshot.payload.hosts.push(second);
     vault.save().unwrap();
     vault
-        .store_secret(&slot(&path_key(path)), "valueA")
+        .store_secret("key:ref:passphrase", "valueA")
         .unwrap();
     for other in ["valueB", "enc:v1:djEwAAAAAAAAAAAAAAAAAAAAAA==", ""] {
         vault.save_default_key_passphrase(path, other).unwrap();
@@ -101,7 +107,7 @@ fn selected_key_wins_over_ambiguous_cache_and_round_trips() {
         target
             .reopen()
             .unwrap()
-            .remembered_file_passphrase(path, &[])
+            .load_default_key_passphrase(path)
             .unwrap()
             .as_deref(),
         Some("=own + 独立")
@@ -180,7 +186,7 @@ fn failed_commit_rollback_restores_original_default_key_entries() {
 }
 
 #[test]
-fn deleting_last_reference_forgets_aliases_and_csv_cache_but_preserves_other_paths() {
+fn deleting_last_reference_forgets_aliases_but_preserves_unrelated_slots() {
     let dir = tempfile::tempdir().unwrap();
     let path = r"C:\Fixture\id_test";
     let mut vault = fixture(dir.path(), path, false, Some(true));
@@ -193,7 +199,7 @@ fn deleting_last_reference_forgets_aliases_and_csv_cache_but_preserves_other_pat
     assert!(vault.delete_ssh_key("ref").unwrap());
     let saved = vault.reopen().unwrap();
     assert_eq!(saved.load_default_key_passphrase(path).unwrap(), None);
-    assert_eq!(saved.load_secret(&cache).unwrap(), None);
+    assert_eq!(saved.load_secret(&cache).unwrap().as_deref(), Some("fixture"));
     assert_eq!(saved.load_secret("key:ref:passphrase").unwrap(), None);
     assert_eq!(saved.load_default_key_passphrase("C:/Fixture/OTHER").unwrap().as_deref(), Some("keep"));
     assert!(decoded(&export(&saved)).is_empty());
@@ -222,11 +228,11 @@ fn deleting_reference_considers_new_alias_saved_by_another_window() {
     let saved = peer.reopen().unwrap();
     assert!(saved.payload().keys.is_empty());
     assert_eq!(saved.load_default_key_passphrase(path).unwrap(), None);
-    assert_eq!(saved.load_secret(&cache).unwrap(), None);
+    assert_eq!(saved.load_secret(&cache).unwrap().as_deref(), Some("shared"));
 }
 
 #[test]
-fn deleting_reference_rolls_back_shared_map_and_key_when_csv_secret_is_locked() {
+fn deleting_reference_rolls_back_shared_map_and_key_when_key_secret_is_locked() {
     struct LockedCache(MemorySecretStore);
     impl SecretStore for LockedCache {
         fn get_secret(&self, key: &str) -> Result<Option<String>, DomainError> {
@@ -236,7 +242,7 @@ fn deleting_reference_rolls_back_shared_map_and_key_when_csv_secret_is_locked() 
             self.0.set_secret(key, value)
         }
         fn delete_secret(&self, key: &str) -> Result<(), DomainError> {
-            if key.starts_with("ssh:file-passphrase:") {
+            if key == "key:ref:passphrase" {
                 return Err(DomainError::SecretStore("Fixture storage locked".into()));
             }
             self.0.delete_secret(key)
@@ -289,9 +295,9 @@ fn ssh_prompt_purges_then_remembers_all_file_aliases_without_stale_csv_values() 
     assert_eq!(updated.len(), 2);
     let saved = vault.reopen().unwrap();
     assert!(saved.payload().keys.iter().all(|k| k.save_passphrase == Some(false)));
-    assert_eq!(saved.remembered_file_passphrase(alias, &saved.payload().keys).unwrap(), None);
     assert_eq!(saved.load_default_key_passphrase(alias).unwrap(), None);
-    for field in ["key:ref:passphrase", "key:alias:passphrase", &cache] {
+    assert_eq!(saved.load_secret(&cache).unwrap().as_deref(), Some("old"));
+    for field in ["key:ref:passphrase", "key:alias:passphrase"] {
         assert_eq!(saved.load_secret(field).unwrap(), None);
     }
     assert!(decoded(&export(&saved)).is_empty());
@@ -307,7 +313,7 @@ fn ssh_prompt_purges_then_remembers_all_file_aliases_without_stale_csv_values() 
         assert_eq!(key.save_passphrase, Some(true));
         assert_eq!(saved.key_passphrase_for_edit(key).unwrap(), "corrected-synthetic");
     }
-    assert_eq!(saved.remembered_file_passphrase(path, &saved.payload().keys).unwrap().as_deref(), Some("corrected-synthetic"));
+    assert_eq!(saved.load_default_key_passphrase(path).unwrap().as_deref(), Some("corrected-synthetic"));
     assert_eq!(saved.load_default_key_passphrase("C:/Fixture/other").unwrap().as_deref(), Some("keep"));
     assert_eq!(decoded(&export(&saved))[0].1, "corrected-synthetic");
     assert!(!std::fs::read_to_string(dir.path().join("vault.json")).unwrap().contains("corrected-synthetic"));
@@ -386,11 +392,11 @@ fn ssh_prompt_default_file_works_without_a_vault_key_record() {
         passphrase: zeroize::Zeroizing::new("replacement".into()),
     }).unwrap();
     assert!(updated.is_empty());
-    assert_eq!(vault.load_secret(&cache).unwrap(), None);
-    assert_eq!(vault.remembered_file_passphrase(path, &[]).unwrap().as_deref(), Some("replacement"));
+    assert_eq!(vault.load_secret(&cache).unwrap().as_deref(), Some("stale"));
+    assert_eq!(vault.load_default_key_passphrase(path).unwrap().as_deref(), Some("replacement"));
     vault.apply_ssh_passphrase_outcome(Purge {
         key_id: None, key_path: Some(path.into()),
     }).unwrap();
-    assert_eq!(vault.remembered_file_passphrase(path, &[]).unwrap(), None);
+    assert_eq!(vault.load_default_key_passphrase(path).unwrap(), None);
     assert!(vault.payload().keys.is_empty());
 }

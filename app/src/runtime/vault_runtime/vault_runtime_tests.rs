@@ -4,6 +4,50 @@ use super::*;
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installed_chat_include_omit_and_concurrent_delete() {
+        const CHILD: &str = "NETCATTY_TEST_CHAT_ROOT";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let temp = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("installed_chat_include_omit_and_concurrent_delete")
+                .env_clear().env(CHILD, temp.path()).env("HOME", temp.path())
+                .env("XDG_CONFIG_HOME", temp.path()).env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        let root = PathBuf::from(dir).join("netcatty");
+        assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(root.clone()));
+        assert!(!root.exists());
+        FileVaultStore::connect_installed_desktop().unwrap();
+        let mut vault = VaultRuntime::open_in_dir(root.clone(), true).unwrap();
+        assert!(vault.store.shares_desktop());
+        let empty = vault.cloud_payload_with_chats(true).unwrap();
+        assert_eq!(empty.ai_sessions, Some(vec![]));
+        let mut incoming = empty.clone();
+        let row = serde_json::json!({"id":"saved","title":"A","updatedAt":3,"createdAt":1,
+            "scope":{"type":"global"},"agentId":"catty","messages":[]});
+        incoming.ai_sessions = Some(vec![row.clone()]);
+        vault.restore_empty_vault_if_chats_unchanged(incoming, &empty).unwrap();
+        let mut other = vault.reopen().unwrap();
+        assert!(other.payload().ai_sessions.is_none());
+        assert_eq!(other.portable_payload().unwrap().ai_sessions, Some(vec![row.clone()]));
+        let omitted = other.cloud_payload_with_chats(false).unwrap();
+        assert!(omitted.ai_sessions.is_none());
+        other.replace_payload_if_chats_unchanged(omitted.clone(), &omitted).unwrap();
+        let before = other.cloud_payload().unwrap();
+        assert_eq!(before.ai_sessions, Some(vec![row]));
+        let sessions = chat_sessions::ChatSessionStore::new(root);
+        sessions.delete("saved").unwrap();
+        assert!(vault.replace_payload_if_chats_unchanged(before.clone(), &before).is_err());
+        assert!(sessions.read().unwrap().is_empty());
+        let after = other.cloud_payload().unwrap();
+        assert_eq!(after.ai_sessions, Some(vec![]));
+        assert!(after.sync_meta.unwrap().deletions.iter().any(|d| d.id == "saved"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn csv_rename_failure_rolls_back_and_retries_in_same_runtime() {
@@ -57,39 +101,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires the disposable linux-credentials lab"]
-    fn linux_lab_downgrade() {
-        use std::io::Read;
-        let root = PathBuf::from("/home/lab/data/netcatty-gpui");
-        assert_eq!(std::env::current_dir().unwrap(), Path::new("/home/lab"));
-        assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(root.clone()));
-        assert!(root.join("vault.json").is_file());
-        let mut input = zeroize::Zeroizing::new(String::new());
-        std::io::stdin().read_to_string(&mut input).unwrap();
-        let secrets: Vec<_> = input.split('\0').collect();
-        assert_eq!(secrets.len(), 3);
-        let mut vault = VaultRuntime::open_default().unwrap();
-        let mut host = vault.snapshot().payload.hosts.iter().find(|h| h.id == "jump").unwrap().clone();
-        host.password = None;
-        vault.save_edited_host(host.clone(), Some(Some(secrets[0].into()))).unwrap();
-        host.id = "added".into();
-        host.label = "added".into();
-        host.hostname = "added.invalid".into();
-        let mut identity = vault.snapshot().payload.identities[0].clone();
-        identity.id = "added-identity".into();
-        identity.password = Some(secrets[2].into());
-        vault.save_host_and_identities(host, Some(Some(secrets[1].into())), vec![identity]).unwrap();
-        drop(vault);
-        let vault = VaultRuntime::open_default().unwrap();
-        for (id, expected) in [("jump", secrets[0]), ("added", secrets[1])] {
-            assert!(vault.load_secret(&format!("host:password:{id}")).unwrap().as_deref() == Some(expected));
-        }
-        let identity = vault.snapshot().payload.identities.iter().find(|i| i.id == "added-identity").unwrap();
-        assert!(vault.identity_password(identity).unwrap().as_deref() == Some(secrets[2]));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     #[ignore = "requires the disposable linux-credentials lab after restore"]
     fn linux_lab_manual_backup() {
         let root = PathBuf::from("/home/lab/data/netcatty-gpui");
@@ -116,7 +127,8 @@ mod tests {
         let runtime = SettingsRuntime::open_in_dir(root).ok().expect("settings unavailable");
         let s = runtime.settings();
         assert!(s.theme == "dark" && s.note_font_size == Some(19.) && s.terminal_font_size == 23.);
-        assert!(s.ai.global_permission_mode == "observer" && s.ai.command_blocklist == ["blocked"]);
+        assert_eq!(s.ai.global_permission_mode, "observer");
+        assert_eq!(s.ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
         if let Ok(mode) = std::env::var("NC_LAB_AGENT") {
             assert!(matches!(mode.as_str(), "local" | "revoked"));
             assert_eq!(s.ai.default_agent_id(), "catty");
@@ -432,14 +444,19 @@ mod tests {
         assert_ne!(restore_id, &expected.local_restore_id);
         assert_eq!(Uuid::parse_str(restore_id.as_deref().unwrap()).unwrap().get_version_num(), 4);
         expected.local_restore_id.clone_from(restore_id);
-        // Version backups include the four Vault preferences even for an old profile.
-        let preferences = serde_json::json!({
-            "hostClickBehavior": "connect", "showOnlyUngroupedHostsInRoot": false,
-            "showRecentHosts": true, "showSftpTab": true,
-        });
-        expected.payload.settings = Some(serde_json::from_value(preferences.clone()).unwrap());
-        expected.payload.raw_settings_json = Some(preferences);
-        assert_eq!(store.load_snapshot().unwrap(), expected);
+        // Restore inherits omitted preferences from the protective snapshot.
+        let mut restored = store.load_snapshot().unwrap();
+        let preferences = restored.payload.raw_settings_json.take().unwrap();
+        assert_eq!(preferences["hostClickBehavior"], "connect");
+        assert_eq!(preferences["showOnlyUngroupedHostsInRoot"], false);
+        assert_eq!(preferences["showRecentHosts"], true);
+        assert_eq!(preferences["showSftpTab"], true);
+        assert_eq!(preferences["terminalFontSize"], 14.0);
+        assert_eq!(preferences["terminalSettings"]["scrollback"], 3000);
+        assert_eq!(preferences["defaultProxyProfileId"], "");
+        assert_eq!(preferences["ai"], serde_json::json!({"providers":[]}));
+        assert_eq!(restored.payload.settings.take(), Some(serde_json::from_value(preferences).unwrap()));
+        assert_eq!(restored, expected);
         let saved = reopened.find_domain_host("old").unwrap();
         assert_eq!(reopened.load_secret("host:password:old").unwrap().as_deref(), Some(markers[0]));
         assert_eq!(reopened.host_proxy_password("old", saved.proxy_config.as_ref().unwrap()).unwrap().as_deref(), Some(markers[1]));
@@ -616,7 +633,7 @@ mod tests {
         assert!(!proof.exists());
         let cold = SettingsRuntime::open_in_dir(dir.clone()).unwrap();
         assert_eq!(cold.settings().ai.global_permission_mode, "observer");
-        assert_eq!(cold.settings().ai.command_blocklist, ["blocked"]);
+        assert_eq!(cold.settings().ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
         assert_eq!(cold.settings().terminal_font_size, 23.);
         assert_eq!(cold.settings().theme, "dark");
         let saved = vault.store.list_backups().unwrap().remove(0);
@@ -827,6 +844,33 @@ mod tests {
         assert_eq!(vault.load_secret("host:password:three").unwrap().as_deref(),Some("fixture"));
         assert!(vault.snapshot().pending_host_password_deletions.is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_snippet_preserves_unrelated_sparse_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let payload = &mut vault.snapshot.payload;
+        payload.snippets = serde_json::from_value(serde_json::json!([
+            {"id":"s","label":"Remove","command":"pwd"}
+        ])).unwrap();
+        payload.notes = serde_json::from_value(serde_json::json!([
+            {"id":"a","title":"A","content":"one","createdAt":10,"updatedAt":20},
+            {"id":"b","title":"B","content":"two","createdAt":11,"updatedAt":21,"order":500}
+        ])).unwrap();
+        payload.port_forwarding_rules = serde_json::from_value(serde_json::json!([
+            {"id":"p","label":"P","type":"dynamic","localPort":1080,"bindAddress":"127.0.0.1","createdAt":10},
+            {"id":"q","label":"Q","type":"dynamic","localPort":1081,"bindAddress":"127.0.0.1","createdAt":11,"order":500}
+        ])).unwrap();
+        vault.save().unwrap();
+        let before = vault.payload().clone();
+        let mut pages = vault.to_ui_subpages();
+        pages.snippets.items.clear();
+        vault.sync_from_ui_subpages(&pages).unwrap();
+        let reopened = vault.reopen().unwrap();
+        assert!(reopened.payload().snippets.is_empty());
+        assert_eq!(reopened.payload().port_forwarding_rules, before.port_forwarding_rules);
+        assert_eq!(reopened.payload().notes, before.notes);
     }
 
     #[test]

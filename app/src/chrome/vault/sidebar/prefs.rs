@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_domain::FileVaultStore;
 
 /// Plugin-contributed Vault navigation page descriptor for sidebar rendering.
 #[derive(Debug, Clone)]
@@ -84,7 +85,6 @@ pub struct VaultNavDropIndicator {
 }
 
 /// Global preferences & interactive state for `VaultNavSidebar` and `VaultNavCustomizePopover`.
-/// Keep native navigation state in the selected profile, outside the Electron source.
 #[derive(Clone)]
 pub struct VaultNavSidebarPrefs {
     pub config: VaultNavConfig,
@@ -140,7 +140,10 @@ pub(super) fn load_nav_config_from_disk(
     override_path: Option<&PathBuf>,
 ) -> Option<VaultNavConfig> {
     let path = nav_config_disk_path(override_path)?;
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = match path.parent().and_then(FileVaultStore::desktop_nav) {
+        Some(result) => result.ok()??,
+        None => std::fs::read_to_string(path).ok()?,
+    };
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     Some(parse_nav_config(&val, active_plugin_ids))
 }
@@ -186,6 +189,10 @@ pub(super) fn save_nav_config_to_disk(config: &VaultNavConfig, override_path: Op
         "order": config.order,
         "hidden": config.hidden,
     });
+    if let Some(root) = path.parent().filter(|p| FileVaultStore::desktop_profile_attached(p)) {
+        let _ = FileVaultStore::save_desktop_nav(root, &payload);
+        return;
+    }
     if let Ok(bytes) = serde_json::to_string_pretty(&payload) {
         let _ = std::fs::write(path, bytes);
     }
@@ -204,12 +211,12 @@ impl VaultNavSidebarPrefs {
         self.plugin_pages.iter().find(|p| p.nav_id == nav_id)
     }
 
-    /// An existing native layout (including an explicit reset) always wins.
     pub(crate) fn apply_desktop_layout(value: &serde_json::Value, cx: &mut App) {
         Self::ensure_loaded(cx);
         let prefs = cx.global::<Self>();
         if nav_config_disk_path(prefs.storage_path_override.as_ref())
-            .is_some_and(|path| path.try_exists().unwrap_or(true))
+            .is_some_and(|path| path.parent().is_some_and(FileVaultStore::desktop_profile_attached)
+                || path.try_exists().unwrap_or(true))
         {
             return;
         }
@@ -269,7 +276,6 @@ impl VaultNavSidebarPrefs {
                         is_plugin_vault_nav_id(&fb).then_some(fb);
                 }
             }
-            save_nav_config_to_disk(&prefs.config, prefs.storage_path_override.as_ref());
         }
         cx.refresh_windows();
     }

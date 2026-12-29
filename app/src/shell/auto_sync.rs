@@ -49,21 +49,16 @@ impl NetcattyShell {
         let runtime = self.sync_runtime.clone();
         cx.spawn(async move |this, cx| {
             // Queue behind an older epoch, then recheck before reading any secret.
-            let mut runtime = runtime.lock_owned().await;
+            let runtime = runtime.lock_owned().await;
             let Ok(Some(task)) = this.update(cx, |shell, cx| {
                 let lock = shell.app_lock_runtime.read(cx);
                 if shell.app_locked || lock.is_locked() || lock.version() != epoch
-                    || (!runtime.desktop_pending && !runtime.can_restore_session())
+                    || runtime.desktop_pending || !runtime.can_restore_session()
                 {
                     return None;
                 }
-                let hosts: Vec<String> = if runtime.desktop_pending && !cfg!(target_os = "macos") {
-                    shell.vault_runtime.as_ref()?.snapshot().payload.hosts.iter().map(|h| h.id.clone()).collect()
-                } else { Vec::new() };
                 Some(cx.background_executor().spawn(async move {
-                    let candidate = if runtime.desktop_pending {
-                        runtime.prepare_desktop(&hosts).ok().flatten()
-                    } else { runtime.prepare_session() };
+                    let candidate = runtime.prepare_session();
                     (runtime, candidate)
                 }))
             }) else { return };
@@ -152,6 +147,7 @@ impl NetcattyShell {
                 return;
             };
             settings.clear_expired_restore(now_ms);
+            gate.include_chat_history = settings.sync_chat_history();
             let prefs = settings.settings().extras.get("syncPrefs");
             let mut projected = netcatty_domain::models::SyncPayload::default();
             if settings.export_cloud_preferences(&mut projected).is_err() {
@@ -165,7 +161,7 @@ impl NetcattyShell {
                     modified
                 }
             });
-            let connected_map = crate::runtime::cloud_connections::automatic(&settings, false);
+            let connected_map = crate::runtime::cloud_connections::list(&settings);
             let primary_provider = netcatty_domain::sync::pick_connected_auto_sync_provider(
                 connected_map.keys().map(String::as_str),
             );
@@ -302,22 +298,10 @@ impl NetcattyShell {
                         if settings.active_restore_deadline(chrono::Utc::now().timestamp_millis()).is_some() {
                             return Ok((None, false));
                         }
-                        let enabled = settings.auto_sync_enabled();
-                        let should_sync = match action {
-                            Tick::Edits => enabled,
-                            Tick::Inspect => matches!(inspection, CloudInspection::Changed | CloudInspection::InspectMirrors)
-                                && (enabled
-                                    || !sync
-                                        .replica_status(
-                                            &sync
-                                                .unlocked_credentials()
-                                                .ok_or(
-                                                    netcatty_domain::DomainError::DecryptionFailed,
-                                                )?
-                                                .0,
-                                        )?
-                                        .0),
-                        };
+                        // Startup inspection can run while automatic sync is off.
+                        let should_sync = settings.auto_sync_enabled()
+                            && (action == Tick::Edits
+                                || matches!(inspection, CloudInspection::Changed | CloudInspection::InspectMirrors));
                         if should_sync {
                             sync.sync_profile(&mut vault, &mut settings, &mut progress, Some(action)).await?;
                         }

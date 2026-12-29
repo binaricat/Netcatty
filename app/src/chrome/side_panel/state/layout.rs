@@ -140,7 +140,6 @@ pub fn get_terminal_side_panel_shell_width(
 pub use crate::chrome::toolbar_customization::Placement as ToolbarItemPlacement;
 
 pub const TAB_LAYOUT_KEY: &str = "netcatty_terminal_side_panel_tab_layout_v1";
-pub const TAB_ORDER_KEY: &str = "netcatty_terminal_side_panel_tab_order_v1";
 
 /// Persisted customizable side-panel toolbar layout (`application/state/terminalSidePanelTabs.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +164,7 @@ impl Default for SidePanelTabLayout {
 
 impl SidePanelTabLayout {
     pub fn load(raw: &serde_json::Value) -> Self {
-        let Some(order) = raw.as_array().or_else(|| raw["order"].as_array()) else {
+        let Some(order) = raw["order"].as_array() else {
             return Self::default();
         };
         let ids: Vec<_> = order.iter().filter_map(serde_json::Value::as_str).collect();

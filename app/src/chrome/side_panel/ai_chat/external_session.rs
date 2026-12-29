@@ -1,7 +1,7 @@
 //! Electron-compatible, local-only external agent session provenance.
 use super::*;
 use netcatty_domain::sdk_session_identity::{
-    encode_sdk_session_identity, parse_sdk_session_identity, SDK_SESSION_ID_PREFIX,
+    encode_sdk_session_identity, parse_sdk_session_identity,
 };
 use netcatty_transport::external_agent::ExternalAgentKind;
 
@@ -14,7 +14,6 @@ pub(super) struct WarmThread {
 pub(super) struct Identity {
     runtime: &'static str,
     path: String,
-    allow_legacy: bool,
     backend: String,
     auth: Option<&'static str>,
     cli_mode: Option<&'static str>,
@@ -70,13 +69,6 @@ impl ExternalAgentLaunch {
         Identity {
             runtime,
             path: self.command.clone(),
-            allow_legacy: matches!(self.kind, CodexSdk | ClaudeCode)
-                && !self.configured_command
-                && self
-                    .agent_id
-                    .strip_prefix("discovered_")
-                    .unwrap_or(&self.agent_id)
-                    == backend,
             backend,
             auth,
             cli_mode,
@@ -100,7 +92,6 @@ impl Identity {
     pub(super) fn with_local_profile(mut self, revision: Option<uuid::Uuid>) -> Self {
         if let Some(revision) = revision {
             self.backend = format!("{}-{revision}", self.backend);
-            self.allow_legacy = false;
         }
         self
     }
@@ -113,9 +104,6 @@ impl Identity {
         }
     }
     fn decode(&self, raw: &str) -> Option<String> {
-        if !raw.starts_with(SDK_SESSION_ID_PREFIX) {
-            return (self.allow_legacy && valid_id(raw)).then(|| raw.into());
-        }
         let data = parse_sdk_session_identity(Some(raw))?;
         let id = data["id"].as_str()?;
         (self.valid_native_id(id)
@@ -231,12 +219,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn codex_identity(runtime: &'static str, path: &str, allow_legacy: bool) -> Identity {
+    fn codex_identity(runtime: &'static str, path: &str) -> Identity {
         Identity {
             runtime,
             path: path.into(),
             backend: "codex".into(),
-            allow_legacy,
             auth: None,
             cli_mode: None,
             acp: false,
@@ -257,9 +244,9 @@ mod tests {
         });
         rt.sessions = Arc::new(vec![session]);
         rt.active_session_id = Some("chat".into());
-        let sdk = codex_identity("sdk", "/cli", true);
-        let app = codex_identity("app-server", "/cli", false);
-        let other = codex_identity("sdk", "/other", false);
+        let sdk = codex_identity("sdk", "/cli");
+        let app = codex_identity("app-server", "/cli");
+        let other = codex_identity("sdk", "/other");
         rt.record_external_thread("chat", "stale", &sdk, "thread", true);
         assert_eq!(rt.external_resume(&sdk), (None, true));
         rt.record_external_thread("chat", "reply", &sdk, "thread", true);
@@ -277,8 +264,8 @@ mod tests {
         rt.external_threads.clear();
         assert_eq!(rt.external_resume(&app), (Some("server".into()), false));
         assert_eq!(rt.external_resume(&sdk), (None, true));
-        assert_eq!(sdk.decode("raw"), Some("raw".into()));
         for raw in [
+            "raw",
             "--last",
             "bad id",
             "netcatty-sdk-session:%zz",
@@ -315,7 +302,7 @@ mod tests {
         });
         assert!(rt.sync_active_session_snapshot(AiAgentKind::Codex));
         let chat = rt.active_session_id.clone().unwrap();
-        let identity = codex_identity("app-server", "/mock", false);
+        let identity = codex_identity("app-server", "/mock");
         rt.record_external_thread(&chat, "answer", &identity, "local-id", false);
         let mut rows = ChatSessionStore::new(dir.path().into()).read().unwrap();
         assert_eq!(rows.len(), 1);

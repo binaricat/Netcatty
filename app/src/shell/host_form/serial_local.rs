@@ -363,14 +363,8 @@ impl NetcattyShell {
             host.local_shell = program;
             host.protocol = Some(Protocol::BuiltIn(BuiltInHostProtocol::Local));
             host.hostname = "localhost".into();
-            if is_new && host.os.trim().is_empty() {
-                host.os = if cfg!(target_os = "macos") {
-                    "macos".into()
-                } else if cfg!(target_os = "windows") {
-                    "windows".into()
-                } else {
-                    "linux".into()
-                };
+            if is_new {
+                host.os = std::env::consts::OS.into();
             }
             if is_new && host.tags.is_empty() {
                 host.tags = vec!["local".into()];

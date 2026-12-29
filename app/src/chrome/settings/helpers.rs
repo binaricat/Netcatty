@@ -83,18 +83,6 @@ pub fn normalize_extension(raw: &str) -> Option<String> {
 /// Official App Lock auto-lock idle timeouts (`domain/appLock.ts:1`).
 pub const APP_LOCK_TIMEOUT_OPTIONS_MINUTES: &[u32] = &[0, 1, 5, 15, 30, 60];
 
-pub fn app_lock_timeout_label(minutes: u32) -> &'static str {
-    match minutes {
-        0 => "Never",
-        1 => "1 minute",
-        5 => "5 minutes",
-        15 => "15 minutes",
-        30 => "30 minutes",
-        60 => "1 hour",
-        _ => "15 minutes",
-    }
-}
-
 pub fn app_lock_timeout_minutes_from_str(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
     if let Ok(n) = trimmed.parse::<u32>() {
@@ -575,4 +563,3 @@ pub fn format_recorded_keystroke(ks: &Keystroke, is_macos: bool) -> Option<Strin
     parts.push(display_key);
     Some(parts.join(" + "))
 }
-

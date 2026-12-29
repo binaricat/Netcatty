@@ -1,4 +1,4 @@
-//! First-run decoding shared by the installed and read-only profile adapters.
+//! Local Storage history and preference decoding.
 use super::*;
 
 // Strict callers use Db directly. Only the detached snapshot has already
@@ -36,10 +36,10 @@ impl Reader for Db {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(super) struct Recovery<'a>(pub(super) &'a Db, pub(super) &'a std::cell::Cell<bool>);
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 impl Reader for Recovery<'_> {
     fn malformed(&self) {
         self.1.set(true);
@@ -49,36 +49,32 @@ impl Reader for Recovery<'_> {
     }
 
     fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
-        // first_run::Db::read can fail only in Chromium string decoding.
-        match self.0.read(key) {
-            Ok(value) => Ok(value),
-            Err(_) => {
-                self.malformed();
-                // An unreadable marker must not resurrect old history or
-                // override a quarantine. Keep presence distinct from absence.
-                Ok(match key {
-                    completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
-                    "netcatty_restore_previous_session_v1"
-                    | "netcatty_ssh_deep_link_enabled_v1"
-                    | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
-                    "netcatty_connection_log_terminal_data_rev_v1"
-                    | "netcatty_ai_sessions_idb_recovery_v1"
-                    | "netcatty_ai_privacy_v1"
-                    | "netcatty_ai_external_mcp_redaction_v1"
-                    | "netcatty_ai_command_blocklist_v1"
-                    | "netcatty_term_settings_v1"
-                    | "netcatty_ai_active_session_map_v1" => Some(String::new()),
-                    _ => None,
-                })
+        let malformed = || {
+            self.malformed();
+            // An unreadable marker must not resurrect old history or
+            // override a quarantine. Keep presence distinct from absence.
+            match key {
+                completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
+                "netcatty_restore_previous_session_v1"
+                | "netcatty_ssh_deep_link_enabled_v1"
+                | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
+                "netcatty_connection_log_terminal_data_rev_v1"
+                | "netcatty_ai_sessions_idb_recovery_v1"
+                | "netcatty_ai_privacy_v1"
+                | "netcatty_ai_command_blocklist_v1"
+                | "netcatty_term_settings_v1"
+                | "netcatty_ai_active_session_map_v1" => Some(String::new()),
+                _ => None,
             }
-        }
+        };
+        self.0.read_optional(key, malformed)
     }
 }
 
 /// Mirror Electron's getConnectionLogRecordingClips before typed decoding.
 /// A malformed or repeated reference must not discard the entire history row
 /// or prevent fallback to the legacy recordingId.
-fn normalize_recording_refs(row: &mut Value) {
+pub(super) fn normalize_recording_refs(row: &mut Value) {
     if row.get("recordingId").is_some_and(|id| !id.is_string()) {
         row["recordingId"] = Value::Null;
     }
@@ -132,7 +128,7 @@ fn normalize_recording_refs(row: &mut Value) {
 
 // Do not guess required identifiers, protocol, or timestamps: replay and
 // recordings are joined by id. Only discard invalid optional metadata.
-fn repair_log(row: &mut Value) -> bool {
+pub(super) fn repair_log(row: &mut Value) -> bool {
     use crate::models::*;
     let Some(fields) = row.as_object_mut() else {
         return false;
@@ -173,121 +169,65 @@ fn repair_log(row: &mut Value) -> bool {
     ConnectionLog::deserialize(&*row).is_ok()
 }
 
+const SHELL: &str = "netcatty_shell_history_v1";
+
+fn shell_row(row: &Value) -> bool {
+    row["id"].as_str().is_some_and(|id| !id.trim().is_empty())
+        && crate::models::ShellHistoryEntry::deserialize(row).is_ok()
+}
+
 impl Desktop {
-    #[cfg(any(target_os = "linux", windows))]
-    pub(super) fn recover_history(
+    pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
+        doc["connectionLogs"] = self.read_replay_logs()?;
+        let mut found = doc["connectionLogs"].as_array().is_some_and(|rows| !rows.is_empty());
+        let mut rows = (self as &dyn Reader).json::<Vec<Value>>(SHELL)?.unwrap_or_default();
+        let count = rows.len();
+        rows.retain(shell_row);
+        if rows.len() != count { self.malformed(); }
+        found |= !rows.is_empty();
+        doc["shellHistory"] = Value::Array(rows);
+        Ok(completions::seed(self, doc)? || found)
+    }
+
+    pub(super) fn stage_history(
         &self,
         doc: &mut Value,
-        partial: &mut bool,
-    ) -> Result<(), DomainError> {
-        let db = Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        self.seed_history_from(&db, doc).map(|_| ())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
-        self.seed_history_from(self, doc)
-    }
-
-    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
-        // Only on first load without a sidecar. Never re-import cleared history
-        // or mutate Electron's IndexedDB replay data and associated references.
-        for &(name, field) in electron::HISTORY {
-            let Some(raw) = db.read(name)? else {
-                continue;
+        updates: &mut Vec<(&'static str, Option<String>)>,
+        seeded: &mut Vec<String>,
+    ) -> Result<std::collections::BTreeMap<String, Option<String>>, DomainError> {
+        completions::stage(self, doc, updates, seeded)?;
+        if let Some(value) = doc.as_object_mut().ok_or_else(invalid)?.remove("shellHistory") {
+            let Value::Array(mut next) = value else { return Err(invalid()) };
+            let raw = match self.db.read_optional(SHELL, || Some(String::new()))? {
+                Some(text) => match serde_json::from_str::<Vec<Value>>(&text) {
+                    Ok(rows) => rows,
+                    Err(_) if next.is_empty() => Vec::new(),
+                    Err(_) => return Err(invalid()),
+                },
+                None => Vec::new(),
             };
-            let Ok(mut rows) = serde_json::from_str::<Vec<Value>>(&raw) else {
-                db.malformed();
-                continue;
-            };
-            let original_len = rows.len();
-            rows.retain_mut(|row| {
-                if db.recovering() && !row["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
-                    return false;
-                }
-                match field {
-                    "shellHistory" => crate::models::ShellHistoryEntry::deserialize(&*row).is_ok(),
-                    "connectionLogs" => {
-                        normalize_recording_refs(row);
-                        if crate::models::ConnectionLog::deserialize(&*row).is_ok() {
-                            return true;
-                        }
-                        db.malformed();
-                        db.recovering() && repair_log(row)
-                    }
-                    _ => false,
-                }
-            });
-            if rows.len() != original_len {
-                db.malformed();
+            // ShellHistoryEntry flattens unknown fields. Keep opaque siblings that
+            // could not be represented in the editable snapshot as well.
+            let (visible, hidden): (Vec<_>, Vec<_>) = raw.into_iter().partition(shell_row);
+            if next != visible {
+                next.extend(hidden);
+                updates.push((SHELL, Some(Value::Array(next).to_string())));
             }
-            if field == "connectionLogs" {
-                // Older releases stored a separate id -> terminal output map in
-                // localStorage. Never apply a stale map after IndexedDB migration.
-                if db
-                    .read("netcatty_connection_log_terminal_data_rev_v1")?
-                    .is_none()
-                {
-                    if let Some(replay) =
-                        db.json::<Value>("netcatty_connection_log_terminal_data_v1")?
-                    {
-                        for row in &mut rows {
-                            if row["terminalData"].as_str().is_some_and(|s| !s.is_empty()) {
-                                continue;
-                            }
-                            if let Some(text) = row["id"]
-                                .as_str()
-                                .and_then(|id| replay.get(id))
-                                .and_then(Value::as_str)
-                            {
-                                row["terminalData"] = text.into();
-                            }
-                        }
-                    }
-                }
-            }
-            doc[field] = Value::Array(rows);
         }
-        let completions = completions::seed(db, doc)?;
-        let history = indexed_db::seed(self, db, doc)?;
-        Ok(browser::seed(&self.root, doc) || history || completions)
+        self.stage_replay_logs(doc, updates)
     }
 }
 impl FileVaultStore {
     /// Read a count only. Never prune backups as a side effect of opening the profile.
     pub fn desktop_backup_retention(&self) -> Result<Option<usize>, DomainError> {
-        #[cfg(target_os = "macos")]
-        if let Some(data) = &self.desktop {
-            return Self::read_retention(&data.db);
-        }
-        // Read only the device-local count, without loading credentials or
-        // reopening the Electron database after detaching.
-        #[derive(serde::Deserialize)]
-        struct Local {
-            #[serde(rename = "localUi", default)]
-            ui: std::collections::BTreeMap<String, Value>,
-        }
-        let count = |ui: &std::collections::BTreeMap<String, Value>| {
-            ui.get(RETENTION)?
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-        };
-        match fs::read(self.root_dir().join(SETTINGS_FILE_NAME)) {
-            Ok(raw) => Ok(serde_json::from_slice::<Local>(&raw)
-                .ok()
-                .and_then(|s| count(&s.ui))),
-            #[cfg(any(target_os = "linux", windows))]
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            #[cfg(target_os = "macos")]
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(INITIAL_SETTINGS
-                .get()
-                .filter(|(root, _)| root == self.root_dir())
-                .and_then(|(_, initial)| count(&initial.local_ui))),
-            Err(_) => Err(invalid()),
-        }
+        Self::read_retention(self.desktop.as_ref().ok_or_else(invalid)?.db.as_ref())
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    pub fn set_desktop_backup_retention(&self, count: usize) -> Result<(), DomainError> {
+        self.desktop.as_ref().ok_or_else(invalid)?.db.commit(&[(RETENTION, Some(count.to_string()))])
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn recover_preferences(
         db: &Db,
         local: &Path,
@@ -296,6 +236,7 @@ impl FileVaultStore {
         Self::standalone_preferences(&Recovery(db, std::cell::Cell::from_mut(partial)), local)
     }
 
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn standalone_preferences(
         db: &dyn Reader,
         local: &Path,

@@ -343,7 +343,7 @@ fn safety_blocklist_edits_keep_rules_on_error_and_reindex_by_entity() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     let dir=tempfile::tempdir().unwrap();
     let (mut ui,view)=grants_ui(dir.path());
-    let read=|| SettingsRuntime::open_in_dir(dir.path().into()).unwrap().settings().ai.command_blocklist.clone();
+    let read=|| SettingsRuntime::open_in_dir(dir.path().into()).unwrap().settings().ai.command_blocklist.clone().unwrap();
     let defaults=crate::chrome::settings::official_default_command_blocklist();
     let edit=|ui:&mut VisualTestContext,id,text:&str|{
         scroll_click(ui,id);
@@ -370,7 +370,7 @@ fn safety_blocklist_edits_keep_rules_on_error_and_reindex_by_entity() {
     assert_eq!(read()[20],"added-rule");
     scroll_click(&mut ui,"ai-blocklist-reset");
     assert_eq!(read(),defaults);
-    SettingsRuntime::open_in_dir(dir.path().into()).unwrap().update_settings(|s|s.ai.command_blocklist.push("elsewhere".into())).unwrap();
+    SettingsRuntime::open_in_dir(dir.path().into()).unwrap().update_settings(|s|s.ai.command_blocklist.as_mut().unwrap().push("elsewhere".into())).unwrap();
     edit(&mut ui,"ai-rule-1","stale");
     assert!(ui.debug_bounds("ai-rule-error-1").is_some());
     assert_eq!(read()[21],"elsewhere");

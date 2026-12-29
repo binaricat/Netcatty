@@ -58,7 +58,7 @@ fn prune_locked_protects_new_backup_even_with_future_timestamp_clock_skew() {
 
     store.save_snapshot(&host_snapshot("new", "New")).unwrap();
     let newest = store
-        .create_backup_with_settings("manual", 1, &key, Default::default(), |_| Ok(()))
+        .create_backup_with_settings("manual", 1, Some(&key), Default::default(), |_| Ok(()))
         .unwrap()
         .unwrap();
     assert!(newest.is_file());
@@ -121,7 +121,7 @@ fn native_backup_prune_never_touches_electron_vault_backups_directory() {
     fs::create_dir_all(&electron_backups).unwrap();
     fs::create_dir_all(&native).unwrap();
     let electron_file = electron_backups.join("vault-backup-keep.json");
-    let electron_bytes = serde_json::to_vec(&json!({
+    let electron_bytes = serde_json::to_vec(&serde_json::json!({
         "id": "keep",
         "reason": "before_restore",
         "createdAt": 1234,

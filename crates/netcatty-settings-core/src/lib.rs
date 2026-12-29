@@ -1,7 +1,6 @@
 use netcatty_domain::models::{KeywordHighlightRule, default_keyword_highlight_rules};
 
 pub mod backup_retention;
-pub mod cloud_preferences;
 
 pub mod keyword_patterns {
     pub const URL_PATTERN: &str = r#"(?:\bhttps?:\/\/\[[0-9A-Fa-f:.]+\](?::\d+)?(?:[/?#][^\s<>"'`]*)?(?<![.,;:!?\)}])|\b(?:https?:\/\/|www\.)[^\s<>"'`]+(?<![.,;:!?\])}]))"#;

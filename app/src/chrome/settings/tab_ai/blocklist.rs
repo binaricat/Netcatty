@@ -5,7 +5,7 @@ use netcatty_transport::ai::safety::is_safe_regex;
 use netcatty_ui::i18n::Messages;
 
 pub(in crate::chrome::settings) struct Editor {
-    expected: Vec<String>,
+    expected: Option<Vec<String>>,
     rows: Vec<Row>,
 }
 struct Row {
@@ -57,14 +57,9 @@ impl SettingsWindowView {
         let expected = self
             .settings_runtime
             .as_ref()
-            .map(|r| r.settings().ai.command_blocklist.clone())
-            .unwrap_or_default();
+            .and_then(|r| r.settings().ai.command_blocklist.clone());
         if self.settings_runtime.is_some() {
-            self.state.ai_command_blocklist = if expected.is_empty() {
-                official_default_command_blocklist()
-            } else {
-                crate::chrome::settings::migrate_legacy_command_blocklist(&expected)
-            };
+            self.state.ai_command_blocklist = expected.clone().unwrap_or_else(official_default_command_blocklist);
         }
         let rows = self
             .state
@@ -118,14 +113,14 @@ impl SettingsWindowView {
         let editor = self.blocklist.as_mut().unwrap();
         if let Some(runtime) = self.settings_runtime.as_mut() {
             runtime
-                .replace_ai_rules(&editor.expected, &next)
+                .replace_ai_rules(editor.expected.as_deref(), &next)
                 .map_err(|e| e.to_string())?;
         }
-        editor.expected = next.clone();
+        editor.expected = Some(next.clone());
         self.state.ai_command_blocklist = next;
         Ok(())
     }
-    fn remove_rule(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn remove_rule(&mut self, index: usize, _w: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.blocklist.as_mut() else {
             return;
         };
@@ -142,10 +137,6 @@ impl SettingsWindowView {
                 .filter(|(i, _)| *i != index)
                 .filter_map(|(_, r)| r.saved.clone())
                 .collect();
-            if next.is_empty() {
-                self.reset_rules(w, cx);
-                return;
-            }
             match self.save_rules(next) {
                 Ok(()) => {
                     self.blocklist.as_mut().unwrap().rows.remove(index);
