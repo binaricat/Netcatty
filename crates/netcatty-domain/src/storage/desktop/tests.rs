@@ -756,11 +756,13 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
     let desktop = Desktop::open(f.0.clone(), &local, counter.clone(), counter.clone()).unwrap();
     let store = FileVaultStore { desktop, root_dir: local, device: None };
     let data = store.desktop.as_ref().unwrap();
-    let raw = json!({"hosts":[{"id":"h","hostname":"example.invalid","label":"backup"}]}).to_string();
-    let secret = Fields::new(Arc::new(CountStore(AtomicUsize::new(0)))).seal(&raw).unwrap();
+    let payload = json!({"hosts":[{"id":"h","hostname":"example.invalid","label":"backup"}]});
+    let raw = payload.to_string();
+    let gzip = BASE64.encode(backup_codec::compress_json(&payload).unwrap());
+    let secret = Fields::new(Arc::new(CountStore(AtomicUsize::new(0)))).seal(&gzip).unwrap();
     for (id, encoding, value) in [
         ("a", "plain-json-v1", raw.as_str()),
-        ("b", "safeStorage-v1", &secret[7..]),
+        ("b", "safeStorage-gzip-v1", &secret[7..]),
         ("c", "future", raw.as_str()),
     ] {
         let path = dir.join(format!("vault-backup-{id}.json"));
@@ -768,9 +770,9 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
             "payloadEncoding":encoding,"payloadData":value,"preview":{"hostCount":3},
             "sourceAppVersion":"bad/version"}).to_string()).unwrap();
     }
-    symlink(dir.join("vault-backup-a.json"), dir.join("vault-backup-link.json")).unwrap();
+    symlink(dir.join("vault-backup-b.json"), dir.join("vault-backup-link.json")).unwrap();
     let list = store.backup_history().unwrap();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 1);
     assert_eq!(list[0].label, "b");
     assert_eq!(list[0].host_count, 3);
     assert!(list[0].versions.source_app_version.is_none());
@@ -784,7 +786,7 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
     fs::rename(&dir, f.0.join("outside")).unwrap();
     symlink(f.0.join("outside"), &dir).unwrap();
     assert!(store.backup_history().unwrap().is_empty());
-    assert!(data.read_payload(&dir.join("vault-backup-a.json"), None, &SyncPayload::default()).is_err());
+    assert!(data.read_payload(&dir.join("vault-backup-b.json"), None, &SyncPayload::default()).is_err());
 }
 
 #[test]
@@ -804,8 +806,10 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     let path = dir.join("vault-backup-test.json");
     let key = generate_backup_key();
     let restore = |payload: Value| {
+        let gzip = BASE64.encode(backup_codec::compress_json(&payload).unwrap());
+        let sealed = store.desktop.as_ref().unwrap().fields.seal(&gzip).unwrap();
         fs::write(&path, json!({"id":"test","createdAt":1,"reason":"before_restore",
-            "payloadEncoding":"plain-json-v1","payloadData":payload.to_string()}).to_string()).unwrap();
+            "payloadEncoding":"safeStorage-gzip-v1","payloadData":&sealed[7..]}).to_string()).unwrap();
         store.restore_with_backup(&path, &key, 4, BackupVersions::default(), |_,_| Ok(())).unwrap()
     };
     store.edit_snapshot(|doc| {
@@ -1080,17 +1084,22 @@ fn everyday_optional_settings_do_not_disable_sync_and_backups() {
         ("netcatty_terminal_side_panel_auto_open_v1", "not-a-boolean"),
         ("netcatty_term_settings_v1", r#"{"fontSize":"obsolete"}"#),
     ]);
-    let store = f.store();
+    let system = Arc::new(CountStore(AtomicUsize::new(0)));
+    let desktop = Desktop::open(f.0.clone(), &f.0, system.clone(), system).unwrap();
+    let store = FileVaultStore { desktop, root_dir: f.0.clone(), device: None };
     let data = store.desktop.as_ref().unwrap();
     FileVaultStore::seed_from_db(data.as_ref(), &mut Default::default()).unwrap();
     assert_eq!(store.load_snapshot().unwrap().payload.hosts.len(), 1);
     assert!(!data.incomplete.load(Ordering::Acquire));
-    let key = generate_backup_key();
     let path = store.create_backup_with_settings(
-        "before_restore", 4, &key, BackupVersions::default(), |_| Ok(()),
+        "before_restore", 4, None, BackupVersions::default(), |_| Ok(()),
     ).unwrap().unwrap();
     assert!(path.is_file());
+    assert_eq!(path.parent().unwrap(), f.0.join("vault-backups"));
+    assert!(!f.0.join("backups").exists());
     assert_eq!(store.backup_history().unwrap().len(), 1);
+    assert_eq!(store.clear_backups().unwrap(), 1);
+    assert!(!path.exists());
 }
 
 #[test]

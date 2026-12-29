@@ -573,6 +573,8 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     db::install_fixture(root, &[("netcatty_notes_v1", "[]")]);
     let reopen = || {
         let memory = Arc::new(MemorySecretStore::default());
+        #[cfg(target_os = "macos")]
+        memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key").unwrap();
         FileVaultStore {
             desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
             device: None,
@@ -590,9 +592,8 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     let light = store.load_snapshot().unwrap();
     assert!(light.payload.ai_sessions.is_none());
     store.save_snapshot(&light).unwrap();
-    let key = [9; 32];
-    let backup = store.create_versioned_backup("manual", 3, &key, BackupVersions::default()).unwrap().unwrap();
-    assert_eq!(store.read_backup(&backup, &key).unwrap().payload.ai_sessions, Some(vec![chat.clone()]));
+    let backup = store.load_snapshot_with_chats().unwrap();
+    assert_eq!(backup.payload.ai_sessions, Some(vec![chat.clone()]));
     let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), |s| {
         s.payload.ai_sessions = Some(vec![old_chat("uncommitted", 9)]);
         Ok(true)
@@ -602,7 +603,7 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     full.payload.ai_sessions = Some(vec![]);
     store.save_snapshot(&full).unwrap();
     assert!(store.read_chats().unwrap().is_empty());
-    store.restore_with_backup(&backup, &key, 3, BackupVersions::default(), |_, _| Ok(())).unwrap();
+    store.commit_restored(backup).unwrap();
     drop(store);
     assert_eq!(reopen().read_chats().unwrap(), [chat]);
 }

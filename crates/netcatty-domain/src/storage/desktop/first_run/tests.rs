@@ -68,34 +68,3 @@ fn locked_profile_requires_a_valid_verifier_even_with_extra_policy_fields() {
         assert!(FileVaultStore::import_verifier(&unsupported).is_err());
     }
 }
-
-#[test]
-fn identity_and_key_references_must_resolve_uniquely() {
-    let mut payload = SyncPayload::default();
-    payload.hosts.push(serde_json::from_value(json!({
-        "id":"target", "hostname":"host.invalid", "label":"target", "identityId":"svc"
-    })).unwrap());
-    assert!(credentials::validate(&payload).is_err());
-    payload.identities.push(serde_json::from_value(json!({
-        "id":"svc", "label":"service", "username":"svc", "authMethod":"key", "keyId":"k", "created":1
-    })).unwrap());
-    assert!(credentials::validate(&payload).is_err());
-    payload.keys.push(serde_json::from_value(json!({
-        "id":"k", "label":"key", "type":"ED25519", "privateKey":"enc:v1:fixture",
-        "source":"imported", "category":"key", "created":1
-    })).unwrap());
-    credentials::validate(&payload).unwrap();
-    payload.keys.push(payload.keys[0].clone());
-    assert!(credentials::validate(&payload).is_err());
-    payload.keys.pop();
-    payload.identities.push(payload.identities[0].clone());
-    assert!(credentials::validate(&payload).is_err());
-}
-
-#[test]
-fn portable_backup_rejects_local_key_references() {
-    let mut payload = SyncPayload::default();
-    payload.keys.push(serde_json::from_value(json!({"id":"k", "label":"fixture", "type":"ED25519", "privateKey":"", "filePath":"~/.ssh/fixture key", "source":"reference", "category":"key", "created":1})).unwrap());
-    payload.hosts.push(serde_json::from_value(json!({"id":"h", "hostname":"fixture.invalid", "label":"fixture", "authMethod":"key", "identityFileId":"k", "identityFilePaths":["~/.ssh/fixture key"]})).unwrap());
-    assert!(credentials::validate(&payload).is_err());
-}

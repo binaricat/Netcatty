@@ -836,46 +836,36 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert!(vault.restore_local_backup(&bad).is_err());
     fs::remove_file(bad).unwrap();
     check(&vault, "demo-口令-1", "test-passphrase");
-    assert!(vault.store.list_backups().unwrap().is_empty());
+    assert_eq!(vault.store.list_backups().unwrap(), entries);
     vault.restore_local_backup(&source.path).unwrap();
     check(&vault, "fixture-restored", "restored-phrase");
     assert_eq!(vault.payload().notes[0].content, "🐈");
     let protective = &vault.store.list_backups().unwrap()[0].path;
     let protected = fs::read(protective).unwrap();
     assert!(!String::from_utf8_lossy(&protected).contains("demo-口令-1"));
-    let backup_key = vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().unwrap();
+    assert!(vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().is_none());
+    assert_eq!(protective.parent(), source.path.parent());
     drop(vault);
+    run(root, "check-protective-backup", 0);
     run(root, "snapshot-before-denial", 0);
 
-    // Drop cached desktop keys. Losing Electron access and losing the native
-    // backup key are separate failures, neither of which may consume a backup.
+    // Drop cached desktop keys. Denying access must not consume a backup.
     for _ in 0..2 {
         assert_hosts_visible_without_credentials(root, local.path(), 1);
     }
     run(root, "check-after-denial", 0);
     let mut vault = open(root, local.path());
-    assert!(vault.restore_local_backup(protective).is_err());
-    assert!(vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().is_none());
-    assert_eq!(vault.store.list_backups().unwrap().len(), 1);
+    assert_eq!(vault.store.list_backups().unwrap().len(), 2);
     assert_eq!(fs::read(protective).unwrap(), protected);
     assert_eq!(fs::read(&source.path).unwrap(), original);
     check(&vault, "fixture-restored", "restored-phrase");
-    drop(vault);
-    run(root, "check-after-denial", 0);
-    let mut vault = open(root, local.path());
-    vault.store_secret(LOCAL_BACKUP_KEY_SECRET, &backup_key).unwrap();
-    vault.restore_local_backup(&source.path).unwrap();
-    drop(vault);
-    let mut vault = open(root, local.path());
-    vault.store_secret(LOCAL_BACKUP_KEY_SECRET, &backup_key).unwrap();
-    assert_eq!(fs::read(protective).unwrap(), protected);
     vault.restore_local_backup(protective).unwrap();
     check(&vault, "demo-口令-1", "test-passphrase");
     assert!(vault.payload().notes.is_empty());
     vault.restore_local_backup(&source.path).unwrap();
     vault.clear_local_backups().unwrap();
-    assert_eq!(vault.store.backup_history().unwrap().len(), 1);
-    assert_eq!(fs::read(&source.path).unwrap(), original);
+    assert!(vault.store.backup_history().unwrap().is_empty());
+    assert!(!source.path.exists() && !protective.exists());
     drop(vault);
     run(root, "check-restored-backup", 0);
 }

@@ -1,118 +1,9 @@
 use super::*;
-use crate::models::{HostAuthMethod, IdentityAuthMethod, KeySource};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
 #[cfg(all(test, target_os = "linux"))]
 mod kwallet;
-
-pub(in crate::storage::desktop) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
-    let state = load(root)?;
-    state.decrypt(blob).map(Zeroizing::new)
-}
-
-pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
-    let mut keys = HashSet::new();
-    for key in &payload.keys {
-        if key.id.trim().is_empty()
-            || !keys.insert(key.id.as_str())
-            || !key.extras.is_empty()
-            || key.source == KeySource::Reference
-            || key.private_key.is_empty()
-        {
-            return Err(invalid());
-        }
-    }
-    let mut identities = HashSet::new();
-    for identity in &payload.identities {
-        if identity.id.trim().is_empty()
-            || !identities.insert(identity.id.as_str())
-            || !identity.extras.is_empty()
-            || identity
-                .key_id
-                .as_deref()
-                .is_some_and(|id| !keys.contains(id))
-            || (identity.auth_method != IdentityAuthMethod::Password && identity.key_id.is_none())
-        {
-            return Err(invalid());
-        }
-    }
-    let hosts = payload.hosts.iter().map(|h| {
-        (
-            &h.identity_id,
-            &h.telnet_identity_id,
-            &h.identity_file_id,
-            h.auth_method,
-        )
-    });
-    let groups = payload.group_configs.iter().map(|g| {
-        (
-            &g.identity_id,
-            &g.telnet_identity_id,
-            &g.identity_file_id,
-            g.auth_method,
-        )
-    });
-    for (identity, telnet, key, method) in hosts.chain(groups) {
-        if [identity, telnet].into_iter().any(|v| {
-            v.as_deref()
-                .is_some_and(|id| !id.is_empty() && !identities.contains(id))
-        }) || key
-            .as_deref()
-            .is_some_and(|id| !id.is_empty() && !keys.contains(id))
-            || (matches!(
-                method,
-                Some(HostAuthMethod::Key | HostAuthMethod::Certificate)
-            ) && key.as_deref().unwrap_or_default().is_empty()
-                && identity.as_deref().unwrap_or_default().is_empty())
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(super) struct Source(Vec<u8>);
-
-#[cfg(windows)]
-fn load(root: &Path) -> Result<Source, DomainError> {
-    use std::io::Read;
-    let file = windows_io::open(&root.join("Local State")).map_err(|_| invalid())?;
-    let mut state = Vec::new();
-    file.take(4_194_305)
-        .read_to_end(&mut state)
-        .map_err(|_| invalid())?;
-    if state.len() > 4_194_304 {
-        return Err(invalid());
-    }
-    Ok(Source(state))
-}
-
-#[cfg(windows)]
-impl Source {
-    fn decrypt(&self, blob: &[u8]) -> Result<String, DomainError> {
-        windows_io::decrypt_field(&self.0, blob).map_err(|_| invalid())
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(super) struct Source {
-    keys: Vec<Zeroizing<[u8; 16]>>,
-}
-
-#[cfg(target_os = "linux")]
-impl Source {
-    fn decrypt(&self, blob: &[u8]) -> Result<String, DomainError> {
-        // v11 has no authentication tag. Never break a tie by lookup order.
-        let mut matches = self.keys.iter().filter_map(|key| decrypt(key, blob).ok());
-        let plain = matches.next().ok_or_else(unavailable)?;
-        if matches.next().is_some() {
-            return Err(unavailable());
-        }
-        Ok(plain)
-    }
-}
 
 #[cfg(target_os = "linux")]
 const CHROME_SAFE_STORAGE_SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
@@ -169,33 +60,6 @@ pub(in crate::storage::desktop) fn profile_key() -> Result<Zeroizing<[u8; 16]>, 
     })
     .join()
     .map_err(|_| unavailable())?
-}
-
-#[cfg(target_os = "linux")]
-fn load(_: &Path) -> Result<Source, DomainError> {
-    // Electron on Linux stores its v11 safeStorage key in the desktop keyring.
-    // Depending on the backend it lives under Netcatty's own entry or Chromium's
-    // shared entry (KWallet keeps the latter in "Chromium Keys"). Collect every
-    // candidate from this user's session; actual decryption selects the key.
-    // The blocking D-Bus clients own their runtime. Never unlock or create a key here.
-    let passwords = std::thread::spawn(|| {
-        let mut passwords = secret_service_passwords(&[ELECTRON_NAME, "chromium"])?;
-        passwords.extend(kwallet_passwords()?);
-        Ok::<_, DomainError>(passwords)
-    })
-    .join()
-    .map_err(|_| unavailable())??;
-    if passwords.is_empty() {
-        return Err(unavailable());
-    }
-    let mut keys: Vec<Zeroizing<[u8; 16]>> = Vec::new();
-    for password in passwords {
-        let key = derive_key(&password);
-        if !keys.iter().any(|existing| **existing == *key) {
-            keys.push(key);
-        }
-    }
-    Ok(Source { keys })
 }
 
 #[cfg(target_os = "linux")]
@@ -349,40 +213,4 @@ pub(in crate::storage::desktop) fn decrypt(key: &[u8; 16], blob: &[u8]) -> Resul
     std::str::from_utf8(plain)
         .map(str::to_owned)
         .map_err(|_| invalid())
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linux_import_accepts_the_key_that_decrypts_the_profile() {
-        let encrypted = encrypt(&derive_key(b"chromium-shared-key"), "correct horse").unwrap();
-        assert!(encrypted.starts_with("enc:v1:"));
-        let blob = BASE64
-            .decode(encrypted.strip_prefix("enc:v1:").unwrap())
-            .unwrap();
-        let source = Source {
-            keys: vec![
-                derive_key(b"netcatty-only-key"),
-                derive_key(b"chromium-shared-key"),
-            ],
-        };
-        assert_eq!(source.decrypt(&blob).unwrap(), "correct horse");
-        let wrong = Source {
-            keys: vec![derive_key(b"netcatty-only-key")],
-        };
-        assert!(wrong.decrypt(&blob).is_err());
-
-        // Both distinct candidates decode this synthetic field. Refuse either order.
-        let key = derive_key(b"AAECAwQFBgcICQoLDA0ODw==");
-        let encrypted = encrypt(&key, "correct horse").unwrap();
-        let blob = BASE64.decode(&encrypted[7..]).unwrap();
-        let other = derive_key(b"JbpCkLW5OWvDfE54SNJN5Q==");
-        assert!(decrypt(&other, &blob).is_ok());
-        let mut source = Source { keys: vec![key, other] };
-        assert!(source.decrypt(&blob).is_err());
-        source.keys.reverse();
-        assert!(source.decrypt(&blob).is_err());
-    }
 }

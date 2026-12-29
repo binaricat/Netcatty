@@ -418,6 +418,7 @@ impl VaultRuntime {
     }
 
     pub(super) fn release_proxy_passwords(&self, previous: &BTreeSet<String>) {
+        if self.store.shares_desktop() { return; }
         let active = self.proxy_password_keys();
         let mut removed: BTreeSet<_> = previous.difference(&active).cloned().collect();
         if removed.is_empty() {

@@ -3,6 +3,7 @@ use super::*;
 
 impl FileVaultStore {
     pub fn backups_dir(&self) -> PathBuf {
+        if let Some(data) = &self.desktop { return data.backup_dir(); }
         self.root_dir.join(BACKUPS_DIR_NAME)
     }
 
@@ -10,6 +11,12 @@ impl FileVaultStore {
     /// that retention could remove, including those behind a readable newest one.
     /// History listing skips oversized entries, so check the directory itself.
     pub fn check_backup_key(&self, key: Option<&BackupKey>) -> Result<(), DomainError> {
+        if let Some(data) = &self.desktop {
+            for item in self.list_backups()? {
+                data.read_backup_payload::<SyncPayload>(&item.path, Some(item.file_digest))?;
+            }
+            return Ok(());
+        }
         let dir = self.backups_dir();
         let unavailable = || DomainError::Storage(
             "Cannot verify existing local backups. Restore the original backup key before retrying.".into(),
@@ -31,42 +38,12 @@ impl FileVaultStore {
         Ok(())
     }
 
-    /// Only the history view includes Electron backups. Retention, deduplication
-    /// and automated credential recovery must stay within the native directory.
     pub fn backup_history(&self) -> Result<Vec<VaultBackupInfo>, DomainError> {
-        let items = self.list_backups()?;
-        #[cfg(any(windows, target_os = "linux"))]
-        if let Some(data) = self.electron_history() {
-            let mut items = items;
-            data.add_backups(&mut items);
-            return Ok(items);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(data) = &self.desktop {
-            let mut items = items;
-            data.add_backups(&mut items);
-            return Ok(items);
-        }
-        Ok(items)
+        self.list_backups()
     }
 
     pub fn is_desktop_backup(&self, path: &Path) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.desktop
-                .as_ref()
-                .is_some_and(|data| data.owns_backup(path))
-        }
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            self.electron_history()
-                .is_some_and(|data| data.owns_backup(path))
-        }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-        {
-            let _ = path;
-            false
-        }
+        self.desktop.as_ref().is_some_and(|data| data.owns_backup(path))
     }
 
     /// Capture preferences alongside the latest saved collections. Do not
@@ -75,7 +52,7 @@ impl FileVaultStore {
         &self,
         label: &str,
         retention: usize,
-        key: &BackupKey,
+        key: Option<&BackupKey>,
         versions: BackupVersions,
         collect: impl FnOnce(&mut SyncPayload) -> Result<(), DomainError>,
     ) -> Result<Option<PathBuf>, DomainError> {
@@ -115,45 +92,20 @@ impl FileVaultStore {
         prepare: impl FnOnce(&VaultSnapshot, &mut VaultSnapshot) -> Result<(), DomainError>,
     ) -> Result<VaultSnapshot, DomainError> {
         let desktop = self.is_desktop_backup(path);
-        if !desktop && path.parent() != Some(self.backups_dir().as_path()) {
+        if !desktop && (self.shares_desktop() || path.parent() != Some(self.backups_dir().as_path())) {
             return Err(DomainError::Storage("Unknown local backup source".into()));
         }
-        // An Electron restore can rewrite shared credentials and preferences outside
-        // the local projection. Capture every distinct pre-image, but defer pruning
-        // to a native backup or an explicit retention action. A retry is not proof
-        // that the user has another usable copy of the original data.
-        let prune_to = (!desktop).then_some(retention);
-        #[cfg(any(windows, target_os = "linux"))]
-        let protection_key = || {
-            let key = protection_key()?;
-            if desktop {
-                let device = self.device.as_ref().ok_or_else(|| DomainError::SecretStore("Unlock the destination vault.".into()))?;
-                if ProfileSecrets::new(device.clone(), "vault").protection_available(true) != Some(true) {
-                    return Err(DomainError::SecretStore("Cannot reopen the destination key. Unlock the system keyring and retry.".into()));
+        self.restore_from(protection_key, Some(retention), versions, collect, prepare, |current| {
+            if let Some(data) = &self.desktop {
+                if data.protection_available(true) == Some(false) {
+                    return Err(DomainError::SecretStore("Unlock the profile's secure storage before restoring.".into()));
                 }
+                return data.read_payload(path, expected, current);
             }
-            Ok(key)
-        };
-        self.restore_from(protection_key, prune_to, versions, collect, prepare, |current| {
-            let native = || {
-                let raw = backup_codec::read(path)?;
-                backup_codec::verify(expected, backup_codec::digest(&raw))?;
-                let mut payload = decode_backup(&raw, path, source_key)?.payload;
-                crate::models::repair_duplicate_note_ids(&mut payload.notes);
-                Ok::<_, DomainError>(payload)
-            };
-            #[cfg(target_os = "macos")]
-            let payload = match self.desktop.as_ref().filter(|d| d.owns_backup(path)) {
-                Some(data) => data.read_payload(path, expected, current)?,
-                None => native()?,
-            };
-            #[cfg(any(windows, target_os = "linux"))]
-            let payload = match self.electron_history().filter(|d| d.owns_backup(path)) {
-                Some(data) => data.read_payload(self, path, expected, current)?,
-                None => native()?,
-            };
-            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-            let payload = native()?;
+            let raw = backup_codec::read(path)?;
+            backup_codec::verify(expected, backup_codec::digest(&raw))?;
+            let mut payload = decode_backup(&raw, path, source_key)?.payload;
+            crate::models::repair_duplicate_note_ids(&mut payload.notes);
             Ok(payload)
         })
     }
@@ -181,8 +133,8 @@ impl FileVaultStore {
         candidate.payload = payload;
         collect(&mut latest.payload)?;
         // Provisioning a first backup key writes to the destination credential store.
-        let key = protection_key()?;
-        let protected = self.backup_locked(&latest, "before_restore", &key, versions)?;
+        let key = (!self.shares_desktop()).then(protection_key).transpose()?;
+        let protected = self.backup_locked(&latest, "before_restore", key.as_ref(), versions)?;
         prepare(&latest, &mut candidate)?;
         let candidate = self.commit_restored(candidate)?;
         // A failed commit must not remove the user's chosen source, even at retention 1.
@@ -228,10 +180,10 @@ impl FileVaultStore {
         &self,
         snapshot: &VaultSnapshot,
         label: &str,
-        key: &BackupKey,
+        key: Option<&BackupKey>,
         versions: BackupVersions,
     ) -> Result<Option<PathBuf>, DomainError> {
-        self.check_backup_key(Some(key))?;
+        if !self.shares_desktop() { self.check_backup_key(key)?; }
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         let full = self
             .desktop
@@ -246,6 +198,17 @@ impl FileVaultStore {
             return Ok(None);
         }
         let fingerprint = payload_fingerprint(&snapshot.payload)?;
+        if let Some(data) = &self.desktop {
+            if let Some(newest) = self.list_backups()?.first() {
+                if let Ok(previous) = data.read_backup_payload(&newest.path, Some(newest.file_digest)) {
+                    if payload_fingerprint(&previous)? == fingerprint {
+                        return Ok(Some(newest.path.clone()));
+                    }
+                }
+            }
+            return data.write_backup(&snapshot.payload, label, versions, fingerprint).map(Some);
+        }
+        let key = key.ok_or_else(|| DomainError::SecretStore("Missing backup key".into()))?;
         if let Some(newest) = self.list_backups()?.first() {
             let previous = self.read_backup(&newest.path, key)?;
             if payload_fingerprint(&previous.payload)? == fingerprint {
@@ -283,6 +246,9 @@ impl FileVaultStore {
         protected: Option<&Path>,
     ) -> Result<usize, DomainError> {
         let mut entries = self.list_backups()?;
+        if self.shares_desktop() && entries.len() > keep.max(1) {
+            self.check_backup_key(None)?;
+        }
         if let Some(path) = protected {
             // A clock adjustment or a file from the future can change timestamp order.
             entries.sort_by_key(|entry| entry.path != path);

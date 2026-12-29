@@ -305,7 +305,7 @@ impl VaultRuntime {
         &self, label: &str, change: Option<(&str, &str)>,
     ) -> Result<Option<PathBuf>, DomainError> {
         let _host_lock = self.store.shares_desktop().then(|| self.host_credential_lock()).transpose()?;
-        let key = self.local_backup_key()?;
+        let key = (!self.store.shares_desktop()).then(|| self.local_backup_key()).transpose()?;
         let versions = netcatty_domain::models::BackupVersions {
             sync_data_version: crate::runtime::sync_runtime::SyncRuntime::persisted_local_version(
                 &self.root_dir().join("checkpoints"),
@@ -313,7 +313,7 @@ impl VaultRuntime {
             source_app_version: change.map(|(from, _)| from.to_owned()),
             target_app_version: change.map(|(_, to)| to.to_owned()),
         };
-        self.store.create_backup_with_settings(label, self.local_backup_retention(), &key, versions,
+        self.store.create_backup_with_settings(label, self.local_backup_retention(), key.as_ref(), versions,
             |payload| self.collect_backup_settings(payload, false))
     }
 
@@ -329,6 +329,7 @@ impl VaultRuntime {
     }
 
     fn existing_backup_key(&self) -> Result<Option<netcatty_domain::storage::BackupKey>, DomainError> {
+        if self.store.shares_desktop() { return Ok(None); }
         self.secrets.get_secret(LOCAL_BACKUP_KEY_SECRET).map_err(Self::backup_key_unavailable)?
             .map(|encoded| netcatty_domain::storage::decode_backup_key(&encoded)
                 .ok_or_else(|| DomainError::Storage("The local backup key is damaged.".into())))
@@ -348,8 +349,7 @@ impl VaultRuntime {
     }
 
     pub fn local_backup_encryption_available(&self) -> bool {
-        // Previewing history is read-only. An absent key can be valid for a legacy
-        // plaintext backup. Only an explicit write/restore may provision a key.
+        if self.store.shares_desktop() { return self.secrets.protection_available(false) != Some(false); }
         self.existing_backup_key().is_ok()
     }
 
@@ -401,14 +401,7 @@ impl VaultRuntime {
     pub(crate) fn restore_selected_backup(&mut self, path: &Path, expected: Option<[u8; 32]>) -> Result<(), DomainError> {
         let _host_lock = self.store.shares_desktop().then(|| self.host_credential_lock()).transpose()?;
         let from_electron = self.store.is_desktop_backup(path);
-        // Electron decoding may provision a provider field key. Refuse a lost
-        // rollback slot before that step, without creating one on source denial.
-        let source_key = if from_electron {
-            self.store.check_backup_key(self.existing_backup_key()?.as_ref())?;
-            None
-        } else {
-            self.existing_backup_key()?
-        };
+        let source_key = self.existing_backup_key()?;
         let versions = netcatty_domain::models::BackupVersions {
             sync_data_version: crate::runtime::sync_runtime::SyncRuntime::persisted_local_version(
                 &self.root_dir().join("checkpoints"),
@@ -419,7 +412,6 @@ impl VaultRuntime {
             || self.local_backup_key(), self.local_backup_retention(), versions,
             |payload| self.collect_backup_settings(payload, true), |latest, snapshot| {
             if from_electron {
-                #[cfg(target_os = "macos")]
                 self.protect_provider_preferences(&mut snapshot.payload)?;
                 for group in &mut snapshot.payload.group_configs {
                     group.sanitize_for_vault();
@@ -438,12 +430,6 @@ impl VaultRuntime {
                     |id| self.cloud_credentials::<String>(&format!("ai-search/{id}"))
                         .map(|value| value.is_some_and(|key| !key.trim().is_empty())),
                 )?;
-                #[cfg(any(windows, target_os = "linux"))]
-                if from_electron {
-                    if let Some(quick) = wire.as_mut().and_then(|v| v.pointer_mut("/ai/quickMessages")).filter(|v| v.is_array()) {
-                        *quick = crate::runtime::settings_runtime::chat_preferences::quick_messages(quick);
-                    }
-                }
                 netcatty_domain::cloud_preferences::prepare_local_restore(
                     latest.payload.raw_settings_json.as_ref(), wire,
                 );

@@ -87,10 +87,6 @@ fn notice(icon: IconName, text: &'static str, color: Hsla) -> Div {
         .child(caption(text, color).min_w_0().flex_1())
 }
 
-fn has_native_backups(view: &SettingsWindowView) -> bool {
-    view.state.sync_backups.iter().any(|item| !item.is_electron())
-}
-
 fn actions(
     view: &SettingsWindowView,
     tokens: &NetcattyTokens,
@@ -106,7 +102,7 @@ fn actions(
         .items_center()
         .flex_wrap()
         .gap(px(4.))
-        .when(has_native_backups(view), |bar| {
+        .when(!view.state.sync_backups.is_empty(), |bar| {
             bar.child(
                 div()
                     .id("backup-clear-tip")
@@ -315,7 +311,6 @@ pub(super) fn render_local_backups_panel(
                         .text_color(muted)
                         .child(reason),
                 )
-                .when(backup.is_electron(), |row| row.child(caption("Compatible".to_owned(), muted)))
                 .when_some(backup.versions.sync_data_version, |row, version| {
                     row.child(caption(format!("v{version}"), muted))
                 })
@@ -464,14 +459,14 @@ pub(in crate::chrome::settings) fn render_backup_history_dialog(
                     if !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform =>
                 {
                     let all = [&f.clear, &f.folder, &f.edit, &f.refresh, &f.close];
-                    let start = usize::from(!has_native_backups(view));
+                    let start = usize::from(view.state.sync_backups.is_empty());
                     cycle(&all[start..], key.modifiers.shift, w, cx);
                 }
                 "enter" | "space" if f.edit.is_focused(w) => view.open_backup_retention(w, cx),
                 "enter" | "space" if f.refresh.is_focused(w) => view.reload_local_backups(),
                 "enter" | "space" if f.folder.is_focused(w) => view.open_local_backup_folder(cx),
                 "enter" | "space"
-                    if f.clear.is_focused(w) && has_native_backups(view) =>
+                    if f.clear.is_focused(w) && !view.state.sync_backups.is_empty() =>
                 {
                     w.focus(&f.keep, cx);
                     view.state.pending_clear_backups = true;
@@ -606,7 +601,7 @@ impl SettingsWindowView {
         }
         let f = &self.backup_controls;
         w.focus(
-            if !has_native_backups(self) {
+            if self.state.sync_backups.is_empty() {
                 &f.folder
             } else {
                 &f.clear

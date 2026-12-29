@@ -350,7 +350,7 @@ fn under(path: &str, paths: &HashSet<String>) -> bool {
                 .any(|(i, _)| paths.contains(&path[..i])))
 }
 
-#[cfg(any(test, windows, target_os = "linux"))]
+#[cfg(test)]
 pub(super) fn transfer(
     payload: &mut SyncPayload,
     hosts: Vec<Value>,

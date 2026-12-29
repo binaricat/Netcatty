@@ -58,7 +58,7 @@ fn prune_locked_protects_new_backup_even_with_future_timestamp_clock_skew() {
 
     store.save_snapshot(&host_snapshot("new", "New")).unwrap();
     let newest = store
-        .create_backup_with_settings("manual", 1, &key, Default::default(), |_| Ok(()))
+        .create_backup_with_settings("manual", 1, Some(&key), Default::default(), |_| Ok(()))
         .unwrap()
         .unwrap();
     assert!(newest.is_file());

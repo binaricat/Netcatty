@@ -149,7 +149,7 @@ fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
 mod site_cache;
 
 // Unknown lock states must not be treated as an unlocked source.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(windows)]
 pub(super) fn unlocked(root: &Path) -> Result<bool, DomainError> {
     Ok(lock_record(root)?["enabled"] == false)
 }

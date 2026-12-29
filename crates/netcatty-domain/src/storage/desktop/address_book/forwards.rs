@@ -48,7 +48,7 @@ pub(in crate::storage::desktop) fn transfer_same_profile(
     transfer_checked(payload, rows, confirm_start, true)
 }
 
-#[cfg(any(test, windows, target_os = "linux"))]
+#[cfg(test)]
 pub(in crate::storage::desktop) fn transfer(
     payload: &mut SyncPayload,
     rows: Vec<Value>,

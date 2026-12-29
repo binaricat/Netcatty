@@ -1,25 +1,7 @@
 //! Verify the installed profile before mounting its shared database.
+#[cfg(target_os = "linux")]
 pub(super) mod credentials;
-use super::browser::unlocked;
 use super::*;
-
-pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<zeroize::Zeroizing<String>, DomainError> {
-    if !unlocked(root)? {
-        return Err(invalid());
-    }
-    let data = active(root).ok_or_else(invalid)?;
-    let db = &data.db;
-    check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
-    let plain = credentials::open_backup(root, blob)?;
-    if !unlocked(root)? {
-        return Err(invalid());
-    }
-    Ok(plain)
-}
-
-pub(super) fn validate_backup(payload: &SyncPayload) -> Result<(), DomainError> {
-    credentials::validate(payload)
-}
 
 pub(super) fn electron_root() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -66,5 +48,5 @@ impl FileVaultStore {
     }
 
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

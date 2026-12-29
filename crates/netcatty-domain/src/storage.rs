@@ -215,10 +215,16 @@ impl VaultStore for FileVaultStore {
     fn create_versioned_backup(
         &self, label: &str, retention: usize, key: &BackupKey, versions: BackupVersions,
     ) -> Result<Option<PathBuf>, DomainError> {
-        self.create_backup_with_settings(label, retention, key, versions, |_| Ok(()))
+        self.create_backup_with_settings(label, retention, Some(key), versions, |_| Ok(()))
     }
 
     fn list_backups(&self) -> Result<Vec<VaultBackupInfo>, DomainError> {
+        let shared = self.desktop.as_ref();
+        if let Some(data) = shared {
+            let mut list = Vec::new();
+            data.add_backups(&mut list);
+            return Ok(list);
+        }
         let backups_dir = self.backups_dir();
         if !backups_dir.exists() {
             return Ok(Vec::new());
@@ -281,6 +287,10 @@ impl VaultStore for FileVaultStore {
     }
 
     fn read_backup(&self, path: &Path, key: &BackupKey) -> Result<VaultSnapshot, DomainError> {
+        if let Some(data) = &self.desktop {
+            if !self.is_desktop_backup(path) { return Err(DomainError::Storage("Unknown backup".into())); }
+            return Ok(VaultSnapshot { payload: data.read_backup_payload(path, None)?, ..Default::default() });
+        }
         let raw = backup_codec::read(path)?;
         let mut snapshot = decode_backup(&raw, path, Some(key))?;
         crate::models::repair_duplicate_note_ids(&mut snapshot.payload.notes);
@@ -308,6 +318,11 @@ impl VaultStore for FileVaultStore {
         if !backups_dir.exists() {
             return Ok(0);
         }
+        let shared = self.desktop.as_ref();
+        if !backups_dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || shared.is_some_and(|data| data.backup_directory().is_none()) {
+            return Err(DomainError::Storage("Invalid local backup directory".into()));
+        }
         let mut deleted = 0;
         let mut failed = 0;
         for entry in fs::read_dir(&backups_dir).map_err(|e| {
@@ -315,8 +330,14 @@ impl VaultStore for FileVaultStore {
         })? {
             let entry = entry.map_err(|e| DomainError::Storage(e.to_string()))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_backup = name.starts_with(BACKUP_FILE_PREFIX) && name.ends_with(".json");
-            let is_interrupted = name.starts_with(BACKUP_TEMP_PREFIX) && name.contains(".tmp.");
+            let (is_backup, is_interrupted) = if self.shares_desktop() {
+                (name.starts_with("vault-backup-") && name.ends_with(".json"),
+                 (name.starts_with("vault-backup-") && name.contains(".json.tmp-")) ||
+                 (name.starts_with(".vault-backup-") && name.contains(".json.tmp.")))
+            } else {
+                (name.starts_with(BACKUP_FILE_PREFIX) && name.ends_with(".json"),
+                 name.starts_with(BACKUP_TEMP_PREFIX) && name.contains(".tmp."))
+            };
             if !(is_backup || is_interrupted) {
                 continue;
             }

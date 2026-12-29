@@ -346,6 +346,15 @@ app
       const file = path.join(root, "fixture-storage.sha256");
       if (mode === "snapshot-before-denial") fs.writeFileSync(file, digest, { flag: "wx" });
       else assert.equal(digest, fs.readFileSync(file, "utf8"));
+    } else if (mode === "check-protective-backup") {
+      const bridge = require(path.resolve(process.env.NETCATTY_TEST_ELECTRON_SOURCE,
+        "electron/bridges/vaultBackupBridge.cjs"));
+      const service = bridge.createVaultBackupService({ app, safeStorage });
+      const entries = await service.listBackups();
+      assert.equal(entries.length, 2);
+      const { payload } = await service.readBackup({ id: entries[0].id });
+      assert.equal(payload.hosts[0].password, "demo-口令-1");
+      assert.equal(payload.keys[0].passphrase, "test-passphrase");
     } else if (mode === "check-restored-backup") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
       const host = JSON.parse(saved.netcatty_hosts_v1)[0];
