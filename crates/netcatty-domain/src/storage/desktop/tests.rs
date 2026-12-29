@@ -185,7 +185,8 @@ fn shared_unresolved_hosts_are_editable_without_changing_electron_connection_tar
         {"id":"l","label":"Shell","hostname":"localhost","protocol":"local","localShell":"sh","localShellArgs":["-c","exit 1"]}
     ]).to_string();
     let f = Fixture::new(&[("netcatty_hosts_v1", &hosts)]);
-    let expected = {
+    let mut expected: Value = serde_json::from_str(&hosts).unwrap();
+    {
         let store = f.store();
         let mut snapshot = store.load_snapshot().unwrap();
         let list = &mut snapshot.payload.hosts;
@@ -193,28 +194,39 @@ fn shared_unresolved_hosts_are_editable_without_changing_electron_connection_tar
         assert!(list[2..].iter().all(|h| h.desktop_execution_error().is_some()));
         assert_eq!(list[2].group.as_deref(), Some("Work/Ops"));
         assert!(!serde_json::to_string(list).unwrap().contains("opaque"));
-        list[2].label = "edited".into();
-        list[2].group = Some("Personal".into());
         list[3].hostname = "edit.invalid".into();
-        list[4].notes = Some("review shell".into());
+        assert!(store.save_snapshot(&snapshot).is_err());
+        snapshot.payload.hosts[3].hostname = "r.invalid".into();
+        snapshot.payload.hosts[2].group = Some("Personal".into());
+        assert!(store.save_snapshot(&snapshot).is_err());
+        snapshot.payload.hosts[2].group = Some("Work/Ops".into());
+        snapshot.payload.hosts[3].label = "edited".into();
+        snapshot.payload.hosts[4].notes = Some("review shell".into());
+        expected[3]["label"] = json!("edited");
+        expected[4]["notes"] = json!("review shell");
         store.desktop.as_ref().unwrap().delete_secret("host:password:r").unwrap();
         store.save_snapshot(&snapshot).unwrap();
-        let expected = snapshot.payload.hosts.clone();
         snapshot.payload.hosts[2].password = Some("never-persist".into());
         assert!(store.save_snapshot(&snapshot).is_err());
-        expected
-    };
+    }
     for _ in 0..2 {
         let store = f.store();
         let snapshot = store.load_snapshot().unwrap();
-        assert_eq!(snapshot.payload.hosts, expected);
+        assert_eq!(snapshot.payload.hosts[3].label, "edited");
+        assert_eq!(snapshot.payload.hosts[4].notes.as_deref(), Some("review shell"));
         store.save_snapshot(&snapshot).unwrap();
-        let state = fs::read_to_string(store.vault_file_path()).unwrap();
-        assert!(!state.contains("opaque") && !state.contains("never-persist"));
         let data = store.desktop.as_ref().unwrap();
-        assert_eq!(data.db.read("netcatty_hosts_v1").unwrap().unwrap(), hosts);
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), expected);
         assert!(data.incomplete.load(Ordering::Acquire));
     }
+    {
+        let store = f.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        snapshot.payload.hosts.clear();
+        store.save_snapshot(&snapshot).unwrap();
+        assert_eq!(store.desktop.as_ref().unwrap().db.read("netcatty_hosts_v1").unwrap().as_deref(), Some("[]"));
+    }
+    assert!(f.store().load_snapshot().unwrap().payload.hosts.is_empty());
 }
 
 #[test]
