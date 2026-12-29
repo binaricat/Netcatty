@@ -101,6 +101,38 @@ fn rejects_bad_lengths_and_unknown_wire_values() {
     assert!(blink::decode(&body, &mut 1024, &mut 100, MAX_ROW).is_err());
 }
 
+#[test]
+fn initialized_sync_never_uses_a_stale_copy_after_loss_or_truncation() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    let key = crate::models::SyncStorageKeys::CONVERGENT_REPLICA;
+    db::install_fixture(root, &[(key, r#""stale""#)]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        sync_handoff::DesktopSync(Desktop::mount(root.clone(), memory.clone(), memory).unwrap())
+    };
+    assert_eq!(reopen().replica().unwrap(), None);
+    reopen().save_replica(Some("first"), true).unwrap();
+    assert_eq!(reopen().state().unwrap()["paused"], true);
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("first"));
+
+    // Lose only the active key, not the user's choice to use multi-device sync.
+    write_sync_blob(root, key, None).unwrap();
+    assert!(reopen().replica().is_err());
+    write_sync_blob(root, key, Some("recovered")).unwrap();
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("recovered"));
+
+    // A torn final batch must not expose the earlier, well-formed record.
+    write_sync_blob(root, key, Some("newest")).unwrap();
+    let log = root.join(PATH).join("000003.log");
+    let complete = fs::read(&log).unwrap();
+    fs::write(&log, &complete[..complete.len() - 1]).unwrap();
+    assert!(reopen().replica().is_err());
+    fs::write(&log, complete).unwrap();
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("newest"));
+    assert_eq!(reopen().state().unwrap()["paused"], true);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "Requires NETCATTY_TEST_ELECTRON. Uses a new temporary profile only."]
