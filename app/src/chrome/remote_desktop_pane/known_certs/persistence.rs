@@ -26,7 +26,44 @@ impl KnownRemoteDesktopCertStore {
                 Err(_) => Backing::Unavailable,
             });
         }
-        Self::from_disk(root.join("known_remote_desktop_certs.json"))
+        let path = root.join("known_remote_desktop_certs.json");
+        #[cfg(any(windows, target_os = "linux"))]
+        Self::seed_missing(&path, || {
+            netcatty_domain::FileVaultStore::installed_remote_certs(root)
+        });
+        Self::from_disk(path)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn seed_missing(path: &Path, source: impl FnOnce() -> Option<String>) {
+        use std::io::Write;
+        // Removing even the last pin persists {}. Never merge across that boundary.
+        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return;
+        }
+        let Some(raw) = source() else { return };
+        let Some(mut records) = Self::parse_json(&raw) else {
+            return;
+        };
+        records.retain(|key, pin| {
+            parse_remote_desktop_cert_key(key).is_some_and(|(protocol, host, port)| {
+                get_remote_desktop_cert_key(protocol, &host, port) == *key
+            }) && pin.trusted_at > 0
+                && pin.fingerprint_sha256.split(':').count() == 32
+        });
+        let store = Self {
+            records,
+            ..Self::in_memory()
+        };
+        let Some(root) = path.parent() else { return };
+        let Ok(mut file) = tempfile::NamedTempFile::new_in(root) else {
+            return;
+        };
+        if file.write_all(store.serialize_json().as_bytes()).is_ok()
+            && file.as_file().sync_all().is_ok()
+        {
+            let _ = file.persist_noclobber(path);
+        }
     }
 
     pub(super) fn load(backing: Backing) -> Self {
@@ -108,4 +145,40 @@ fn merge_metadata(previous: &str, next: &str) -> Result<String, String> {
         }
     }
     Ok(Value::Object(merged).to_string())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn installed_pins_apply_only_to_the_original_peer_and_never_return_after_removal() {
+    use CertProtocol::{Rdp, Vnc};
+    use KnownRemoteDesktopCertStore as Store;
+    use RemoteDesktopCertVerificationResult::{Changed, FirstSeen, Trusted};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("known_remote_desktop_certs.json");
+    let fp = "ab".repeat(32);
+    let source = || {
+        Some(
+            serde_json::json!({
+                "rdp:::1:3389": {"fingerprintSha256":fp, "trustedAt":1},
+                "vnc:::1:3389": {"fingerprintSha256":"cd".repeat(32), "trustedAt":2},
+                "rdp:other:3389": {"fingerprintSha256":fp},
+                "rdp:short:3389": {"fingerprintSha256":"AB", "trustedAt":3}
+            })
+            .to_string(),
+        )
+    };
+    Store::seed_missing(&path, source);
+    let mut pins = Store::from_disk(path.clone());
+    assert_eq!(pins.list().len(), 2);
+    assert!(matches!(pins.verify(Rdp, "::1", 3389, &fp), Trusted { .. }));
+    assert!(matches!(pins.verify(Vnc, "::1", 3389, &fp), Changed { .. }));
+    assert_eq!(pins.verify(Rdp, "::1", 3390, &fp), FirstSeen);
+    assert_eq!(pins.verify(Rdp, "other", 3389, &fp), FirstSeen);
+    assert!(pins.remove(Rdp, "::1", 3389));
+    Store::seed_missing(&path, source);
+    let mut pins = Store::from_disk(path.clone());
+    assert_eq!(pins.verify(Rdp, "::1", 3389, &fp), FirstSeen);
+    assert_eq!(pins.clear_all(), 1);
+    Store::seed_missing(&path, source);
+    assert!(Store::from_disk(path).list().is_empty());
 }

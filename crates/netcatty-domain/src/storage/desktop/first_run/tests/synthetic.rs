@@ -2,6 +2,19 @@
 use super::*;
 use crate::storage::desktop::db::{ensure_private_dir, fragment, install_fixture, write_private_file};
 
+#[test]
+fn desktop_pins_require_an_unlocked_uninterrupted_source() {
+    let root = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    install_fixture(&root, &[(REMOTE_CERTS, "{}")]);
+    assert_eq!(FileVaultStore::read_remote_certs(&root).unwrap().as_deref(), Some("{}"));
+    write_private_file(&root.join("app-lock-settings.json"), br#"{"enabled":true}"#);
+    assert!(FileVaultStore::read_remote_certs(&root).unwrap().is_none());
+    fs::remove_dir_all(&root).unwrap();
+    install_fixture(&root, &[(REMOTE_CERTS, "{}"), (APPLY_IN_PROGRESS, r#"{"startedAt":1}"#)]);
+    assert!(matches!(FileVaultStore::read_remote_certs(&root), Err(DomainError::InterruptedVaultApply)));
+    fs::remove_dir_all(root).unwrap();
+}
+
 pub(super) fn hosts_log(hop: &str) -> Vec<u8> {
     let hosts = serde_json::json!([
         {"id":"a","label":"A","hostname":"a.invalid"},

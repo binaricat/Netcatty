@@ -97,6 +97,27 @@ fn inherit_update_opt_out(root: &Path, prefs: &mut SettingsDiskEnvelope) {
 }
 
 impl FileVaultStore {
+    /// Read only the installed account's pins, never a portable or backup profile.
+    pub fn installed_remote_certs(local: &Path) -> Option<String> {
+        let account = dirs::config_dir()?;
+        if crate::profile_directory::profile_directory().as_deref() != Some(local)
+            || electron_root()? != account.join(ELECTRON_NAME)
+        {
+            return None;
+        }
+        Self::read_remote_certs(&account.join(ELECTRON_NAME)).ok().flatten()
+    }
+
+    fn read_remote_certs(root: &Path) -> Result<Option<String>, DomainError> {
+        if !unlocked(root)? {
+            return Ok(None);
+        }
+        let db = Db::open(root)?;
+        check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
+        let pins = db.read(REMOTE_CERTS)?;
+        Ok(pins.filter(|_| matches!(unlocked(root), Ok(true))))
+    }
+
     // A settings file alone would make fresh() reject a later vault migration.
     pub fn seed_update_opt_out(local: &Path, initial: &mut SettingsDiskEnvelope) {
         if crate::profile_directory::profile_directory().as_deref() != Some(local)

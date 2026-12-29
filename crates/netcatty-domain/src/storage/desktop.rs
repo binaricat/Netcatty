@@ -58,7 +58,6 @@ const ELECTRON_KEYCHAIN_ACCOUNT: &str = "netcatty Key";
 const SESSION_RESTORE: &str = "netcatty_session_restore_v1";
 #[cfg(target_os = "macos")]
 const REMOTE_AUDIT: &str = "netcatty_remote_desktop_ai_audit_v1";
-#[cfg(target_os = "macos")]
 const REMOTE_CERTS: &str = "netcatty_known_remote_desktop_certs_v1";
 const RETENTION: &str = "netcatty_local_vault_backup_max_count_v1";
 #[cfg(target_os = "macos")]
