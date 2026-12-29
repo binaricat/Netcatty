@@ -147,7 +147,7 @@ pub(super) fn render_gpu_device_card(
                                     .flex_row()
                                     .items_center()
                                     .gap(px(2.0))
-                                    .tooltip(move |w, cx| Tooltip::new(temp_tip).build(w, cx))
+                                    .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(temp_tip).build(w, cx))
                                     .child(gpu_badge::thermometer_icon(10.0, muted))
                                     .child(format!("{temp}\u{00b0}C")),
                             )
@@ -165,7 +165,7 @@ pub(super) fn render_gpu_device_card(
                                     .flex_row()
                                     .items_center()
                                     .gap(px(2.0))
-                                    .tooltip(move |w, cx| Tooltip::new(power_tip).build(w, cx))
+                                    .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(power_tip).build(w, cx))
                                     .child(Icon::new(IconName::Zap).size(px(10.0)).text_color(muted))
                                     .child(text),
                             )

@@ -620,7 +620,7 @@ impl RenderOnce for RemoteDesktopAuthDialog {
                             .id("rd-auth-endpoint")
                             .role(Role::Label)
                             .aria_label(endpoint_hint.clone())
-                            .tooltip(move |w, cx| Tooltip::new(endpoint_hint.clone()).build(w, cx))
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(endpoint_hint.clone()).build(w, cx))
                             .truncate()
                             .font_family(MONO_FONT_FAMILY)
                             .text_size(px(11.))

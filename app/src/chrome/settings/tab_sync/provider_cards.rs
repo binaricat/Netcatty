@@ -1,4 +1,3 @@
-use gpui_kit::component::tooltip::Tooltip;
 use super::*;
 use super::super::sync_oauth;
 
@@ -154,7 +153,7 @@ pub(super) fn render_provider_card(
                                         .child(subtitle)
                                         .when_some(display_error.clone(), |row, text| {
                                             row.debug_selector(|| "sync-provider-error".into())
-                                                .tooltip(move |window,cx| Tooltip::new(text.clone()).build(window,cx))
+                                                .tooltip(move |window,cx| netcatty_ui::controls::text_tooltip(text.clone()).build(window,cx))
                                         }),
                                 ),
                         ),

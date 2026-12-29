@@ -373,7 +373,7 @@ fn render_badges<V: 'static>(
                 .gap(px(2.))
                 .text_size(px(10.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx))
+                .tooltip(move |w, cx| crate::controls::text_tooltip(text).build(w, cx))
                 .on_key_down(cx.listener(move |view, e: &KeyDownEvent, w, cx| {
                     if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                         w.prevent_default();

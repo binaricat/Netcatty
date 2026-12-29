@@ -626,7 +626,7 @@ pub(super) fn section(
                                 })
                         })
                         .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
+                            netcatty_ui::controls::text_tooltip(
                                 labels.text("ai.chat.rescan"),
                             )
                             .build(w, cx)
@@ -696,7 +696,7 @@ pub(super) fn section(
                         .text_color(t.primary.alpha(0.80))
                         .hover(move |s| s.bg(t.primary.alpha(0.10)).text_color(t.primary))
                         .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                            netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx)
                         })
                         .on_click(move |_, w, cx| {
                             match enable(&dir, &agent) {

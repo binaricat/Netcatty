@@ -130,7 +130,7 @@ fn workspace_host(
                 )
                 .tooltip({
                     let tooltip = host.tooltip();
-                    move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx)
+                    move |w, cx| netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx)
                 }),
         )
 }
@@ -382,7 +382,7 @@ pub fn render_system_manager_panel(
                             .child(div().id("sp-system-refresh-reason").truncate()
                                 .text_color(tokens.foreground)
                                 .child(reason.clone())
-                                .tooltip(move |w, cx| Tooltip::new(reason.clone()).build(w, cx))),
+                                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(reason.clone()).build(w, cx))),
                     )
                     .when_some(state.refresh_request, |el, request| {
                         el.child(

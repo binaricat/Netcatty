@@ -421,7 +421,7 @@ impl TerminalView {
                         .bg(tint.opacity(SOURCE_TINT_ALPHA))
                         .aria_label(source_name)
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(source_name).build(window, cx)
+                            netcatty_ui::controls::text_tooltip(source_name).build(window, cx)
                         })
                         .child(chip.label)
                         .into_any_element()

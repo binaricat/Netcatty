@@ -202,7 +202,7 @@ fn draw(
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx)
                 })
                 .child(label),
         )
@@ -213,7 +213,7 @@ fn draw(
                 .text_size(px(11.))
                 .text_color(ui.muted_foreground)
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(address.clone()).build(w, cx)
                 })
                 .child(detail),
         );

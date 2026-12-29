@@ -1,6 +1,5 @@
 use super::*;
 use crate::theme::NetcattyTokens;
-use gpui_kit::component::tooltip::Tooltip;
 
 use netcatty_settings_core::backup_retention;
 
@@ -106,7 +105,7 @@ fn actions(
             bar.child(
                 div()
                     .id("backup-clear-tip")
-                    .tooltip(move |window, cx| Tooltip::new(clear).build(window, cx))
+                    .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(clear).build(window, cx))
                     .child(
                         NcButton::new("sync-backups-clear", ui)
                             .track_focus(&view.backup_controls.clear)
@@ -155,7 +154,7 @@ fn actions(
         .child(
             div()
                 .id("backup-refresh-tip")
-                .tooltip(move |window, cx| Tooltip::new(refresh).build(window, cx))
+                .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(refresh).build(window, cx))
                 .child(
                     NcButton::new("sync-backups-refresh", ui)
                         .track_focus(&view.backup_controls.refresh)

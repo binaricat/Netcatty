@@ -8,7 +8,6 @@ pub(super) fn render_history(
     messages: &crate::chrome::i18n::Messages,
 ) -> impl IntoElement {
     use crate::runtime::sync_runtime::HistoryFailure;
-    use gpui_kit::component::tooltip::Tooltip;
     use netcatty_domain::models::SyncHistoryAction;
 
     let offset = scroll.offset().y;
@@ -95,7 +94,7 @@ pub(super) fn render_history(
                             .text_color(rgb(0xfb2c36))
                             .truncate()
                             .child(messages.text("cloudSync.history.error"))
-                            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
+                            .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(text.clone()).build(window, cx)),
                     )
                 }),
         );

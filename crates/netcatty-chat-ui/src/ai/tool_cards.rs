@@ -178,7 +178,7 @@ pub fn ai_tool_call_card_with_options(
             normalized.into()
         };
         title.child(label).tooltip(move |w, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
+            netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx)
         })
     } else {
         title.child(props.tool_name.unwrap_or_default())

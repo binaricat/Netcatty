@@ -611,7 +611,7 @@ pub(super) fn render_disk_io_summary(
         .text_size(px(10.0))
         .line_height(px(15.))
         .text_color(tokens.muted_foreground)
-        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(hint).build(w, cx))
         .child(messages.text("monitor.diskIo"))
         .child(read_label)
         .child(write_label)

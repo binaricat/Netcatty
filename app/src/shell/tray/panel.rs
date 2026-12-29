@@ -53,7 +53,7 @@ impl Panel {
             .child(div().min_w_0().flex_1().truncate().child(label.clone()))
             .child(div().text_size(px(12.)).text_color(muted).child(status))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
             });
         let close = self
             .button(
@@ -271,7 +271,7 @@ impl Panel {
             .text_color(t.muted_foreground)
             .hover(move |d| d.bg(hover))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
             })
             .child(Icon::new(icon).size(px(14.)))
     }

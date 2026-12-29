@@ -237,7 +237,7 @@ pub(super) fn render_keychain_aside<V: 'static>(
                     .id(hint_id)
                     .flex_none()
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(label).build(w, cx)
                     })
                     .child(
                         NcButton::new(id, ui)

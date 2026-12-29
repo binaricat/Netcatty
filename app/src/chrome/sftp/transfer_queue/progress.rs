@@ -38,7 +38,7 @@ pub(in crate::chrome::sftp) fn pending_control(
             .role(Role::Button)
             .aria_label(format!("{text}: {}", item.file_name))
             .tooltip_show_delay(ROW_TOOLTIP_DELAY)
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(text).build(w, cx))
             .size(px(24.))
             .flex_none()
             .flex()

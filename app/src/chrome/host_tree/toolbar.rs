@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -231,7 +230,7 @@ pub(super) fn render<V: 'static>(input_owner: gpui_kit::WindowId,
                     button(selector, icon, active)
                         .role(Role::Button)
                         .aria_label(label)
-                        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
                         .when(disabled, |b| b.opacity(0.5).cursor_not_allowed())
                         .when(!disabled, |b| b.on_click(cx.listener(move |v, _, w, cx| run(i, v, w, cx, &handler)))),
                 );
@@ -255,7 +254,7 @@ pub(super) fn render<V: 'static>(input_owner: gpui_kit::WindowId,
                 state.more_open,
             )
             .role(Role::Button).aria_label(more_label)
-            .tooltip(move |w,cx| Tooltip::new(more_label).build(w,cx))
+            .tooltip(move |w,cx| netcatty_ui::controls::text_tooltip(more_label).build(w,cx))
             .relative().child(trigger.marker())
             .on_click(|_, w, cx| HostTreeUiState::toggle_more(w, cx)),
         );
@@ -279,7 +278,7 @@ pub(super) fn render<V: 'static>(input_owner: gpui_kit::WindowId,
         .child(
             button("host-tree-collapse", IconName::X, false)
                 .mr(px(2.)).role(Role::Button).aria_label(close_label)
-                .tooltip(move |w,cx| Tooltip::new(close_label).build(w,cx))
+                .tooltip(move |w,cx| netcatty_ui::controls::text_tooltip(close_label).build(w,cx))
                 .on_click(cx.listener(move |v, _, w, cx| collapse(v, ToolbarAction::Close, w, cx))),
         );
     if state.more_open && !overflow.is_empty() {

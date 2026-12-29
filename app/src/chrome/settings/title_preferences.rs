@@ -173,7 +173,7 @@ fn picker(
                     .text_color(t.muted_foreground)
                     .child(text.clone())
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(text.clone()).build(w, cx)
                     }),
             );
         }

@@ -145,20 +145,20 @@ fn toolbar(
     let menu_actions = actions.clone();
     let language_actions = actions.clone();
     let copied = actions.read(cx).copied.is_some();
+    let icon_only = compact || label.len() > 18;
     let trigger = Button::new("language")
         .ghost()
         .compact()
         .h(px(23.))
         .text_size(px(11.))
         .map(|button| {
-            if compact || label.len() > 18 {
+            if icon_only {
                 button
                     .w(px(23.))
                     .icon(IconName::Code)
                     .accessibility_label(label.clone())
-                    .tooltip(label)
             } else {
-                button.label(label).dropdown_caret(true)
+                button.label(label.clone()).dropdown_caret(true)
             }
         })
         .dropdown_menu(move |mut menu, _, _| {
@@ -205,7 +205,15 @@ fn toolbar(
                 .border_color(ui.border.alpha(0.65))
                 .rounded(px(6.))
                 .shadow_sm()
-                .child(trigger)
+                .map(|el| {
+                    if icon_only {
+                        el.child(div().id("language-hint").child(trigger).tooltip(move |w, cx| {
+                            netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
+                        }))
+                    } else {
+                        el.child(trigger)
+                    }
+                })
         })
         .child(
             div()

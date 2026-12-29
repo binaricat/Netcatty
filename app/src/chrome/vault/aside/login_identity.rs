@@ -119,7 +119,7 @@ pub(super) fn render(input_owner: gpui_kit::WindowId,
                 div()
                     .id("host-login-unlink-hint")
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(messages.text("common.clear"))
+                        netcatty_ui::controls::text_tooltip(messages.text("common.clear"))
                             .build(w, cx)
                     })
                     .child(

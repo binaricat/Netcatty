@@ -537,7 +537,7 @@ impl NetcattyShell {
                                 div()
                                     .id("quick-script-run-tip")
                                     .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(run_hint).build(w, cx)
+                                        netcatty_ui::controls::text_tooltip(run_hint).build(w, cx)
                                     })
                                     .child(
                                         NcButton::new("quick-script-run", &ui)

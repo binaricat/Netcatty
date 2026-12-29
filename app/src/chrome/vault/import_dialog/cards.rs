@@ -345,7 +345,7 @@ pub(super) fn footer<V: 'static>(
                 .focusable()
                 .tab_index(0)
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx)
                 })
                 .min_w_0()
                 .max_w(relative(0.6))
