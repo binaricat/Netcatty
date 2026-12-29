@@ -424,7 +424,15 @@ fn port_forward_summary_hover_tracks_the_relay_and_dismisses() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
-        shell.update(cx, seed);
+        shell.update(cx, |s, cx| {
+            seed(s, cx);
+            let vault = s.vault_runtime.as_mut().unwrap();
+            let mut data = vault.payload().clone();
+            data.hosts[0].label = "RemoteHost".repeat(19) + "END";
+            vault.replace_payload(data).unwrap();
+            s.refresh_named_rows();
+            s.refresh_forward_hosts();
+        });
         w.render_frame(cx);
         w.render_frame(cx);
     });
@@ -440,7 +448,11 @@ fn port_forward_summary_hover_tracks_the_relay_and_dismisses() {
     ui.update(|w, cx| w.render_frame(cx));
     let tip = ui.debug_bounds("pf-relay-tooltip").expect("relay details on hover");
     assert!(tip.size.width <= px(320.));
-    assert!(ui.debug_bounds("pf-relay-address").is_some());
+    let address = ui.debug_bounds("pf-relay-address").unwrap();
+    let description = ui.debug_bounds("pf-relay-description").unwrap();
+    assert!(address.top() > tip.top() + px(64.), "{address:?} {tip:?}");
+    assert!(address.bottom() <= description.top() && description.bottom() <= tip.bottom(),
+        "{address:?} {description:?} {tip:?}");
     ui.simulate_mouse_move(point(px(1.), px(1.)), None, Default::default());
     ui.run_until_parked();
     ui.update(|w, cx| w.render_frame(cx));

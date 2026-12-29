@@ -173,10 +173,8 @@ pub(super) fn render_editor_toolbar<V: 'static>(
                             .child(sub.clone())
                             .tooltip(move |window, cx| {
                                 let text = sub.clone();
-                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                                    div()
-                                        .max_w(px(384.))
-                                        .whitespace_normal()
+                                gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                                    netcatty_ui::controls::tooltip_content(window)
                                         .debug_selector(|| "editor-subtitle-tooltip".into())
                                         .child(text.clone())
                                 }).build(window, cx)
@@ -491,4 +489,3 @@ pub(super) fn render_editor_toolbar<V: 'static>(
             )
         })
 }
-

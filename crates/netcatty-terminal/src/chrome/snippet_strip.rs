@@ -146,26 +146,30 @@ where
             .text_size(px(10.))
             .cursor_pointer()
             .when(drag_state.is_none(), |label| {
-                label.tooltip(move |w, cx| {
+                label.hoverable_tooltip(move |w, cx| {
                     let hint = messages.text("terminal.composeBar.snippetClickHint");
                     let title = tooltip_title.clone();
                     let first = preview.clone();
-                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                    gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
                         div()
-                            .max_w(px(320.))
+                            .max_w((window.viewport_size().width - px(64.)).clamp(px(1.), px(320.)))
+                            .whitespace_normal()
                             .flex()
                             .flex_col()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(title.clone()))
                             .child(
                                 div()
-                                    .mt(px(2.))
-                                    .text_size(px(10.))
-                                    .font_family("JetBrains Mono")
-                                    .opacity(0.8)
-                                    .whitespace_normal()
-                                    .child(first.clone()),
+                                    .id("pinned-preview")
+                                    .debug_selector(|| "pinned-preview".into())
+                                    .max_h((window.viewport_size().height * 0.5).min(px(180.)))
+                                    .overflow_y_scroll()
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(title.clone()))
+                                    .child(div().mt(px(2.)).text_size(px(10.))
+                                        .font_family("JetBrains Mono").opacity(0.8)
+                                        .debug_selector(|| "pinned-command".into())
+                                        .child(first.clone())),
                             )
-                            .child(div().mt(px(4.)).text_size(px(10.)).opacity(0.6).child(hint))
+                            .child(div().mt(px(4.)).text_size(px(10.)).opacity(0.6)
+                                .debug_selector(|| "pinned-click-hint".into()).child(hint))
                     })
                     .build(w, cx)
                 })

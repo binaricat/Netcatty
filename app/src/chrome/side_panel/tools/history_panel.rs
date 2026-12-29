@@ -354,6 +354,7 @@ pub fn render_history_panel(
                         let label = label.clone();
                         gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
                             netcatty_ui::controls::tooltip_content(window)
+                                .debug_selector(|| "history-command-tooltip".into())
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))

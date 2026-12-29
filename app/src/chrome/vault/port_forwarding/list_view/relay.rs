@@ -61,9 +61,7 @@ impl Render for RelayTooltip {
         };
         div()
             .debug_selector(|| "pf-relay-tooltip".into())
-            .flex()
-            .flex_col()
-            .gap(px(4.))
+            .whitespace_normal()
             .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(320.)))
             .px(px(12.))
             .py(px(6.))
@@ -75,6 +73,8 @@ impl Render for RelayTooltip {
             .child(details)
             .child(
                 div()
+                    .debug_selector(|| "pf-relay-description".into())
+                    .mt(px(4.))
                     .border_t_1()
                     .border_color(t.border.alpha(0.4))
                     .pt(px(4.))

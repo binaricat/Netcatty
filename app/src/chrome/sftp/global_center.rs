@@ -229,10 +229,8 @@ fn row_text(id: String, text: String) -> Stateful<Div> {
         .child(text.clone())
         .tooltip(move |w, cx| {
             let text = text.clone();
-            gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                div()
-                    .max_w(px(384.))
-                    .whitespace_normal()
+            gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                netcatty_ui::controls::tooltip_content(window)
                     .debug_selector(|| "tc-row-text-tooltip".into())
                     .child(text.clone())
             }).build(w, cx)

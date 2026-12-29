@@ -646,8 +646,9 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                                             .aria_label(htext.clone())
                                                             .tooltip(move |w, cx| {
                                                                 let text = tooltip.clone();
-                                                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                                                                    div().max_w(px(320.)).child(text.clone())
+                                                                gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                                                                    netcatty_ui::controls::tooltip_content(window)
+                                                                        .child(div().max_w(px(320.)).child(text.clone()))
                                                                 }).build(w, cx)
                                                             })
                                                             .rounded(px(6.))
