@@ -727,13 +727,13 @@ fn desktop_certificate_pins_round_trip_and_respect_revocation() {
 
 #[test]
 #[ignore = "requires disposable Electron with mock keychain"]
-fn desktop_session_only_profile_seeds_once_and_respects_clear_and_disable() {
+fn desktop_session_only_profile_shares_changes_and_respects_clear_and_disable() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
-    run(root, "seed-session", 0);
-    for mode in ["import", "disabled", "existing"] {
+    for mode in ["existing", "disabled"] {
+        run(root, "seed-session", 0);
         let local = tempfile::tempdir().unwrap();
         let settings = || SettingsRuntime::open_in_dir(local.path().into()).unwrap();
         if mode == "existing" {
@@ -746,11 +746,13 @@ fn desktop_session_only_profile_seeds_once_and_respects_clear_and_disable() {
             }).unwrap();
         }
         let first = settings().load_session_restore().unwrap();
-        if mode == "import" {
+        if mode == "existing" {
             assert_eq!(first.tabs.len(), 5);
             assert_eq!(first.active_tab_id.as_deref(), Some("grid"));
             assert_eq!(first.workspaces["grid"].focused_session_id, "b");
             assert_eq!(first, settings().load_session_restore().unwrap());
+            settings().save_session_restore(Some("vault"), &[]).unwrap();
+            assert!(settings().load_session_restore().unwrap().tabs.is_empty());
             settings().clear_session_restore().unwrap();
         } else {
             assert!(first.tabs.is_empty());

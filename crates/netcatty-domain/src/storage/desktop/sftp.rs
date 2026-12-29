@@ -7,14 +7,26 @@ use std::path::Path;
 
 const MODES: &str = "netcatty_sftp_host_view_modes_v1";
 const DENSITY: &str = "netcatty_sftp_list_density_v1";
+const TRANSFERS: &str = "netcatty_sftp_transfer_center_v1";
 
 impl crate::FileVaultStore {
-    /// Read-only bridge for the transfer journal. Do not store a second copy in settings.
+    pub fn save_desktop_sftp_transfer_center(root: &Path, raw: String) -> Result<(), DomainError> {
+        super::active(root).ok_or_else(super::invalid)?.db.commit(&[(TRANSFERS, Some(raw))])
+    }
+
     pub fn desktop_sftp_transfer_center(root: &Path) -> Result<Option<String>, DomainError> {
         match super::active(root) {
-            Some(data) => data.db.read("netcatty_sftp_transfer_center_v1"),
+            Some(data) => data.db.read(TRANSFERS),
             None => Ok(None),
         }
+    }
+
+    /// A persisted task is not an authorization to resume it. Share the cold
+    /// ID set across windows, but never store it in the Chromium profile.
+    pub fn desktop_cold_transfers<'a>(root: &Path, ids: impl Iterator<Item = &'a str>)
+        -> Result<std::sync::Arc<std::collections::HashSet<String>>, DomainError> {
+        let data = super::active(root).ok_or_else(super::invalid)?;
+        Ok(data.cold_transfers.get_or_init(|| ids.map(str::to_owned).collect::<std::collections::HashSet<_>>().into()).clone())
     }
 }
 

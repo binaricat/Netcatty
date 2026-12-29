@@ -88,7 +88,7 @@ app
           "localStorage.setItem(" + JSON.stringify(key) + "," + JSON.stringify(snapshot) + ")"
         );
       } else {
-        assert.equal(await win.webContents.executeJavaScript("localStorage.getItem(" + JSON.stringify(key) + ")"), snapshot);
+        assert.equal(await win.webContents.executeJavaScript("localStorage.getItem(" + JSON.stringify(key) + ")"), null);
       }
     } else if (mode === "seed-certs" || mode === "check-certs") {
       const name = "netcatty_known_remote_desktop_certs_v1";

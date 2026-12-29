@@ -6,7 +6,6 @@ pub(crate) mod release_cache;
 mod external_mcp;
 pub(crate) mod osc7337;
 mod desktop_lock;
-#[cfg(any(test, target_os = "macos"))]
 mod desktop_session;
 mod panel_preset;
 mod catty_restore;
@@ -678,9 +677,10 @@ impl SettingsRuntime {
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);
         if !latest.restore_previous_session() {
             latest.clear_session_restore()?;
-        } else {
-            #[cfg(target_os = "macos")]
-            latest.seed_desktop_session(&path)?;
+        } else if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            return Ok(netcatty_domain::FileVaultStore::desktop_session_restore(&self.root_dir)?
+                .and_then(|raw| desktop_session::convert(&raw))
+                .unwrap_or_else(|| SessionRestoreSnapshot { workspaces: Default::default(), saved_at_ms: 0, active_tab_id: None, tabs: Vec::new() }));
         }
         if !latest.restore_previous_session() || !path.exists() {
             return Ok(SessionRestoreSnapshot { workspaces: Default::default(), saved_at_ms: 0, active_tab_id: None, tabs: Vec::new() });
@@ -746,8 +746,9 @@ impl SettingsRuntime {
 
     pub fn clear_session_restore(&self) -> Result<(), DomainError> {
         self.session_base.lock().take();
-        #[cfg(target_os = "macos")]
-        self.finish_desktop_session_import()?;
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            return netcatty_domain::FileVaultStore::save_desktop_session_restore(&self.root_dir, None);
+        }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),

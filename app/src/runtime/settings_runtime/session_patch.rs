@@ -48,6 +48,14 @@ impl SettingsRuntime {
     // Called while holding the settings lock. Preserve the timestamp when a
     // shell invalidates and then reports the same cwd before the debounce.
     pub(super) fn publish_session_base(&self, mut snapshot: Snapshot) -> Result<(), DomainError> {
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            // File stamps cannot validate a Chromium record. Active-tab changes
+            // therefore rebuild from live panes rather than patching a stale base.
+            self.session_base.lock().take();
+            return netcatty_domain::FileVaultStore::save_desktop_session_restore(
+                &self.root_dir, Some(desktop_session::encode(&snapshot).to_string()),
+            );
+        }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);
         let unchanged = fs::read(&path)
             .ok()
@@ -90,6 +98,9 @@ impl SettingsRuntime {
         visible: impl Iterator<Item = &'a str>,
     ) -> Result<bool, DomainError> {
         let _lock = self.lock_settings()?;
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            return Ok(false);
+        }
         let Some(mut base) = self.session_base.lock().take() else {
             return Ok(false);
         };

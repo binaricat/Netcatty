@@ -37,7 +37,9 @@ impl NetcattyShell {
             tab
         });
         session.update(cx, |session, _| {
-            session.pending_initial_cwd = None;
+            if !session.restore_disconnected {
+                session.pending_initial_cwd = None;
+            }
             session.startup_line_delay = host.as_ref().and_then(|host| host.startup_command_run_mode)
                 == Some(netcatty_domain::models::MultiLineRunMode::LineDelay);
         });
@@ -580,7 +582,7 @@ impl NetcattyShell {
                     entity.update(cx, |s, _| s.host_id = pane.host_id.clone());
                 }
                 self.bind_terminal_tab(&pane_tab, id, cx);
-                if local_transport && !self.app_locked {
+                if local_transport && !self.app_locked && !saved.awaiting_reconnect.contains(id) {
                     self.reconnect_terminal_session(id, cx);
                 }
             }

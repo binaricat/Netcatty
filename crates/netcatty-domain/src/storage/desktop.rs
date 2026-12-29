@@ -133,6 +133,7 @@ pub(super) struct Desktop {
     view: Mutex<Value>,
     recovery: Vec<(String, Value)>,
     blocked_sessions: std::collections::HashSet<String>,
+    cold_transfers: OnceLock<std::sync::Arc<std::collections::HashSet<String>>>,
     pending_repair: Mutex<Option<String>>,
     dirty: Mutex<std::collections::BTreeSet<&'static str>>,
     incomplete: std::sync::atomic::AtomicBool,
@@ -301,6 +302,7 @@ impl Desktop {
             view: Mutex::new(view),
             recovery,
             blocked_sessions,
+            cold_transfers: OnceLock::new(),
             pending_repair: Mutex::default(),
             dirty: Mutex::default(),
             incomplete: partial.into(),
@@ -659,6 +661,10 @@ impl FileVaultStore {
             }
         }
         Ok(())
+    }
+
+    pub fn save_desktop_session_restore(root: &Path, next: Option<String>) -> Result<(), DomainError> {
+        active(root).ok_or_else(invalid)?.db.commit(&[(SESSION_RESTORE, next)])
     }
 
     /// A device-only snapshot. Never read session launches from sync payloads.
