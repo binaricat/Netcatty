@@ -183,7 +183,7 @@ impl FileVaultStore {
 
     pub(super) fn repair_import(
         &self,
-        doc: Value,
+        mut doc: Value,
         settings: Value,
         passphrases: Option<zeroize::Zeroizing<String>>,
         incomplete: bool,
@@ -252,8 +252,35 @@ impl FileVaultStore {
             let old = by_id(prior);
             let current_rows = by_id(active);
             let new_rows = by_id(next);
+            // A local edit or deletion owns that host. It must not prevent an
+            // unrelated password from recovering, or inherit the old password.
+            // Still refuse to splice a changed jump or forward into a route.
+            let changed = |id: &Value| old.get(id).is_some_and(|row| current_rows.get(id) != Some(row));
+            if name == "hosts" && old.keys().any(changed) {
+                for payload in [&doc["payload"], &local["payload"]] {
+                    if ["hosts", "groupConfigs"].iter().any(|&field| {
+                        payload[field].as_array().into_iter().flatten().any(|row| {
+                            row["hostChain"]["hostIds"].as_array().into_iter().flatten().any(changed)
+                        })
+                    }) || payload["portForwardingRules"].as_array().into_iter().flatten()
+                        .any(|rule| changed(&rule["hostId"]))
+                    {
+                        return Ok(());
+                    }
+                }
+                // Keep the original baseline for future retries, including
+                // tombstones. Never promote a local destination to that baseline.
+                let untouched: std::collections::HashMap<_, _> = prior.as_array().into_iter().flatten()
+                    .filter(|row| changed(&row["id"]))
+                    .map(|row| (&row["id"], row)).collect();
+                for row in doc["payload"]["hosts"].as_array_mut().ok_or_else(invalid)? {
+                    if let Some(original) = untouched.get(&row["id"]) {
+                        row.clone_from(original);
+                    }
+                }
+            }
             if old.iter().any(|(id, value)| {
-                current_rows.get(id) != Some(value) || (new_rows.get(id) != Some(value)
+                (name != "hosts" && changed(id)) || (new_rows.get(id) != Some(value)
                     && !(name == "hosts" && value["gpuiUnverifiedHost"] == true
                         && new_rows.get(id).is_some_and(|row| row["gpuiUnverifiedHost"] != true
                             && row["hostname"] == value["hostname"] && row["username"] == value["username"])))

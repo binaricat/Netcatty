@@ -429,6 +429,45 @@ fn explicit_port_repair_revalidates_the_original_route_and_survives_retry() {
 }
 
 #[test]
+fn retry_preserves_local_destinations_and_deletions_while_repairing_an_independent_host() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    let device = Device::new(native.clone(), std::sync::Arc::new(MemorySecretStore::default()));
+    let store = FileVaultStore::with_device(native, device);
+    let mut hosts = ["edited", "deleted", "unchanged"].map(|id| json!({
+        "id":id, "label":id, "hostname":format!("{id}.invalid"), "port":70000
+    }));
+    install_fixture(&root, &[("netcatty_hosts_v1", &json!(hosts).to_string())]);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    let mut recovered = store.read_json(&fs::read(store.vault_file_path()).unwrap()).unwrap();
+    let settings = serde_json::from_slice(&fs::read(store.root_dir.join(SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    for host in &mut hosts {
+        host["port"] = json!(2222);
+        host["password"] = json!(format!("synthetic-{}", host["id"].as_str().unwrap()));
+    }
+    recovered["payload"]["hosts"] = json!(hosts);
+    store.edit_snapshot(|s| {
+        s.payload.hosts[0].hostname = "local.invalid".into();
+        s.payload.hosts.remove(1);
+        Ok(())
+    }).unwrap();
+    store.repair_import(recovered, settings, None, false, || Ok(true)).unwrap();
+    assert!(import().is_none());
+    let hosts = store.load_snapshot().unwrap().payload.hosts;
+    assert_eq!(hosts.len(), 2);
+    assert_eq!(hosts[0].hostname, "local.invalid");
+    assert!(hosts[0].password.is_none());
+    assert_eq!(hosts[1].id, "unchanged");
+    assert_eq!(hosts[1].password.as_deref(), Some("synthetic-unchanged"));
+    assert_eq!(hosts[1].port, Some(2222));
+    assert!(hosts[1].desktop_execution_error().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn mixed_collections_preserve_healthy_rows_and_local_edits_across_retry() {
     let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
     let root = dir.join("source");
