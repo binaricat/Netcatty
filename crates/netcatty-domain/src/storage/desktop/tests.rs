@@ -844,15 +844,12 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
 
 #[test]
 fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arrays() {
-    let forward = json!({"id":"forward","label":"test","type":"local","localPort":7000,
-        "bindAddress":"127.0.0.1","createdAt":1,"hostId":"h","remoteHost":"db.invalid",
-        "remotePort":5432,"autoStart":true,"autoReconnect":true});
     let fixture = Fixture::new(&[
         (REMOTE_CERTS, r#"[{"id":"local-pin"}]"#),
         ("netcatty_term_font_size_v1", "17|19|fixture"),
         ("netcatty_hosts_v1", r#"[{"id":"h","label":"shared","hostname":"example.invalid","lastConnectedAt":83,"password":"original"}]"#),
         ("netcatty_known_hosts_v1", r#"[{"id":"trust","hostname":"host.invalid","port":2222,"keyType":"ssh-ed25519","publicKey":"fixture","discoveredAt":20}]"#),
-        ("netcatty_port_forwarding_v1", &json!([forward]).to_string()),
+        ("netcatty_port_forwarding_v1", r#"[{"id":"forward","label":"test","type":"local","localPort":7000,"bindAddress":"127.0.0.1","createdAt":1}]"#),
     ]);
     let local = fixture.0.canonicalize().unwrap();
     let keychain = Arc::new(CountStore(AtomicUsize::new(0)));
@@ -880,20 +877,30 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     assert!(db.read("netcatty_term_font_size_v1").unwrap().unwrap().starts_with("23|"));
     assert_eq!(kept.payload.known_hosts.len(), 1);
     assert_eq!(kept.payload.port_forwarding_rules.len(), 1);
-    assert_eq!(kept.payload.port_forwarding_rules[0].auto_start, Some(true));
     assert_eq!(kept.payload.ai_sessions.unwrap().len(), 1);
     assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("original"));
+
     let host = json!({"id":"h","label":"mixed","hostname":"example.invalid","password":"restored",
         "protocols":[{"protocol":"ssh","port":2222,"enabled":true}],
         "environmentVariables":[{"name":"LANG","value":"C"}]});
-    restore(json!({"hosts":[host],"portForwardingRules":[forward]}));
+    let forward = |id: &str, port: u16, start: bool, reconnect: bool| json!({
+        "id":id,"label":id,"type":"local","localPort":port,"bindAddress":"127.0.0.1",
+        "createdAt":1,"hostId":"h","remoteHost":"db.invalid","remotePort":5432,
+        "autoStart":start,"autoReconnect":reconnect
+    });
+    restore(json!({"hosts":[host],"portForwardingRules":[
+        forward("launch", 7001, true, false), forward("manual", 7002, false, true)
+    ]}));
     let saved = store.load_snapshot().unwrap().payload;
     assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("restored"));
     let restored = serde_json::to_value(&saved.hosts[0]).unwrap();
     assert_eq!(restored["protocols"], host["protocols"]);
     assert_eq!(restored["environmentVariables"], host["environmentVariables"]);
-    assert_eq!(saved.port_forwarding_rules[0].auto_start, Some(false));
-    assert_eq!(saved.port_forwarding_rules[0].auto_reconnect, Some(true));
+    let rules = saved.port_forwarding_rules.iter()
+        .map(|r| (r.id.as_str(), r.auto_start, r.auto_reconnect))
+        .collect::<Vec<_>>();
+    assert_eq!(rules, [("launch", Some(true), Some(false)), ("manual", Some(false), Some(true))]);
+
     let cleared = restore(json!({"hosts":[{"id":"h","label":"restored","hostname":"example.invalid"}],
         "knownHosts":[],"portForwardingRules":[],"aiSessions":[],"remoteDesktopCerts":[]}));
     assert_eq!(cleared.payload.hosts[0].last_connected_at, Some(83));
