@@ -52,6 +52,9 @@ impl SyncRuntime {
         &self,
         expected: Option<&MasterKeyConfig>,
     ) -> Result<(), DomainError> {
+        if self.checkpoint_unreadable {
+            return Err(DomainError::SyncBlocked("The sync checkpoint is unreadable; original data was kept.".into()));
+        }
         let path = Self::state_file_path(&self.state.checkpoints_dir);
         let actual = match fs::read(path) {
             Ok(bytes) => {

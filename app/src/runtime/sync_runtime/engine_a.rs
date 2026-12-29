@@ -65,9 +65,8 @@ impl SyncRuntime {
         self.persist_state()
     }
 
-    /// Open or initialize a `SyncRuntime` backed by durable state in `checkpoints_dir`.
-    /// Reloads persisted `device_id`, `local_version`, `last_content_hash`, `last_synced_base`,
-    /// `tombstones`, `strategy`, and `master_key_config` across app restarts.
+    /// The desktop profile owns credentials and preferences even if the
+    /// publication checkpoint is damaged. Never replace it with empty state.
     pub fn new(checkpoints_dir: PathBuf) -> Self {
         let state_path = Self::state_file_path(&checkpoints_dir);
         if let Some(mut runtime) = Self::load_existing(checkpoints_dir.clone()) {
@@ -76,9 +75,12 @@ impl SyncRuntime {
         }
         let mut runtime = Self::empty(checkpoints_dir);
         runtime.history = history::load(&runtime.state.checkpoints_dir);
-        if state_path.try_exists().unwrap_or(true) || runtime.read_desktop().is_err() || runtime.persist_state().is_err() {
-            runtime.desktop_pending = true;
-        }
+        runtime.checkpoint_unreadable = state_path.try_exists().unwrap_or(true);
+        runtime.desktop_pending = runtime.read_desktop().is_err() || if runtime.checkpoint_unreadable {
+            runtime.desktop().is_none() || runtime.state.master_key_config.is_none()
+        } else {
+            runtime.persist_state().is_err()
+        };
         runtime
     }
 
@@ -93,6 +95,7 @@ impl SyncRuntime {
                 };
                 return Some(Self {
                     desktop_pending: false,
+                    checkpoint_unreadable: false,
                     plugin_host: Default::default(), schedule: Default::default(),
                     replica_review: None,
                     review_snapshot: None,
@@ -140,6 +143,7 @@ impl SyncRuntime {
     fn empty(checkpoints_dir: PathBuf) -> Self {
         Self {
             desktop_pending: false,
+            checkpoint_unreadable: false,
             plugin_host: Default::default(), schedule: Default::default(),
             replica_review: None,
             review_snapshot: None,
@@ -385,12 +389,22 @@ impl SyncRuntime {
         Ok(())
     }
 
+    pub(super) fn check_desktop_master(&self) -> Result<(), DomainError> {
+        let saved = self.desktop().ok_or(DomainError::DecryptionFailed)?.master()?;
+        if saved.is_none() || saved != self.state.master_key_config {
+            return Err(DomainError::DecryptionFailed);
+        }
+        Ok(())
+    }
+
     pub fn unlock_master_key(&mut self, password: &str) -> Result<DerivedMasterKey, DomainError> {
 
         if self.desktop_pending { return Err(DomainError::DecryptionFailed); }
         let configured = self.state.master_key_config.is_some();
         // Reopening the gate after another process synced reloads its committed replica.
-        if let Ok(raw)=fs::read(Self::state_file_path(&self.state.checkpoints_dir)) {
+        if self.checkpoint_unreadable {
+            self.check_desktop_master()?;
+        } else if let Ok(raw)=fs::read(Self::state_file_path(&self.state.checkpoints_dir)) {
             let saved:PersistedSyncRuntimeState=serde_json::from_slice(&raw).map_err(|e|DomainError::Storage(e.to_string()))?;
             if saved.revision!=self.revision.load(std::sync::atomic::Ordering::Relaxed){
                 let chats=self.include_chat_history;

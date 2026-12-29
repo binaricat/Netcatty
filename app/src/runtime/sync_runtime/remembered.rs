@@ -58,7 +58,11 @@ impl SyncRuntime {
         }
         let config = self.state.master_key_config.as_ref()?;
         let lock = self.state_lock().ok()?;
-        self.assert_saved_config(Some(config)).ok()?;
+        if self.checkpoint_unreadable {
+            self.check_desktop_master().ok()?;
+        } else {
+            self.assert_saved_config(Some(config)).ok()?;
+        }
         let store = self.remembered.as_ref()?;
         let password = Zeroizing::new(store.get_secret(SLOT).ok()??);
         let Some(key) = self.crypto.unlock_master_key_config(&password, config) else {

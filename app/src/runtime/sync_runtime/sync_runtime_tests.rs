@@ -30,6 +30,34 @@ pub(crate) mod tests {
         assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityDelete { entity_id, .. } if entity_id == "removed")));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unreadable_checkpoint_keeps_desktop_authentication_but_blocks_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+        let _vault = netcatty_domain::storage::FileVaultStore::desktop_fixture(&root, root.clone(), true).unwrap();
+        let path = root.join("checkpoints");
+        let mut first = SyncRuntime::new(path.clone());
+        first.remembered = Some(Arc::new(first.desktop().unwrap()));
+        first.unlock_master_key("fixture").unwrap();
+        first.set_device_name("Lab Mac").unwrap();
+        drop(first);
+        let file = SyncRuntime::state_file_path(&path);
+        fs::write(&file, b"{damaged").unwrap();
+        let mut reopened = SyncRuntime::new(path);
+        assert!(!reopened.desktop_pending);
+        assert_eq!(reopened.state.device_name, "Lab Mac");
+        reopened.remembered = Some(Arc::new(reopened.desktop().unwrap()));
+        assert!(reopened.prepare_session().is_some());
+        assert!(reopened.unlock_master_key("wrong").is_err());
+        let key = reopened.unlock_master_key("fixture").unwrap();
+        assert!(reopened.validate_key(&key).is_err());
+        assert!(reopened.publication_guard().is_err());
+        assert!(reopened.persist_state().is_err());
+        assert_eq!(fs::read(file).unwrap(), b"{damaged");
+    }
+
     #[tokio::test]
     async fn b5_paused_rotation_must_not_export_restored_data() {
         if let Some(root) = std::env::var_os("NETCATTY_B5_RESTORE_CHILD") {
