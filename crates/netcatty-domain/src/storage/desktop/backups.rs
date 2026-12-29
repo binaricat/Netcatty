@@ -106,6 +106,7 @@ impl Desktop {
     ) -> Result<SyncPayload, DomainError> {
         let mut raw: Value = self.read_backup_payload(path, expected)?;
         let map = raw.as_object_mut().ok_or_else(invalid)?;
+        let restores_forwards = map.get("portForwardingRules").is_some_and(Value::is_array);
         // Omitted collections are untouched; explicit empty arrays clear them.
         let mut recognized = map
             .get("settings")
@@ -133,6 +134,14 @@ impl Desktop {
             }
         }
         let mut payload: SyncPayload = serde_json::from_value(raw).map_err(|_| invalid())?;
+        // Restoring a rule does not authorize opening a tunnel on next launch.
+        if restores_forwards {
+            for rule in &mut payload.port_forwarding_rules {
+                if rule.auto_start == Some(true) {
+                    rule.auto_start = Some(false);
+                }
+            }
+        }
         if !recognized
             && !payload
                 .plugin_sidecars
