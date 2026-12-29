@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -11,10 +11,32 @@ assert.equal(USERNAME.toLowerCase(), 'runneradmin');
 assert(QA5150_EXE && !fs.existsSync(path.join(path.dirname(QA5150_EXE), 'data')));
 const root = path.join(APPDATA, 'netcatty');
 const portFile = path.join(root, 'DevToolsActivePort');
-fs.mkdirSync(root);
-fs.writeFileSync(path.join(root, 'auto-update-pref.json'), '{"enabled":false}');
+const fresh = process.env.SCENARIO === 'fresh';
+assert(!fs.existsSync(root));
 const secret = randomUUID();
 const labels = ['QA Edit', 'QA Delete', 'QA Keep'];
+const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const original = path.join(process.env.RUNNER_TEMP, 'Netcatty-1.2.4-win-x64.exe');
+const installer = path.resolve('candidate', fs.readdirSync('candidate').find(name => name.endsWith('.exe')));
+assert.equal(hash(installer), fs.readFileSync('candidate/SHA256SUMS','utf8').trim().split(/\s+/)[0]);
+const program = fs.readFileSync('candidate/program.sha256','utf8').trim().toLowerCase();
+console.log('Candidate', process.env.SOURCE, program, QA5150_EXE);
+function install(native) {
+  execFileSync(native ? installer : original, ['/S','/currentuser'], {timeout:150000});
+  assert(!fs.existsSync(path.join(path.dirname(QA5150_EXE),'data')));
+  assert(!fs.existsSync(path.join(process.env.LOCALAPPDATA,'Programs','Netcatty GPUI Preview')));
+  assert.equal(fs.existsSync(path.join(path.dirname(QA5150_EXE),'resources','app.asar')), !native);
+  assert.equal(fs.existsSync(path.join(path.dirname(QA5150_EXE),'resources','netcatty-package')), native);
+  assert.equal(hash(QA5150_EXE) === program, native);
+  console.log('Installed', native ? 'GPUI' : 'Electron', hash(QA5150_EXE));
+}
+function nativeWindow(phase) {
+  execFileSync(process.env.QA_PYTHON,['scripts/qa5150/native.py',phase], {stdio:'inherit',timeout:100000});
+  const db = path.join(root,'Local Storage','leveldb');
+  console.log('Original LevelDB', db, fs.existsSync(db) ? fs.readdirSync(db) : 'not created');
+  for(const name of ['netcatty-gpui','native-v2']) assert(!fs.existsSync(path.join(APPDATA,name)),name);
+  for(const file of fs.readdirSync(root,{recursive:true})) assert(!/(^|[\\/])(native-v2|netcatty-gpui|desktop-selected|desktop-overrides\.json|vault\.json|desktop-state\.json)([\\/]|$)/i.test(file),file);
+}
 
 async function run(seed) {
   fs.rmSync(portFile, { force: true });
@@ -59,6 +81,9 @@ async function run(seed) {
         const rows = ${JSON.stringify(labels)}.map((label, i) => ({id:'qa-'+i,label,hostname:'qa'+i+'.invalid',username:'fixture',protocol:'ssh',port:22}));
         rows[2].password = encrypted;
         localStorage.setItem('netcatty_hosts_v1', JSON.stringify(rows));
+        localStorage.setItem('netcatty_close_to_tray_v1', 'false');
+        localStorage.setItem('netcatty_show_tray_icon_v1', 'false');
+        localStorage.setItem('netcatty_auto_import_system_known_hosts_v1', 'false');
         return true;
       })()`), 'Credential encryption unavailable');
       await wait(2500);
@@ -96,6 +121,13 @@ async function run(seed) {
     if (child.exitCode === null) child.kill();
   }
 }
-await run(true);
-await run(false);
-console.log('1.2.4 synthetic storage baseline passed; no GPUI claim');
+if (!fresh) {
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root,'auto-update-pref.json'), '{"enabled":false}');
+  await run(true);
+  await run(false);
+}
+install(true);
+nativeWindow(fresh ? 'fresh' : 'existing');
+install(false);
+if (!fresh) await run(false);

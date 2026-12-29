@@ -27,6 +27,11 @@ Write-Host "Known Folder: $roam; DPAPI current-user round trip OK; session $((Ge
 $file = "$env:RUNNER_TEMP\Netcatty-1.2.4-win-x64.exe"
 Invoke-WebRequest 'https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-win-x64.exe' -OutFile $file
 if ((Get-FileHash $file).Hash -ne '37b5803b8d61c49509c0cec05f8fd06e1e6998c595de33e1adc899f26868f7f9') { throw 'Unexpected installer digest' }
+if ((Get-Content candidate/source.txt) -ne $env:SOURCE) { throw 'Unexpected candidate' }
+if ($env:SCENARIO -eq 'fresh') {
+    "QA5150_EXE=$env:LOCALAPPDATA\Programs\Netcatty\Netcatty.exe" >> $env:GITHUB_ENV
+    return
+}
 $proc = Start-Process $file -ArgumentList '/S','/currentuser' -PassThru
 if (!$proc.WaitForExit(150000) -or $proc.ExitCode -ne 0) { throw 'Installer failed' }
 $exe = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath

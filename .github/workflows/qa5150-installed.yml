@@ -4,9 +4,10 @@ on:
     branches: [qa/5150-installed-win-729368f]
 permissions:
   contents: read
+  actions: read
 jobs:
   candidate:
-    if: github.repository == 'binaricat/Netcatty'
+    if: github.repository == 'binaricat/Netcatty' && startsWith(github.event.head_commit.message, 'Build one pinned Windows QA installer')
     runs-on: windows-2022
     timeout-minutes: 100
     env:
@@ -65,22 +66,46 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-  baseline:
+  installed:
     if: github.repository == 'binaricat/Netcatty'
     runs-on: windows-2022
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, existing]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      SOURCE: e82900f83cc6ab6f7df01336260eea636858490b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           sparse-checkout: scripts/qa5150
-      - name: Install the published 1.2.4 for this disposable user
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52456132816
+          name: qa5150-unsigned-${{ env.SOURCE }}
+          path: candidate
+      - name: Check clean Known Folder and prepare the 1.2.4 installer
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./scripts/qa5150/install.ps1
-      - name: Verify persistence and distinguish OS input from renderer-only access
+      - name: Install desktop test dependencies
+        run: |
+          py -3.12 -m pip install --only-binary=:all: pillow==11.3.0 pywin32==311
+          if ($LASTEXITCODE) { throw 'Desktop dependencies unavailable' }
+          "QA_PYTHON=$(py -3.12 -c 'import sys; print(sys.executable)')" >> $env:GITHUB_ENV
+      - name: Exercise ordinary installed clients on the same profile
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: node scripts/qa5150/baseline.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: screens-${{ matrix.scenario }}
+          path: evidence/*.png
+          retention-days: 1
