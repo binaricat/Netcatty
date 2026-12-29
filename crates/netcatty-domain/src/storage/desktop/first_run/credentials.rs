@@ -12,12 +12,12 @@ pub(in crate::storage::desktop) fn open_backup(root: &Path, blob: &[u8]) -> Resu
 }
 
 pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
-    validate_checked(payload, false)
+    validate_checked(payload, false, &[])
 }
 
 #[cfg(test)]
 pub(super) fn validate_same_profile(payload: &SyncPayload) -> Result<(), DomainError> {
-    validate_checked(payload, true)
+    validate_checked(payload, true, &[])
 }
 
 fn valid_key(key: &crate::models::SshKey, same_profile: bool) -> bool {
@@ -31,12 +31,16 @@ fn valid_key(key: &crate::models::SshKey, same_profile: bool) -> bool {
         && key.file_path.as_deref().is_some_and(address_book::valid_reference_path)
 }
 
-fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), DomainError> {
+pub(super) fn validate_checked(payload: &SyncPayload, same_profile: bool, local_keys: &[crate::models::SshKey]) -> Result<(), DomainError> {
     let mut keys = HashSet::new();
     for key in &payload.keys {
+        // The backup can restore an association, not grant access to a new path.
+        let local_reference = key.source == KeySource::Reference && key.extras.is_empty()
+            && local_keys.iter().any(|old| old.id == key.id && old.source == KeySource::Reference
+                && old.file_path == key.file_path && old.key_type == key.key_type);
         if key.id.trim().is_empty()
             || !keys.insert(key.id.as_str())
-            || !valid_key(key, same_profile)
+            || !valid_key(key, same_profile || local_reference)
         {
             return Err(invalid());
         }

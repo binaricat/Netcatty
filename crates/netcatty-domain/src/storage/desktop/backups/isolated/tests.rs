@@ -89,7 +89,36 @@ fn provider_restore_requires_fresh_source_and_existing_target_authority() {
 }
 
 #[test]
+fn restore_keeps_only_local_file_references_and_disarms_forwarding() {
+    let mut raw = fixture();
+    raw["keys"][0] = json!({"id":"k","type":"ED25519","label":"local","privateKey":"",
+        "filePath":"~/.ssh/local","created":1,"category":"key","source":"reference"});
+    raw["portForwardingRules"] = json!([{"id":"f","label":"forward","type":"local",
+        "bindAddress":"127.0.0.1","localPort":18199,"remoteHost":"db.invalid","remotePort":5432,
+        "createdAt":1,"hostId":"h","autoStart":true,"autoReconnect":true}]);
+    let history = History { root: PathBuf::new() };
+    let decode = |current: &SyncPayload| {
+        let record = serde_json::from_value(json!({"id":"one","reason":"before_restore",
+            "createdAt":1234,"payloadEncoding":"safeStorage-v1","payloadData":"fixture"})).unwrap();
+        history.decode(record, current, |_| Ok(Zeroizing::new(raw.to_string())))
+    };
+    let mut current = SyncPayload::default();
+    assert!(decode(&current).is_err());
+    current.keys = serde_json::from_value(raw["keys"].clone()).unwrap();
+    let restored = decode(&current).unwrap();
+    assert_eq!(restored.identities[0].key_id.as_deref(), Some("k"));
+    assert_eq!(restored.keys[0].file_path.as_deref(), Some("~/.ssh/local"));
+    let rule = &restored.port_forwarding_rules[0];
+    assert_eq!(rule.host_id.as_deref(), Some("h"));
+    assert_eq!(rule.auto_start, Some(false));
+    assert_eq!(rule.auto_reconnect, Some(true));
+    current.keys[0].file_path = Some("~/.ssh/other".into());
+    assert!(decode(&current).is_err());
+}
+
+#[test]
 fn rejects_incomplete_graph_and_unreviewed_fields_as_a_unit() {
+    let validate = |raw: &Value| super::validate(raw, &SyncPayload::default());
     validate(&fixture()).unwrap();
     for field in [
         "hosts",

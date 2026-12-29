@@ -150,7 +150,7 @@ impl History {
         let mut raw: Value = serde_json::from_slice(&json).map_err(|_| invalid())?;
         drop(json);
         #[cfg(any(windows, target_os = "linux"))]
-        isolated::validate(&raw)?;
+        isolated::validate(&raw, current)?;
         let map = raw.as_object_mut().ok_or_else(invalid)?;
         // Electron's importData replaces only supplied arrays. An old backup
         // that predates a collection must not behave like an explicit [].
@@ -181,6 +181,13 @@ impl History {
             }
         }
         let mut payload: SyncPayload = serde_json::from_value(raw).map_err(|_| invalid())?;
+        #[cfg(any(windows, target_os = "linux"))]
+        for rule in &mut payload.port_forwarding_rules {
+            // The validation graph is disposable. Disable launch on the actual restore too.
+            if rule.auto_start == Some(true) {
+                rule.auto_start = Some(false);
+            }
+        }
         if !recognized
             && !payload
                 .plugin_sidecars

@@ -100,7 +100,7 @@ impl History {
         if !payload.extras.is_empty() {
             return Err(incomplete());
         }
-        first_run::validate_backup(&payload).map_err(|_| incomplete())?;
+        first_run::validate_backup(&payload, current).map_err(|_| incomplete())?;
         providers::reprotect(&mut payload, current, &ProfileSecrets::new(device.clone(), "ai"),
             |blob| open(&self.root, blob))?;
         // The Electron builder cannot express a deletion of target-only fields.
@@ -120,7 +120,7 @@ fn incomplete() -> DomainError {
 // Validate the original graph before filling absent collections from this device.
 // The first-run filter expects sealed credentials; use an empty validation copy
 // for these slots and never publish its filtered output.
-pub(super) fn validate(raw: &Value) -> Result<(), DomainError> {
+pub(super) fn validate(raw: &Value, current: &SyncPayload) -> Result<(), DomainError> {
     // JSON.stringify omits undefined collections. Null is not a collection.
     if electron::COLLECTIONS
         .iter()
@@ -225,8 +225,7 @@ pub(super) fn validate(raw: &Value) -> Result<(), DomainError> {
         return Err(incomplete());
     }
     let forwards = rows("portForwardingRules")?;
-    if forwards.iter().any(|v| v["autoStart"] == true)
-        || address_book::forwards::transfer(&mut graph, forwards, |_| false) != 0
+    if address_book::forwards::transfer(&mut graph, forwards, |_| false) != 0
     {
         return Err(incomplete());
     }
@@ -236,5 +235,5 @@ pub(super) fn validate(raw: &Value) -> Result<(), DomainError> {
     graph.keys = serde_json::from_value(raw["keys"].clone()).map_err(|_| incomplete())?;
     graph.identities =
         serde_json::from_value(raw["identities"].clone()).map_err(|_| incomplete())?;
-    first_run::validate_backup(&graph).map_err(|_| incomplete())
+    first_run::validate_backup(&graph, current).map_err(|_| incomplete())
 }

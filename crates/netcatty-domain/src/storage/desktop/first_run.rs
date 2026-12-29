@@ -23,8 +23,8 @@ pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<zeroize::Zeroizing
     Ok(plain)
 }
 
-pub(super) fn validate_backup(payload: &SyncPayload) -> Result<(), DomainError> {
-    credentials::validate(payload)
+pub(super) fn validate_backup(payload: &SyncPayload, current: &SyncPayload) -> Result<(), DomainError> {
+    credentials::validate_checked(payload, false, &current.keys)
 }
 
 pub(super) struct Desktop {
