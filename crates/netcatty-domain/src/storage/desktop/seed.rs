@@ -290,7 +290,7 @@ impl FileVaultStore {
             fn recovering(&self) -> bool { self.0.recovering() }
         }
         let db = &Preferences(db);
-        preferences::seed_announcements(db, initial)?;
+        preferences::seed_local_ui(db, initial)?;
         display::seed(db, initial)?;
         terminal::seed_toolbar(db, initial)?;
         hosts::seed(db, initial)?;
