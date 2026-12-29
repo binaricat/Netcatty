@@ -87,9 +87,9 @@ fn assert_hosts_visible_without_credentials(root: &Path, local: &Path, count: us
 
 fn exercise(count: usize) {
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
-    let local = state.path();
+    let path = profile.path().canonicalize().unwrap();
+    let root = path.as_path();
+    let local = root;
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed", count);
     let folder = root.join("Local Storage/leveldb");
@@ -190,7 +190,6 @@ fn exercise(count: usize) {
     }
     drop(vault);
     let after = bytes(&folder);
-    let native = bytes(local);
     assert!(!local.join("desktop-state.json").exists());
     assert!(!local.join("desktop-state.pending").exists());
     let reopened = open(root, local);
@@ -215,7 +214,7 @@ fn exercise(count: usize) {
         Some("back-from-electron")
     );
     compare_native(baseline);
-    eprintln!("desktop count={count} open={elapsed:?} reload={reload:?} rename={rename:?} sync_projection={sync:?} leveldb={before}->{after} native={native}");
+    eprintln!("desktop count={count} open={elapsed:?} reload={reload:?} rename={rename:?} sync_projection={sync:?} leveldb={before}->{after}");
 }
 #[test]
 #[ignore = "requires the real Electron test runtime with its fake Keychain"]
@@ -372,9 +371,9 @@ fn shared_ai_keys_and_both_sync_algorithms() {
     use crate::runtime::{settings_runtime::SettingsRuntime, web_search};
     use serde_json::json;
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
-    let local = state.path();
+    let path = profile.path().canonicalize().unwrap();
+    let root = path.as_path();
+    let local = root;
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-ai", 1);
     let mut vault = open(root, local);
