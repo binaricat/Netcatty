@@ -104,9 +104,10 @@ pub(crate) fn select_vencrypt_subtype(
         }
     }
 
-    if subtypes
-        .iter()
-        .any(|s| matches!(*s, VENCRYPT_TLS_NONE | VENCRYPT_TLS_VNC | VENCRYPT_TLS_PLAIN))
+    if !subtypes.is_empty()
+        && subtypes
+            .iter()
+            .all(|s| matches!(*s, VENCRYPT_TLS_NONE | VENCRYPT_TLS_VNC | VENCRYPT_TLS_PLAIN))
     {
         return Err(TransportError::Unsupported(
             "VNC server only offers anonymous-DH VeNCrypt subtypes (TLSNone/TLSVnc/TLSPlain), which are unsupported by TLS"
@@ -583,7 +584,9 @@ mod tests {
         );
         let anon_err = select_vencrypt_subtype(&[VENCRYPT_TLS_NONE, VENCRYPT_TLS_VNC], false, true)
             .unwrap_err();
-        assert!(matches!(anon_err, TransportError::Unsupported(_)));
+        assert!(matches!(anon_err, TransportError::Unsupported(msg) if msg.contains("only offers anonymous-DH")));
+        let mixed_err = select_vencrypt_subtype(&[VENCRYPT_TLS_VNC, 2], false, true).unwrap_err();
+        assert!(matches!(mixed_err, TransportError::Unsupported(msg) if msg.contains("[258, 2]")));
     }
 
     #[tokio::test]
