@@ -318,6 +318,16 @@ mod tests {
         })
         .expect("spawn local pty");
 
+        #[cfg(windows)]
+        {
+            let probe = transport.exec_one_shot(r#"
+                $ErrorActionPreference = 'Stop'
+                Add-Type -Name Probe -Namespace Win32 -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'
+                [Console]::Write([Win32.Probe]::GetConsoleWindow().ToInt64())
+            "#).await.unwrap();
+            assert_eq!(probe.stdout, "0");
+        }
+
         let out = transport
             .exec_one_shot_with_options(
                 #[cfg(not(windows))]

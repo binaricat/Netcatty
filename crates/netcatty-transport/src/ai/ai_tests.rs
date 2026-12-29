@@ -1244,6 +1244,32 @@ mod tool_protocol_tests {
         );
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stdio_windows_discovers_tools_without_a_console() {
+        // Check the child's console, not its redirected stdin/stdout: a GUI
+        // parent can still give a fully piped child a visible console.
+        let script = r#"
+            $ErrorActionPreference = 'Stop'
+            Add-Type -Name Probe -Namespace Win32 -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'
+            $null = [Console]::ReadLine()
+            [Console]::WriteLine('{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}')
+            $null = [Console]::ReadLine()
+            $null = [Console]::ReadLine()
+            $name = if ([Win32.Probe]::GetConsoleWindow() -eq [IntPtr]::Zero) { 'hidden' } else { 'console' }
+            [Console]::WriteLine('{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"' + $name + '"}]}}')
+        "#;
+        let service = CattyAiService::new().unwrap();
+        service.register_mcp_server(McpServerConfig::Stdio {
+            name: "fixture".into(),
+            command: "powershell.exe".into(),
+            args: ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).into(),
+            env: HashMap::new(),
+        });
+        let tools = service.list_mcp_tools().await.unwrap();
+        assert_eq!(tools[0].name, "hidden");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn ai04_mcp_client_server_discovery_approval_and_execution() {
