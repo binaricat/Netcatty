@@ -918,8 +918,9 @@ fn electron_audit_trims_valid_rows_before_reversing_and_preserves_other_sessions
         "actionCount":1, "completedActions":1, "outcome":"ok"
     })).collect();
     rows.push(serde_json::json!({"id":"bad","sessionId":"left"}));
-    let mut store = AuditLogStore::default();
-    store.load_electron(&serde_json::to_string(&rows).unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("remote_desktop_audit_log.json");
+    let mut store = AuditLogStore::open_with_history(path.clone(), |_| serde_json::to_string(&rows).ok());
     let valid = store.list(None);
     assert_eq!(valid.len(), 500);
     assert_eq!(valid.first().unwrap().id, "501");
@@ -929,9 +930,10 @@ fn electron_audit_trims_valid_rows_before_reversing_and_preserves_other_sessions
     let exported = store.to_json(None);
     assert!(!exported.contains("secret-token"));
     assert!(exported.contains(r#""text": "[REDACTED]""#));
-    let mut reopened = AuditLogStore::default();
-    reopened.load_json(&exported);
+    let mut reopened = AuditLogStore::open_with_history(path.clone(), |_| panic!("native history exists"));
     assert_eq!(reopened.list(None), store.list(Some("right")));
+    reopened.clear(None);
+    assert!(AuditLogStore::open_with_history(path, |_| panic!("cleared")).list(None).is_empty());
 }
 
 #[test]
@@ -1003,4 +1005,3 @@ fn rdp_pane_clipboard_guard_gates_view_only_staged_files_and_png_echoes() {
     assert_eq!(text_only.text.as_deref(), Some("hello"));
     assert_eq!(text_only.png_bytes, None);
 }
-

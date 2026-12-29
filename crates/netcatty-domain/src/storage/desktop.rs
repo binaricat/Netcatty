@@ -56,7 +56,6 @@ impl FileVaultStore {
 const ELECTRON_KEYCHAIN_ACCOUNT: &str = "netcatty Key";
 #[cfg(target_os = "macos")]
 const SESSION_RESTORE: &str = "netcatty_session_restore_v1";
-#[cfg(target_os = "macos")]
 const REMOTE_AUDIT: &str = "netcatty_remote_desktop_ai_audit_v1";
 #[cfg(target_os = "macos")]
 const REMOTE_CERTS: &str = "netcatty_known_remote_desktop_certs_v1";

@@ -109,6 +109,20 @@ impl FileVaultStore {
         }
     }
 
+    pub fn desktop_remote_audit(local: &Path) -> Result<Option<String>, DomainError> {
+        if crate::profile_directory::profile_directory().as_deref() != Some(local) {
+            return Ok(None);
+        }
+        let root = electron_root().ok_or_else(invalid)?;
+        if !unlocked(&root)? {
+            return Ok(None);
+        }
+        let db = Db::open(&root)?;
+        check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
+        let rows = db.read(REMOTE_AUDIT)?;
+        Ok(rows.filter(|_| matches!(unlocked(&root), Ok(true))))
+    }
+
     /// Counts only: no native store initialization, credential opening or import receipt.
     pub fn preview_desktop_counts() -> Result<Option<[usize; 3]>, DomainError> {
         Self::preview_counts_from(&electron_root().ok_or_else(invalid)?)

@@ -391,20 +391,36 @@ pub struct AuditLogStore {
 
 impl AuditLogStore {
     pub fn from_disk(path: PathBuf) -> Self {
+        Self::open_with_history(path, |root| {
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            return netcatty_domain::FileVaultStore::desktop_remote_audit(root).ok().flatten();
+            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+            None
+        })
+    }
+
+    pub(super) fn open_with_history(path: PathBuf, history: impl FnOnce(&std::path::Path) -> Option<String>) -> Self {
         let mut store = Self {
             disk_path: Some(path.clone()),
             ring: VecDeque::new(),
         };
         match std::fs::read_to_string(&path) {
             Ok(raw) => store.load_json(&raw),
-            #[cfg(target_os = "macos")]
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(raw) = path.parent().and_then(|root| {
-                    netcatty_domain::FileVaultStore::desktop_remote_audit(root).ok().flatten()
-                })
+                use std::io::Write;
+                let Some(root) = path.parent() else { return store };
+                let Some(raw) = history(root) else { return store };
+                store.load_electron(&raw);
+                // A concurrent native save or clear wins, including an empty history.
+                if std::fs::create_dir_all(root).is_err() { return store }
+                let Ok(mut file) = tempfile::NamedTempFile::new_in(root) else { return store };
+                if file.write_all(store.to_json(None).as_bytes()).is_ok()
+                    && file.persist_noclobber(&path).is_err()
                 {
-                    store.load_electron(&raw);
-                    store.persist();
+                    store.ring.clear();
+                    if let Ok(current) = std::fs::read_to_string(&path) {
+                        store.load_json(&current);
+                    }
                 }
             }
             Err(_) => {}
@@ -412,7 +428,6 @@ impl AuditLogStore {
         store
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub(super) fn load_electron(&mut self, raw: &str) {
         let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
             return;
@@ -678,4 +693,3 @@ pub fn export_remote_desktop_audit_json(session_id: Option<&str>) -> String {
 // ============================================================================
 // Canvas Layout Spec, Quality Tiers, Toolbar Density & Special Key Helpers
 // ============================================================================
-
