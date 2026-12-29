@@ -101,10 +101,7 @@ impl VaultRuntime {
             netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
                 &snapshot.payload.port_forwarding_rules,
             );
-        if store.shares_desktop() {
-            // Preserve the legacy shared Electron adapter's existing behavior.
-            secret_seal::hydrate_connection_log_blobs(store.root_dir(), &mut snapshot.connection_logs);
-        } else if snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
+        if !store.shares_desktop() && snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
             // Migrate legacy inline native replays once. Keep the original inline
             // snapshot readable if the side store or metadata commit fails. Do
             // not prune during this migration.
@@ -113,7 +110,7 @@ impl VaultRuntime {
                     return Ok(false);
                 }
                 secret_seal::write_connection_log_blobs_and_project(
-                    store.root_dir(), &mut latest.connection_logs, true,
+                    store.root_dir(), &mut latest.connection_logs,
                 )?;
                 Ok(true)
             }) {

@@ -53,19 +53,17 @@ impl VaultRuntime {
             // native keychain markers. Merge all three snapshots in the same form.
             if native {
                 super::secret_seal::project_secrets_for_disk(&mut before);
+                super::secret_seal::project_connection_logs_for_disk(&mut before.connection_logs);
             }
-            super::secret_seal::project_connection_logs_for_disk(&mut before.connection_logs);
 
             let mut local = VaultSnapshot::clone(proposed);
             local.payload.ai_sessions = None;
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, &mut local)?;
+                super::secret_seal::write_connection_log_blobs_and_project(
+                    self.root_dir(), &mut local.connection_logs,
+                )?;
             }
-            super::secret_seal::write_connection_log_blobs_and_project(
-                self.root_dir(),
-                &mut local.connection_logs,
-                native,
-            )?;
             prune_logs = local.connection_logs != before.connection_logs;
 
             if *latest == before {
@@ -89,14 +87,8 @@ impl VaultRuntime {
             update_merged(latest);
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;
-            }
-            if native {
                 prune_logs |= latest.connection_logs.iter().any(|log| log.terminal_data.is_some());
                 super::secret_seal::write_connection_log_blobs_and_project(
-                    self.root_dir(), &mut latest.connection_logs, true,
-                )?;
-            } else {
-                super::secret_seal::finalize_connection_log_blobs(
                     self.root_dir(), &mut latest.connection_logs,
                 )?;
             }

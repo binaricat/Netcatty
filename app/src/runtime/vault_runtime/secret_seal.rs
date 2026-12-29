@@ -162,47 +162,16 @@ pub(crate) fn clear_log_replay(log: &mut ConnectionLog) {
     log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
 }
 
-/// Externalize `terminal_data` replay blobs out of `logs` into `<root_dir>/connection-log-blobs/`
-/// and prune orphaned blob files no longer referenced by any retained log (`11a1-046`).
-pub(crate) fn externalize_connection_log_blobs(
-    root_dir: &Path,
-    logs: &mut [ConnectionLog],
-) -> Result<(), DomainError> {
-    let mut keep_filenames: HashSet<String> = HashSet::new();
-    for log in logs.iter_mut() {
-        if let Some(data) = log.terminal_data.take() {
-            write_log_blob(root_dir, &log.id, &data)?;
-            log.extras
-                .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-            if let Some(name) = log_blob_path(root_dir, &log.id)
-                .file_name()
-                .and_then(|s| s.to_str())
-            {
-                keep_filenames.insert(name.to_string());
-            }
-        } else {
-            log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
-        }
-    }
-    prune_orphan_log_blobs(root_dir, &keep_filenames);
-    Ok(())
-}
-
-/// Write only in-memory `terminal_data` blobs and project to their on-disk marker
-/// shape WITHOUT pruning. Native marker-only rows already own their sidecar; the
-/// shared Electron adapter retains its prior hydrate-then-project behavior.
+/// Native marker-only rows already own their sidecar. Prune only after commit.
 pub(crate) fn write_connection_log_blobs_and_project(
     root_dir: &Path,
     logs: &mut [ConnectionLog],
-    preserve_markers: bool,
 ) -> Result<(), DomainError> {
     for log in logs.iter_mut() {
         if let Some(data) = log.terminal_data.take() {
             write_log_blob(root_dir, &log.id, &data)?;
             log.extras
                 .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        } else if !preserve_markers {
-            log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
         }
     }
     Ok(())
@@ -224,32 +193,6 @@ pub(crate) fn prune_committed_connection_log_blobs(store: &FileVaultStore) {
     });
 }
 
-/// Finalize merged on-disk `connection_logs` after 3-way merge: write any remaining
-/// inline `terminal_data` blobs and prune only blobs unreferenced by any retained marker.
-pub(crate) fn finalize_connection_log_blobs(
-    root_dir: &Path,
-    logs: &mut [ConnectionLog],
-) -> Result<(), DomainError> {
-    let mut keep_filenames: HashSet<String> = HashSet::new();
-    for log in logs.iter_mut() {
-        if let Some(data) = log.terminal_data.take() {
-            write_log_blob(root_dir, &log.id, &data)?;
-            log.extras
-                .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        }
-        if has_bool_marker(&log.extras, LOG_TERMINAL_DATA_BLOB_MARKER) {
-            if let Some(name) = log_blob_path(root_dir, &log.id)
-                .file_name()
-                .and_then(|s| s.to_str())
-            {
-                keep_filenames.insert(name.to_string());
-            }
-        }
-    }
-    prune_orphan_log_blobs(root_dir, &keep_filenames);
-    Ok(())
-}
-
 /// Strip `terminal_data` in-place to the on-disk shape (without touching disk files),
 /// used to compare `before` / `local` / `latest` cleanly during 3-way merges.
 pub(crate) fn project_connection_logs_for_disk(logs: &mut [ConnectionLog]) {
@@ -257,17 +200,6 @@ pub(crate) fn project_connection_logs_for_disk(logs: &mut [ConnectionLog]) {
         if log.terminal_data.take().is_some() {
             log.extras
                 .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        }
-    }
-}
-
-/// Hydrate `terminal_data` from `<root_dir>/connection-log-blobs/` into memory.
-/// Missing or corrupt blob files recover gracefully as `None` without failing vault load.
-pub(crate) fn hydrate_connection_log_blobs(root_dir: &Path, logs: &mut [ConnectionLog]) {
-    for log in logs.iter_mut() {
-        if log.terminal_data.is_none() && has_bool_marker(&log.extras, LOG_TERMINAL_DATA_BLOB_MARKER)
-        {
-            log.terminal_data = read_log_blob(root_dir, &log.id);
         }
     }
 }
@@ -440,4 +372,3 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
 #[cfg(test)]
 #[path = "secret_seal_tests.rs"]
 mod tests;
-

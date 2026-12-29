@@ -438,21 +438,8 @@ impl VaultRuntime {
         let root_dir = self.root_dir().to_path_buf();
         let native = !self.store.shares_desktop();
         let mut prune_logs = false;
-        let projected_baseline = (!native).then(|| {
-            let mut projected = baseline.connection_logs.clone();
-            secret_seal::project_connection_logs_for_disk(&mut projected);
-            projected
-        });
         self.store.edit_snapshot(|latest| {
             let logs = &mut latest.connection_logs;
-            if let Some(projected) = projected_baseline.as_ref() {
-                // Legacy shared Electron storage still uses hydrated replays.
-                if *logs == baseline.connection_logs || *logs == *projected {
-                    logs.clone_from(&baseline.connection_logs);
-                } else {
-                    secret_seal::hydrate_connection_log_blobs(&root_dir, logs);
-                }
-            }
             let previous_blobs: std::collections::HashSet<String> = if native {
                 logs.iter().filter(|log| secret_seal::has_log_blob(log))
                     .map(|log| log.id.clone()).collect()
@@ -460,21 +447,21 @@ impl VaultRuntime {
                 Default::default()
             };
             let inserted = edit(logs)?;
+            netcatty_domain::session_log::apply_connection_history_limits_with_replays(
+                logs, inserted,
+                |log| if native { secret_seal::has_log_replay(&root_dir, log) }
+                    else { log.terminal_data.is_some() || secret_seal::has_log_blob(log) },
+                secret_seal::clear_log_replay,
+            );
             if native {
-                netcatty_domain::session_log::apply_connection_history_limits_with_replays(
-                    logs, inserted,
-                    |log| secret_seal::has_log_replay(&root_dir, log),
-                    secret_seal::clear_log_replay,
-                );
-                secret_seal::write_connection_log_blobs_and_project(&root_dir, logs, true)?;
+                secret_seal::write_connection_log_blobs_and_project(&root_dir, logs)?;
                 let retained: std::collections::HashSet<&str> = logs.iter()
                     .filter(|log| secret_seal::has_log_blob(log)).map(|log| log.id.as_str()).collect();
                 prune_logs = previous_blobs.iter().any(|id| !retained.contains(id.as_str()));
-                committed = logs.clone();
-            } else {
-                netcatty_domain::session_log::apply_connection_history_limits(logs, inserted);
-                committed = logs.clone();
-                secret_seal::externalize_connection_log_blobs(&root_dir, logs)?;
+            }
+            committed = logs.clone();
+            if !native {
+                secret_seal::project_connection_logs_for_disk(&mut committed);
             }
             Ok(())
         })?;
@@ -487,11 +474,13 @@ impl VaultRuntime {
         Ok(())
     }
 
-    /// Lazy-load a connection log's terminal replay blob from memory or the sidecar store (`11a1-046`).
+    /// Shared profiles keep replay text in Chromium's entries store.
     pub fn load_connection_log_terminal_data(&self, id: &str) -> Option<Arc<str>> {
         let log = self.snapshot.connection_logs.iter().find(|log| log.id == id)?;
         log.terminal_data.clone().or_else(|| {
-            if secret_seal::has_log_blob(log) {
+            if self.store.shares_desktop() {
+                FileVaultStore::desktop_replay(self.root_dir(), id)?.ok()?.map(Arc::from)
+            } else if secret_seal::has_log_blob(log) {
                 secret_seal::read_log_blob(self.root_dir(), id)
             } else {
                 None
