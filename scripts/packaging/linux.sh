@@ -39,6 +39,7 @@ Type=Application
 Name=Netcatty
 Exec=netcatty %U
 Icon=netcatty
+StartupWMClass=netcatty
 Categories=Network;TerminalEmulator;
 MimeType=x-scheme-handler/ssh;x-scheme-handler/telnet;x-scheme-handler/jms;
 DESKTOP

@@ -394,6 +394,8 @@ fn open_main_window(
 
 fn shell_window_options(title: &str, bounds: WindowBounds, minimum: Size<Pixels>, window_background: WindowBackgroundAppearance) -> WindowOptions {
     WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(title.to_owned().into()),

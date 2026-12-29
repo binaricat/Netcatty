@@ -535,6 +535,18 @@ mod tests {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_window_app_id_matches_desktop_entry() {
+        let options = crate::shell_window_options(
+            crate::WINDOW_TITLE,
+            WindowBounds::Windowed(rect(0., 0., 1200., 800.)),
+            size(px(640.), px(420.)),
+            WindowBackgroundAppearance::Opaque,
+        );
+        assert_eq!(options.app_id, Some("netcatty".into()));
+    }
+
     #[test]
     fn requested_zoom_ignores_transient_fill_but_accepts_manual_fill() {
         let area = rect(0., 27., 1600., 825.);

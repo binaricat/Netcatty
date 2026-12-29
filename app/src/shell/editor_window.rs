@@ -55,6 +55,8 @@ impl NetcattyShell {
                     window.display(cx).map(|display| display.id())
                 }).ok().flatten());
             let options = WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some("netcatty".into()),
                 display_id,
                 window_bounds: Some(WindowBounds::centered(display_id, size(px(1100.), px(760.)), cx)),
                 window_min_size: Some(size(px(640.), px(420.))),
