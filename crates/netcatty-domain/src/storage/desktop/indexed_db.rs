@@ -538,12 +538,12 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
     Ok(())
 }
 
-pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<bool, DomainError> {
+pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value, deferred: bool) -> std::result::Result<bool, DomainError> {
     let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
     if db.recovering() && blocked(recovery.as_deref()).is_err() {
         db.malformed();
     }
-    let read = if exists(&data.root) {
+    let read = if deferred || exists(&data.root) {
         Imported::read(&data.root, recovery.as_deref())
     } else {
         Ok(Imported::default())
@@ -556,6 +556,7 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
         return Err(invalid());
         #[cfg(target_os="macos")]
         {
+            if deferred { return Err(invalid()); }
             db.malformed();
             return Ok(false);
         }
@@ -583,6 +584,9 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
     }
     let recognized =
         items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;
+    // Return a separate chat list for the caller to merge by ID. Never clear
+    // the current list on a failed read or overwrite chats created meanwhile.
+    if deferred { doc["payload"]["aiSessions"] = Value::Null; }
     items.attach(doc);
     Ok(recognized)
 }

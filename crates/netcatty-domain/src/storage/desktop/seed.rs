@@ -36,10 +36,8 @@ impl Reader for Db {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) struct Recovery<'a>(pub(super) &'a Db, pub(super) &'a std::cell::Cell<bool>);
 
-#[cfg(any(target_os = "linux", windows))]
 impl Reader for Recovery<'_> {
     fn malformed(&self) {
         self.1.set(true);
@@ -49,29 +47,31 @@ impl Reader for Recovery<'_> {
     }
 
     fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
-        // first_run::Db::read can fail only in Chromium string decoding.
-        match self.0.read(key) {
-            Ok(value) => Ok(value),
-            Err(_) => {
-                self.malformed();
-                // An unreadable marker must not resurrect old history or
-                // override a quarantine. Keep presence distinct from absence.
-                Ok(match key {
-                    completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
-                    "netcatty_restore_previous_session_v1"
-                    | "netcatty_ssh_deep_link_enabled_v1"
-                    | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
-                    "netcatty_connection_log_terminal_data_rev_v1"
-                    | "netcatty_ai_sessions_idb_recovery_v1"
-                    | "netcatty_ai_privacy_v1"
-                    | "netcatty_ai_external_mcp_redaction_v1"
-                    | "netcatty_ai_command_blocklist_v1"
-                    | "netcatty_term_settings_v1"
-                    | "netcatty_ai_active_session_map_v1" => Some(String::new()),
-                    _ => None,
-                })
+        let malformed = || {
+            self.malformed();
+            // An unreadable marker must not resurrect old history or
+            // override a quarantine. Keep presence distinct from absence.
+            match key {
+                completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
+                "netcatty_restore_previous_session_v1"
+                | "netcatty_ssh_deep_link_enabled_v1"
+                | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
+                "netcatty_connection_log_terminal_data_rev_v1"
+                | "netcatty_ai_sessions_idb_recovery_v1"
+                | "netcatty_ai_privacy_v1"
+                | "netcatty_ai_external_mcp_redaction_v1"
+                | "netcatty_ai_command_blocklist_v1"
+                | "netcatty_term_settings_v1"
+                | "netcatty_ai_active_session_map_v1" => Some(String::new()),
+                _ => None,
             }
-        }
+        };
+        // A live macOS database can also report I/O errors. Only decoding
+        // failures are recoverable, just as in the in-memory snapshot.
+        #[cfg(target_os = "macos")]
+        return self.0.read_optional(key, malformed);
+        #[cfg(any(target_os = "linux", windows))]
+        Ok(self.0.read(key).unwrap_or_else(|_| malformed()))
     }
 }
 
@@ -185,10 +185,7 @@ impl Desktop {
     }
 
     pub(super) fn recover_history_without_indexed_db(&self, doc: &mut Value, partial: &mut bool) -> Result<(), DomainError> {
-        #[cfg(any(target_os = "linux", windows))]
         let db = &Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        #[cfg(target_os = "macos")]
-        let db = { let _ = partial; self };
         self.seed_history_from(db, doc, false).map(|_| ())
     }
 
@@ -257,7 +254,7 @@ impl Desktop {
             doc[field] = Value::Array(rows);
         }
         let completions = completions::seed(db, doc)?;
-        let history = include_indexed_db && indexed_db::seed(self, db, doc)?;
+        let history = include_indexed_db && indexed_db::seed(self, db, doc, false)?;
         Ok(browser::seed(&self.root, doc) || history || completions)
     }
 }
