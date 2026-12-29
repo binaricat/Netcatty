@@ -71,13 +71,21 @@ impl TrustedHostKeys {
             };
             let fp = get_known_host_fingerprint(&record);
             record.fingerprint_sha256 = format!("SHA256:{fp}");
+            // Wire bytes stored as text cannot be hashed after UTF-8 replacement.
+            // The verifier checks that text against the actual packet as well as the pin.
+            let wire_text = h.public_key.starts_with('\0');
             // Never let insertion order resolve conflicting history, including
             // a third matching row after two disagreeing ones.
-            if fp.is_empty() || fp != fingerprint_from_public_key(&h.public_key)
+            if fp.is_empty() || (wire_text && h.fingerprint.is_none())
+                || (!wire_text && fp != fingerprint_from_public_key(&h.public_key))
                 || records.get(&key).and_then(Option::as_ref).is_some_and(|prior| {
                     prior.fingerprint_sha256 != record.fingerprint_sha256
-                        || prior.public_key_openssh.split_whitespace().take(2)
-                            .ne(h.public_key.split_whitespace().take(2))
+                        || if wire_text || prior.public_key_openssh.starts_with('\0') {
+                            prior.public_key_openssh != h.public_key
+                        } else {
+                            prior.public_key_openssh.split_whitespace().take(2)
+                                .ne(h.public_key.split_whitespace().take(2))
+                        }
                 })
             {
                 records.insert(key, None);

@@ -273,6 +273,16 @@ async fn host_key_verifier_handles_accept_all_save_rekey_and_mismatch() {
         key1.fingerprint(HashAlg::Sha256).to_string()
     );
 
+    for (material, expected) in [(&key1, true), (&key2, false)] {
+        let text_store = Arc::new(InMemoryHostKeyStore::new());
+        text_store.save(KnownHostRecord {
+            public_key_openssh: String::from_utf8_lossy(&material.to_bytes().unwrap()).into_owned(),
+            ..saved.clone()
+        });
+        let (mut verifier, _) = make_handler(HostKeyPolicy::Strict, text_store);
+        assert_eq!(verifier.check_server_key(&wrap(&key1)).await.unwrap(), expected);
+    }
+
     // 3. Synchronous rekey with same key succeeds; different key on rekey is rejected.
     assert!(h_prompt.check_server_key(&wrap(&key1)).await.unwrap());
     assert!(!h_prompt.check_server_key(&wrap(&key2)).await.unwrap());

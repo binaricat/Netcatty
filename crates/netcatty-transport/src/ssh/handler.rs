@@ -107,8 +107,14 @@ impl Handler for NetcattySshHandler {
             }
         }
 
-        let conflict = self.host_key_store.has_conflict(&self.hostname, self.port, &key_type);
-        let previous_fingerprint = match classify_host_key(&candidates, &key_type, &fingerprint) {
+        let classification = classify_host_key(&candidates, &key_type, &fingerprint);
+        // A text rendering of wire bytes is lossy. It can veto an otherwise
+        // matching fingerprint, but must never establish trust by itself.
+        let conflict = self.host_key_store.has_conflict(&self.hostname, self.port, &key_type)
+            || matches!(&classification, HostKeyClassification::Trusted(pin)
+                if pin.public_key_openssh.starts_with('\0')
+                    && pin.public_key_openssh != String::from_utf8_lossy(&raw_bytes));
+        let previous_fingerprint = match classification {
             // No single previous fingerprint is authoritative. Require an
             // explicit decision even if the system file lists this key.
             _ if conflict => None,
