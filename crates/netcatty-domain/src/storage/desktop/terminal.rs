@@ -232,7 +232,7 @@ pub(super) fn seed_toolbar(
 impl crate::FileVaultStore {
     pub fn desktop_network_device_tip_seen(root: &std::path::Path, id: &str) -> Result<bool, DomainError> {
         let Some(data) = super::active(root) else { return Ok(false) };
-        read_device_tip(&data.db,id)
+        read_device_tip(data.db.as_ref(), id)
     }
 
     pub fn desktop_terminal_encoding(
@@ -245,7 +245,7 @@ impl crate::FileVaultStore {
         let Some(data) = super::active(root) else {
             return Ok(None);
         };
-        read_encoding(&data.db, key)
+        read_encoding(data.db.as_ref(), key)
     }
 }
 

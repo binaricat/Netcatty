@@ -123,7 +123,7 @@ pub(super) fn active(root: &Path) -> Option<Arc<Desktop>> {
         .map(|(_, d)| d.clone())
 }
 pub(super) struct Desktop {
-    db: Db,
+    db: Arc<Db>,
     root: PathBuf,
     fields: Fields,
     slots: Mutex<records::Slots>,
@@ -179,7 +179,7 @@ impl Desktop {
         keychain: Arc<dyn SecretStore>,
         other: Arc<dyn SecretStore>,
     ) -> Result<Arc<Self>, DomainError> {
-        let db = Db::open(&root)?;
+        let db = Arc::new(Db::open(&root)?);
         let reader = db.startup()?;
         check_vault_apply(reader.read(APPLY_IN_PROGRESS)?)?;
         let mut partial = false;
@@ -204,8 +204,10 @@ impl Desktop {
         drop(reader);
         #[cfg(target_os = "macos")]
         let fields = Fields::new(keychain);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let fields = Fields::new(&root, keychain);
+        #[cfg(target_os = "linux")]
+        let fields = Fields::new(&root, db.clone(), keychain);
         let host_count = view["hosts"].as_array().map_or(0, Vec::len);
         let (host_loss, other_loss) = records::select(&fields, &mut view, proxy)?;
         partial |= other_loss;

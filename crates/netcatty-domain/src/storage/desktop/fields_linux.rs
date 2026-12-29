@@ -1,25 +1,36 @@
 //! Electron Linux safeStorage fields. Only the desktop keyring holds the key.
 use super::first_run::credentials::{decrypt, encrypt, profile_key};
-use super::{invalid, DomainError, SecretStore, BASE64};
+use super::{invalid, Db, DomainError, SecretStore, BASE64};
 use base64::Engine as _;
-use std::{path::Path, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use zeroize::Zeroizing;
 
-pub(super) struct Fields;
+pub(super) struct Fields {
+    root: PathBuf,
+    request: Mutex<Option<Arc<Db>>>,
+}
 
 impl Fields {
-    pub(super) fn new(_: &Path, _: Arc<dyn SecretStore>) -> Self {
-        Self
+    pub(super) fn new(root: &Path, db: Arc<Db>, _: Arc<dyn SecretStore>) -> Self {
+        Self { root: root.to_owned(), request: Mutex::new(Some(db)) }
     }
 
-    pub(super) fn initialize_fresh() {
-        // The blocking D-Bus client owns its runtime. Non-secret edits still
-        // work without a keyring; seal() will fail closed on every secret write.
-        let _ = std::thread::spawn(super::first_run::credentials::initialize_fresh).join();
+    fn write_key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
+        // Serialize first writers, not the whole session. Reads never create keys.
+        let mut request = self.request.lock().map_err(|_| invalid())?;
+        if let Some(db) = request.as_ref() {
+            db.finish_key_request(&self.root, || {
+                std::thread::spawn(super::first_run::credentials::initialize_fresh)
+                    .join().map_err(|_| invalid())?
+            })?;
+            *request = None;
+        }
+        drop(request);
+        profile_key()
     }
 
     pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
-        refresh.then(|| profile_key().is_ok())
+        refresh.then(|| self.write_key().is_ok())
     }
 
     fn blob(text: &str) -> Option<Vec<u8>> {
@@ -74,7 +85,7 @@ impl Fields {
         if text.starts_with("enc:") {
             return Err(invalid());
         }
-        encrypt(&*profile_key()?, text)
+        encrypt(&*self.write_key()?, text)
     }
 }
 
@@ -84,7 +95,7 @@ mod tests {
 
     #[test]
     fn linux_fields_reject_plaintext_foreign_and_truncated_records() {
-        let fields = Fields;
+        let fields = Fields { root: PathBuf::new(), request: Mutex::new(None) };
         for raw in ["plain", "enc:v1:!", "enc:v2:unknown"] {
             assert!(fields.open(raw).is_err());
             assert!(!fields.inline_reader()(raw));

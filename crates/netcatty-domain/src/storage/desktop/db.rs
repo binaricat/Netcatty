@@ -42,6 +42,8 @@ impl db_key::Key for Key {
     }
 }
 const META: &[u8] = b"META:app://netcatty";
+#[cfg(any(target_os = "linux", test))]
+const KEY_REQUEST: &[u8] = b"NETCATTY:pending-safe-storage-key";
 const PREFIX: &[u8] = b"_app://netcatty\0";
 fn key(name: &str) -> Key {
     Key(format!("_app://netcatty\0\x01{name}").into_bytes())
@@ -166,6 +168,14 @@ impl Db {
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
+        #[cfg(all(target_os = "linux", not(test)))]
+        let request_key = crate::profile_directory::profile_directory().as_deref() == Some(root);
+        #[cfg(any(not(target_os = "linux"), test))]
+        let request_key = false;
+        Self::open_profile(root, request_key)
+    }
+
+    fn open_profile(root: &Path, _request_key: bool) -> Result<Self, DomainError> {
         let path = root.join("Local Storage/leveldb");
         let _name = path.to_str().ok_or_else(invalid)?;
         #[cfg(windows)]
@@ -190,17 +200,30 @@ impl Db {
             let mut batch = Writebatch::new();
             batch.put(Key(b"VERSION".to_vec()), b"1");
             batch.put(Key(META.to_vec()), &[8, 1, 16, 0]);
+            // Only the exclusive creator can request a first key. Keep the request
+            // outside Chromium's origin so no preference or export can grant it.
+            #[cfg(any(target_os = "linux", test))]
+            if _request_key && !root.join("Local State").try_exists().unwrap_or(true) {
+                batch.put(Key(KEY_REQUEST.to_vec()), b"pending");
+            }
             let mut options = WriteOptions::new();
             options.sync = true;
             db.0.write(options, &batch).map_err(|_| invalid())?;
-            #[cfg(all(target_os = "linux", not(test)))]
-            if crate::profile_directory::profile_directory().as_deref() == Some(root)
-                && !root.join("Local State").try_exists().unwrap_or(true)
-            {
-                Fields::initialize_fresh();
-            }
         }
         Ok(db)
+    }
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn finish_key_request(&self, root: &Path, provision: impl FnOnce() -> Result<(), DomainError>) -> Result<(), DomainError> {
+        if self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() != Some(b"pending") {
+            return Ok(());
+        }
+        // Electron may have taken ownership since the last unsuccessful attempt.
+        if !root.join("Local State").try_exists().map_err(|_| invalid())? {
+            provision()?;
+        }
+        let mut options = WriteOptions::new();
+        options.sync = true;
+        self.0.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
         let reader = Startup(self.0.iter(read_options()));
@@ -268,6 +291,27 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_unfinished_first_key_request_survives_reopening() {
+        for electron in [false, true] {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let db = Db::open_profile(&root, true).unwrap();
+            assert!(db.finish_key_request(&root, || Err(invalid())).is_err());
+            db.commit(&[("theme", Some("dark".into()))]).unwrap();
+            drop(db);
+            if electron { fs::write(root.join("Local State"), "{}").unwrap(); }
+            let db = Db::open_profile(&root, true).unwrap();
+            assert_eq!(db.read("theme").unwrap().as_deref(), Some("dark"));
+            let mut created = false;
+            db.finish_key_request(&root, || { created = true; Ok(()) }).unwrap();
+            assert_eq!(created, !electron);
+            drop(db);
+            if electron { fs::remove_file(root.join("Local State")).unwrap(); }
+            Db::open_profile(&root, true).unwrap().finish_key_request(&root, || panic!("replaced key")).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn startup_skips_large_neighbors_and_rejects_corrupt_blocks() {
         use leveldb::compaction::Compaction;

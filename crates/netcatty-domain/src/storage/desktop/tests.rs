@@ -625,7 +625,7 @@ fn clearing_history_preserves_unreadable_rows_and_ignores_retired_replay_map() {
     ]);
     {
         let store = f.store();
-        let db = &store.desktop.as_ref().unwrap().db;
+        let db = store.desktop.as_ref().unwrap().db.as_ref();
         let mut settings = crate::models::AppSettings::default();
         preferences::seed(db, &mut settings).unwrap();
         assert_eq!(settings.theme, "dark");

@@ -220,7 +220,7 @@ impl Desktop {
 impl FileVaultStore {
     /// Read a count only. Never prune backups as a side effect of opening the profile.
     pub fn desktop_backup_retention(&self) -> Result<Option<usize>, DomainError> {
-        Self::read_retention(&self.desktop.as_ref().ok_or_else(invalid)?.db)
+        Self::read_retention(self.desktop.as_ref().ok_or_else(invalid)?.db.as_ref())
     }
 
     pub fn set_desktop_backup_retention(&self, count: usize) -> Result<(), DomainError> {
