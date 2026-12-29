@@ -102,6 +102,10 @@ impl SettingsRuntime {
             envelope.app_lock_verifier = replacement;
             Ok(())
         })?;
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(previous) = previous {
+            netcatty_domain::FileVaultStore::preserve_desktop_media(&self.root_dir, &previous);
+        }
         Ok(())
     }
 }

@@ -4,13 +4,44 @@ use super::*;
 use crate::AppLockVerifier;
 
 #[cfg(any(target_os = "linux", windows))]
-fn authorized(record: &Value, unlocked: Option<&AppLockVerifier>) -> bool {
+fn receipt(local: &Path, source: &Path, verifier: &AppLockVerifier) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(source.as_os_str().as_encoded_bytes());
+    hash.update(serde_json::to_vec(verifier).unwrap());
+    local.join(format!(".desktop-media-{:x}", hash.finalize()))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn authorized(
+    local: &Path,
+    source: &Path,
+    record: &Value,
+    unlocked: Option<&AppLockVerifier>,
+) -> bool {
     record["enabled"] == false
-        || unlocked
-            .is_some_and(|v| FileVaultStore::import_verifier(record).as_ref().ok() == Some(v))
+        || FileVaultStore::import_verifier(record)
+            .is_ok_and(|v| unlocked == Some(&v) || receipt(local, source, &v).is_file())
 }
 
 impl FileVaultStore {
+    // Only after a verified password change or disable. No verifier or path is copied.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn preserve_desktop_media(local: &Path, previous: &AppLockVerifier) {
+        if crate::profile_directory::profile_directory().as_deref() != Some(local) {
+            return;
+        }
+        let Some(root) = first_run::electron_root() else {
+            return;
+        };
+        let Ok(record) = browser::lock_record(&root) else {
+            return;
+        };
+        if Self::import_verifier(&record).as_ref().ok() == Some(previous) {
+            let _ = fs::File::create_new(receipt(local, &root, previous));
+        }
+    }
+
     pub fn desktop_recording(
         local: &Path,
         log: &str,
@@ -30,7 +61,7 @@ impl FileVaultStore {
         {
             let root = first_run::electron_root()?;
             let record = browser::lock_record(&root).ok()?;
-            if !authorized(&record, _unlocked) {
+            if !authorized(local, &root, &record, _unlocked) {
                 return None;
             }
             let db = Db::open(&root).ok()?;
@@ -75,11 +106,19 @@ fn locked_recording_requires_the_same_unlocked_verifier() {
         .unwrap();
     let record = json!({"enabled":true,"passwordVerifier":verifier,"timeoutMinutes":5,
         "systemUnlockEnabled":false,"systemUnlockAutoPromptEnabled":false});
-    assert!(!authorized(&record, None));
-    assert!(authorized(&record, Some(&verifier)));
-    let mut other = verifier;
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("source");
+    assert!(!authorized(&dir, &source, &record, None));
+    assert!(authorized(&dir, &source, &record, Some(&verifier)));
+    let mut other = verifier.clone();
     other.iterations += 1;
-    assert!(!authorized(&record, Some(&other)));
+    assert!(!authorized(&dir, &source, &record, Some(&other)));
+    fs::File::create_new(receipt(&dir, &source, &verifier)).unwrap();
+    assert!(authorized(&dir, &source, &record, Some(&other)));
+    assert!(authorized(&dir, &source, &record, None));
+    assert!(!authorized(&dir, &dir.join("other"), &record, None));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]

@@ -3,16 +3,8 @@ use crate::chrome::vault::logs::desktop::{Action, MediaStatus};
 use crate::runtime::rdp_vnc_runtime::playback::{self, Decoded};
 
 impl NetcattyShell {
-    fn playback_verifier(&self, cx: &Context<Self>) -> Option<netcatty_domain::AppLockVerifier> {
-        if self.app_locked || self.app_lock_runtime.read(cx).is_locked() {
-            return None;
-        }
-        self.settings_runtime.as_ref().filter(|rt| rt.is_app_lock_configured())?
-            .app_lock_verifier().cloned()
-    }
-
     pub(super) fn sync_desktop_playback(&mut self, cx: &mut Context<Self>) {
-        let unlocked = self.playback_verifier(cx);
+        if self.app_locked || self.app_lock_runtime.read(cx).is_locked() { return; }
         let tab = self.active_tab_id.clone();
         let Some(replay) = self.log_replays.get_mut(&tab) else {
             return;
@@ -22,6 +14,8 @@ impl NetcattyShell {
             .controls_focus
             .get_or_insert_with(|| cx.focus_handle());
         let Some(log) = replay.logs.first() else { return };
+        let unlocked = self.settings_runtime.as_ref().filter(|rt| rt.is_app_lock_configured())
+            .and_then(|rt| rt.app_lock_verifier());
         let poster = if let Some(clip) = replay.playback.clip(log) {
             clip.has_thumbnail.unwrap_or(false).then_some(clip.id.as_str())
         } else {
@@ -32,7 +26,7 @@ impl NetcattyShell {
                 let path = self
                     .vault_runtime
                     .as_ref()
-                    .and_then(|v| playback::read_path(v.root_dir(), &log.id, id, true, unlocked.as_ref()).ok())
+                    .and_then(|v| playback::read_path(v.root_dir(), &log.id, id, true, unlocked).ok())
                     .filter(|p| {
                         std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
                     });
@@ -57,7 +51,7 @@ impl NetcattyShell {
         let Some(v) = self.vault_runtime.as_ref() else {
             return;
         };
-        let path = match playback::read_path(v.root_dir(), &log.id, &id, false, unlocked.as_ref()) {
+        let path = match playback::read_path(v.root_dir(), &log.id, &id, false, unlocked) {
             Ok(path) => path,
             Err(e) => {
                 state.status = MediaStatus::Error(e);
@@ -123,7 +117,7 @@ impl NetcattyShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unlocked = self.playback_verifier(cx);
+        if self.app_locked || self.app_lock_runtime.read(cx).is_locked() { return; }
         let tab = self.active_tab_id.clone();
         let Some(replay) = self.log_replays.get_mut(&tab) else {
             return;
@@ -210,7 +204,9 @@ impl NetcattyShell {
                 let Some(v) = self.vault_runtime.as_ref() else {
                     return;
                 };
-                let path = match playback::read_path(v.root_dir(), &log.id, &selected, false, unlocked.as_ref()) {
+                let unlocked = self.settings_runtime.as_ref().filter(|rt| rt.is_app_lock_configured())
+                    .and_then(|rt| rt.app_lock_verifier());
+                let path = match playback::read_path(v.root_dir(), &log.id, &selected, false, unlocked) {
                     Ok(p) => p,
                     Err(e) => {
                         toast_error(e, None);
