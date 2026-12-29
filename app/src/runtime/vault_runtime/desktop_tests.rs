@@ -476,18 +476,18 @@ fn shared_ai_keys_and_both_sync_algorithms() {
 
 #[test]
 #[ignore = "requires disposable Electron with its fake Keychain"]
-fn desktop_system_preferences_are_seeded_once_from_electron() {
+fn desktop_system_preferences_round_trip_with_electron() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     use netcatty_domain::session_log::live::LogFormat;
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
+    let canonical = profile.path().canonicalize().unwrap();
+    let root = canonical.as_path();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-system", 0);
     {
-        let vault = open(root, state.path());
+        let vault = open(root, root);
         use crate::chrome::remote_desktop_pane::AuditLogStore;
-        let audit_path = state.path().join("remote_desktop_audit_log.json");
+        let audit_path = root.join("remote_desktop_audit_log.json");
         let mut audit = AuditLogStore::from_disk(audit_path.clone());
         let rows = audit.list(Some("lab"));
         assert_eq!(rows.len(), 2);
@@ -501,16 +501,18 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         audit.clear(None);
         assert!(AuditLogStore::from_disk(audit_path).list(None).is_empty());
         let backups = vault.local_backups_dir();
-        assert!(backups.starts_with(state.path()) || backups.starts_with(root));
-        fs::create_dir_all(&backups).unwrap();
-        for index in 0..33 {
-            fs::write(backups.join(format!("backup-fixture-{index}.json")), "{}").unwrap();
+        assert_eq!(backups, root.join("vault-backups"));
+        let source = vault.create_local_backup("before_restore").unwrap().unwrap();
+        let mut item: serde_json::Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        for index in 0..32 {
+            item["id"] = uuid::Uuid::new_v4().to_string().into();
+            fs::write(backups.join(format!("vault-backup-fixture-{index}.json")), item.to_string()).unwrap();
         }
         assert_eq!(vault.local_backup_retention(), 31);
         assert_eq!(vault.list_local_backups().unwrap().len(), 33);
         assert_eq!(vault.set_local_backup_retention(41).unwrap(), 41);
         assert_eq!(vault.local_backup_retention(), 41);
-        let load = || SettingsRuntime::open_in_dir(state.path().into()).unwrap();
+        let load = || SettingsRuntime::open_in_dir(root.into()).unwrap();
         let mut initial = load();
         assert!(!initial.automatic_updates());
         assert!(initial.dismissed_release("1.8.4"));
@@ -527,7 +529,7 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         let mut portable = SyncPayload::default();
         initial.export_cloud_preferences(&mut portable).unwrap();
         let raw = portable.raw_settings_json.unwrap().to_string();
-        for forbidden in [vars, "本机测试", "autoUpdateEnabled", "netcatty_update_", "file:///fixture-only"] {
+        for forbidden in [vars, "本机测试", "autoUpdateEnabled", "netcatty_update_", "file:///fixture-only", "externalMcpEnabled", "netcatty_ai_external_mcp_"] {
             assert!(!raw.contains(forbidden), "device preference leaked: {forbidden}");
         }
         assert!(initial.ssh_debug_enabled());
@@ -603,11 +605,11 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         let mcp = initial.external_mcp_config();
         assert_eq!(mcp.idle_timeout_ms, 21 * 60_000);
         assert_eq!(mcp.mode, netcatty_transport::external_mcp_loopback::ExternalMcpMode::Persistent);
-        assert!(!settings.external_mcp_enabled);
+        assert!(settings.external_mcp_enabled);
         let http = initial.http_preferences();
         assert_eq!(http.port, 29402);
-        assert!(!http.enabled && !http.allow_custom_bind);
-        assert!(http.address().unwrap().ip().is_loopback());
+        assert!(!http.enabled && http.allow_custom_bind);
+        assert!(http.address().unwrap().ip().is_unspecified());
         assert!(initial.saved_ai_privacy().unwrap().unwrap().redact_private_ips);
         let nav = initial.local_ui::<serde_json::Value>("netcatty_vault_nav_config_v1").unwrap();
         assert_eq!(nav["order"][0], "notes");
@@ -635,7 +637,14 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert_eq!(prefs["showTrayIcon"], true);
         assert_eq!(prefs["globalHotkeyEnabled"], false);
         assert_eq!(prefs["globalHotkey"], "⌃ + F8");
+        let mut next = http.clone();
+        next.enabled = true;
+        next.allow_custom_bind = false;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        initial.apply_mcp_http(&http, &next, rt.handle()).unwrap();
+        assert_eq!(load().http_preferences(), next);
         initial.update_settings(|s| {
+            s.external_mcp_enabled = false;
             s.window_opacity = 0.79;
             s.extras.get_mut("systemPrefs").unwrap()["autoUpdateEnabled"] = true.into();
             s.extras.get_mut(vars).unwrap()["deploy"]["env"] = "new local".into();
@@ -839,6 +848,10 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert_eq!(vault.store.list_backups().unwrap(), entries);
     vault.restore_local_backup(&source.path).unwrap();
     check(&vault, "fixture-restored", "restored-phrase");
+    assert!(!settings().settings().external_mcp_enabled);
+    assert!(!settings().http_preferences().enabled);
+    assert!(!settings().http_preferences().allow_custom_bind);
+    assert!(!crate::runtime::cloud_connections::list(&settings()).contains_key("webdav"));
     assert_eq!(vault.payload().known_hosts.len(), 1);
     assert_eq!(settings().settings().terminal_font_size, 22.);
     assert_eq!(settings().settings().theme, "light");

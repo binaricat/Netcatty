@@ -246,19 +246,24 @@ app
       );
     } else if (mode === "check-system") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
-      assert.equal(saved.netcatty_auto_update_enabled_v1, "false");
+      assert.equal(saved.netcatty_ai_external_mcp_enabled_v1, "false");
+      assert.equal(saved.netcatty_ai_external_mcp_http_enabled_v1, "true");
+      assert.equal(saved.netcatty_ai_external_mcp_http_allow_custom_bind_v1, "false");
+      assert.equal(saved.netcatty_auto_update_enabled_v1, "true");
       assert.equal(saved.netcatty_update_last_check_v1, "1710000000123");
-      assert.equal(saved.netcatty_update_dismissed_version_v1, "1.8.4");
+      assert.equal(saved.netcatty_update_dismissed_version_v1, "1.9.0");
       assert.equal(JSON.parse(saved.netcatty_update_latest_release_v1).assets[0].url, "file:///fixture-only");
-      assert.equal(JSON.parse(saved.netcatty_snippet_var_values_v1).deploy.env, "本机测试");
-      assert.equal(JSON.parse(saved.netcatty_remote_desktop_ai_audit_v1).length, 3);
-      assert.equal(JSON.parse(saved.netcatty_window_opacity_v1).preferredOpacity, 0.62);
-      assert.equal(saved.netcatty_vault_notes_editor_mode_v1, "source");
-      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).defaultEditor, "custom");
-      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).terminalRequestsEnabled, false);
-      assert.equal(saved.netcatty_ai_command_timeout_v1, "43");
-      assert.equal(saved.netcatty_local_vault_backup_max_count_v1, "31.6");
-      assert.equal(saved.netcatty_ssh_debug_logs_enabled_v1, "true");
+      assert.equal(JSON.parse(saved.netcatty_snippet_var_values_v1).deploy.env, "new local");
+      assert.equal(saved.netcatty_remote_desktop_ai_audit_v1, undefined);
+      const opacity = JSON.parse(saved.netcatty_window_opacity_v1);
+      assert.equal(opacity.opacity, Math.fround(0.79));
+      assert.equal(opacity.preferredOpacity, Math.fround(0.79));
+      assert.equal(saved.netcatty_vault_notes_editor_mode_v1, "preview");
+      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).defaultEditor, "vscode");
+      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).terminalRequestsEnabled, true);
+      assert.equal(saved.netcatty_ai_command_timeout_v1, "68");
+      assert.equal(saved.netcatty_local_vault_backup_max_count_v1, "41");
+      assert.equal(saved.netcatty_ssh_debug_logs_enabled_v1, "false");
       assert.equal(saved.netcatty_session_logs_dir_v1, path.join(root, "记录"));
       assert.equal(saved.netcatty_toggle_window_hotkey_v1, "⌃ + F8");
     } else if (mode === "seed" || mode === "seed-backup" || mode === "hold" || mode === "seed-ai") {
@@ -326,6 +331,9 @@ app
         const service = bridge.createVaultBackupService({ app, safeStorage });
         const payload = {
           settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 },
+            externalMcpEnabled: true, netcatty_ai_external_mcp_http_enabled_v1: true,
+            netcatty_ai_external_mcp_http_allow_custom_bind_v1: true,
+            cloudProviderConnections: { webdav: { config: { allowInsecure: true } } },
             defaultProxyProfileId: "restored-proxy",
             ai: { providers: [{id:"restored", providerId:"openai", name:"Test", enabled:true}] } },
           proxyProfiles: [{id:"restored-proxy", label:"Test", createdAt:1,

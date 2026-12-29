@@ -4,6 +4,9 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+pub(super) const MCP_ENABLED: &str = "netcatty_ai_external_mcp_enabled_v1";
+pub(super) const HTTP_ENABLED: &str = "netcatty_ai_external_mcp_http_enabled_v1";
+pub(super) const HTTP_CUSTOM: &str = "netcatty_ai_external_mcp_http_allow_custom_bind_v1";
 pub(super) const AGENTS: &str = "netcatty_ai_external_agents_v1";
 pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyReselect", "netcatty_catty_reselect_v1"),
@@ -172,8 +175,8 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     if let Some(raw) = db.read(key)? {
         initial.local_ui.insert(key.into(), Value::String(raw));
     }
-    // Preserve device preferences without activating the service, exporting
-    // grants or authorizing a non-loopback bind on this installation.
+    // These grants belong to the mounted device, not to portable AI settings.
+    initial.settings.external_mcp_enabled = db.flag(MCP_ENABLED)?.unwrap_or(false);
     for key in [
         "netcatty_ai_external_mcp_idle_timeout_minutes_v1",
         "netcatty_ai_session_idle_timeout_minutes_v1",
@@ -207,16 +210,20 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
             initial.local_ui.insert(key.into(), value.into());
         }
     }
-    // Preserve valid address drafts but require a fresh local opt-in before
-    // listening or binding beyond loopback on the destination machine.
-    let port = db.read("netcatty_ai_external_mcp_http_port_v1")?
-        .and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p >= 1024);
+    let enabled = db.flag(HTTP_ENABLED)?;
+    let custom = db.flag(HTTP_CUSTOM)?;
+    let raw_port = db.read("netcatty_ai_external_mcp_http_port_v1")?;
+    let port = raw_port.as_deref().and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p >= 1024);
     let listen = db.read("netcatty_ai_external_mcp_http_listen_address_v1")?
         .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::literal(s).is_some());
     let client = db.read("netcatty_ai_external_mcp_http_client_host_v1")?
         .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::client_literal(s).is_some());
-    if port.is_some() || listen.is_some() || client.is_some() {
-        let mut http = serde_json::json!({"enabled":false,"allowCustomBind":false});
+    if enabled.is_some() || custom.is_some() || port.is_some() || listen.is_some() || client.is_some() {
+        let invalid_bind = custom == Some(true) && listen.is_none();
+        let mut http = serde_json::json!({
+            "enabled": enabled == Some(true) && !invalid_bind && (raw_port.is_none() || port.is_some()),
+            "allowCustomBind": custom == Some(true) && !invalid_bind,
+        });
         if let Some(port) = port { http["port"] = port.into(); }
         if let Some(addr) = listen { http["listenAddress"] = addr.into(); }
         if let Some(host) = client { http["clientHost"] = host.into(); }

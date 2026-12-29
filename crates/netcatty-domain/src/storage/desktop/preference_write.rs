@@ -190,6 +190,11 @@ impl FileVaultStore {
     pub fn save_desktop_preferences(root: &Path, before: &SettingsDiskEnvelope, after: &SettingsDiskEnvelope) -> Result<bool, DomainError> {
         let Some(data) = active(root).filter(|d| d.root == root) else { return Ok(false) };
         let mut updates = data.preference_edits(before, after)?;
+        // Only local settings writes can change startup authority. Cloud and
+        // restore transactions use preference_edits directly.
+        if before.settings.external_mcp_enabled != after.settings.external_mcp_enabled {
+            updates.insert(chat::MCP_ENABLED.into(), Some(after.settings.external_mcp_enabled.to_string()));
+        }
         let sync = |env: &SettingsDiskEnvelope| env.settings.extras.get("syncPrefs").cloned().unwrap_or_default();
         sync_handoff::DesktopSync(data.clone()).edit_prefs(&sync(before), &sync(after), &mut updates)?;
         updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
@@ -285,7 +290,13 @@ impl Desktop {
                     }
                 }
             } else if key == "netcatty_ai_external_mcp_http" {
-                for (field, name) in [("port", "netcatty_ai_external_mcp_http_port_v1"), ("listenAddress", "netcatty_ai_external_mcp_http_listen_address_v1"), ("clientHost", "netcatty_ai_external_mcp_http_client_host_v1")] {
+                for (field, name) in [
+                    ("enabled", chat::HTTP_ENABLED),
+                    ("allowCustomBind", chat::HTTP_CUSTOM),
+                    ("port", "netcatty_ai_external_mcp_http_port_v1"),
+                    ("listenAddress", "netcatty_ai_external_mcp_http_listen_address_v1"),
+                    ("clientHost", "netcatty_ai_external_mcp_http_client_host_v1"),
+                ] {
                     edit(name, &a[field], &b[field])?;
                 }
             } else if key.starts_with("netcatty_") {

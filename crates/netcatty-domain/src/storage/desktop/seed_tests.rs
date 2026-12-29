@@ -506,7 +506,7 @@ fn backup_retention_matches_desktop_decimal_prefix() {
 }
 
 #[test]
-fn desktop_chat_imports_inactive_mcp_address_drafts_without_enabling_listeners() {
+fn desktop_mcp_http_requires_explicit_device_grants_and_valid_bind() {
     for (listen, client, valid) in [
         (" :: ", " fe80::42%en0 ", true),
         ("::%en0", "0.0.0.0", false),
@@ -520,11 +520,12 @@ fn desktop_chat_imports_inactive_mcp_address_drafts_without_enabling_listeners()
         ]);
         let mut initial = crate::models::SettingsDiskEnvelope::default();
         chat::seed(&fixture.db(), &mut initial).unwrap();
-        let value = initial.local_ui.get("netcatty_ai_external_mcp_http");
+        assert!(!initial.settings.external_mcp_enabled);
+        let value = &initial.local_ui["netcatty_ai_external_mcp_http"];
         if valid {
-            assert_eq!(value.unwrap(), &json!({"enabled":false,"allowCustomBind":false,"listenAddress":"::","clientHost":"fe80::42%en0"}));
+            assert_eq!(value, &json!({"enabled":true,"allowCustomBind":true,"listenAddress":"::","clientHost":"fe80::42%en0"}));
         } else {
-            assert!(value.is_none());
+            assert_eq!(value, &json!({"enabled":false,"allowCustomBind":false}));
         }
     }
 }
