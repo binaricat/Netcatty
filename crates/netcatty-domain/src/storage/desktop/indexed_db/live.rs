@@ -1,4 +1,4 @@
-//! Transactions on Electron's two unindexed string-keyed object stores.
+//! Transactions on Electron's unindexed string-keyed object stores.
 use super::*;
 use std::io::Write;
 
@@ -8,18 +8,28 @@ static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(in super::super) const CHATS: (&str, &str) = ("netcatty_ai_sessions", "sessions");
 pub(in super::super) const REPLAYS: (&str, &str) =
     ("netcatty_connection_log_terminal_data", "entries");
+pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
     log: level::Journal,
     table: Option<(u8, u8)>,
+    name: (&'static str, &'static str),
+    writable: bool,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Transaction {
-    pub(in super::super) fn open(root: &Path, name: (&str, &str), write: bool) -> Result<Self> {
+    pub(in super::super) fn open(
+        root: &Path,
+        name: (&'static str, &'static str),
+        write: bool,
+    ) -> Result<Self> {
         let guard = ACCESS.lock().map_err(|_| ())?;
+        if write && !root.join(PATH).try_exists().map_err(|_| ())? {
+            create_origin(root)?;
+        }
         let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", false)?;
         #[cfg(unix)]
         if write {
@@ -36,7 +46,7 @@ impl Transaction {
                     .map(Vec::as_slice)
             };
             ensure(
-                get(1) == Some(&[0, 0, 1, 2, 0, 105, 0, 100])
+                get(1) == Some(key_path(name == BLOBS).as_slice())
                     && get(2) == Some(&[0])
                     && get(5) == Some(&[30]),
             )?;
@@ -47,11 +57,21 @@ impl Transaction {
             rows,
             log,
             table,
+            name,
+            writable: write,
             _guard: guard,
         })
     }
 
     pub(in super::super) fn read(&mut self, excluded: &BTreeSet<String>) -> Result<Vec<Value>> {
+        self.select(excluded, None)
+    }
+
+    pub(in super::super) fn get(&mut self, id: &str) -> Result<Option<Value>> {
+        Ok(self.select(&BTreeSet::new(), Some(id))?.pop())
+    }
+
+    fn select(&mut self, excluded: &BTreeSet<String>, only: Option<&str>) -> Result<Vec<Value>> {
         let Some((db, table)) = self.table else {
             return Ok(Vec::new());
         };
@@ -68,11 +88,11 @@ impl Transaction {
             };
             let id = string(&mut tail)?;
             ensure(tail.is_empty() && !id.is_empty())?;
-            if excluded.contains(&id) {
+            if excluded.contains(&id) || only.is_some_and(|wanted| wanted != id) {
                 continue;
             }
             let row = decoder.decode(key, value, MAX_CHAT)?;
-            ensure(row["id"].as_str() == Some(&id))?;
+            ensure(row[if self.name == BLOBS { "key" } else { "id" }].as_str() == Some(&id))?;
             records.push(row);
         }
         Ok(records)
@@ -82,12 +102,21 @@ impl Transaction {
         if changes.is_empty() {
             return Ok(());
         }
-        let (db, table) = self.table.ok_or(())?;
+        ensure(self.writable)?;
+        let mut batch = Vec::new();
+        let (db, table) = match self.table {
+            Some(pair) => pair,
+            None if changes.values().all(Option::is_none) => return Ok(()),
+            None => create_database(&self.rows, self.name, &mut batch)?,
+        };
         let version_key = vec![0, db, 0, 0, 50, table, 4];
-        let raw = self.rows.get(&version_key).ok_or(())?;
+        let raw = if self.table.is_none() {
+            &[1u8][..]
+        } else {
+            self.rows.get(&version_key).ok_or(())?.as_slice()
+        };
         ensure((1..=8).contains(&raw.len()))?;
         let mut version = raw.iter().rev().fold(0u64, |n, b| (n << 8) | u64::from(*b));
-        let mut batch = Vec::new();
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -102,7 +131,10 @@ impl Transaction {
                 batch.push((blob, None));
             }
             if let Some(row) = value {
-                ensure(row["id"].as_str() == Some(&id) && version < i64::MAX as u64)?;
+                ensure(
+                    row[if self.name == BLOBS { "key" } else { "id" }].as_str() == Some(&id)
+                        && version < i64::MAX as u64,
+                )?;
                 version += 1;
                 let mut bytes = Vec::new();
                 put_int(&mut bytes, version as usize);
@@ -152,6 +184,110 @@ impl Transaction {
         }
         Ok(())
     }
+}
+
+fn create_origin(root: &Path) -> Result<()> {
+    check_directory(root)?;
+    let parent = root.join("IndexedDB");
+    if !parent.try_exists().map_err(|_| ())? {
+        fs::create_dir(&parent).map_err(|_| ())?;
+    }
+    check_directory(&parent)?;
+    let dir = root.join(PATH);
+    fs::create_dir(&dir).map_err(|_| ())?;
+    check_directory(&dir)?;
+    let create = |name: &str, data: &[u8]| {
+        let mut file = File::create_new(dir.join(name)).map_err(|_| ())?;
+        file.write_all(data)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| ())
+    };
+    create("LOCK", &[])?;
+    #[cfg(unix)]
+    let _lock = {
+        let f = checked_open(&dir.join("LOCK"), OFlags::RDWR)?;
+        fcntl_lock(&f, FlockOperation::NonBlockingLockExclusive).map_err(|_| ())?;
+        f
+    };
+    #[cfg(windows)]
+    let _lock = lock_database(&dir.join("LOCK"))?;
+    create("000003.log", &[])?;
+    create(
+        "MANIFEST-000001",
+        &frame(b"\x01\x08idb_cmp1\x02\x03\x03\x04\x04\x00", 0),
+    )?;
+    create("CURRENT", b"MANIFEST-000001\n")
+}
+
+fn key_path(key: bool) -> Vec<u8> {
+    let mut data = vec![0, 0, 1];
+    put_string(&mut data, if key { "key" } else { "id" });
+    data
+}
+
+fn put_string(out: &mut Vec<u8>, text: &str) {
+    put_int(out, text.encode_utf16().count());
+    out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+}
+
+// Chromium IndexedDB schema 5: create the database name, store names and
+// their metadata in the same batch as the first record. Never upgrade an
+// existing database or synthesize an absent store inside one.
+fn create_database(
+    rows: &Rows,
+    name: (&str, &str),
+    batch: &mut Vec<(Vec<u8>, Option<Vec<u8>>)>,
+) -> Result<(u8, u8)> {
+    let mut put = |k, v| batch.push((k, Some(v)));
+    let max = vec![0, 0, 0, 0, 1];
+    let db = if rows.is_empty() {
+        put(vec![0, 0, 0, 0, 0], vec![5]);
+        put(vec![0, 0, 0, 0, 2], vec![21, 0, 0, 0, 16]);
+        put(vec![0, 0, 0, 0, 50, 0], vec![8, 1]);
+        1
+    } else {
+        ensure(rows.get(&vec![0, 0, 0, 0, 0]).is_some_and(|v| v == &[5]))?;
+        let [last] = rows.get(&max).ok_or(())?.as_slice() else {
+            return Err(());
+        };
+        last.checked_add(1).ok_or(())?
+    };
+    ensure(!rows.keys().any(|k| k.starts_with(&[0, db])))?;
+    put(max, vec![db]);
+    let mut key = vec![0, 0, 0, 0, 201];
+    put_string(&mut key, "app_netcatty_0@1");
+    put_string(&mut key, name.0);
+    put(key, vec![db]);
+    put(
+        vec![0, db, 0, 0, 3],
+        vec![if name == CHATS { 2 } else { 1 }],
+    );
+    put(vec![0, db, 0, 0, 4], vec![1]);
+    put(vec![0, db, 0, 0, 5], vec![2]);
+    for (table, label) in [(1, name.1), (2, "meta")] {
+        if table == 2 && name != CHATS {
+            break;
+        }
+        let mut key = vec![0, db, 0, 0, 200];
+        put_string(&mut key, label);
+        put(key, vec![table]);
+        for (kind, value) in [
+            label.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            key_path(table == 2 || name == BLOBS),
+            vec![0],
+            vec![0],
+            vec![1],
+            vec![30],
+            vec![1],
+            vec![1],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(vec![0, db, 0, 0, 50, table, kind as u8], value);
+        }
+    }
+    Ok((db, 1))
 }
 
 fn integer(n: u64) -> Vec<u8> {

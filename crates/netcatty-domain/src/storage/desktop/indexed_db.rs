@@ -342,6 +342,20 @@ pub(super) fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
         .collect())
 }
 
+pub(super) fn sync_blob(root:&Path,key:&str)->std::result::Result<Option<String>,DomainError>{
+    if !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(None)}
+    live::Transaction::open(root,live::BLOBS,false)
+        .and_then(|mut tx|tx.get(key)).map_err(|_|invalid())?
+        .map(|row|row["value"].as_str().map(str::to_owned).ok_or_else(invalid)).transpose()
+}
+
+pub(super) fn write_sync_blob(root:&Path,key:&str,value:Option<&str>)->std::result::Result<(),DomainError>{
+    if value.is_none() && !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(())}
+    let change=value.map(|v|json!({"key":key,"value":v}));
+    live::Transaction::open(root,live::BLOBS,true)
+        .and_then(|tx|tx.commit(BTreeMap::from([(key.to_owned(),change)]))).map_err(|_|invalid())
+}
+
 // Only isolate individual values after level::live validated the manifest,
 // checksums, record versions and deletions. Never retry a failed decode with
 // fresh budgets or an older version of the key.

@@ -92,7 +92,22 @@ impl FileVaultStore {
     }
 
     pub fn desktop_replay(root: &Path, id: &str) -> Option<Result<Option<String>, DomainError>> {
-        Self::desktop_replays(root).map(|rows| rows.map(|mut rows| rows.remove(id)))
+        let data = active(root)?;
+        Some((|| {
+            if !data
+                .root
+                .join(indexed_db::PATH)
+                .try_exists()
+                .map_err(|_| invalid())?
+            {
+                return Ok(None);
+            }
+            Transaction::open(&data.root, REPLAYS, false)
+                .and_then(|mut tx| tx.get(id))
+                .map_err(|_| invalid())?
+                .map(|row| row["data"].as_str().map(str::to_owned).ok_or_else(invalid))
+                .transpose()
+        })())
     }
 
     pub fn save_desktop_replays(
