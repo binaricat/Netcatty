@@ -6450,6 +6450,7 @@ dependencies = [
  "gethostname",
  "hmac 0.12.1",
  "http-auth",
+ "hyper-util",
  "icu_collator",
  "icu_locale_core",
  "image",
