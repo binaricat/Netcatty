@@ -264,6 +264,11 @@ pub(super) fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorksp
         if !matches!(tab.protocol.as_str(), "vnc" | "rdp") {
             let mut ws = RestoredWorkspace::from_single_tab(&tab);
             let sid = ws.focused_session_id.clone();
+            // Standalone sessions have no stored pane ID. Reopening the same
+            // tab must not manufacture a different workspace on every read.
+            if let Node::Pane { id: pane, .. } = &mut ws.root {
+                *pane = format!("pane-{id}");
+            }
             remember_display(&mut ws, &sid, row);
             workspaces.insert(id.clone(), ws);
         }
@@ -276,6 +281,9 @@ pub(super) fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorksp
         .values()
         .map(|ws| ws.focused_session_id.clone())
         .collect();
+    let mut alias_ids = (0..)
+        .map(|n| format!("restored-pane-{n}"))
+        .filter(|id| !seen.contains(id.as_str()) && !reserved.contains(id));
     for group in groups {
         let Some(id) = tab_id(&group["id"]) else {
             continue;
@@ -287,7 +295,7 @@ pub(super) fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorksp
         let aliases: BTreeMap<_, _> = members
             .keys()
             .filter(|sid| reserved.contains(*sid))
-            .map(|sid| (sid.clone(), uuid::Uuid::new_v4().to_string()))
+            .map(|sid| (sid.clone(), alias_ids.next().unwrap()))
             .collect();
         for (old, new) in &aliases {
             let (mut pane, row) = members.remove(old)?;
@@ -298,7 +306,18 @@ pub(super) fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorksp
         let root = if source["type"] == "split"
             && source["children"].as_array().is_some_and(Vec::is_empty)
         {
-            Node::empty()
+            Node::Split {
+                id: text(&source["id"])
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("root-{id}")),
+                direction: if source["direction"] == "vertical" {
+                    SplitDirection::Horizontal
+                } else {
+                    SplitDirection::Vertical
+                },
+                children: vec![],
+                sizes: vec![],
+            }
         } else if let Some(tree) = layout(source, &mut members.keys().cloned().collect(), &aliases)
         {
             tree
@@ -393,6 +412,7 @@ mod tests {
     #[test]
     fn electron_tabs_preserve_protocols_layout_and_user_names() {
         let snapshot = convert(SAMPLE).unwrap();
+        assert_eq!(snapshot, convert(SAMPLE).unwrap());
         assert_eq!(
             snapshot
                 .tabs
@@ -415,6 +435,12 @@ mod tests {
         assert_eq!(grid.panes["b"].protocol, "telnet");
         assert!(snapshot.tabs[1].local.local_shell_args.is_none());
         let encoded = encode(&snapshot).to_string();
+        let wire: Value = serde_json::from_str(&encoded).unwrap();
+        let original: Value = serde_json::from_str(SAMPLE).unwrap();
+        assert_eq!(
+            wire["workspaces"][1]["root"],
+            original["workspaces"][0]["root"]
+        );
         assert!(!encoded.contains("localShellArgs"));
         let second = convert(&encoded).unwrap();
         assert_eq!(second.workspaces["grid"].root, grid.root);
@@ -524,6 +550,7 @@ mod tests {
         grid["focusSessionOrder"][1] = json!("sess-local");
         data["sessions"][1]["id"] = json!("sess-local");
         let snapshot = convert(&data.to_string()).unwrap();
+        assert_eq!(snapshot, convert(&data.to_string()).unwrap());
         let ws = &snapshot.workspaces["grid"];
         let sid = &ws.focused_session_id;
         assert_ne!(sid, "sess-local");
