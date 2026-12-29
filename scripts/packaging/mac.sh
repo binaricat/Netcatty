@@ -62,13 +62,18 @@ complete_bundle() {
   sign "$bundle"
   codesign --verify --deep --strict "$bundle"
   if [[ "$identity" != - ]]; then
-    ditto -c -k --keepParent "$bundle" "$work/upload-$role.zip"
+    ditto -c -k --zlibCompressionLevel 1 --keepParent "$bundle" "$work/upload-$role.zip"
     notarize "$work/upload-$role.zip" "$bundle"
     spctl -a -t exec -vv "$bundle"
   fi
 }
 arch=${TARGET_ID#darwin-}
 [[ ! -e "$res/rollback.zip" && ! -L "$res/rollback.zip" ]]
+if [[ ${QUICK_PREVIEW:-false} == true && "$identity" == - ]]; then
+  complete_bundle "$app" native
+  ditto -c -k --zlibCompressionLevel 1 --keepParent "$app" "$base.zip"
+  exit 0
+fi
 # RC downloads use only the native ZIP and DMG. The dedicated ZIP-only
 # request still produces a signed migration package for offline testing.
 if [[ "$version" != *-rc.* || ${2:-} == --zip-only ]]; then

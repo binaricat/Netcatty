@@ -27,7 +27,7 @@ class PackageTests(unittest.TestCase):
         def run(command, check, **kwargs):
             self.assertTrue(check)
             if command[1] == 'create':
-                self.assertIn('ULMO', command)
+                self.assertIn('ULFO', command)
                 command[-1].write_bytes(b'unverified')
             if command[1] == 'verify':
                 raise subprocess.CalledProcessError(1, command)

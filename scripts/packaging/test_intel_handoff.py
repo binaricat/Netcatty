@@ -70,15 +70,16 @@ class SelectTargetsTest(unittest.TestCase):
         # macOS ships Bash 3.2, where nounset rejects an empty array expansion.
         base = ["scripts/packaging/r2_cache.py", "cargo", "+test", "build", "--locked", "--release", "--target", "x86_64-apple-darwin",
                 "-p", "netcatty-gpui", "--bin", "netcatty-gpui"]
-        for release, lab, extra in [
-            ("true", "false", []),
-            ("false", "false", ["--timings"]),
-            ("false", "true", ["--features", "native-successor-lab", "--timings"]),
+        for release, lab, quick, extra in [
+            ("true", "false", "false", []),
+            ("false", "false", "false", []),
+            ("false", "false", "true", ["--config", "profile.release.package.netcatty-gpui.opt-level=0"]),
+            ("false", "true", "false", ["--features", "native-successor-lab"]),
         ]:
             with self.subTest(release=release, lab=lab):
                 result = subprocess.run(
                     ["/bin/bash", "-c", 'python3() { printf "%s\\n" "$@"; }\n' + script],
-                    env={"RELEASE_BUILD": release, "NATIVE_SUCCESSOR_LAB_SOURCE": lab,
+                    env={"QUICK_PREVIEW": quick, "RELEASE_BUILD": release, "NATIVE_SUCCESSOR_LAB_SOURCE": lab,
                          "RUST_TOOLCHAIN": "test", "VITE_SYNC_GITHUB_CLIENT_ID": "test",
                          "VITE_SYNC_GOOGLE_CLIENT_ID": "test", "VITE_SYNC_GOOGLE_CLIENT_SECRET": "test",
                          "VITE_SYNC_ONEDRIVE_CLIENT_ID": "test"},
