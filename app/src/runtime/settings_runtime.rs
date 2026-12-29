@@ -246,10 +246,8 @@ impl SettingsRuntime {
     }
 
     fn privacy_value(env: &SettingsDiskEnvelope) -> Option<&serde_json::Value> {
-        let read = |key: &str| env.local_ui.get(key).or_else(|| env.settings.ai.extras.get(key));
-        // Select the key before validation. A corrupt shared policy must never fall back.
-        read("netcatty_ai_privacy_v1")
-            .or_else(|| read("netcatty_ai_external_mcp_redaction_v1"))
+        let key = "netcatty_ai_privacy_v1";
+        env.local_ui.get(key).or_else(|| env.settings.ai.extras.get(key))
     }
 
     pub(crate) fn privacy_snapshot(&self) -> Option<serde_json::Value> {

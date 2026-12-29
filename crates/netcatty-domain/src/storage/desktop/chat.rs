@@ -4,12 +4,13 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+pub(super) const AGENTS: &str = "netcatty_ai_external_agents_v1";
 pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyReselect", "netcatty_catty_reselect_v1"),
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
 ];
 
-/// Import references to known managed CLIs, never an executable path, shell
+/// Expose references to known managed CLIs, never an executable path, shell
 /// arguments, environment or credentials. The native scanner must resolve
 /// the program on this device before the composer can use it.
 fn managed_agent(row: &Value) -> Option<Value> {
@@ -27,7 +28,7 @@ fn managed_agent(row: &Value) -> Option<Value> {
             | "codebuddy"
             | "mimo"
     ) || row["sdkBackend"] != key
-        || row["commandSource"] != "auto"
+        || !(row["commandSource"] == "auto" || manual_path(row).is_some())
         || row["apiKey"].as_str().is_some_and(|s| !s.is_empty())
         || (key == "cursor" && row["cursorAuthMode"] != "cli-login")
     {
@@ -47,7 +48,8 @@ fn managed_agent(row: &Value) -> Option<Value> {
     }
     let mut result = serde_json::json!({
         "id":id, "name":row["name"].as_str().unwrap_or(key),
-        "sdkBackend":key, "command":key, "commandSource":"auto",
+        "sdkBackend":key, "command":if row["commandSource"] == "manual" { "" } else { key },
+        "commandSource":row["commandSource"],
         "available":false, "enabled":row["enabled"].as_bool()?,
     });
     for (field, allowed) in [
@@ -69,7 +71,7 @@ fn managed_agent(row: &Value) -> Option<Value> {
 
 // These paths are local input drafts only. Never insert them as executable
 // commands or supply them to discovery, even when Electron marked them enabled.
-fn manual_draft(row: &Value) -> Option<(String, Value)> {
+fn manual_path(row: &Value) -> Option<&str> {
     if row["commandSource"] != "manual" || row["sdkBackend"] == "cursor" {
         return None;
     }
@@ -78,10 +80,7 @@ fn manual_draft(row: &Value) -> Option<(String, Value)> {
         || !std::path::Path::new(path).is_absolute() {
         return None;
     }
-    let mut candidate = row.clone();
-    candidate["commandSource"] = "auto".into();
-    let validated = managed_agent(&candidate)?;
-    Some((validated["sdkBackend"].as_str()?.to_owned(), path.into()))
+    Some(path)
 }
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
@@ -91,20 +90,21 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
             initial.local_ui.insert(field.into(), true.into());
         }
     }
-    if let Some(rows) = db.json::<Vec<Value>>("netcatty_ai_external_agents_v1")? {
+    if let Some(rows) = db.json::<Vec<Value>>(AGENTS)? {
         let mut drafts = serde_json::Map::new();
-        for (key,path) in rows.iter().filter_map(manual_draft) {
-            drafts.entry(key).or_insert(path);
+        let mut seen = std::collections::HashSet::new();
+        let mut agents = Vec::new();
+        for row in &rows {
+            let Some(agent) = managed_agent(row) else { continue };
+            if !seen.insert(agent["id"].clone()) { continue; }
+            if let Some(path) = manual_path(row) {
+                drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
+            }
+            agents.push(agent);
         }
         if !drafts.is_empty() {
             initial.local_ui.insert("electronAgentPathDrafts".into(),Value::Object(drafts));
         }
-        let mut seen = std::collections::HashSet::new();
-        let agents: Vec<_> = rows
-            .iter()
-            .filter_map(managed_agent)
-            .filter(|row| seen.insert(row["id"].clone()))
-            .collect();
         if !agents.is_empty() {
             ai.extras
                 .insert("externalAgents".into(), Value::Array(agents));
@@ -168,14 +168,9 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     }
     // Keep the original privacy payload even on a parse failure. A corrupt
     // policy must be reported before sending, never treated as an absent one.
-    for key in [
-        "netcatty_ai_privacy_v1",
-        "netcatty_ai_external_mcp_redaction_v1",
-    ] {
-        if let Some(raw) = db.read(key)? {
-            initial.local_ui.insert(key.into(), Value::String(raw));
-            break;
-        }
+    let key = "netcatty_ai_privacy_v1";
+    if let Some(raw) = db.read(key)? {
+        initial.local_ui.insert(key.into(), Value::String(raw));
     }
     // Preserve device preferences without activating the service, exporting
     // grants or authorizing a non-loopback bind on this installation.

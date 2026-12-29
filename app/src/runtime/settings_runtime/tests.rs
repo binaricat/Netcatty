@@ -9,7 +9,7 @@ fn saved_ai_privacy_distinguishes_missing_from_incomplete_without_rewriting_lega
     let shared = "netcatty_ai_privacy_v1";
     let old = json!({"enabled":true,"redactPrivateIps":true,"cidrs":[],"patterns":["old"]}).to_string();
     open().update_local_ui(legacy, |v: &mut Value| *v = json!(old)).unwrap();
-    assert!(open().saved_ai_privacy().unwrap().unwrap().redact_private_ips);
+    assert_eq!(open().saved_ai_privacy(), Ok(None));
     assert!(open().local_ui::<Value>(shared).is_none());
     open().update_settings(|s| { s.ai.extras.insert(shared.into(), json!({"enabled":false})); }).unwrap();
     let path = dir.path().join(SETTINGS_FILE_NAME);

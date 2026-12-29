@@ -117,6 +117,49 @@ impl Drop for Fixture {
 
 #[cfg(feature = "desktop-fixtures")]
 #[test]
+fn installed_agent_edits_preserve_unexposed_fields_and_do_not_activate_manual_paths() {
+    let path = std::env::temp_dir().join("fixture-cli");
+    let raw = json!([
+        {"id":"other","env":{"custom":true}},
+        {"id":"discovered_codex","sdkBackend":"codex","enabled":true,"commandSource":"auto",
+         "command":"codex","cliPath":"codex","args":["keep"],"future":42}
+    ]);
+    let f = Fixture::new(&[(chat::AGENTS, &raw.to_string()), ("netcatty_ai_external_mcp_redaction_v1", "{}")]);
+    fs::write(f.0.join("fixture-only"), b"Netcatty").unwrap();
+    let open = || FileVaultStore::desktop_fixture(&f.0, f.0.clone(), true).unwrap();
+    let read = || {
+        let mut env = SettingsDiskEnvelope::default();
+        FileVaultStore::seed_desktop_preferences(&f.0, &mut env).unwrap();
+        env
+    };
+    let store = open();
+    let before = read();
+    assert!(!before.local_ui.contains_key("netcatty_ai_external_mcp_redaction_v1"));
+    let mut after = before.clone();
+    let row = &mut after.settings.ai.extras.get_mut("externalAgents").unwrap()[0];
+    row["commandSource"] = json!("manual");
+    row["command"] = json!(path);
+    FileVaultStore::save_desktop_preferences(&f.0, &before, &after).unwrap();
+    drop(store);
+    let _store = open();
+    let before = read();
+    assert_eq!(before.local_ui["electronAgentPathDrafts"]["codex"], json!(path));
+    assert_eq!(before.settings.ai.extras["externalAgents"][0]["command"], "");
+    let mut after = before.clone();
+    after.settings.ai.extras.get_mut("externalAgents").unwrap()[0]["codexRuntime"] = json!("app-server");
+    FileVaultStore::save_desktop_preferences(&f.0, &before, &after).unwrap();
+    assert_eq!(read().settings.ai.extras["externalAgents"][0]["codexRuntime"], "app-server");
+    let saved: Value = serde_json::from_str(&active(&f.0).unwrap().db.read(chat::AGENTS).unwrap().unwrap()).unwrap();
+    let mut expected = raw;
+    expected[1]["commandSource"] = json!("manual");
+    expected[1]["command"] = json!(path);
+    expected[1]["cliPath"] = json!(path);
+    expected[1]["codexRuntime"] = json!("app-server");
+    assert_eq!(saved, expected);
+}
+
+#[cfg(feature = "desktop-fixtures")]
+#[test]
 fn installed_preferences_round_trip_through_the_original_electron_records() {
     let f = Fixture::new(&[
         ("netcatty_show_recent_hosts_v1", "true"),

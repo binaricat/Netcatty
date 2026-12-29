@@ -76,6 +76,34 @@ fn patch(raw: &mut Value, old: &Value, new: &Value) {
 }
 
 fn encode(db: &Db, key: &str, old: &Value, new: &Value) -> Result<Option<String>, DomainError> {
+    if key == chat::AGENTS {
+        // The UI sees only managed agents and never receives raw command arguments,
+        // account details or custom environments. Patch visible rows in place.
+        let mut rows: Vec<Value> = db.read(key)?.map(|raw| serde_json::from_str(&raw))
+            .transpose().map_err(|_| invalid())?.unwrap_or_default();
+        let before = old.as_array().map(Vec::as_slice).unwrap_or_default();
+        let after = new.as_array().map(Vec::as_slice).unwrap_or_default();
+        for previous in before {
+            let id = &previous["id"];
+            let mut matches = rows.iter().enumerate().filter(|(_, row)| row["id"] == *id);
+            let (index, _) = matches.next().ok_or_else(invalid)?;
+            if matches.next().is_some() { return Err(invalid()); }
+            if let Some(next) = after.iter().find(|row| row["id"] == *id) {
+                let raw = &mut rows[index];
+                patch(raw, previous, next);
+                if next["command"] != previous["command"] && raw.get("cliPath").is_some() {
+                    raw["cliPath"] = next["command"].clone();
+                }
+            } else {
+                rows.remove(index);
+            }
+        }
+        for next in after.iter().filter(|row| !before.iter().any(|old| old["id"] == row["id"])) {
+            if rows.iter().any(|row| row["id"] == next["id"]) { return Err(invalid()); }
+            rows.push(next.clone());
+        }
+        return Ok(Some(Value::Array(rows).to_string()));
+    }
     if new.is_null() { return Ok((key == hosts::PROXY).then(String::new)); }
     let next = |v: u64| v.saturating_add(1).max(chrono::Utc::now().timestamp_millis() as u64);
     if key == "netcatty_term_font_size_v1" {
@@ -162,6 +190,7 @@ impl Desktop {
             edit(key, &old["systemPrefs"][field], &new["systemPrefs"][field])?;
         }
         for (key, field) in [
+            (chat::AGENTS, "externalAgents"),
             ("netcatty_ai_default_agent_v1", "defaultAgentId"),
             ("netcatty_ai_permission_mode_v1", "globalPermissionMode"),
             ("netcatty_ai_tool_integration_mode_v1", "toolIntegrationMode"),

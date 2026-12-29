@@ -583,7 +583,9 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert_eq!(ai.default_agent_id(), "discovered_codex");
         assert_eq!(initial.local_ui::<serde_json::Value>("electronAgentPathDrafts").unwrap(), serde_json::json!({"claude":"/fixture/claude"}));
         let agents = ai.extras["externalAgents"].as_array().unwrap();
-        assert_eq!(agents.len(), 1);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[1]["command"], "");
+        assert_eq!(agents[1]["available"], false);
         assert_eq!(agents[0]["codexRuntime"], "app-server");
         assert_eq!(agents[0]["command"], "codex");
         assert_eq!(agents[0]["allowNativeUserQuestions"], true);

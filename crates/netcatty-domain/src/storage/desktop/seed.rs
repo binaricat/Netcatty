@@ -61,7 +61,6 @@ impl Reader for Recovery<'_> {
                 "netcatty_connection_log_terminal_data_rev_v1"
                 | "netcatty_ai_sessions_idb_recovery_v1"
                 | "netcatty_ai_privacy_v1"
-                | "netcatty_ai_external_mcp_redaction_v1"
                 | "netcatty_ai_command_blocklist_v1"
                 | "netcatty_term_settings_v1"
                 | "netcatty_ai_active_session_map_v1" => Some(String::new()),
