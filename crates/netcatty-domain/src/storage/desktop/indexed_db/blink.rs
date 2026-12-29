@@ -115,6 +115,14 @@ fn value<'a>(
     Ok(result)
 }
 
+pub(super) fn expanded_size(bytes: &[u8]) -> Result<usize> {
+    if let Some(body) = bytes.strip_prefix(&[0xff, 0x11, 2]) {
+        return snap::raw::decompress_len(body).map_err(|_| ());
+    }
+    ensure(bytes.starts_with(&[0xff, 21, 0xfe]) && matches!(bytes.get(15..17), Some([0xff, 15 | 16])))?;
+    Ok(bytes.len())
+}
+
 pub(super) fn decode(
     bytes: &[u8],
     limit: &mut usize,

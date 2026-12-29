@@ -179,17 +179,17 @@ impl Desktop {
         &self,
         doc: &mut Value,
         partial: &mut bool,
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         let db = Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        self.seed_history_from(&db, doc).map(|_| ())
+        self.seed_history_from(&db, doc).map(|(_, deferred)| deferred)
     }
 
     #[cfg(target_os = "macos")]
     pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
-        self.seed_history_from(self, doc)
+        self.seed_history_from(self, doc).map(|(recognized, _)| recognized)
     }
 
-    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
+    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value) -> Result<(bool, bool), DomainError> {
         // Only on first load without a sidecar. Never re-import cleared history
         // or mutate Electron's IndexedDB replay data and associated references.
         for &(name, field) in electron::HISTORY {
@@ -249,8 +249,8 @@ impl Desktop {
             doc[field] = Value::Array(rows);
         }
         let completions = completions::seed(db, doc)?;
-        let history = indexed_db::seed(self, db, doc)?;
-        Ok(browser::seed(&self.root, doc) || history || completions)
+        let (history, deferred) = indexed_db::seed(self, db, doc)?;
+        Ok((browser::seed(&self.root, doc) || history || completions, deferred))
     }
 }
 impl FileVaultStore {

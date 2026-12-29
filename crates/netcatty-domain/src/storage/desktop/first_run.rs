@@ -9,6 +9,13 @@ mod export;
 use super::browser::unlocked;
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum ImportState {
+    Complete,
+    DeferredChats,
+    Unverified,
+}
+
 pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<zeroize::Zeroizing<String>, DomainError> {
     if !unlocked(root)? {
         return Err(invalid());
@@ -278,7 +285,7 @@ impl FileVaultStore {
                 {
                     return Err(invalid());
                 }
-                self.publish_import(root, doc, Box::default(), None, false, false, authorization.as_ref(), standalone)?;
+                self.publish_import(root, doc, Box::default(), None, ImportState::Complete, false, authorization.as_ref(), standalone)?;
                 return Ok(Some(DesktopImport::default()));
             }
             if let Some(snapshot) = browser::standalone(root, &self.root_dir, initial())? {
@@ -349,7 +356,7 @@ impl FileVaultStore {
                 persistent_mcp_enabled(&data.db, &envelope, root, dirs::config_dir().as_deref());
         }
         let mut doc = serde_json::to_value(initial()).map_err(|_| invalid())?;
-        data.recover_history(&mut doc, &mut partial)?;
+        let deferred_chats = data.recover_history(&mut doc, &mut partial)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
         collections::load(&data.db, &mut snapshot.payload, &mut partial);
         let groups = collections::groups(&data.db, &mut partial);
@@ -409,9 +416,17 @@ impl FileVaultStore {
             Some((row["id"].as_str()?.to_owned(), (row["autoStart"].as_bool(), row["autoReconnect"].as_bool())))
         }).collect();
         report.skipped_forwards = address_book::forwards::transfer_same_profile(
-            payload, forwards, |count| !partial && !retry && confirm_start(count),
+            payload, forwards, |count| !partial && !deferred_chats && !retry && confirm_start(count),
         );
         partial |= report.skipped_forwards != 0;
+        let state = if partial {
+            ImportState::Unverified
+        } else if deferred_chats {
+            ImportState::DeferredChats
+        } else {
+            ImportState::Complete
+        };
+        partial |= deferred_chats;
         if !authorized()? {
             return Err(invalid());
         }
@@ -431,7 +446,7 @@ impl FileVaultStore {
             }
         }
         let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
-        self.publish_import(root, doc, envelope, passphrases, partial, retry, authorization.as_ref(), authorized)?;
+        self.publish_import(root, doc, envelope, passphrases, state, retry, authorization.as_ref(), authorized)?;
         if retry && Self::desktop_import_incomplete(&self.root_dir) { return Ok(None); }
         Ok(Some(report))
     }
@@ -442,7 +457,7 @@ impl FileVaultStore {
         doc: Value,
         mut envelope: Box<SettingsDiskEnvelope>,
         passphrases: Option<zeroize::Zeroizing<String>>,
-        partial: bool,
+        state: ImportState,
         retry: bool,
         authorization: Option<&(&Value, crate::crypto::AppLockVerifier)>,
         authorized: impl FnOnce() -> Result<bool, DomainError>,
@@ -459,7 +474,7 @@ impl FileVaultStore {
         let mut settings = serde_json::to_value(envelope).map_err(|_| invalid())?;
         electron::pack_settings(&mut settings)?;
         if retry {
-            return self.repair_import(doc, settings, passphrases, partial, authorized);
+            return self.repair_import(doc, settings, passphrases, state, authorized);
         }
         // Finish serialization and both disk writes before publishing either
         // name. A concurrent settings save must never be overwritten.
@@ -485,8 +500,8 @@ impl FileVaultStore {
             if !authorized()? {
                 return Err(invalid());
             }
-            if partial {
-                self.remember_partial(&vault, &settings, passphrases.as_deref())?;
+            if state != ImportState::Complete {
+                self.remember_partial(&vault, &settings, passphrases.as_deref(), state)?;
             }
             self.record_import_with_file_passphrases(id, &vault, &prefs, passphrases.as_deref().map(str::as_bytes))
         })();

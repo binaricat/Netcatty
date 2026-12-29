@@ -12,6 +12,8 @@ const HOST_EDITS: &[&str] = &[
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Baseline {
+    #[serde(default)]
+    deferred_chats_only: bool,
     vault: String,
     settings: Value,
     passphrases: Option<[u8; 32]>,
@@ -151,13 +153,26 @@ impl FileVaultStore {
         })
     }
 
+    pub fn desktop_import_blocks_upload(root: &Path, include_chats: bool) -> bool {
+        if !Self::desktop_import_incomplete(root) {
+            return false;
+        }
+        include_chats
+            || !matches!(root.join(REPAIR).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            || !indexed_db::open(&root.join(PARTIAL)).ok()
+                .and_then(|file| serde_json::from_reader::<_, Baseline>(std::io::BufReader::new(file)).ok())
+                .is_some_and(|base| base.deferred_chats_only)
+    }
+
     pub(super) fn remember_partial(
         &self,
         vault: &[u8],
         settings: &Value,
         secret: Option<&str>,
+        state: ImportState,
     ) -> Result<(), DomainError> {
         let baseline = Baseline {
+            deferred_chats_only: state == ImportState::DeferredChats,
             vault: String::from_utf8(vault.to_vec()).map_err(|_| invalid())?,
             settings: settings.clone(),
             passphrases: secret.map(|s| backup_codec::digest(s.as_bytes())),
@@ -186,12 +201,18 @@ impl FileVaultStore {
         doc: Value,
         settings: Value,
         passphrases: Option<zeroize::Zeroizing<String>>,
-        incomplete: bool,
+        state: ImportState,
         authorized: impl FnOnce() -> Result<bool, DomainError>,
     ) -> Result<(), DomainError> {
         let _settings = self.settings_guard()?;
-        let base: Baseline =
+        let incomplete = state != ImportState::Complete;
+        let mut base: Baseline =
             serde_json::from_slice(&read(&self.root_dir.join(PARTIAL))?).map_err(|_| invalid())?;
+        // Revoke the exception even if a conflicting local edit prevents repair.
+        if base.deferred_chats_only && state == ImportState::Unverified {
+            base.deferred_chats_only = false;
+            Self::write_atomic(&self.root_dir.join(PARTIAL), &serde_json::to_vec(&base).map_err(|_| invalid())?)?;
+        }
         let before = self.read_json(base.vault.as_bytes())?;
         let vault = read(&self.vault_file_path())?;
         let mut local = self.read_json(&vault)?;
@@ -204,6 +225,7 @@ impl FileVaultStore {
                 .filter(|h| h["gpuiUnverifiedHost"] == true).count()
         };
         if incomplete
+            && base.deferred_chats_only == (state == ImportState::DeferredChats)
             && unverified(&doc) >= unverified(&before)
             && !electron::COLLECTIONS.iter().any(|&(_, name)| {
                 doc["payload"][name].as_array().map_or(0, Vec::len)
@@ -355,6 +377,7 @@ impl FileVaultStore {
         // the next pass could resurrect deletions or overwrite local changes.
         let remaining = if incomplete {
             Some(Baseline {
+                deferred_chats_only: state == ImportState::DeferredChats,
                 vault: String::from_utf8(self.native_bytes(doc)?).map_err(|_| invalid())?,
                 settings,
                 passphrases: passphrases

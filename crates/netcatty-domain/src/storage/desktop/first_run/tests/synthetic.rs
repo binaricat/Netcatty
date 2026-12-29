@@ -317,6 +317,38 @@ fn mixed_address_book_and_invalid_history_rows_are_recoverable_but_missing_manif
             assert!(FileVaultStore::desktop_import_incomplete(fresh.root_dir()));
             assert_eq!(fs::read(&wal).unwrap(), fragment(&batch));
             if table == "sessions" {
+                assert!(FileVaultStore::desktop_import_blocks_upload(fresh.root_dir(), false));
+                fresh.confirm_desktop_import().unwrap();
+                // Replace the malformed value with a Chromium wrapper just over
+                // 64 MiB. The baseline still has zero readable chats, as in RC3.
+                let mut wrapped = batch.clone();
+                wrapped[8] = 4;
+                wrapped.truncate(wrapped.len() - 3);
+                wrapped.extend([9, 1, 255, 17, 1, 129, 128, 128, 32, 0]);
+                let mime = "application/vnd.blink-idb-value-wrapper";
+                wrapped.extend([1, 8, 0, 1, 1, 3, 1, 1, 0, b'x']);
+                wrapped.extend([(7 + 2 * mime.len()) as u8, 0, 1, mime.len() as u8]);
+                wrapped.extend(be(mime));
+                wrapped.extend([129, 128, 128, 32]);
+                write_private_file(&wal, &fragment(&wrapped));
+                let blob = idb.with_extension("blob").join("1/00/1");
+                for dir in [idb.with_extension("blob"), idb.with_extension("blob").join("1"), blob.parent().unwrap().to_owned()] {
+                    ensure_private_dir(&dir);
+                }
+                let mut header = vec![255, 21, 254];
+                header.resize(15, 0);
+                header.extend([255, 16]);
+                write_private_file(&blob, &header);
+                File::options().write(true).open(&blob).unwrap().set_len((64 << 20) + 1).unwrap();
+                let retry = || fresh.import_from(&root, VaultSnapshot::default, |_| false).unwrap();
+                retry();
+                assert!(FileVaultStore::desktop_import_incomplete(fresh.root_dir()));
+                assert!(!FileVaultStore::desktop_import_blocks_upload(fresh.root_dir(), false));
+                assert!(FileVaultStore::desktop_import_blocks_upload(fresh.root_dir(), true));
+                fs::remove_file(blob).unwrap();
+                retry();
+                assert!(FileVaultStore::desktop_import_blocks_upload(fresh.root_dir(), false));
+                write_private_file(&wal, &fragment(&batch));
                 // An Electron quarantine covers exactly its own ID. A broken
                 // marker or an unrelated exclusion must not bless this row.
                 for (case, marker, incomplete) in [

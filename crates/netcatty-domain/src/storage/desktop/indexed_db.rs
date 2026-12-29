@@ -216,7 +216,7 @@ impl Source {
         Ok(bytes)
     }
 
-    fn blob(&mut self, db: u8, mut link: &[u8], mut wrapper: &[u8], max: usize) -> Result<Vec<u8>> {
+    fn blob(&mut self, db: u8, mut link: &[u8], mut wrapper: &[u8], max: usize) -> Result<Option<Vec<u8>>> {
         ensure(byte(&mut link)? == 0)?;
         let number = varint(&mut link)?;
         // Chromium partitions external objects by the next byte of
@@ -226,8 +226,7 @@ impl Source {
         ensure(string(&mut link)? == "application/vnd.blink-idb-value-wrapper")?;
         let size = varint(&mut link)?;
         ensure(
-            size <= max
-                && link.is_empty()
+            link.is_empty()
                 && varint(&mut wrapper)? == size
                 && varint(&mut wrapper)? == 0
                 && wrapper.is_empty(),
@@ -236,9 +235,18 @@ impl Source {
             .path
             .with_extension("blob")
             .join(format!("{db:x}/{:02x}/{number:x}", number >> 8));
+        if size > max || size > self.remaining {
+            // A missing, linked or truncated blob is not a budget deferral.
+            let mut file = open(&path)?;
+            ensure(file.metadata().map_err(|_| ())?.len() == size as u64)?;
+            let mut header = [0; 17];
+            file.read_exact(&mut header).map_err(|_| ())?;
+            blink::expanded_size(&header)?;
+            return Ok(None);
+        }
         let data = self.copy(&path, size)?;
         ensure(data.len() == size)?;
-        Ok(data)
+        Ok(Some(data))
     }
 }
 
@@ -328,21 +336,26 @@ struct Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    fn decode(&mut self, key: &[u8], mut data: &[u8], max: usize) -> Result<Value> {
+    // None means the row must stay in IndexedDB for a later import. Do not
+    // consume the remaining expansion budget: later small rows can still fit.
+    fn decode(&mut self, key: &[u8], mut data: &[u8], max: usize) -> Result<Option<Value>> {
         varint(&mut data)?;
         let separate;
         let data = if let Some(wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) {
             let mut blob_key = key.to_owned();
             blob_key[3] = 3;
-            separate =
-                self.source
-                    .blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper, max)?;
+            let Some(blob) = self.source.blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper, max)? else {
+                return Ok(None);
+            };
+            separate = blob;
             separate.as_slice()
         } else {
             data
         };
-        ensure(data.len() <= max)?;
-        blink::decode(data, &mut self.limit, &mut self.nodes, max)
+        if blink::expanded_size(data)? > self.limit.min(max) || data.len() > max {
+            return Ok(None);
+        }
+        blink::decode(data, &mut self.limit, &mut self.nodes, max).map(Some)
     }
 }
 
@@ -351,6 +364,7 @@ struct Imported {
     migration_completed: bool,
     unreadable_ids: BTreeSet<String>,
     excluded_chats: usize,
+    deferred_chats: usize,
     report: crate::models::DesktopHistoryImport,
     chats: Option<Vec<Value>>,
     replay: BTreeMap<String, String>,
@@ -425,9 +439,11 @@ impl Imported {
                 output.report.skipped_chats += 1;
                 continue;
             }
-            let decoded = decoder
-                .decode(key, value, if chat { MAX_CHAT } else { MAX_ROW })
-                .ok()
+            let result = decoder.decode(key, value, if chat { MAX_CHAT } else { MAX_ROW });
+            if chat && matches!(result, Ok(None)) {
+                output.deferred_chats += 1;
+            }
+            let decoded = result.ok().flatten()
                 .filter(|item| item["id"].as_str() == Some(&id));
             if chat {
                 if let Some(mut item) = decoded.filter(|item| {
@@ -454,7 +470,7 @@ impl Imported {
         }
         // Decode optional metadata last so it cannot displace actual history.
         if let (Some((key, value)), Some(chats)) = (mirror, output.chats.as_ref()) {
-            if let Ok(row) = decoder.decode(key, value, MAX_ROW) {
+            if let Ok(Some(row)) = decoder.decode(key, value, MAX_ROW) {
                 if let Some(map) = row["value"]
                     .as_object()
                     .filter(|_| row["key"] == "activeSessionMap")
@@ -541,7 +557,7 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
     Ok(())
 }
 
-pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<bool, DomainError> {
+pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<(bool, bool), DomainError> {
     let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
     if db.recovering() && blocked(recovery.as_deref()).is_err() {
         db.malformed();
@@ -564,7 +580,7 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
         #[cfg(target_os="macos")]
         {
             db.malformed();
-            return Ok(false);
+            return Ok((false, false));
         }
     };
     if !items.migration_completed {
@@ -575,7 +591,10 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
     {
         items.report.selections.clear();
     }
-    if items.incomplete() {
+    let deferred = cfg!(any(target_os = "linux", windows)) && items.deferred_chats > 0
+        && items.report.skipped_replays == 0
+        && items.report.skipped_chats == items.excluded_chats + items.deferred_chats;
+    if items.incomplete() && !deferred {
         eprintln!(
             "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
             items.report.skipped_chats, items.report.skipped_replays
@@ -591,5 +610,5 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
     let recognized =
         items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;
     items.attach(doc);
-    Ok(recognized)
+    Ok((recognized, deferred))
 }

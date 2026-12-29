@@ -598,6 +598,10 @@ impl FileVaultStore {
         UPDATE_OPT_OUT.get().is_some_and(|path| path == local)
     }
 
+    pub fn desktop_import_blocks_upload(root: &Path, _include_chats: bool) -> bool {
+        Self::desktop_import_incomplete(root)
+    }
+
     /// Recompute on every attachment. A local edit does not prove that
     /// records outside the current projection have been recovered.
     pub fn desktop_import_incomplete(root: &Path) -> bool {
