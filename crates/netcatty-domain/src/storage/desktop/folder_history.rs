@@ -37,10 +37,12 @@ fn history(db: &Db, id: &str) -> Option<(Host, Vec<Identity>, Vec<Value>)> {
     };
     let hosts: Vec<Value> = serde_json::from_str(&db.read("netcatty_hosts_v1").ok()??).ok()?;
     let mut matching = hosts.into_iter().filter(|row| row["id"] == id);
-    let host: Host = serde_json::from_value(matching.next()?).ok()?;
+    let mut row = matching.next()?;
     if matching.next().is_some() {
         return None;
     }
+    crate::models::sync::legacy_rows::host(&mut row);
+    let host: Host = serde_json::from_value(row).ok()?;
     let mut identities = Vec::new();
     for key in [
         host.identity_id.as_deref(),
