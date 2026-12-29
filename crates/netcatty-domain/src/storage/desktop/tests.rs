@@ -115,6 +115,57 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(feature = "desktop-fixtures")]
+#[test]
+fn installed_preferences_round_trip_through_the_original_electron_records() {
+    let f = Fixture::new(&[
+        ("netcatty_show_recent_hosts_v1", "true"),
+        ("netcatty_term_settings_v1", r#"{"future":11,"autoCloseOnExit":false}"#),
+        ("netcatty_term_font_size_v1", "17|19|electron"),
+        ("netcatty_sftp_file_associations_v1", r#"{"txt":"builtin-editor","x":{"openerType":"future"}}"#),
+        ("netcatty_sftp_default_opener_v1", r#"{"openerType":"builtin-editor"}"#),
+        ("netcatty_global_default_proxy_profile_v1", "lab"),
+    ]);
+    fs::write(f.0.join("fixture-only"), b"Netcatty").unwrap();
+    let open = || FileVaultStore::desktop_fixture(&f.0, f.0.clone(), true).unwrap();
+    let store = open();
+    let mut old = SettingsDiskEnvelope::default();
+    FileVaultStore::seed_desktop_preferences(&f.0, &mut old).unwrap();
+    let mut new = old.clone();
+    new.settings.show_recent_hosts = false;
+    new.settings.default_proxy_profile_id = None;
+    new.settings.terminal_settings.auto_close_on_exit = true;
+    new.settings.terminal_font_size = 23.;
+    new.settings.extras.insert("sftpExtras".into(), json!({"idleTtl":"Never","defaultOpener":"Ask every time"}));
+    new.settings.extras.insert("fileAssociations".into(), json!([{"extension":"rs","opener":"/Applications/Editor.app"}]));
+    new.local_ui.insert("netcatty_terminal_encoding_by_host_v1".into(), json!({"netcatty_terminal_encoding_by_host_v1:alpha":"gb18030","netcatty_hosts_v1":"invalid"}));
+    assert!(FileVaultStore::save_desktop_preferences(&f.0, &old, &new).unwrap());
+    drop(store);
+    let _reopened = open();
+    let data = active(&f.0).unwrap();
+    let read = |name| data.db.read(name).unwrap();
+    assert_eq!(read("netcatty_show_recent_hosts_v1").as_deref(), Some("false"));
+    assert_eq!(read(hosts::PROXY).as_deref(), Some(""));
+    assert_eq!(read("netcatty_ssh_transport_idle_ttl_ms_v1").as_deref(), Some("0"));
+    assert_eq!(read("netcatty_sftp_default_opener_v1"), None);
+    assert_eq!(read("netcatty_hosts_v1"), None);
+    assert_eq!(read("netcatty_terminal_encoding_by_host_v1:alpha").as_deref(), Some("gb18030"));
+    assert!(read("netcatty_term_font_size_v1").unwrap().starts_with("23|"));
+    let object = |k| serde_json::from_str::<Value>(&read(k).unwrap()).unwrap();
+    assert_eq!(object("netcatty_term_settings_v1")["future"], 11);
+    let rules = object("netcatty_sftp_file_associations_v1");
+    assert!(rules.get("txt").is_none());
+    assert_eq!(rules["x"]["openerType"], "future");
+    assert_eq!(rules["rs"]["systemApp"]["path"], "/Applications/Editor.app");
+    let mut actual = SettingsDiskEnvelope::default();
+    FileVaultStore::seed_desktop_preferences(&f.0, &mut actual).unwrap();
+    assert!(actual.settings.terminal_settings.auto_close_on_exit);
+    assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
+    for path in ["native-v2", "netcatty-gpui", "desktop-overrides.json", "settings.json", "desktop-state.json"] {
+        assert!(!f.0.join(path).exists(), "unexpected {path}");
+    }
+}
+
 #[test]
 fn shared_unresolved_hosts_are_editable_without_changing_electron_connection_targets() {
     let hosts = json!([
