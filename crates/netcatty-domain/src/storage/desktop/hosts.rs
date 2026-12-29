@@ -16,23 +16,14 @@ const WIDTH: &str = "netcatty_vault_sidebar_width_v1";
 const COLLAPSED: &str = "netcatty_vault_sidebar_collapsed_v1";
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
-    let settings = &mut initial.settings;
     if let Some(raw) = db.read(PROXY)? {
         let id = raw.trim();
-        settings.default_proxy_profile_id = (!id.is_empty()).then(|| id.to_owned());
+        initial.settings.default_proxy_profile_id = (!id.is_empty()).then(|| id.to_owned());
         // Electron distinguishes a saved direct connection ("") from a missing
         // preference when preparing the next sync. Keep the native exporter aware.
-        if let Some(fields) = initial
-            .local_ui
-            .entry("explicitCloudPreferences".into())
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-        {
-            if !fields.iter().any(|field| field == "defaultProxyProfileId") {
-                fields.push("defaultProxyProfileId".into());
-            }
-        }
+        super::seed::mark_explicit(initial, "defaultProxyProfileId");
     }
+    let settings = &mut initial.settings;
     if let Some(enabled) = db.flag(AUTO_IMPORT)? {
         let prefs = settings
             .extras

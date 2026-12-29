@@ -1,6 +1,20 @@
 //! First-run decoding shared by the installed and read-only profile adapters.
 use super::*;
 
+// A saved Electron default must still be included in the first cloud export.
+pub(super) fn mark_explicit(initial: &mut SettingsDiskEnvelope, field: &str) {
+    if let Some(fields) = initial
+        .local_ui
+        .entry("explicitCloudPreferences".into())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+    {
+        if !fields.iter().any(|saved| saved == field) {
+            fields.push(field.into());
+        }
+    }
+}
+
 // Strict callers use Db directly. Only the detached snapshot has already
 // completed all storage I/O and validated the LevelDB before reading keys.
 pub(super) trait Reader {

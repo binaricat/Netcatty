@@ -41,6 +41,10 @@ pub(super) fn seed(db: &dyn Reader, envelope: &mut SettingsDiskEnvelope) -> Resu
         let Some(Value::Array(values)) = read(key)? else {
             continue;
         };
+        // Filtering invalid records down to zero is not a user clear.
+        if key == GLOBAL && values.is_empty() {
+            super::super::seed::mark_explicit(envelope, "sftpGlobalBookmarks");
+        }
         let mut seen = std::collections::HashSet::new();
         let entries: Vec<_> = values
             .into_iter()

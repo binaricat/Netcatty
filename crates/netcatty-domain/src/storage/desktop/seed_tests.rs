@@ -327,6 +327,22 @@ fn desktop_sftp_column_toolbar_and_bookmark_scopes() {
 }
 
 #[test]
+fn desktop_sftp_only_explicit_global_clear_is_synced() {
+    for global in [None, Some("null"), Some("[{}]"), Some("[]")] {
+        let mut rows = vec![(hosts::PROXY, ""), ("netcatty_sftp_local_bookmarks_v1", "[]")];
+        if let Some(raw) = global {
+            rows.push(("netcatty_sftp_global_bookmarks_v1", raw));
+        }
+        let fixture = SeedFixture::new(&rows);
+        let mut envelope = crate::models::SettingsDiskEnvelope::default();
+        FileVaultStore::seed_from_db(&fixture.db(), &mut envelope).unwrap();
+        let fields = envelope.local_ui["explicitCloudPreferences"].as_array().unwrap();
+        assert!(fields.contains(&json!("defaultProxyProfileId")));
+        assert_eq!(fields.contains(&json!("sftpGlobalBookmarks")), global == Some("[]"));
+    }
+}
+
+#[test]
 fn desktop_chat_keeps_broken_privacy_visible_without_falling_back() {
     let fixture = SeedFixture::new(&[
         ("netcatty_hosts_v1", "[]"),
