@@ -506,10 +506,13 @@ impl NetcattyShell {
                     .and_then(|id| self.vault_runtime.as_ref()?.find_domain_host(id))
                     .is_some_and(|host| host.protocol.as_ref().is_some_and(|p| p.built_in().is_none()))
             });
-            if saved.explicit_workspace || saved.root.pane_count() > 1 || provider || blocked {
+            // A rejected shared pane must not fall through to a live default
+            // connection just because its saved launch is no longer usable.
+            let rejected = provider || blocked || !saved.awaiting_reconnect.is_empty();
+            if saved.explicit_workspace || saved.root.pane_count() > 1 || rejected {
                 self.close_tab(&tab.id, cx);
             }
-            return provider || blocked;
+            return rejected;
         };
         for id in desktops {
             self.connect_workspace_desktop(&saved.panes[&id],cx);

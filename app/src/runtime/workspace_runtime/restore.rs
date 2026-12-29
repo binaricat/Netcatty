@@ -154,8 +154,8 @@ impl LiveWorkspaceController {
             let network_target = pane.recorded_network_target().or_else(|| {
                 pane.selected_port.and_then(|_| spec.network_target())
             });
-            // Supported restored remote sessions start a new connection after Vault hydration,
-            // even if their pane is hidden. Copy sources only apply to live clones.
+            // A shared layout never authorizes a connection. Live clones use
+            // the copy operation's explicit connection selection instead.
             let wait_for_reconnect = copy_connections.is_none() && (saved.awaiting_reconnect.contains(&sid)
                 || matches!(spec, TerminalLaunchSpec::Local(_)));
             let initial_config = cx
