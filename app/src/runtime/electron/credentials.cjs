@@ -50,6 +50,8 @@ app
         netcatty_theme_v1: "dark",
         netcatty_ui_language_v1: "ar",
         netcatty_term_font_size_v1: "19|3|window",
+        netcatty_global_default_proxy_profile_v1: "proxy-one",
+        netcatty_ai_providers_v1: JSON.stringify([{id:"one", providerId:"openai", name:"Synthetic", enabled:true}]),
         netcatty_side_panel_position: "bottom",
         netcatty_workspace_layout_preset_v1: JSON.stringify({
           version: 1,
@@ -287,6 +289,10 @@ app
         netcatty_theme_v1: "dark",
         netcatty_unrelated_test: "kept",
       };
+      if (mode === "seed-backup") {
+        delete sample.netcatty_theme_v1;
+        sample.netcatty_ai_providers_v1 = [];
+      }
       if (mode === "seed-ai") {
         sample.netcatty_side_panel_position = "right";
         sample.netcatty_ai_providers_v1 = [{
@@ -311,6 +317,7 @@ app
         const service = bridge.createVaultBackupService({ app, safeStorage });
         const payload = {
           settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 } },
+          knownHosts: [{id:"trust", hostname:"host.invalid", port:2222, keyType:"ssh-ed25519", publicKey:"fixture", discoveredAt:20}],
           hosts: [{...sample.netcatty_hosts_v1[0], label: "恢复", password: "fixture-restored"}],
           keys: [{...sample.netcatty_keys_v1[0], privateKey: "restored-private", passphrase: "restored-phrase"}],
           notes: [{id: "n", title: "demo", content: "🐈", createdAt: 11, updatedAt: 12}],
@@ -355,6 +362,9 @@ app
       const { payload } = await service.readBackup({ id: entries[0].id });
       assert.equal(payload.hosts[0].password, "demo-口令-1");
       assert.equal(payload.keys[0].passphrase, "test-passphrase");
+      assert.deepEqual(payload.knownHosts, []);
+      assert.equal(payload.settings.theme, "system");
+      assert.equal(payload.settings.terminalFontSize, 14);
     } else if (mode === "check-restored-backup") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
       const host = JSON.parse(saved.netcatty_hosts_v1)[0];

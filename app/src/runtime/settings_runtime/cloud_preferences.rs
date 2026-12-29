@@ -202,16 +202,11 @@ impl SettingsRuntime {
                 true,
             )
         });
-        let touched = explicit(&self.envelope);
+        let mut touched = explicit(&self.envelope);
         // Electron distinguishes an explicitly emptied list from a missing setting.
-        #[cfg(target_os="macos")]
-        let touched = {
-            let mut touched=touched;
-            if FileVaultStore::desktop_has_providers(&self.root_dir)? {
-                touched.insert("ai/providers".into());
-            }
-            touched
-        };
+        if FileVaultStore::desktop_has_providers(&self.root_dir)? {
+            touched.insert("ai/providers".into());
+        }
         let mut wire = payload
             .raw_settings_json
             .clone()
@@ -249,7 +244,6 @@ impl SettingsRuntime {
             }
         }
         normalize_preference_wire(&mut wire);
-        // Old GPUI snapshots could contain a complete native settings envelope.
         // These fields are device-owned in the original application's collector.
         let wire_object = wire.as_object_mut().expect("validated record");
         for key in [
@@ -285,23 +279,19 @@ impl SettingsRuntime {
             ai.remove("externalAgents");
             ai.remove("webSearch");
         }
-        // Missing preferences inherit the live value on restore. An undo snapshot
-        // must therefore include host-list defaults, without creating an empty backup.
+        // An omitted setting inherits the live value. Capture portable defaults
+        // in the protective copy, without turning an empty vault into a backup.
         if before_restore
             && (!wire_object.is_empty() || !payload.is_effectively_empty() || !payload.known_hosts.is_empty())
         {
-            for key in [
-                "showRecentHosts",
-                "showOnlyUngroupedHostsInRoot",
-                "hostClickBehavior",
-                "showSftpTab",
-            ] {
-                if let Some(value) = fields.get(key) {
-                    wire_object.insert(key.into(), value.clone());
+            for (key, value) in &fields {
+                if !key.starts_with("ai/") {
+                    put(&mut wire, key, value.clone(), false);
                 }
             }
+            normalize_preference_wire(&mut wire);
         }
-        if !wire_object.is_empty() {
+        if wire.as_object().is_some_and(|fields| !fields.is_empty()) {
             payload.settings = serde_json::from_value(wire.clone()).ok();
             payload.raw_settings_json = Some(wire);
         } else {

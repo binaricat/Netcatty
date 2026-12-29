@@ -841,6 +841,7 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
 #[test]
 fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arrays() {
     let fixture = Fixture::new(&[
+        (REMOTE_CERTS, r#"[{"id":"local-pin"}]"#),
         ("netcatty_term_font_size_v1", "17|19|fixture"),
         ("netcatty_hosts_v1", r#"[{"id":"h","label":"shared","hostname":"example.invalid","lastConnectedAt":83,"password":"original"}]"#),
         ("netcatty_known_hosts_v1", r#"[{"id":"trust","hostname":"host.invalid","port":2222,"keyType":"ssh-ed25519","publicKey":"fixture","discoveredAt":20}]"#),
@@ -875,8 +876,9 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     assert_eq!(kept.payload.ai_sessions.unwrap().len(), 1);
     assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("original"));
     let cleared = restore(json!({"hosts":[{"id":"h","label":"restored","hostname":"example.invalid"}],
-        "knownHosts":[],"portForwardingRules":[],"aiSessions":[]}));
+        "knownHosts":[],"portForwardingRules":[],"aiSessions":[],"remoteDesktopCerts":[]}));
     assert_eq!(cleared.payload.hosts[0].last_connected_at, Some(83));
+    assert_eq!(db.read(REMOTE_CERTS).unwrap().as_deref(), Some(r#"[{"id":"local-pin"}]"#));
     let saved = store.load_snapshot_with_chats().unwrap();
     assert!(saved.payload.known_hosts.is_empty());
     assert!(saved.payload.port_forwarding_rules.is_empty());

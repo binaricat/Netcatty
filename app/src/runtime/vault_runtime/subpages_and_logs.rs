@@ -57,7 +57,7 @@ impl VaultRuntime {
             }
         };
         let default_id = proxies.profiles.iter().find(|p| p.is_global_default).map(|p| p.id.clone());
-        if self.snapshot.payload.settings.is_some() || default_id.is_some() {
+        if !self.shares_desktop() && (self.snapshot.payload.settings.is_some() || default_id.is_some()) {
             self.snapshot.payload.settings.get_or_insert_with(Default::default).default_proxy_profile_id = default_id;
         }
 

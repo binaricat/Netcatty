@@ -188,6 +188,9 @@ impl VaultRuntime {
         &mut self,
         default_id: Option<String>,
     ) -> Result<(), DomainError> {
+        // SettingsRuntime already owns this key. A window refresh must not
+        // publish a default AppSettings over the mounted profile.
+        if self.shares_desktop() { return Ok(()); }
         let normalized = default_id.filter(|id| !id.is_empty());
         let current = self
             .snapshot

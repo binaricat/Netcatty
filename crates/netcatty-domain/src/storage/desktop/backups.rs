@@ -171,9 +171,22 @@ impl Desktop {
     }
 
     pub(in crate::storage) fn write_backup(
-        &self, payload: &SyncPayload, label: &str, versions: BackupVersions, fingerprint: String,
+        &self, payload: &SyncPayload, label: &str, versions: BackupVersions, newest: Option<&VaultBackupInfo>,
     ) -> Result<PathBuf, DomainError> {
-        let compressed = Zeroizing::new(backup_codec::compress_json(payload)?);
+        // Cloud serialization omits empty trust lists. A full local backup must
+        // explicitly undo trust added by a restore, unlike a partial import.
+        let mut wire = serde_json::to_value(payload).map_err(|_| invalid())?;
+        if payload.known_hosts.is_empty() { wire["knownHosts"] = json!([]); }
+        let timestamp = std::mem::replace(&mut wire["syncedAt"], json!(0));
+        if let Some(newest) = newest {
+            if let Ok(mut previous) = self.read_backup_payload::<Value>(&newest.path, Some(newest.file_digest)) {
+                if let Some(time) = previous.get_mut("syncedAt") { *time = json!(0); }
+                if previous == wire { return Ok(newest.path.clone()); }
+            }
+        }
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&wire).map_err(|_| invalid())?));
+        wire["syncedAt"] = timestamp;
+        let compressed = Zeroizing::new(backup_codec::compress_json(&wire)?);
         let encoded = Zeroizing::new(BASE64.encode(&*compressed));
         let sealed = self.fields.seal(&encoded)?;
         let id = Uuid::new_v4().to_string();

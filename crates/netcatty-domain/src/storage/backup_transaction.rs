@@ -197,17 +197,10 @@ impl FileVaultStore {
         {
             return Ok(None);
         }
-        let fingerprint = payload_fingerprint(&snapshot.payload)?;
         if let Some(data) = &self.desktop {
-            if let Some(newest) = self.list_backups()?.first() {
-                if let Ok(previous) = data.read_backup_payload(&newest.path, Some(newest.file_digest)) {
-                    if payload_fingerprint(&previous)? == fingerprint {
-                        return Ok(Some(newest.path.clone()));
-                    }
-                }
-            }
-            return data.write_backup(&snapshot.payload, label, versions, fingerprint).map(Some);
+            return data.write_backup(&snapshot.payload, label, versions, self.list_backups()?.first()).map(Some);
         }
+        let fingerprint = payload_fingerprint(&snapshot.payload)?;
         let key = key.ok_or_else(|| DomainError::SecretStore("Missing backup key".into()))?;
         if let Some(newest) = self.list_backups()?.first() {
             let previous = self.read_backup(&newest.path, key)?;
