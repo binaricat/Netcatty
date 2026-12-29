@@ -9,7 +9,7 @@ mod desktop;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
 pub use desktop::sync_handoff::{DesktopSync, Login as DesktopLogin};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub use desktop::browser::BookmarkRecovery;
+pub use desktop::browser::BookmarkImport;
 #[cfg(any(target_os = "linux", windows))]
 pub use desktop::address_book::DesktopImport;
 #[cfg(test)]

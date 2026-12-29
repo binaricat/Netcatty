@@ -1,71 +1,39 @@
 use super::*;
 use gpui_kit::{PromptButton, PromptLevel};
 
-#[cfg(all(target_os = "macos", test, feature = "ui-tests"))]
+#[cfg(all(test, feature = "ui-tests"))]
 mod tests;
-#[cfg(all(windows, test, feature = "ui-tests"))]
-mod windows_tests;
 
 impl NetcattyShell {
-    pub(in crate::shell) fn review_browser_bookmarks(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_bookmark_recovery(window, cx, None);
-    }
-
     pub(in crate::shell) fn import_browser_bookmarks_file(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_locked {
-            return;
-        }
-        let choose = choose_bookmark_file(window, cx);
-        cx.spawn_in(window, async move |shell, cx| {
-            let Some(path) = choose.await else {
-                return;
-            };
-            let _ = shell.update_in(cx, |s, w, cx| {
-                s.start_bookmark_recovery(w, cx, Some(path));
-            });
-        })
-        .detach();
-    }
-
-    fn start_bookmark_recovery(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        file: Option<PathBuf>,
-    ) {
-        if self.app_locked {
+        if self.app_locked || !self.side_panel_state.browser.bookmarks_open {
             return;
         }
         let Some(vault) = self.vault_runtime.as_ref() else {
             return;
         };
         let store = vault.bookmark_store();
-        let target = store.vault_file_path();
+        let target = store.root_dir().to_owned();
         let labels = Messages::current(cx);
         let zh = labels.locale().starts_with("zh");
+        let choose = choose_bookmark_file(window, cx);
         cx.spawn_in(window, async move |shell, cx| {
+            let Some(path) = choose.await else {
+                return;
+            };
+            let active = |s: &NetcattyShell| !s.app_locked && s.side_panel_state.browser.bookmarks_open
+                && s.vault_runtime.as_ref().is_some_and(|v| v.root_dir() == target);
+            if !shell.update_in(cx, |s, _, _| active(s)).unwrap_or(false) { return; }
             let preview = cx
                 .background_executor()
-                .spawn(async move {
-                    match file {
-                        Some(path) => store.preview_browser_bookmarks_from_file(&path),
-                        None => store.preview_browser_bookmarks(),
-                    }
-                })
+                .spawn(async move { store.preview_browser_bookmarks_from_file(&path) })
                 .await;
             let Ok(Some((answer, plan))) = shell.update_in(cx, |s, w, cx| {
-                if s.app_locked
-                    || !s.side_panel_state.browser.bookmarks_open
-                    || s.vault_runtime.as_ref()?.bookmark_store().vault_file_path() != target
-                {
+                if !active(s) {
                     return None;
                 }
                 let plan = match preview {
@@ -75,7 +43,7 @@ impl NetcattyShell {
                         return None;
                     }
                 };
-                if !plan.source_unlocked() {
+                if !plan.file_unchanged() {
                     source_unavailable(zh);
                     return None;
                 }
@@ -89,9 +57,9 @@ impl NetcattyShell {
                 let answer = w.prompt(
                     PromptLevel::Warning,
                     if zh {
-                        "找回书签？"
+                        "导入书签？"
                     } else {
-                        "Recover bookmarks?"
+                        "Import bookmarks?"
                     },
                     Some(&detail),
                     &[
@@ -109,21 +77,21 @@ impl NetcattyShell {
                 Ok(1) => {}
                 Ok(2) => {
                     let _ = shell.update_in(cx, |s, w, cx| {
-                        if s.app_locked || !s.side_panel_state.browser.bookmarks_open {
+                        if !active(s) {
                             return;
                         }
-                        if !plan.source_unlocked() {
+                        if !plan.file_unchanged() {
                             source_unavailable(zh);
                             return;
                         }
                         let _answer = w.prompt(
                             PromptLevel::Info,
-                            if zh { "复制规则" } else { "How copying works" },
+                            if zh { "导入规则" } else { "How importing works" },
                             // Native sheets can outlive the unlocked vault view.
                             Some(if zh {
-                                "跳过重复、无效或缺少对应主机的书签。关闭此说明不会复制书签。确认追加后，可在当前库的书签列表中查看标题和地址。"
+                                "跳过重复、无效或缺少对应主机的书签。关闭此说明不会导入书签。"
                             } else {
-                                "Duplicates, invalid entries and bookmarks with missing hosts are skipped. Closing this explanation copies nothing. After adding bookmarks, view titles and addresses in this vault’s bookmark list."
+                                "Duplicates, invalid entries and bookmarks with missing hosts are skipped. Closing this explanation imports nothing."
                             }),
                             &[PromptButton::cancel(if zh { "关闭" } else { "Close" })],
                             cx,
@@ -134,13 +102,13 @@ impl NetcattyShell {
                 _ => return,
             }
             let _ = shell.update_in(cx, |s, w, cx| {
-                if s.app_locked || !s.side_panel_state.browser.bookmarks_open {
+                if !active(s) {
                     return;
                 }
                 let Some(vault) = s.vault_runtime.as_mut() else {
                     return;
                 };
-                match vault.recover_bookmarks(plan) {
+                match vault.import_bookmarks(plan) {
                     Ok(()) => {
                         s.project_browser_bookmarks(w, cx);
                         cx.notify();
@@ -185,14 +153,18 @@ fn choose_bookmark_file(
 }
 
 fn source_unavailable(zh: bool) {
-    toast_error(if zh {
-        "无法验证书签来源。应用锁已启用、锁记录缺失或无效，或来源已变化。"
-    } else {
-        "Cannot verify the bookmark source. It changed, App Lock is on, or the lock record is missing or invalid."
-    }.to_owned(), None);
+    toast_error(
+        if zh {
+            "所选书签文件已变化或无法读取。"
+        } else {
+            "The selected bookmark file changed or cannot be read."
+        }
+        .to_owned(),
+        None,
+    );
 }
 
-fn summary(plan: &netcatty_domain::storage::BookmarkRecovery, zh: bool) -> String {
+fn summary(plan: &netcatty_domain::storage::BookmarkImport, zh: bool) -> String {
     let count = plan.additions().len();
     let skipped = plan.skipped;
     let missing = plan.missing_hosts;
@@ -205,9 +177,9 @@ fn summary(plan: &netcatty_domain::storage::BookmarkRecovery, zh: bool) -> Strin
         return detail;
     }
     detail.push_str(if zh {
-        "将全部可用书签复制到当前资料库，可能包含曾删除的书签。不会覆盖已有书签或修改源文件。来源资料重新加锁无法保护这些副本，请在当前资料库单独启用应用锁。"
+        "只追加所选文件中的新书签，不会覆盖已有书签或修改源文件。"
     } else {
-        " Copy all eligible bookmarks to this vault, including any previously deleted ones. Existing bookmarks and the source file stay unchanged. Locking the source again won't protect these copies. Enable App Lock separately in this vault."
+        " Only new bookmarks from the selected file will be added. Existing bookmarks and the source file stay unchanged."
     });
     detail
 }

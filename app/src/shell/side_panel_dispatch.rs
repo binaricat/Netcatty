@@ -155,11 +155,6 @@ impl NetcattyShell {
                 }
             }
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            SidePanelAction::BrowserRecoverBookmarks => {
-                self.review_browser_bookmarks(window, cx);
-                return;
-            }
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             SidePanelAction::BrowserImportBookmarksFile => {
                 self.import_browser_bookmarks_file(window, cx);
                 return;

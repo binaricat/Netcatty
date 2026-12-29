@@ -193,8 +193,6 @@ pub enum SidePanelAction {
     BrowserCancelSiteIcon,
     BrowserToggleBookmarks,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    BrowserRecoverBookmarks,
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     BrowserImportBookmarksFile,
     BrowserNewBookmark,
     BrowserCancelBookmark,

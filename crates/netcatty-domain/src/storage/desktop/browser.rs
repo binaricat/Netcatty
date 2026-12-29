@@ -13,14 +13,10 @@ const BOOKMARKS: &str = "host-browser-bookmarks.json";
 
 const LIMIT: u64 = 96 << 20; // 1,000 base64 icons of at most 64 KiB plus metadata
 
-#[cfg(target_os = "linux")]
-mod linux_source;
-#[cfg(windows)]
-mod windows_source;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-mod recovery;
+mod import;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub use recovery::BookmarkRecovery;
+pub use import::BookmarkImport;
 
 fn rows(root: &Path, name: &str) -> Option<Vec<Value>> {
     serde_json::from_slice(&source_bytes(root, name)?).ok()
@@ -147,12 +143,6 @@ fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
 }
 
 mod site_cache;
-
-// Unknown lock states must not be treated as an unlocked source.
-#[cfg(windows)]
-pub(super) fn unlocked(root: &Path) -> Result<bool, DomainError> {
-    Ok(lock_record(root)?["enabled"] == false)
-}
 
 pub(super) fn lock_record(root: &Path) -> Result<Value, DomainError> {
     let path = root.join("app-lock-settings.json");

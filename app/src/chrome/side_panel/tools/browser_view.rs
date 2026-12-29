@@ -87,8 +87,6 @@ pub fn render_host_browser_panel(
     let on_toggle_add_bm = dispatch.clone();
     let drawer_add = dispatch.clone();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    let recover = dispatch.clone();
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let import_file = dispatch.clone();
     let bookmark_editor = (state.bookmarks_open && state.add_bookmark_open)
         .then(|| editor::render(tokens, state, dispatch.clone(), window, cx));
@@ -417,19 +415,13 @@ pub fn render_host_browser_panel(
                                     )
                                     .when(!state.add_bookmark_open, |e| {
                                         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-                                        let e = e.when(netcatty_domain::storage::BookmarkRecovery::available(), |e| e.child(
-                                            NcButton::new("hb-recover-bookmarks", &ui)
-                                                .size(NcButtonSize::Sm)
-                                                .variant(NcButtonVariant::Ghost)
-                                                .label(if messages.locale().starts_with("zh") { "找回书签" } else { "Recover bookmarks" })
-                                                .on_click(move |_, w, cx| recover(SidePanelAction::BrowserRecoverBookmarks, w, cx)),
-                                        ).child(
+                                        let e = e.child(
                                             NcButton::new("hb-import-bookmarks-file", &ui)
                                                 .size(NcButtonSize::Sm)
                                                 .variant(NcButtonVariant::Ghost)
                                                 .label(if messages.locale().starts_with("zh") { "从文件导入" } else { "Import file" })
                                                 .on_click(move |_, w, cx| import_file(SidePanelAction::BrowserImportBookmarksFile, w, cx)),
-                                        ));
+                                        );
                                         e.child(
                                             NcButton::new("hb-drawer-add", &ui)
                                                 .size(NcButtonSize::IconXs)

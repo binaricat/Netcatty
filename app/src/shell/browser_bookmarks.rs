@@ -8,7 +8,7 @@ use netcatty_domain::browser_bookmarks::{icons, limited};
 mod sites;
 mod site_editor;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-mod recovery;
+mod import;
 
 mod icon_image;
 use icon_image::read_bookmark_image;
