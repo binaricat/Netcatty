@@ -1,6 +1,6 @@
 use super::{mutate_session_ui, App, RemoteDesktopSharedFolder};
 use netcatty_domain::{
-    models::Host,
+    models::{Host, Identity},
     remote_desktop::{resolve_remote_desktop_connection_spec, RemoteDesktopProtocol},
     FileVaultStore,
 };
@@ -41,11 +41,12 @@ pub(crate) fn bind(
 
 impl History {
     // Resolve the old endpoint independently. A matching ID alone is not a match.
-    fn matches(&self, root: &Path, host: &Host) -> bool {
+    fn matches(&self, root: &Path, host: &Host, identities: &[Identity]) -> bool {
         if host.group != self.group || host.managed_source_id != self.source {
             return false;
         }
-        let spec = resolve_remote_desktop_connection_spec(host, RemoteDesktopProtocol::Rdp, &[]);
+        let spec =
+            resolve_remote_desktop_connection_spec(host, RemoteDesktopProtocol::Rdp, identities);
         let cfg = RdpConfig {
             hostname: spec.hostname,
             port: spec.port,
@@ -88,11 +89,12 @@ impl History {
         };
         self.rows
             .get_or_init(|| {
-                let Some((host, rows)) = FileVaultStore::desktop_folder_history(&root, &self.id)
+                let Some((host, identities, rows)) =
+                    FileVaultStore::desktop_folder_history(&root, &self.id)
                 else {
                     return vec![];
                 };
-                if !self.matches(&root, &host) {
+                if !self.matches(&root, &host, &identities) {
                     return vec![];
                 }
                 let mut devices = std::collections::HashSet::new();
@@ -143,14 +145,19 @@ fn history_requires_the_same_saved_target_and_login() {
         profile,
         rows: OnceCell::new(),
     };
-    assert!(history.matches(root.path(), &host));
+    assert!(history.matches(root.path(), &host, &[]));
     assert!(!history.profile.has_saved());
     host.port = Some(3396);
-    assert!(!history.matches(root.path(), &host));
+    assert!(!history.matches(root.path(), &host, &[]));
     host.port = Some(3395);
     host.username = "other".into();
-    assert!(!history.matches(root.path(), &host));
-    host.username = "tester".into();
+    assert!(!history.matches(root.path(), &host, &[]));
+    host.identity_id = Some("login".into());
+    let identities = [serde_json::from_value(serde_json::json!({
+        "id":"login", "label":"test", "username":"tester", "authMethod":"password", "created":1
+    }))
+    .unwrap()];
+    assert!(history.matches(root.path(), &host, &identities));
     host.id = "other".into();
-    assert!(!history.matches(root.path(), &host));
+    assert!(!history.matches(root.path(), &host, &identities));
 }
