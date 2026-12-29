@@ -328,10 +328,14 @@ impl SyncRuntime {
         self.unlocked = Some((candidate.key, candidate.password));
     }
 
+    pub(crate) fn has_pending_replica(&self) -> bool {
+        self.pending_desktop_replica.is_some()
+    }
+
     // Called on an ordinary scheduled inspection or manual sync, never in a
     // retry loop. A repaired source must still pass the original profile checks.
     pub(super) fn refresh_pending_replica(&mut self, key: &DerivedMasterKey) -> Result<(), DomainError> {
-        if self.pending_desktop_replica.is_none() { return Ok(()); }
+        if !self.has_pending_replica() { return Ok(()); }
         let _lock = self.state_lock()?;
         self.validate_key(key)?;
         let refreshed = self.previous_desktop(&[], None).and_then(|d| d.replica);

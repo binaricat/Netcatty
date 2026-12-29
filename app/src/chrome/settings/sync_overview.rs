@@ -295,7 +295,12 @@ impl SettingsWindowView {
         if self.state.sync_manual_review.as_ref().is_some_and(|r| r.conflict.is_some()) {
             return false;
         }
-        if self.migration.initialized { self.manual_replica_sync(cx);return true; }
+        // Pending desktop replicas cannot report initialized until repaired.
+        // Do not fall through to a legacy upload while waiting for that read.
+        if self.migration.initialized || self.sync_runtime.try_lock().is_ok_and(|rt| rt.has_pending_replica()) {
+            self.manual_replica_sync(cx);
+            return true;
+        }
         let connected: std::collections::VecDeque<_> = self.state.sync_providers.iter()
             .enumerate().filter_map(|(idx,p)| p.connected.then_some(idx))
             .collect();
@@ -333,6 +338,7 @@ impl SettingsWindowView {
         }
         let Ok(mut gate) = self.sync_runtime.try_lock() else { return };
         let generation = gate.security_generation();
+        let pending_replica = gate.has_pending_replica();
         let reviewing_restore = gate.gist_restore_pending;
         if reviewing_restore {
             gate.resolved_restore_slot = None;
@@ -386,7 +392,7 @@ impl SettingsWindowView {
                 return;
             }
         };
-        if self.migration.initialized && !retry {
+        if (self.migration.initialized || pending_replica) && !retry {
             // Replica completion persists this row, so it must match the verified
             // configuration above instead of an untested edit in the form.
             p.creds = creds;

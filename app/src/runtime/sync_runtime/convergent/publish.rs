@@ -26,6 +26,7 @@ impl SyncRuntime {
             mutations::apply_mutations, state::merge_convergent_sync_states,
         };
         stop::checkpoint()?;
+        self.refresh_pending_replica(key)?;
         if self.replica_paused || self.gist_restore_pending {
             return Err(blocked("Multi-device sync is paused on this device"));
         }
