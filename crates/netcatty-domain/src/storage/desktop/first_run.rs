@@ -374,7 +374,8 @@ impl FileVaultStore {
         let proxies = snapshot.payload.proxy_profiles.len();
         let configs = snapshot.payload.group_configs.len();
         let mut doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
-        let source = Default::default();
+        let mut source = credentials::recovery::SourceCache::default();
+        source.device = self.device.clone();
         credentials::recovery::recover_with_source(root, &mut doc, self.device.is_some(), &mut partial, &source)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
         let payload = &mut snapshot.payload;
@@ -394,7 +395,7 @@ impl FileVaultStore {
         terminal::recover_host_preferences(&data.db, &payload.hosts, &mut envelope, &mut partial)?;
         let forwards = data.db.records("netcatty_port_forwarding_v1", &mut partial).unwrap_or_default();
         let path_secrets = data.db.optional(crate::default_key_passphrases::ELECTRON_STORAGE_KEY, &mut partial);
-        let passphrases = credentials::open_file_passphrases(root, path_secrets.as_deref(), self.device.is_some(), &mut partial)?;
+        let passphrases = credentials::open_file_passphrases(root, path_secrets.as_deref(), self.device.is_some(), &mut partial, &source)?;
         let mut ai = serde_json::Map::new();
         for &(name, field) in electron::AI {
             let Some(raw) = data.db.optional(name, &mut partial) else { continue };
@@ -404,7 +405,7 @@ impl FileVaultStore {
             else { partial = true; continue };
             if !value.is_null() { ai.insert(field.into(), value); }
         }
-        credentials::reprotect_ai(root, Value::Object(ai), &mut envelope, self.device.as_ref(), &mut partial)?;
+        credentials::reprotect_ai(root, Value::Object(ai), &mut envelope, &source, &mut partial)?;
         let original_flags: BTreeMap<_, _> = forwards.iter().filter_map(|row| {
             Some((row["id"].as_str()?.to_owned(), (row["autoStart"].as_bool(), row["autoReconnect"].as_bool())))
         }).collect();

@@ -104,7 +104,10 @@ fn electron_rsa_key_and_references_survive_first_run() {
         &mut failed,
         true,
         &mut incomplete,
-        &SourceCache::from(None),
+        &SourceCache {
+            key: OnceCell::from(None),
+            ..Default::default()
+        },
     )
     .unwrap();
     let mut drafts = serde_json::from_value::<VaultSnapshot>(failed)
@@ -121,7 +124,10 @@ fn electron_rsa_key_and_references_survive_first_run() {
             .all(|h| h.desktop_execution_error().is_some())
     );
 
-    let source = SourceCache::from(Some(Source { keys: vec![key] }));
+    let source = SourceCache {
+        key: OnceCell::from(Some(Source { keys: vec![key] })),
+        ..Default::default()
+    };
     let mut unsafe_doc = doc.clone();
     unsafe_doc["payload"]["keys"][0]["futureSecret"] = true.into();
     let mut skipped = false;
@@ -207,7 +213,7 @@ fn bad_credentials_remove_owners_not_just_auth_fields() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn failed_source_skips_secrets_while_target_failure_is_fatal() {
+fn unreadable_source_or_unwritable_target_defers_only_credential_owners() {
     let root = Path::new("");
     let mut payload = json!({"hosts":[{"id":"a","password":"fixture"},{"id":"b"}],
         "keys":[],"identities":[],"groupConfigs":[],"proxyProfiles":[]});
@@ -216,16 +222,39 @@ fn failed_source_skips_secrets_while_target_failure_is_fatal() {
     let mut doc = json!({"payload":payload});
     let mut unavailable = doc.clone();
     let mut partial = false;
-    let failed = SourceCache::from(None);
+    let failed = SourceCache {
+        key: OnceCell::from(None),
+        ..Default::default()
+    };
     recover_with_source(root, &mut unavailable, true, &mut partial, &failed).unwrap();
     assert!(partial);
     assert_eq!(unavailable["payload"]["hosts"], json!([{"id":"b"}]));
     assert!(recover(root, &mut doc.clone(), false, &mut partial).is_err());
-    let source = SourceCache::from(Some(Source { keys: vec![key] }));
+    let native = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    fs::create_dir_all(native.join("storage-key.lock")).unwrap();
+    let device = Device::new(
+        native.clone(),
+        std::sync::Arc::new(crate::storage::MemorySecretStore::default()),
+    );
+    let cache = || SourceCache {
+        key: OnceCell::from(Some(Source {
+            keys: vec![key.clone()],
+        })),
+        device: Some(device.clone()),
+        ..Default::default()
+    };
+    let mut pending = doc.clone();
+    partial = false;
+    recover_with_source(root, &mut pending, true, &mut partial, &cache()).unwrap();
+    assert!(partial);
+    assert_eq!(pending, unavailable);
+    fs::remove_dir(native.join("storage-key.lock")).unwrap();
+    let source = cache();
     partial = false;
     recover_with_source(root, &mut doc, true, &mut partial, &source).unwrap();
     assert!(!partial);
     assert_eq!(doc["payload"]["hosts"][0]["password"], "fixture");
+    fs::remove_dir_all(native).unwrap();
 }
 
 #[test]
@@ -233,7 +262,8 @@ fn no_path_alias_or_provider_fallback() {
     let root = Path::new("");
     let raw = r#"{"C:/keys/test":"", "c:\\KEYS\\test":"bad", "/good":"", "/bad":42, "/dup":"bad", "/dup":""}"#;
     let mut partial = false;
-    let plain = open_file_passphrases(root, Some(raw), true, &mut partial)
+    let source = SourceCache::default();
+    let plain = open_file_passphrases(root, Some(raw), true, &mut partial, &source)
         .unwrap()
         .unwrap();
     assert!(partial);
@@ -241,13 +271,13 @@ fn no_path_alias_or_provider_fallback() {
         serde_json::from_str::<Value>(&plain).unwrap(),
         json!({"entries":{"/good":""}})
     );
-    assert!(open_file_passphrases(root, Some(raw), false, &mut partial).is_err());
+    assert!(open_file_passphrases(root, Some(raw), false, &mut partial, &source).is_err());
 
     let mut ai = json!({"providers":[{"id":"bad","customHeaders":{"X":"plaintext"}},
         {"id":"dup"},{"id":"dup","apiKey":"bad"},{"id":"slot","credentialSlot":"x"},{"id":"safe","apiKey":""}],
         "activeProviderId":"bad","activeModelId":"model","webSearchConfig":{"apiKey":"enc:v1:!"}});
     partial = false;
-    filter_ai(root, &SourceCache::new(), &mut ai, &mut partial).unwrap();
+    filter_ai(root, &source, &mut ai, &mut partial).unwrap();
     assert!(partial);
     assert_eq!(ai, json!({"providers":[{"id":"safe","apiKey":""}]}));
 }

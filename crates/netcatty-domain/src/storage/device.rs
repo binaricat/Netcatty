@@ -80,6 +80,11 @@ impl Device {
                 .symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_import_key(&self) -> bool {
+        self.key(true).is_ok()
+    }
+
     fn key(&self, create: bool) -> Result<Key, DomainError> {
         let mut cached = self.key.lock().map_err(|_| unavailable())?;
         if let Some(key) = cached.as_ref() {

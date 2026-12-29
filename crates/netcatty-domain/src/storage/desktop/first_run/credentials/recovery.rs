@@ -10,12 +10,31 @@ mod tests;
 
 // Cache failures too: an incomplete wallet lookup cannot justify trying a
 // subset of keys, or probing the same locked wallet for every row.
-pub(super) type SourceCache = OnceCell<Option<Source>>;
+#[derive(Default)]
+pub(in super::super) struct SourceCache {
+    pub(super) key: OnceCell<Option<Source>>,
+    #[cfg(target_os = "linux")]
+    target: OnceCell<bool>,
+    pub(in super::super) device: Option<std::sync::Arc<Device>>,
+}
 
 fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String> {
     if value == "" {
         return Some(String::new());
     }
+    let text = read_secret(root, source, value)?;
+    // A readable Electron key does not imply permission to create the native
+    // key. Keep the owner pending rather than persisting a cleared credential.
+    #[cfg(target_os = "linux")]
+    if let Some(device) = &source.device {
+        if !source.target.get_or_init(|| device.prepare_import_key()) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+fn read_secret(root: &Path, source: &SourceCache, value: &Value) -> Option<String> {
     let blob = BASE64
         .decode(value.as_str()?.strip_prefix("enc:v1:")?)
         .ok()?;
@@ -28,6 +47,7 @@ fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String
         return None;
     }
     source
+        .key
         .get_or_init(|| load(root).ok())
         .as_ref()?
         .decrypt(&blob)
@@ -91,7 +111,7 @@ pub(in super::super) fn recover(
     protected: bool,
     partial: &mut bool,
 ) -> Result<(), DomainError> {
-    recover_with_source(root, doc, protected, partial, &SourceCache::new())
+    recover_with_source(root, doc, protected, partial, &SourceCache::default())
 }
 
 pub(in super::super) fn recover_with_source(
@@ -239,6 +259,7 @@ pub(in super::super) fn open_file_passphrases(
     raw: Option<&str>,
     protected: bool,
     partial: &mut bool,
+    source: &SourceCache,
 ) -> Result<Option<Zeroizing<String>>, DomainError> {
     let Some(raw) = raw else { return Ok(None) };
     let Ok(Paths(rows)) = serde_json::from_str(raw) else {
@@ -248,7 +269,6 @@ pub(in super::super) fn open_file_passphrases(
     if !protected && !rows.is_empty() {
         return Err(invalid());
     }
-    let source = SourceCache::new();
     let mut file = DefaultKeyPassphraseFile::default();
     let home = dirs::home_dir();
     let home = home.as_ref().and_then(|p| p.to_str());
@@ -273,7 +293,7 @@ pub(in super::super) fn open_file_passphrases(
             *partial = true;
             continue;
         }
-        if let Some(value) = read_field(root, &source, &text) {
+        if let Some(value) = read_field(root, source, &text) {
             file.entries.insert(path, value);
         } else {
             *partial = true;

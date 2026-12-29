@@ -98,18 +98,17 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
 // Only provider records, their selected model and web-search config are carried.
 // External agent commands, executable definitions, and cloud sign-ins remain local.
 pub(super) fn reprotect_ai(
-    root: &Path, mut ai: Value, envelope: &mut SettingsDiskEnvelope, device: Option<&std::sync::Arc<Device>>,
+    root: &Path, mut ai: Value, envelope: &mut SettingsDiskEnvelope, source: &recovery::SourceCache,
     partial: &mut bool,
 ) -> Result<(), DomainError> {
     if ai.as_object().is_some_and(|map| map.is_empty()) { return Ok(()); }
-    let device = device.ok_or_else(invalid)?;
-    let source = recovery::SourceCache::new();
-    recovery::filter_ai(root, &source, &mut ai, partial)?;
+    let device = source.device.as_ref().ok_or_else(invalid)?;
+    recovery::filter_ai(root, source, &mut ai, partial)?;
     let target = ProfileSecrets::new(device.clone(), "ai");
     let mut payload = SyncPayload::default();
     payload.raw_settings_json = Some(json!({"ai": ai}));
     super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
-        source.get().and_then(Option::as_ref).ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
+        source.key.get().and_then(Option::as_ref).ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
     })?;
     let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
         .and_then(Value::as_object).ok_or_else(invalid)?;
@@ -153,7 +152,7 @@ fn check_totp(row: &Value) -> Result<(), DomainError> {
 
 #[cfg(test)]
 pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), DomainError> {
-    let source = recovery::SourceCache::new();
+    let source = recovery::SourceCache::default();
     for name in COLLECTIONS {
         if let Some(rows) = doc["payload"].get_mut(name).and_then(Value::as_array_mut) {
             for row in rows {
