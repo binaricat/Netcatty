@@ -53,9 +53,6 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             }
         }
         "webdav" => {
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.token", cx) {
-                creds.edit_webdav_token(UiInputRegistry::value(input_owner, "settings.sync.webdav.token", cx));
-            }
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.url", cx) {
                 creds.webdav_url = UiInputRegistry::value(input_owner, "settings.sync.webdav.url", cx);
             }
@@ -65,10 +62,20 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
                 creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
             }
+            let retargeted = creds.webdav_url != existing.webdav_url
+                || creds.webdav_auth != existing.webdav_auth
+                || creds.webdav_allow_insecure != existing.webdav_allow_insecure
+                || creds.webdav_resource_id() != existing.webdav_resource_id();
             if creds.webdav_auth == netcatty_domain::models::WebDavAuthType::Token {
                 creds.webdav_username.clear();
                 creds.webdav_password.clear();
-                creds.webdav_token = creds.webdav_token.trim().to_owned();
+                let entered = UiInputRegistry::value(input_owner, "settings.sync.webdav.token", cx);
+                if retargeted {
+                    creds.webdav_bearer_scope = None;
+                    creds.webdav_token = entered.trim().to_owned();
+                } else if !entered.trim().is_empty() {
+                    creds.edit_webdav_token(entered.trim().to_owned());
+                }
             } else {
                 creds.webdav_username = creds.webdav_username.trim().to_owned();
                 creds.webdav_token.clear();
@@ -77,11 +84,8 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
                 // same account and destination; explicit re-entry may be identical.
                 let entered = UiInputRegistry::value(input_owner, "settings.sync.webdav.password", cx);
                 if !entered.is_empty()
-                    || creds.webdav_url != existing.webdav_url
+                    || retargeted
                     || creds.webdav_username != existing.webdav_username
-                    || creds.webdav_auth != existing.webdav_auth
-                    || creds.webdav_allow_insecure != existing.webdav_allow_insecure
-                    || creds.webdav_resource_id() != existing.webdav_resource_id()
                 {
                     creds.webdav_password = entered;
                 }

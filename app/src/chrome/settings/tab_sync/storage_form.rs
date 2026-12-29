@@ -108,8 +108,8 @@ pub(super) fn fields(
         );
         let token = UiInputRegistry::ensure_masked(
             "settings.sync.webdav.token",
-            &creds.webdav_token,
             "",
+            if creds.webdav_token.is_empty() { "" } else { "••••••••" },
             window,
             cx,
         );

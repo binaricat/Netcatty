@@ -102,6 +102,9 @@ impl SyncRuntime {
     fn read_replica_store(&self, key: &DerivedMasterKey) -> Result<Records, DomainError> {
         self.validate_key(key)?;
         let Some(blob) = &self.encrypted_replica_store else {
+            if self.replica_paused && self.awaiting_download.is_none() {
+                return Err(blocked("The existing desktop sync replica could not be decrypted or validated."));
+            }
             return Ok(Records::default());
         };
         let raw = WebCryptoCompatibleCrypto::decrypt_gzip_blob(blob, &key.raw_key)?;

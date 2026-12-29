@@ -157,8 +157,12 @@ impl SyncRuntime {
                 netcatty_domain::sync::normalize_cloud_sync_strategy(Some(strategy));
         }
         self.state.master_key_config = Some(handoff.config.clone());
+        // Fence legacy uploads before committing the verifier, even if the
+        // password is unavailable or the app locks before publication.
+        self.replica_paused = handoff.replica.is_some();
         if let Err(error) = self.persist_state_locked() {
             self.state.master_key_config = None;
+            self.replica_paused = false;
             return Err(error);
         }
         self.desktop_pending = false;
@@ -285,7 +289,15 @@ impl SyncRuntime {
                 && self.awaiting_download.is_none()
                 && self.encrypted_base.is_none()
             {
-                let _ = self.restore_desktop_profile(settings, vault, &handoff, &candidate.key);
+                if self.restore_desktop_profile(settings, vault, &handoff, &candidate.key).is_err()
+                    && handoff.replica.is_some() && self.encrypted_replica_store.is_none()
+                {
+                    // RC3 has already saved the verifier without the fence.
+                    self.replica_paused = true;
+                    if self.persist_state_locked().is_err() {
+                        return;
+                    }
+                }
             }
         }
         self.state.last_synced_base = candidate.base;
@@ -365,6 +377,25 @@ mod tests {
             device_name: Some("Studio Mac".into()),
             replica: None,
         };
+        let broken = tempfile::tempdir().unwrap();
+        let system = Arc::new(MemorySecretStore::default());
+        let mut rt = open(broken.path(), system.clone());
+        rt.desktop_pending = true;
+        let mut settings = SettingsRuntime::open_in_dir(broken.path().into()).unwrap();
+        let vault = VaultRuntime::open_in_dir(broken.path().into(), true).unwrap();
+        let mut invalid = source(pass);
+        invalid.replica = Some((true, vec!["corrupt".into()]));
+        let session = rt.adopt_desktop(&mut settings, Some(invalid)).unwrap().unwrap();
+        let key = session.key.clone();
+        rt.restore_session(session, Some((&mut settings, &vault)));
+        let mut restarted = open(broken.path(), system);
+        let pending = restarted.prepare_session(&[]).unwrap();
+        restarted.restore_session(pending, None);
+        for runtime in [&rt, &restarted] {
+            assert!(runtime.unlocked_credentials().is_some());
+            assert!(matches!(runtime.replica_status(&key), Err(DomainError::SyncBlocked(_))));
+        }
+
         for remembered in [pass, "stale password"] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
