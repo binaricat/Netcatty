@@ -128,177 +128,148 @@ impl VncSession {
         let stage=|msg:&str|{if let Some(s)=&progress{let _=s.try_send(RemoteDesktopEvent::Stage(msg.into()));}};
         let addr = (config.hostname.as_str(),config.port);
         let timeout = Duration::from_secs(config.connect_timeout_secs.max(1));
-        let has_password = config.password.as_deref().is_some_and(|p| !p.is_empty());
-        let mut allow_vencrypt = true;
-        let (mut stream, latency, security_label) = loop {
-            let dial = std::time::Instant::now();
-            let (mut stream,_) = tokio::time::timeout(timeout,route.open(addr.0,addr.1)).await
-                .map_err(|_|TransportError::Timeout("VNC connection".into()))??;
-            let latency = dial.elapsed();
-            stage("Negotiating RFB version");
+        let dial = std::time::Instant::now();
+        let (mut stream,_) = tokio::time::timeout(timeout,route.open(addr.0,addr.1)).await
+            .map_err(|_|TransportError::Timeout("VNC connection".into()))??;
+        let latency = dial.elapsed();
+        stage("Negotiating RFB version");
 
-            // 1. RFB ProtocolVersion handshake (12 bytes: "RFB xxx.yyy\n")
-            let mut ver_buf = [0u8; 12];
-            tokio::time::timeout(timeout, stream.read_exact(&mut ver_buf))
+        // 1. RFB ProtocolVersion handshake (12 bytes: "RFB xxx.yyy\n")
+        let mut ver_buf = [0u8; 12];
+        tokio::time::timeout(timeout, stream.read_exact(&mut ver_buf))
+            .await
+            .map_err(|_| TransportError::Timeout("VNC version handshake timed out".into()))??;
+        let server_ver = String::from_utf8_lossy(&ver_buf);
+        if !server_ver.starts_with("RFB ") {
+            return Err(TransportError::Protocol(format!(
+                "invalid VNC banner: {server_ver}"
+            )));
+        }
+        let minor: u32 = server_ver
+            .get(8..11)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let negotiated_minor = if minor >= 8 {
+            8
+        } else if minor >= 7 {
+            7
+        } else {
+            3
+        };
+        let client_ver = format!("RFB 003.{negotiated_minor:03}\n");
+        tokio::time::timeout(timeout, async {
+            stream.write_all(client_ver.as_bytes()).await?;
+            stream.flush().await
+        })
+        .await
+        .map_err(|_| TransportError::Timeout("VNC version write timed out".into()))??;
+
+        // 2. Security negotiation (encrypted-first: VeNCrypt 19 -> Apple ARD 30 -> VncAuth 2 -> None 1)
+        let has_password = config.password.as_deref().is_some_and(|p| !p.is_empty());
+        let selected_sec = if negotiated_minor >= 7 {
+            let mut count_buf = [0u8; 1];
+            tokio::time::timeout(timeout, stream.read_exact(&mut count_buf))
                 .await
-                .map_err(|_| TransportError::Timeout("VNC version handshake timed out".into()))??;
-            let server_ver = String::from_utf8_lossy(&ver_buf);
-            if !server_ver.starts_with("RFB ") {
-                return Err(TransportError::Protocol(format!(
-                    "invalid VNC banner: {server_ver}"
+                .map_err(|_| TransportError::Timeout("VNC security list timed out".into()))??;
+            let count = count_buf[0] as usize;
+            if count == 0 {
+                let reason = tokio::time::timeout(timeout, read_rfb_string(&mut stream))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                return Err(TransportError::Auth(format!(
+                    "VNC server rejected connection: {reason}"
                 )));
             }
-            let minor: u32 = server_ver
-                .get(8..11)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(8);
-            let negotiated_minor = if minor >= 8 {
-                8
-            } else if minor >= 7 {
-                7
-            } else {
-                3
-            };
-            let client_ver = format!("RFB 003.{negotiated_minor:03}\n");
+            let mut types = vec![0u8; count];
+            tokio::time::timeout(timeout, stream.read_exact(&mut types))
+                .await
+                .map_err(|_| TransportError::Timeout("VNC security types read timed out".into()))??;
+            let choice = vnc_security::select_vnc_security_type(&types, has_password)?;
             tokio::time::timeout(timeout, async {
-                stream.write_all(client_ver.as_bytes()).await?;
+                stream.write_all(&[choice]).await?;
                 stream.flush().await
             })
             .await
-            .map_err(|_| TransportError::Timeout("VNC version write timed out".into()))??;
+            .map_err(|_| TransportError::Timeout("VNC security selection write timed out".into()))??;
+            choice
+        } else {
+            let mut sec_buf = [0u8; 4];
+            tokio::time::timeout(timeout, stream.read_exact(&mut sec_buf))
+                .await
+                .map_err(|_| TransportError::Timeout("VNC 3.3 security type timed out".into()))??;
+            let code = u32::from_be_bytes(sec_buf);
+            if code == 0 {
+                let reason = tokio::time::timeout(timeout, read_rfb_string(&mut stream))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                return Err(TransportError::Auth(reason));
+            }
+            code as u8
+        };
 
-            // 2. Security negotiation (encrypted-first: VeNCrypt 19 -> Apple ARD 30 -> VncAuth 2 -> None 1)
-            let mut offered_types = Vec::new();
-            let selected_sec = if negotiated_minor >= 7 {
-                let mut count_buf = [0u8; 1];
-                tokio::time::timeout(timeout, stream.read_exact(&mut count_buf))
-                    .await
-                    .map_err(|_| TransportError::Timeout("VNC security list timed out".into()))??;
-                let count = count_buf[0] as usize;
-                if count == 0 {
-                    let reason = tokio::time::timeout(timeout, read_rfb_string(&mut stream))
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
-                    return Err(TransportError::Auth(format!(
-                        "VNC server rejected connection: {reason}"
-                    )));
+        stage("Authenticating VNC session");
+        let security_label: &'static str = match selected_sec {
+            vnc_security::SEC_NONE => {
+                if negotiated_minor >= 8 {
+                    vnc_security::read_rfb_security_result(&mut stream, negotiated_minor, timeout).await?;
                 }
-                let mut types = vec![0u8; count];
-                tokio::time::timeout(timeout, stream.read_exact(&mut types))
+                "None"
+            }
+            vnc_security::SEC_VNC_AUTH => {
+                let mut challenge = [0u8; 16];
+                tokio::time::timeout(timeout, stream.read_exact(&mut challenge))
                     .await
-                    .map_err(|_| TransportError::Timeout("VNC security types read timed out".into()))??;
-                let choice = if allow_vencrypt {
-                    vnc_security::select_vnc_security_type(&types, has_password)?
-                } else {
-                    let fallback: Vec<u8> = types
-                        .iter()
-                        .copied()
-                        .filter(|&t| t != vnc_security::SEC_VENCRYPT)
-                        .collect();
-                    vnc_security::select_vnc_security_type(&fallback, has_password)?
-                };
-                offered_types = types;
+                    .map_err(|_| TransportError::Timeout("VNC challenge timed out".into()))??;
+                let password = config.password.as_deref().unwrap_or("");
+                let response = vnc_des_encrypt_challenge(password.as_bytes(), &challenge);
                 tokio::time::timeout(timeout, async {
-                    stream.write_all(&[choice]).await?;
+                    stream.write_all(&response).await?;
                     stream.flush().await
                 })
                 .await
-                .map_err(|_| TransportError::Timeout("VNC security selection write timed out".into()))??;
-                choice
-            } else {
-                let mut sec_buf = [0u8; 4];
-                tokio::time::timeout(timeout, stream.read_exact(&mut sec_buf))
-                    .await
-                    .map_err(|_| TransportError::Timeout("VNC 3.3 security type timed out".into()))??;
-                let code = u32::from_be_bytes(sec_buf);
-                if code == 0 {
-                    let reason = tokio::time::timeout(timeout, read_rfb_string(&mut stream))
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
-                    return Err(TransportError::Auth(reason));
-                }
-                code as u8
-            };
-
-            stage("Authenticating VNC session");
-            let security_label: &'static str = match selected_sec {
-                vnc_security::SEC_NONE => {
-                    if negotiated_minor >= 8 {
-                        vnc_security::read_rfb_security_result(&mut stream, negotiated_minor, timeout).await?;
-                    }
-                    "None"
-                }
-                vnc_security::SEC_VNC_AUTH => {
-                    let mut challenge = [0u8; 16];
-                    tokio::time::timeout(timeout, stream.read_exact(&mut challenge))
-                        .await
-                        .map_err(|_| TransportError::Timeout("VNC challenge timed out".into()))??;
-                    let password = config.password.as_deref().unwrap_or("");
-                    let response = vnc_des_encrypt_challenge(password.as_bytes(), &challenge);
-                    tokio::time::timeout(timeout, async {
-                        stream.write_all(&response).await?;
-                        stream.flush().await
-                    })
-                    .await
-                    .map_err(|_| TransportError::Timeout("VNC auth write timed out".into()))??;
-                    vnc_security::read_rfb_security_result(&mut stream, negotiated_minor, timeout).await?;
-                    "VNCAuth"
-                }
-                vnc_security::SEC_VENCRYPT => {
-                    match vnc_security::negotiate_vencrypt(
-                        stream,
-                        &config,
-                        negotiated_minor,
-                        &progress,
-                        timeout,
-                    )
-                    .await
-                    {
-                        Ok((upgraded, label)) => {
-                            stream = upgraded;
-                            label
-                        }
-                        Err(err)
-                            if allow_vencrypt
-                                && vnc_security::is_vencrypt_anon_dh_error(&err)
-                                && has_non_vencrypt_fallback(&offered_types, has_password) =>
-                        {
-                            allow_vencrypt = false;
-                            continue;
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                vnc_security::SEC_RA2
-                | vnc_security::SEC_RA2_NE
-                | vnc_security::SEC_RA2_256
-                | vnc_security::SEC_RA2_NE_256 => {
-                    let (upgraded, label) = vnc_security::vnc_ra2::authenticate_ra2(
-                        stream,
-                        selected_sec,
-                        &config,
-                        negotiated_minor,
-                        timeout,
-                    )
-                    .await?;
-                    stream = upgraded;
-                    label
-                }
-                vnc_security::SEC_APPLE_ARD => {
-                    vnc_security::authenticate_ard(&mut stream, &config, negotiated_minor, timeout).await?
-                }
-                other => {
-                    return Err(TransportError::Unsupported(format!(
-                        "unsupported VNC security type: {other}"
-                    )));
-                }
-            };
-
-            break (stream, latency, security_label);
+                .map_err(|_| TransportError::Timeout("VNC auth write timed out".into()))??;
+                vnc_security::read_rfb_security_result(&mut stream, negotiated_minor, timeout).await?;
+                "VNCAuth"
+            }
+            vnc_security::SEC_VENCRYPT => {
+                let (upgraded, label) = vnc_security::negotiate_vencrypt(
+                    stream,
+                    &config,
+                    negotiated_minor,
+                    &progress,
+                    timeout,
+                )
+                .await?;
+                stream = upgraded;
+                label
+            }
+            vnc_security::SEC_RA2
+            | vnc_security::SEC_RA2_NE
+            | vnc_security::SEC_RA2_256
+            | vnc_security::SEC_RA2_NE_256 => {
+                let (upgraded, label) = vnc_security::vnc_ra2::authenticate_ra2(
+                    stream,
+                    selected_sec,
+                    &config,
+                    negotiated_minor,
+                    timeout,
+                )
+                .await?;
+                stream = upgraded;
+                label
+            }
+            vnc_security::SEC_APPLE_ARD => {
+                vnc_security::authenticate_ard(&mut stream, &config, negotiated_minor, timeout).await?
+            }
+            other => {
+                return Err(TransportError::Unsupported(format!(
+                    "unsupported VNC security type: {other}"
+                )));
+            }
         };
 
         // 3. ClientInit & ServerInit
@@ -862,15 +833,6 @@ impl Drop for VncSession {
     }
 }
 
-
-fn has_non_vencrypt_fallback(types: &[u8], has_password: bool) -> bool {
-    let fallback: Vec<u8> = types
-        .iter()
-        .copied()
-        .filter(|&t| t != vnc_security::SEC_VENCRYPT)
-        .collect();
-    !fallback.is_empty() && vnc_security::select_vnc_security_type(&fallback, has_password).is_ok()
-}
 
 /// Build the RFB `SetEncodings` list advertising RFC 6143 Tight (`+7`), CopyRect (`1`),
 /// Raw (`0`), DesktopSize (`-223`), ExtendedDesktopSize (`-308`), LastRect (`-224`),
