@@ -5,6 +5,66 @@ on:
 permissions:
   contents: read
 jobs:
+  candidate:
+    if: github.repository == 'binaricat/Netcatty'
+    runs-on: windows-2022
+    timeout-minutes: 100
+    env:
+      SOURCE: e82900f83cc6ab6f7df01336260eea636858490b
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+      CARGO_NET_RETRY: '6'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify exact source and prepare dependencies without release credentials
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Wrong revision' }
+          git log -1 --oneline
+          Get-PSDrive C,D | Select-Object Name,Free
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE) { throw 'Missing NASM' }
+          'C:\Program Files\NASM' >> $env:GITHUB_PATH
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE) { throw 'Missing Rust' }
+          node scripts/prepare-roaming-clients.cjs
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: media
+        with:
+          path: |
+            resources/media
+            target/media-tools/*/recording-tools-source.tar
+          key: media-v1-win32-x64-${{ hashFiles('scripts/prepare-recording-tools.py') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: |
+          $env:CHERE_INVOKING = '1'
+          $env:MSYSTEM = 'MINGW64'
+          C:\msys64\usr\bin\bash.exe -lc 'set -e; pacman -S --needed --noconfirm python make diffutils tar curl perl nasm mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf; /usr/bin/python3 scripts/prepare-recording-tools.py --resources resources'
+      - name: Compile once for both installed scenarios
+        shell: bash
+        run: cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
+      - name: Stage verified resources and create only the ordinary-identity lab installer
+        run: |
+          New-Item -Type Directory dist
+          python scripts/stage-native-app.py --output stage/Netcatty
+          if ($LASTEXITCODE) { throw 'Stage failed' }
+          ./scripts/packaging/windows.ps1 -PortableOnly
+          $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])"
+          ./scripts/packaging/windows-upgrade/build.ps1 -AppDir stage/Netcatty -Version $version -OutputDir dist/qa
+          $env:SOURCE | Set-Content dist/qa/source.txt
+          (Get-FileHash stage/Netcatty/Netcatty.exe).Hash | Set-Content dist/qa/program.sha256
+          Get-Content dist/qa/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qa5150-unsigned-${{ env.SOURCE }}
+          path: dist/qa/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   baseline:
     if: github.repository == 'binaricat/Netcatty'
     runs-on: windows-2022
