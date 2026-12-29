@@ -256,18 +256,13 @@ pub(crate) fn finish_last_member(
     let Some(store) = state.vault_dir.clone().map(ChatSessionStore::new) else {
         return;
     };
-    let rows = match store.read() {
-        Ok(rows) => rows,
+    let row = match store.read_one(active) {
+        Ok(Some(row)) if row["scope"]["type"] == "terminal" => row,
+        Ok(_) => return,
         Err(err) => {
             crate::chrome::overlays::toast_error(err.to_string(), None);
             return;
         }
-    };
-    let Some(row) = rows
-        .iter()
-        .find(|row| row["id"] == active.as_str() && row["scope"]["type"] == "terminal")
-    else {
-        return;
     };
     let Some(owner) = row["scope"]["targetId"]
         .as_str()
@@ -396,8 +391,9 @@ pub(in crate::chrome::side_panel::ai_chat) fn restore(panel: &mut LiveAiPanelRun
     let key = format!("{}:{}", panel.scope.kind(), panel.scope.target.as_deref().unwrap_or_default());
     if let Some(chat) = panel.scope.initial_chat(&panel.sessions, &panel.manager.saved_active) {
         let id = chat.id.clone();
+        if !panel.load_session_body(&id) { return; }
         if panel.active_session_id.as_deref() != Some(id.as_str()) { panel.revoke_successful_summary(); }
-        panel.reply.messages = chat.open_messages();
+        panel.reply.messages = panel.sessions.iter().find(|s| s.id == id).unwrap().open_messages();
         panel.active_session_id = Some(id.clone());
         if panel.manager.saved_active.get(&key) != Some(&id) {
             remember(panel);

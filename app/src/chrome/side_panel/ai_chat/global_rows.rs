@@ -125,6 +125,10 @@ pub(super) fn rows(
                     .is_some_and(|v| !v.is_empty())
             {
                 raw["workspaceNameSnapshot"].as_str().unwrap().to_owned()
+            } else if let Some(label) = raw["scopeLabel"].as_str().filter(|s| {
+                matches!(kind, "terminal" | "workspace") && !s.is_empty()
+            }) {
+                label.to_owned()
             } else {
                 let mut seen = HashSet::new();
                 let mut names = vec![];

@@ -67,10 +67,10 @@ impl ChatSessionStore {
     }
 
     pub(crate) fn export_backup(&self, path: &Path, only: Option<&str>) -> Result<(), DomainError> {
-        let mut rows = self.read()?;
-        if let Some(id) = only {
-            rows.retain(|row| row["id"] == id);
-        }
+        let rows = match only {
+            Some(id) => self.read_one(id)?.into_iter().collect(),
+            None => self.read()?,
+        };
         let raw = serde_json::to_vec(&rows).map_err(|e| DomainError::Storage(e.to_string()))?;
         crate::runtime::settings_runtime::write_atomic(path, &raw)
     }

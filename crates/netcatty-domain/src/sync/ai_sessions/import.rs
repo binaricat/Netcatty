@@ -66,7 +66,7 @@ fn unique(rows: &[Value], archive: bool) -> Vec<&Value> {
     result
 }
 
-fn inherit(row: &mut Value, original: &Value, key: &str) {
+pub(super) fn inherit(row: &mut Value, original: &Value, key: &str) {
     if let Some(obj) = row.as_object_mut() {
         if let Some(value) = original.get(key) {
             obj.insert(key.into(), value.clone());

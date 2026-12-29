@@ -255,6 +255,7 @@ impl LiveChatSession {
             title,
             agent,
             updated_at,
+            deferred: false,
             messages: Vec::new(),
             source: Some(record.clone()),
             stored: Some(record),
@@ -476,6 +477,9 @@ impl LiveChatSession {
         settings_dir: Option<&std::path::Path>,
         recovery: &recovery::Queue,
     ) -> Result<Option<String>, String> {
+        if self.deferred {
+            return Err("Cannot save a chat before its messages are loaded.".into());
+        }
         let prior = self.source.as_deref();
         let mut record = self.record(scope);
         if prior == Some(&record) && self.stored.as_ref().is_some_and(|stored| stored["externalSessionId"] == record["externalSessionId"]) {
@@ -707,12 +711,37 @@ impl LiveAiPanelRuntime {
         Some(())
     }
 
+    pub(super) fn load_session_body(&mut self, id: &str) -> bool {
+        let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return false };
+        if !self.sessions[index].deferred { return true; }
+        let Some(store) = self.history_store.as_ref() else { return false };
+        match store.read_one(id) {
+            Ok(Some(row)) => {
+                if self.plugin.is_some() && !plugin_panel::owns_record(&self.scope, &row) { return false; }
+                let Some(mut session) = LiveChatSession::from_record(row) else { return false };
+                let cap = self.settings_dir.as_deref().map_or(Some(200), SettingsRuntime::message_cap_in_dir);
+                session.source = session.source.map(|source| LiveChatSession::disk_projection(source, cap));
+                Arc::make_mut(&mut self.sessions)[index] = session;
+                true
+            }
+            Ok(None) => { self.panel_command_note = Some("The chat was deleted.".into()); false }
+            Err(error) => { self.panel_command_note = Some(error.to_string()); false }
+        }
+    }
+
     pub(super) fn hydrate(&mut self) {
         let Some(store) = self.history_store.as_ref() else {
             return;
         };
-        match store.read() {
-            Ok(mut records) => {
+        match store.history(self.active_session_id.as_deref()) {
+            Ok(netcatty_domain::storage::ChatHistory { rows: mut records, unavailable, deferred }) => {
+                // Equal summaries do not imply equal searchable bodies.
+                if !deferred.is_empty() {
+                    self.history_search.request_reset();
+                }
+                if !unavailable.is_empty() {
+                    self.panel_command_note = Some(format!("Could not read {} chat(s). Their records remain on disk.", unavailable.len()));
+                }
                 if self.plugin.is_some() {
                     records.retain(|r| plugin_panel::owns_record(&self.scope, r));
                 }
@@ -729,7 +758,7 @@ impl LiveAiPanelRuntime {
                 }
                 let unchanged = records.len() == self.sessions.len()
                     && records.iter().zip(self.sessions.iter()).all(|(record, old)| {
-                        old.stored.as_deref() == Some(record)
+                        old.deferred == deferred.contains(&old.id) && old.stored.as_deref() == Some(record)
                     });
                 if !unchanged {
                     let mut previous = Arc::unwrap_or_clone(std::mem::take(&mut self.sessions))
@@ -740,8 +769,9 @@ impl LiveAiPanelRuntime {
                         .into_iter()
                         .filter_map(LiveChatSession::from_shared)
                         .map(|mut fresh| {
+                            fresh.deferred = deferred.contains(&fresh.id);
                             if let Some(cached) = previous.remove(&fresh.id).filter(|old| {
-                                old.stored == fresh.stored || self.background_replies.contains_key(&fresh.id)
+                                (old.deferred == fresh.deferred && old.stored == fresh.stored) || self.background_replies.contains_key(&fresh.id)
                                     || (self.active_session_id.as_ref() == Some(&fresh.id)
                                         && self.reply.cancel.is_some())
                             }) {
@@ -756,10 +786,14 @@ impl LiveAiPanelRuntime {
                     // A deletion during streaming must reach the save conflict path.
                     Arc::make_mut(&mut self.sessions).extend(previous.into_values().filter(|old| {
                         self.background_replies.contains_key(&old.id)
+                            || unavailable.contains(&old.id)
                             || (self.active_session_id.as_ref() == Some(&old.id) && self.reply.cancel.is_some())
                     }));
                 }
                 if self.active_session_id.is_some() && !self.is_streaming() {
+                    if self.active_session_id.as_ref().is_some_and(|id| unavailable.contains(id)) {
+                        return;
+                    }
                     if let Some(session) = self
                         .sessions
                         .iter()

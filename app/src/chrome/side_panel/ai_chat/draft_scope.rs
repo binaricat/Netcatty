@@ -404,6 +404,7 @@ fn restricted_ollama_draft_delivery() {
         p.response_idle_secs = 45;
         for id in ["A", "B"] {
             Arc::make_mut(&mut p.sessions).push(LiveChatSession {
+                deferred: false,
                 id: id.into(), title: id.into(), agent: AiAgentKind::Catty, updated_at: 1,
                 source: None, stored: None, live_summary_digest: None, messages: Vec::new(),
             });

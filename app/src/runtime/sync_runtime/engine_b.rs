@@ -212,7 +212,27 @@ impl SyncRuntime {
             return Err(DomainError::SyncBlocked(Self::WEBDAV_TARGET_APPEARED.into()));
         }
         let retry = pause.filter(|_| known_remote.is_none() && condition.is_some_and(WebDavCondition::is_create)).cloned();
-        self.push_reviewed_payload(provider, local_payload, master_key, known_remote, condition, force_push, retry.as_ref(), false).await
+        self.push_reviewed_payload(provider, local_payload, local_payload, master_key, known_remote, condition, force_push, retry.as_ref(), false).await
+    }
+
+    // Network reads and encryption may outlive a chat edit in another window.
+    // Compare with the original local input, never the merged cloud document.
+    pub(super) fn check_chat_snapshot(&self, original: &SyncPayload) -> Result<(), DomainError> {
+        use netcatty_domain::FileVaultStore;
+        if !self.include_chat_history {
+            return Ok(());
+        }
+        let root = self.state.checkpoints_dir.parent()
+            .ok_or_else(|| DomainError::Storage("The vault is unavailable".into()))?;
+        let current = FileVaultStore::with_dir(root.into()).load_snapshot_with_chats()?.payload;
+        fn deletions(payload: &SyncPayload) -> impl Iterator<Item = &netcatty_domain::models::SyncDeletionRecord> {
+            payload.sync_meta.iter().flat_map(|meta| &meta.deletions)
+                .filter(|d| d.entity_type == CloudSyncPayloadEntityKey::AiSessions)
+        }
+        if current.ai_sessions != original.ai_sessions || deletions(&current).ne(deletions(original)) {
+            return Err(DomainError::SyncBlocked("Local chat history changed during sync. No stale snapshot was sent.".into()));
+        }
+        Ok(())
     }
 
     pub(super) fn unread_hosts(&self) -> Result<std::collections::HashSet<String>, DomainError> {
@@ -227,6 +247,7 @@ impl SyncRuntime {
     pub(super) async fn push_reviewed_payload(
         &mut self,
         provider: Arc<dyn CloudSyncService>,
+        original: &SyncPayload,
         local_payload: &SyncPayload,
         master_key: &DerivedMasterKey,
         known_remote: Option<&SyncPayload>,
@@ -255,12 +276,27 @@ impl SyncRuntime {
         retain_unread_hosts(&mut cloud_input.hosts, known_remote.map_or(&[], |r| r.hosts.as_slice()), &unread, |h| &h.id);
         if !self.include_chat_history {cloud_input.ai_sessions=None;}
         let empty_local=cloud_input.is_effectively_empty();
-        let provider_base=self.legacy_base_for(provider.as_ref(),master_key)?;
+        let provider_base=self.legacy_base_for(provider.as_ref(),master_key,original)?;
         let baseline=provider_base.as_ref();
         let chats=if self.include_chat_history {
             let mut participating=local_payload.clone();
             participating.ai_sessions.get_or_insert_with(Vec::new);
-            if let Some(remote)=known_remote.filter(|remote|remote.ai_sessions.is_some()) {
+            // A direct upload merges only chats. Keep this provider's chat deletions
+            // too, even before we have a baseline. Reliability metadata below
+            // deduplicates them and removes records for recreated sessions.
+            use netcatty_domain::models::CloudSyncPayloadEntityKey::AiSessions;
+            let remote_deletions = known_remote.and_then(|r| r.sync_meta.as_ref())
+                .filter(|m| m.deletions.iter().any(|d| d.entity_type == AiSessions));
+            if let Some(remote) = remote_deletions {
+                if let Some(meta) = &mut cloud_input.sync_meta {
+                    meta.deletions.extend(remote.deletions.iter().filter(|d| d.entity_type == AiSessions).cloned());
+                } else {
+                    let mut meta = remote.clone();
+                    meta.deletions.retain(|d| d.entity_type == AiSessions);
+                    cloud_input.sync_meta = Some(meta);
+                }
+            }
+            if let Some(remote) = known_remote.filter(|r| r.ai_sessions.is_some() || remote_deletions.is_some()) {
                 merge_sync_payloads(baseline,&participating,remote,MergeSyncPayloadsOptions{
                     preserve_deletions:is_preserve_deletions_strategy(self.state.strategy)
                 }).payload.ai_sessions
@@ -406,6 +442,7 @@ impl SyncRuntime {
         };
         let wire = domain_to_transport_synced(&encrypted);
         let sec_gen = self.security_generation();
+        self.check_chat_snapshot(original).inspect_err(|_| self.state.sync_state = SyncState::Blocked)?;
         let resource_id = match self.push_with_history(provider.as_ref(), &wire, condition, reviewed).await {
             Ok(id) => id,
             Err(e) => {
@@ -495,7 +532,7 @@ impl SyncRuntime {
         self.persist_checkpoint_file(&checkpoint)?;
 
         // Heal poisoned `enc:v1:` secrets on both sides before merging (`domain/credentials.ts`)
-        let provider_base=self.legacy_base_for(provider.as_ref(),master_key)?;
+        let provider_base=self.legacy_base_for(provider.as_ref(),master_key,local_payload)?;
         let base_ref=provider_base.as_ref();
         let healed_remote = heal_poisoned_secrets_for_merge(&remote_payload, local_payload, base_ref);
         let healed_local = heal_poisoned_secrets_for_merge(local_payload, &healed_remote, base_ref);

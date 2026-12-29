@@ -724,6 +724,7 @@ pub struct SettingsState {
     pub sync_strategy: netcatty_domain::sync::CloudSyncStrategy,
     pub sync_chat_history: bool,
     pub(super) sync_chat_loading: bool,
+    pub(super) sync_chat_error: Option<String>,
     pub sync_convergent_enabled: bool,
     pub sync_prefs_dirty_keys: std::collections::BTreeSet<&'static str>,
     pub sync_local_version: u64,

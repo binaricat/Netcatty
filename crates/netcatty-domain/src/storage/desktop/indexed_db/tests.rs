@@ -598,7 +598,7 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     store.save_snapshot(&light).unwrap();
     let backup = store.load_snapshot_with_chats().unwrap();
     assert_eq!(backup.payload.ai_sessions, Some(vec![chat.clone()]));
-    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), |s| {
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), None, |s| {
         s.payload.ai_sessions = Some(vec![old_chat("uncommitted", 9)]);
         Ok(true)
     }, |_| Err(invalid()));
@@ -610,6 +610,114 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     store.commit_restored(backup).unwrap();
     drop(store);
     assert_eq!(reopen().read_chats().unwrap(), [chat]);
+}
+
+#[test]
+fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(root, &[("netcatty_notes_v1", "[]")]);
+    let memory = Arc::new(MemorySecretStore::default());
+    #[cfg(target_os = "macos")]
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key").unwrap();
+    let store = FileVaultStore {
+        desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+        device: None,
+        root_dir: root.clone(),
+    };
+    // Four separate messages. The wire value alone exceeds both former limits.
+    let mut big = old_chat("big", 9);
+    big["scope"] = json!({"type":"terminal","targetId":"closed"});
+    big["scopeLabel"] = "Archived terminal".into();
+    big["messages"] = Value::Array((0..4).map(|i| {
+        let mut msg = json!({"id":i,"role":"user","attachments":[{}]});
+        msg["attachments"][0]["base64Data"] = Value::String("ABCD".repeat(4 * 1024 * 1024));
+        msg
+    }).collect());
+    store.edit_chat("big", None, |s| {
+        s.payload.ai_sessions = Some(vec![big]);
+        Ok(())
+    }).unwrap();
+    let dir = root.join(PATH).with_extension("blob").join("1/00");
+    let first = dir.join("2");
+    assert!(fs::metadata(&first).unwrap().len() > MAX_TOTAL as u64);
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(),
+        Some(("big", None)), |s| {
+            s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "rolled back".into();
+            Ok(true)
+        }, |_| Err(invalid()));
+    assert!(rejected.is_err());
+    assert!(!dir.join("3").exists());
+    assert_eq!(store.read_chats().unwrap()[0]["title"], "big");
+    fs::write(dir.join("3"), b"orphan").unwrap();
+    store.edit_chat("big", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "new".into();
+        Ok(())
+    }).unwrap();
+    assert_eq!(fs::read(dir.join("3")).unwrap(), b"orphan");
+    assert!(!first.exists());
+    let latest = dir.join("4");
+    let held = root.join("held");
+    fs::rename(&latest, &held).unwrap();
+    assert!(store.load_snapshot().is_ok());
+    assert!(store.load_snapshot_with_chats().is_err());
+    assert!(store.edit_chats_if_changed(|_| panic!("partial replacement")).is_err());
+    store.edit_chat("small", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![old_chat("small", 1)]);
+        Ok(())
+    }).unwrap();
+    let index = store.chat_history(None).unwrap();
+    assert_eq!(index.unavailable, ["big"]);
+    assert_eq!(index.rows, [old_chat("small", 1)]);
+    fs::rename(held, latest).unwrap();
+    let index = store.chat_history(None).unwrap();
+    assert!(index.deferred.contains("big"));
+    assert_eq!(index.rows.len(), 2);
+    assert_eq!(index.rows[0]["scopeLabel"], "Archived terminal");
+    assert!(index.rows[0]["messages"][0].get("attachments").is_none());
+    assert_eq!(store.read_chat("big").unwrap().unwrap()["messages"].as_array().unwrap().len(), 4);
+    let rows = store.read_chats().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["title"], "new");
+    for msg in rows[0]["messages"].as_array().unwrap() {
+        assert_eq!(msg["attachments"][0]["base64Data"].as_str().unwrap().len(), 16 << 20);
+    }
+    drop(rows);
+    let wide = |id: &str| {
+        let mut row = old_chat(id, 5);
+        row["extra"] = Value::Array(vec![Value::Bool(false); 249_993]);
+        row
+    };
+    // Individually valid records must not make a full read impossible.
+    store.edit_chat("x", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("x")]);
+        Ok(())
+    }).unwrap();
+    assert!(store.edit_chat("y", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("y")]);
+        Ok(())
+    }).is_err());
+    assert!(store.edit_chats_if_changed(|s| {
+        s.payload.ai_sessions = Some(vec![wide("x"), wide("y")]);
+        Ok(true)
+    }).is_err());
+    assert_eq!(store.read_chats().unwrap().len(), 3);
+
+    // Simulate another Chromium writer, which has no aggregate node limit.
+    live::Transaction::open(root, live::CHATS, true).unwrap()
+        .commit(BTreeMap::from([("y".to_owned(), Some(wide("y")))])).unwrap();
+    assert!(store.read_chats().is_err());
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 4);
+    store.edit_chat("small", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chat("small").unwrap().unwrap()["title"], "renamed");
+    store.edit_chat("y", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap().clear();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chats().unwrap().len(), 3);
 }
 
 #[test]

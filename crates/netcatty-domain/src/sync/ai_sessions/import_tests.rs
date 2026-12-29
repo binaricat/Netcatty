@@ -11,6 +11,38 @@ fn chat(id: &str, time: i64, message: &str) -> Value {
 }
 
 #[test]
+fn cloud_chat_keeps_the_original_scope_and_each_devices_binding() {
+    let mut local = chat("chat", 10, "original");
+    local["scopeOrigin"] = json!({"type":"terminal","hostIds":["original-host"]});
+    local["scopeLabel"] = "Original terminal".into();
+    local["workspaceNameSnapshot"] = "Local workspace".into();
+    local["scopeDangling"] = true.into();
+    local["externalSessionId"] = "local-thread".into();
+    let mut remote = local.clone();
+    remote["scope"]["targetId"] = "other-device".into();
+    remote["scopeOrigin"]["targetId"] = "stale".into();
+    remote["updatedAt"] = 20.into();
+    remote.as_object_mut().unwrap().remove("scopeLabel");
+    let portable = strip_ai_session_payload_for_sync(&[remote.clone()]);
+    assert_eq!(portable[0]["scope"], local["scopeOrigin"]);
+    for key in ["scopeOrigin", "scopeDangling", "externalSessionId", "workspaceNameSnapshot"] {
+        assert!(portable[0].get(key).is_none());
+    }
+    let restored = super::restore_local_chat_data(Some(std::slice::from_ref(&local)), Some(&[remote])).unwrap();
+    for key in ["scope", "scopeOrigin", "scopeDangling", "workspaceNameSnapshot", "scopeLabel", "externalSessionId"] {
+        assert_eq!(restored[0][key], local[key], "{key}");
+    }
+    assert_eq!(restored[0]["updatedAt"], 20);
+    let mut cleared = portable[0].clone();
+    cleared["scopeLabel"] = "".into();
+    let cleared = super::restore_local_chat_data(Some(&[local]), Some(&[cleared])).unwrap();
+    assert_eq!(cleared[0]["scopeLabel"], "");
+    let fresh = super::restore_local_chat_data(None, Some(&portable)).unwrap();
+    assert_eq!(fresh[0]["scope"], json!({"type":"terminal","hostIds":["original-host"]}));
+    assert!(fresh[0].get("externalSessionId").is_none());
+}
+
+#[test]
 fn merge_keeps_bindings_generation_and_new_turns_and_resets_changed_thread() {
     let mut local = chat("chat", 10, "original");
     local["scopeOrigin"] = json!({"type":"workspace","hostIds":["host"]});

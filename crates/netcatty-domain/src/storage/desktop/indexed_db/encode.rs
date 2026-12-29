@@ -2,12 +2,12 @@
 use super::{MAX_CHAT, Result, ensure};
 use serde_json::Value;
 
-pub(super) fn encode(row: &Value) -> Result<Vec<u8>> {
+pub(super) fn encode(row: &Value, nodes: &mut usize) -> Result<Vec<u8>> {
     // Blink's trailer offset and size are zero: JSON has no host objects.
     let mut wire = vec![0xff, 21, 0xfe];
     wire.resize(15, 0);
     wire.extend_from_slice(&[0xff, 15]);
-    value(&mut wire, row, 0, &mut 500_000)?;
+    value(&mut wire, row, 0, nodes)?;
     Ok(wire)
 }
 
@@ -71,6 +71,10 @@ mod tests {
     use super::*;
     use crate::storage::desktop::indexed_db::blink;
     use serde_json::json;
+
+    fn encode(row: &Value) -> Result<Vec<u8>> {
+        super::encode(row, &mut 500_000)
+    }
 
     #[test]
     fn v8_utf8_keys_and_millisecond_timestamps() {
