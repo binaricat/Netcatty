@@ -122,6 +122,16 @@ mod tests {
         assert_eq!(find("packed").status, SftpTransferStatus::Cancelled);
         assert_eq!(find("failed").status, SftpTransferStatus::Failed);
         assert_eq!(find("done").status, SftpTransferStatus::Completed);
+        // A current transfer can enable Resume All without authorizing any cold row.
+        let mut state = crate::chrome::sftp::state::SftpWorkspaceState::seeded_for_test();
+        let mut current = state.transfers.remove(0);
+        current.status = SftpTransferStatus::Interrupted;
+        current.details.parent_id = None;
+        let id = current.id.clone();
+        state.transfers = rows.clone();
+        state.transfers.push(current);
+        assert!(matches!(Command::Resume.actions(&state, None).as_slice(),
+            [crate::chrome::sftp::SftpAction::RetryTransfer(target)] if target == &id));
         for item in &rows {
             assert!(item.can_dismiss() && !item.can_retry());
             assert_eq!(item.speed_bytes_per_sec, 0);

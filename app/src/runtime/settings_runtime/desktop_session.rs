@@ -471,12 +471,18 @@ mod tests {
         let ws = &restored.workspaces["grid"];
         assert_eq!(ws.root.collect_session_ids(), ["b"]);
         assert_eq!(ws.focus_session_order, ["b"]);
+        assert_eq!(ws.awaiting_reconnect, ["b"]);
         assert!(!ws.panes["b"].require_fresh_connection);
         assert!(
             !serde_json::to_string(&restored)
                 .unwrap()
                 .contains("secret-value")
         );
+        raw["sessions"][2].as_object_mut().unwrap().remove("workspaceId");
+        let standalone = convert(&raw.to_string()).unwrap();
+        let tab = &standalone.workspaces["b"];
+        assert_eq!(tab.awaiting_reconnect, [tab.focused_session_id.as_str()]);
+        raw["sessions"][2]["workspaceId"] = json!("grid");
         raw["sessions"][2]["externalMcpOwned"] = json!(true);
         assert!(
             !convert(&raw.to_string())
