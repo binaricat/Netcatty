@@ -77,7 +77,10 @@ pub(super) fn save(
     let verifier = serde_json::to_value(&env.app_lock_verifier).map_err(|_| bad())?;
     let extras = &env.settings.extras;
     for key in ["systemUnlockEnabled", "systemUnlockAutoPromptEnabled"] {
-        raw[key] = extras.get(key).cloned().unwrap_or(false.into());
+        let value = enabled && extras.get(key).and_then(Value::as_bool) == Some(true);
+        if value || raw.get(key).is_some() {
+            raw[key] = value.into();
+        }
     }
     raw["enabled"] = enabled.into();
     raw["timeoutMinutes"] = minutes.into();
@@ -107,7 +110,11 @@ mod tests {
     #[test]
     fn shared_lock_is_not_replaced_by_other_settings() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("app-lock-settings.json");
+        let path = temp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("app-lock-settings.json");
         let raw = include_bytes!("../electron/lock_fixture.json");
         fs::write(&path, raw).unwrap();
         let mut env = SettingsDiskEnvelope::default();
