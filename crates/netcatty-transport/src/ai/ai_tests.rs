@@ -1,5 +1,52 @@
 use super::*;
 
+#[tokio::test]
+async fn chat_generation_options_match_electron_wire_bodies() {
+    use netcatty_domain::model_reasoning::Reasoning::*;
+    use AiProviderKind::{Anthropic, OpenAiCompatible, GoogleGemini};
+    use tokio::io::AsyncReadExt;
+    let options = ChatSampling { top_p: Some(0.7), frequency_penalty: Some(0.), presence_penalty: Some(-0.5) };
+    for (provider, model, reasoning, temperature, sampling, expected) in [
+        (OpenAiCompatible, "gpt-4o", None, Some(0.), options, json!({"max_tokens":127,"temperature":0.,"top_p":0.7,"frequency_penalty":0.,"presence_penalty":-0.5})),
+        (OpenAiCompatible, "proxy", None, None, ChatSampling::default(), json!({"max_tokens":127})),
+        (OpenAiCompatible, "o3", None, Some(0.), options, json!({"max_completion_tokens":127})),
+        (OpenAiCompatible, "gpt-5.4", Some(OpenAi("none".into())), Some(0.), options, json!({"max_completion_tokens":127,"temperature":0.,"top_p":0.7})),
+        (Anthropic, "claude-sonnet-4-6", None, Some(1.5), options, json!({"max_tokens":127,"temperature":1.})),
+        (Anthropic, "claude-sonnet-4-6", Some(AnthropicDisabled), None, options, json!({"max_tokens":127,"top_p":0.7})),
+        (Anthropic, "claude-sonnet-4-6", Some(AnthropicBudget(1024)), Some(0.), options, json!({"max_tokens":1151})),
+        (Anthropic, "claude-opus-4-7", None, Some(0.), options, json!({"max_tokens":127})),
+        (GoogleGemini, "gemini-3-pro", Some(GeminiLevel("high".into())), Some(0.), options, json!({"generationConfig":{"maxOutputTokens":127,"temperature":0.,"topP":0.7,"frequencyPenalty":0.,"presencePenalty":-0.5,"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}}})),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut req: AiTurnRequest = serde_json::from_value(json!({
+            "provider":provider,"baseUrl":format!("http://{}/v1", listener.local_addr().unwrap()),
+            "apiKey":"","model":model,"messages":[{"role":"user","content":"fixture"}],
+            "tools":[],"permissionMode":"observer","temperature":temperature,"maxTokens":127
+        })).unwrap();
+        req.reasoning = reasoning;
+        let mut service = CattyAiService::new().unwrap();
+        service.sampling = sampling;
+        let cancel = CancellationToken::new();
+        let _rx = service.stream_turn_with_executor(req, cancel.clone(), None).await.unwrap();
+        let mut body: Value = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut reader = BufReader::new(listener.accept().await.unwrap().0);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") { length = n.trim().parse().unwrap(); }
+            }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).await.unwrap();
+            cancel.cancel();
+            serde_json::from_slice(&bytes).unwrap()
+        }).await.unwrap();
+        body.as_object_mut().unwrap().retain(|key, _| matches!(key.as_str(), "temperature" | "top_p" | "frequency_penalty" | "presence_penalty" | "max_tokens" | "max_completion_tokens" | "generationConfig"));
+        assert_eq!(body, expected, "{model}");
+    }
+}
+
 #[cfg(test)]
 mod model_visible_tests {
     use super::*;

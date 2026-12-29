@@ -78,6 +78,7 @@ impl CattyAiService {
         let summary_chat = self.summary_chat.clone();
         let successful_summary = self.successful_summary.clone();
         let summary_epoch = self.summary_epoch;
+        let sampling = if title_finish.is_some() { ChatSampling::default() } else { self.sampling };
 
         tokio::spawn(async move {
             // AI-04: Discover tools from enabled user-configured MCP client servers (bounded per-server timeout).
@@ -282,7 +283,7 @@ impl CattyAiService {
                         });
                         let step_res = tokio::time::timeout_at(
                             step_end,
-                            stream_single_llm_step(&client, &request, &rounds, &inner_tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
+                            stream_single_llm_step(&client, &request, sampling, &rounds, &inner_tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
                         ).await.unwrap_or_else(|_| Err(TransportError::Timeout("AI response step timeout".into())));
                         drop(inner_tx);
                         match fwd_task.await {
@@ -293,7 +294,7 @@ impl CattyAiService {
                     } else {
                         tokio::time::timeout_at(
                             step_end,
-                            stream_single_llm_step(&client, &request, &rounds, &tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
+                            stream_single_llm_step(&client, &request, sampling, &rounds, &tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
                         ).await.unwrap_or_else(|_| Err(TransportError::Timeout("AI response step timeout".into())))
                     };
                     if let Some(last) = rounds.last_mut() {
@@ -864,4 +865,3 @@ impl CattyAiService {
         Ok(rx)
     }
 }
-

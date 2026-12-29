@@ -97,12 +97,7 @@ fn input_reasoning(id: Option<&str>, encrypted: &str, summary: &str) -> Value {
     item
 }
 
-pub(super) fn body(
-    req: &AiTurnRequest,
-    config: &crate::AiResponsesConfig,
-    rounds: &[ToolRound],
-    omit_images: bool,
-) -> Value {
+pub(super) fn openai_capabilities(req: &AiTurnRequest, explicit: bool) -> (bool, bool) {
     use netcatty_domain::model_reasoning::Reasoning;
     let effort = match &req.reasoning {
         Some(Reasoning::OpenAi(effort)) => Some(effort.as_str()),
@@ -115,7 +110,7 @@ pub(super) fn body(
         || id.starts_with("o3")
         || id.starts_with("o4-mini")
         || (id.starts_with("gpt-5") && !id.starts_with("gpt-5-chat"))
-        || (config.explicit_reasoning_effort && effort.is_some_and(|e| e != "none"));
+        || (explicit && effort.is_some_and(|e| e != "none"));
     let accepts_sampling = !reasoning_model
         || (effort == Some("none")
             && [
@@ -123,6 +118,17 @@ pub(super) fn body(
             ]
             .iter()
             .any(|prefix| id.starts_with(prefix)));
+    (reasoning_model, accepts_sampling)
+}
+
+pub(super) fn body(
+    req: &AiTurnRequest,
+    config: &crate::AiResponsesConfig,
+    rounds: &[ToolRound],
+    omit_images: bool,
+    top_p: Option<f64>,
+) -> Value {
+    let (reasoning_model, accepts_sampling) = openai_capabilities(req, config.explicit_reasoning_effort);
     let mut input = Vec::new();
     if let Some(sys) = &req.system_prompt {
         input.push(json!({"role":if reasoning_model {"developer"} else {"system"},"content":sys}));
@@ -209,7 +215,7 @@ pub(super) fn body(
     if let Some(max) = req.max_tokens {
         result["max_output_tokens"] = json!(max);
     }
-    if let Some(effort) = effort.filter(|_| reasoning_model) {
+    if let Some(netcatty_domain::model_reasoning::Reasoning::OpenAi(effort)) = req.reasoning.as_ref().filter(|_| reasoning_model) {
         let mut options = json!({"effort":effort});
         if effort != "none" {
             options["summary"] = json!("detailed");
@@ -218,6 +224,9 @@ pub(super) fn body(
     }
     if let Some(temperature) = req.temperature.filter(|_| accepts_sampling) {
         result["temperature"] = json!(temperature);
+    }
+    if let Some(p) = top_p.filter(|_| accepts_sampling) {
+        result["top_p"] = json!(p);
     }
     result
 }
@@ -413,7 +422,8 @@ mod tests {
                 source: Value::Null,
                 explicit_reasoning_effort: force,
             };
-            let value = body(&req, &config, &[], false);
+            let value = body(&req, &config, &[], false, Some(0.));
+            assert_eq!(value.get("top_p"), temperature.map(|_| json!(0.)).as_ref());
             assert_eq!(value["input"][0]["role"], role);
             assert_eq!(value["reasoning"], expected);
             assert_eq!(
@@ -436,14 +446,14 @@ mod tests {
             ]}],"tools":[],"permissionMode":"observer"
         })).unwrap();
         let config = crate::AiResponsesConfig { source: Value::Null, explicit_reasoning_effort: false };
-        let value = body(&req, &config, &[], false);
+        let value = body(&req, &config, &[], false, None);
         assert_eq!(value["input"][0]["content"], json!([
             {"type":"input_text","text":"请阅读"},
             {"type":"input_text","text":"[file attachment omitted to keep the AI request small: filename=猫.pdf, mediaType=application/pdf, 8 chars]"},
             {"type":"input_image","image_url":"data:image/png;base64,aW1hZ2U="},
             {"type":"input_text","text":"[file attachment omitted to keep the AI request small: filename=empty.txt, mediaType=text/plain, 0 chars]"}
         ]));
-        let compact = body(&req, &config, &[], true);
+        let compact = body(&req, &config, &[], true, None);
         let compact = &compact["input"][0]["content"];
         assert_eq!(compact[2], json!({"type":"input_text","text":
             "[file attachment omitted to keep the AI request small: mediaType=image/png, 8 chars]"}));
