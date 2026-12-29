@@ -33,7 +33,7 @@ pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) -> V
         }
         host.port = fields.get("port").map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0));
         host.extras.insert("gpuiUnverifiedHost".into(), true.into());
-        host.apply_local_host_defaults();
+        host.sanitize_icon_appearance();
         payload.hosts.push(host);
     }
     payload.refresh_desktop_routes();
@@ -518,7 +518,7 @@ fn transfer_checked(
         if repaired {
             repaired_hosts.insert(host.id.clone());
         }
-        host.apply_local_host_defaults();
+        host.sanitize_icon_appearance();
         imported.push(host);
     }
     routes::retain_complete(&mut imported, &mut candidates, &mut blocked);

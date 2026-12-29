@@ -167,14 +167,6 @@ fn exercise(count: usize) {
         payload = crypto.decrypt_cloud_payload(&file, "test-cloud").unwrap();
     }
     if count == 1 {
-        let pending = local.join("desktop-state.pending");
-        fs::create_dir(&pending).unwrap();
-        assert!(vault.replace_payload(payload.clone()).is_err());
-        fs::remove_dir(&pending).unwrap();
-        assert_eq!(
-            vault.load_secret("key:k:passphrase").unwrap().as_deref(),
-            Some("test-passphrase")
-        );
         let mut removed = payload.clone();
         removed.keys.clear();
         vault.replace_payload(removed).unwrap();
@@ -199,27 +191,12 @@ fn exercise(count: usize) {
     drop(vault);
     let after = bytes(&folder);
     let native = bytes(local);
-    let raw = fs::read_to_string(local.join("desktop-state.json")).unwrap();
-    assert!(
-        !raw.contains("example.invalid")
-            && !raw.contains("private-key")
-            && !raw.contains(uri)
-            && !raw.contains("修改的密码")
-    );
-    let pending = local.join("desktop-state.pending");
-    if count == 1 {
-        fs::write(&pending, "incomplete").unwrap();
-    } else {
-        fs::rename(local.join("desktop-state.json"), &pending).unwrap();
-    }
+    assert!(!local.join("desktop-state.json").exists());
+    assert!(!local.join("desktop-state.pending").exists());
     let reopened = open(root, local);
     assert_eq!(reopened.payload().keys[0].private_key, "changed-private-key");
     assert_eq!(reopened.payload().hosts[0].totp.as_ref().unwrap().uri, uri);
-    assert!(!pending.exists());
-    assert_eq!(
-        fs::read_to_string(local.join("desktop-state.json")).unwrap(),
-        raw
-    );
+    assert_eq!(reopened.payload().hosts[0].ssh_input_compatibility, None);
     assert_eq!(
         reopened.load_secret("key:k:passphrase").unwrap().as_deref(),
         Some("updated-test-passphrase")
@@ -376,6 +353,9 @@ fn exchange_cloud_files(input: SyncPayload) {
         let doc = crypto.decrypt_cloud_document(file, password).unwrap();
         assert_eq!(doc["settings"], expected[index]["settings"]);
         assert_eq!(doc["hosts"][0]["label"], "other device");
+        assert_eq!(doc["hosts"][0]["sshInputCompatibility"], false);
+        assert_eq!(doc["hosts"][0]["fontFamily"], "pingfang-sc");
+        assert_eq!(doc["hosts"][0]["singleChannelSsh"], false);
         assert_eq!(
             doc["settings"]["ai"]["providers"][0]["apiKey"],
             "fixture-rotated"
@@ -465,8 +445,7 @@ fn shared_ai_keys_and_both_sync_algorithms() {
     );
     assert_eq!(info["webSearchConfig"]["apiKey"], "fixture-new-search");
     for file in ["settings.json", "desktop-state.json"] {
-        let raw = fs::read_to_string(local.join(file)).unwrap();
-        assert!(!raw.contains("fixture-") && !raw.contains("enc:v1:"));
+        assert!(!local.join(file).exists());
     }
     drop(vault);
     run(root, "check-ai", 1);

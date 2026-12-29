@@ -417,7 +417,7 @@ impl VaultRuntime {
                     group.sanitize_for_vault();
                 }
                 for host in &mut snapshot.payload.hosts {
-                    host.apply_local_host_defaults();
+                    host.sanitize_icon_appearance();
                 }
             }
             {

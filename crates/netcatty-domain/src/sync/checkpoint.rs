@@ -68,9 +68,6 @@ pub(super) fn serialize_fingerprint<T: Serialize>(value: &T) -> String {
 /// `knownHosts`, `remoteDesktopCerts`, `syncMeta`) and sorting object keys recursively (#3519, #2629).
 pub fn canonical_payload_hash(payload: &SyncPayload) -> Result<String, DomainError> {
     let mut sanitized = with_hosts_sanitized_for_sync(payload);
-    for host in &mut sanitized.hosts {
-        host.fill_legacy_ssh_input_compatibility();
-    }
     sanitized.synced_at = 0;
     sanitized.known_hosts.clear();
     sanitized.remote_desktop_certs.clear();
@@ -338,4 +335,3 @@ pub fn apply_remote_with_checkpoint(
 // ============================================================================
 // Sync Reliability Metadata (`domain/syncReliability.ts`)
 // ============================================================================
-

@@ -786,7 +786,7 @@ impl VaultRuntime {
             group.sanitize_for_vault();
         }
         for host in &mut payload.hosts {
-            host.apply_local_host_defaults();
+            host.sanitize_icon_appearance();
         }
         payload.record_populated_collections();
         netcatty_domain::models::repair_duplicate_note_ids(&mut payload.notes);

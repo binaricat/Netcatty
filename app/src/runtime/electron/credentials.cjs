@@ -299,6 +299,10 @@ app
         delete sample.netcatty_theme_v1;
       }
       if (mode === "seed-ai") {
+        Object.assign(sample.netcatty_hosts_v1[0], {
+          sshInputCompatibility: false, singleChannelSsh: false,
+          fontFamily: "pingfang-sc", fontFamilyOverride: true,
+        });
         sample.netcatty_side_panel_position = "right";
         sample.netcatty_ai_providers_v1 = [{
           id: "primary", providerId: "openai", name: "Provider", enabled: true,
@@ -389,6 +393,11 @@ app
       assert.equal(JSON.parse(saved.netcatty_notes_v1)[0].content, "🐈");
     } else if (mode === "check-ai") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
+      const [host] = JSON.parse(saved.netcatty_hosts_v1);
+      assert.equal(host.sshInputCompatibility, false);
+      assert.equal(host.singleChannelSsh, false);
+      assert.equal(host.fontFamily, "pingfang-sc");
+      assert.equal(host.fontFamilyOverride, true);
       assert.equal(saved.netcatty_side_panel_position, "bottom");
       const providers = JSON.parse(saved.netcatty_ai_providers_v1);
       const search = JSON.parse(saved.netcatty_ai_web_search_v1);
@@ -413,6 +422,7 @@ app
         keys = JSON.parse(saved.netcatty_keys_v1);
       assert.equal(hosts.length, Number(number));
       assert.equal(hosts[0].label, "更新后的主机名称 🐈");
+      assert.equal(hosts[0].sshInputCompatibility, undefined);
       assert.equal(hosts[0].future.nested, 15);
       assert.equal(open(hosts[0].password), "修改的密码-2");
       assert.equal(hosts[0].gpuiHostPassword, undefined);

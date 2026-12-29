@@ -954,10 +954,7 @@ async fn rejected_write(restart: Option<&str>) {
     assert_eq!(reopened.encrypted_base, Some(encrypted_base));
     assert_eq!(reopened.encrypted_replica_store, Some(encrypted_replicas));
     assert!(reopened.matches_provider_base("webdav", &prior, &reopened_key).unwrap());
-    // Decoding the global base fills the missing legacy SSH default.
-    let mut expected = prior;
-    expected.hosts[0].fill_legacy_ssh_input_compatibility();
-    assert_eq!(reopened.state.last_synced_base, Some(expected));
+    assert_eq!(reopened.state.last_synced_base, Some(prior));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

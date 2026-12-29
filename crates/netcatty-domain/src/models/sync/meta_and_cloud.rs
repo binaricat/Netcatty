@@ -214,10 +214,9 @@ impl<'de> Deserialize<'de> for SyncPayload {
         };
         for host in &mut hosts {
             host.fill_legacy_serial_config();
-            // Electron v2 signs off on the exact set of winning fields. Apply
-            // native defaults only at the local vault boundary for these documents.
+            // Convergent sync verifies the exact winning fields before local icon cleanup.
             if !raw.contains_key("convergentSync") {
-                host.apply_local_host_defaults();
+                host.sanitize_icon_appearance();
             }
         }
         let keys: Vec<SshKey> = match raw.remove("keys") {

@@ -455,12 +455,13 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
     let encrypted = Fields::new(system.clone()).seal("synthetic-original").unwrap();
     let hosts = json!([
         {"id":"h","label":"before","hostname":"one.invalid","password":encrypted,
+         "fontFamily":"pingfang-sc","fontFamilyOverride":true,"singleChannelSsh":true,
          "future":{"color":"blue"},"fontSize":"future","tags":["good",42]},
         {"id":"bad","label":"broken","hostname":"bad.invalid","password":"enc:v2:opaque"},
         {"id":"dup","label":"first","hostname":"a.invalid","password":encrypted},
         {"id":"dup","label":"second","hostname":"b.invalid"},
         {"id":"dependent","label":"jump","hostname":"jump.invalid","hostChain":{"hostIds":["bad"]}},
-        {"id":"other","label":"other","hostname":"other.invalid"},null
+        {"id":"other","label":"other","hostname":"other.invalid","sshInputCompatibility":false},null
     ]);
     let providers = json!([{"id":"ok","name":"before","apiKey":encrypted},null,{"id":"bad","apiKey":"enc:v1:broken"}]);
     let f = Fixture::new(&[("netcatty_hosts_v1", &hosts.to_string()),
@@ -476,6 +477,9 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
         let data = store.desktop.as_ref().unwrap();
         let mut snapshot = store.load_snapshot().unwrap();
         assert_eq!(snapshot.payload.hosts.len(), 6);
+        assert_eq!(snapshot.payload.hosts[0].ssh_input_compatibility, None);
+        assert_eq!(snapshot.payload.hosts[1].ssh_input_compatibility, Some(false));
+        assert_eq!(snapshot.payload.hosts[0].font_family.as_deref(), Some("pingfang-sc"));
         assert!(snapshot.payload.hosts[2..].iter().all(|h| h.desktop_execution_error().is_some()));
         assert_eq!(snapshot.payload.snippet_packages, ["a", "b"]);
         assert_eq!(data.get_secret("host:password:dup").unwrap(), None);

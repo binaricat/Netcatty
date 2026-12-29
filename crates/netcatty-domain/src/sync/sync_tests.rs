@@ -33,15 +33,17 @@ mod tests {
     }
 
     #[test]
-    fn canonical_hash_survives_legacy_ssh_default_but_tracks_explicit_opt_out() {
+    fn canonical_hash_distinguishes_absent_and_explicit_ssh_input_choices() {
         let mut local = SyncPayload::default();
         local.hosts.push(make_host("old-ssh"));
         let mut downloaded: SyncPayload =
             serde_json::from_value(serde_json::to_value(&local).unwrap()).unwrap();
         assert_eq!(local.hosts[0].ssh_input_compatibility, None);
-        assert_eq!(downloaded.hosts[0].ssh_input_compatibility, Some(true));
+        assert_eq!(downloaded.hosts[0].ssh_input_compatibility, None);
         let hash = canonical_payload_hash(&local).unwrap();
         assert_eq!(hash, canonical_payload_hash(&downloaded).unwrap());
+        downloaded.hosts[0].ssh_input_compatibility = Some(true);
+        assert_ne!(hash, canonical_payload_hash(&downloaded).unwrap());
         downloaded.hosts[0].ssh_input_compatibility = Some(false);
         assert_ne!(hash, canonical_payload_hash(&downloaded).unwrap());
     }

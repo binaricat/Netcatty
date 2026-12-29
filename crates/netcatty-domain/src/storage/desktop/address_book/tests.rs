@@ -636,7 +636,7 @@ fn same_profile_business_settings_are_not_external_backup_permissions() {
     row["autoOpenSftpPanel"] = json!(true);
     row["ephemeral"] = json!(false);
     row["backedBySavedHost"] = json!(true);
-    row["singleChannelSsh"] = json!(true);
+    row["singleChannelSsh"] = json!(false);
     let mut data = SyncPayload::default();
     let report = transfer_same_profile(
         &mut data,
@@ -655,10 +655,10 @@ fn same_profile_business_settings_are_not_external_backup_permissions() {
         "ephemeral",
         "autoOpenSftpPanel",
         "backedBySavedHost",
-        "singleChannelSsh",
     ] {
         assert!(saved.get(name).is_none());
     }
+    assert_eq!(saved["singleChannelSsh"], false);
     assert_eq!(serde_json::to_value(&data.group_configs[0]).unwrap(), group);
     let report = transfer(
         &mut data,
