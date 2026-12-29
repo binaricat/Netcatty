@@ -257,25 +257,28 @@ impl FileVaultStore {
             // Still refuse to splice a changed jump or forward into a route.
             let changed = |id: &Value| old.get(id).is_some_and(|row| current_rows.get(id) != Some(row));
             if name == "hosts" && old.keys().any(changed) {
-                for payload in [&doc["payload"], &local["payload"]] {
-                    if ["hosts", "groupConfigs"].iter().any(|&field| {
-                        payload[field].as_array().into_iter().flatten().any(|row| {
-                            row["hostChain"]["hostIds"].as_array().into_iter().flatten().any(changed)
-                        })
-                    }) || payload["portForwardingRules"].as_array().into_iter().flatten()
-                        .any(|rule| changed(&rule["hostId"]))
-                    {
-                        return Ok(());
-                    }
-                }
-                // Keep the original baseline for future retries, including
-                // tombstones. Never promote a local destination to that baseline.
-                let untouched: std::collections::HashMap<_, _> = prior.as_array().into_iter().flatten()
-                    .filter(|row| changed(&row["id"]))
-                    .map(|row| (&row["id"], row)).collect();
-                for row in doc["payload"]["hosts"].as_array_mut().ok_or_else(invalid)? {
-                    if let Some(original) = untouched.get(&row["id"]) {
-                        row.clone_from(original);
+                // Reuse the importer's transitive jump and group checks. Leave
+                // affected rows at their original baseline, so the merge keeps
+                // local edits and tombstones without adopting a shortened route.
+                let mut graph: VaultSnapshot = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
+                graph.payload.hosts.retain(|h| !changed(&Value::from(h.id.as_str())));
+                address_book::retain_resolved(&mut graph.payload, None);
+                let hosts: std::collections::HashSet<_> = graph.payload.hosts.iter().map(|h| h.id.as_str()).collect();
+                let groups: std::collections::HashSet<_> = graph.payload.group_configs.iter().map(|g| g.path.as_str()).collect();
+                for (field, key, target, safe) in [
+                    ("hosts", "id", "id", &hosts),
+                    ("groupConfigs", "path", "path", &groups),
+                    ("portForwardingRules", "id", "hostId", &hosts),
+                ] {
+                    let originals: std::collections::HashMap<_, _> = before["payload"][field]
+                        .as_array().into_iter().flatten().map(|row| (&row[key], row)).collect();
+                    if let Some(rows) = doc["payload"][field].as_array_mut() {
+                        rows.retain_mut(|row| {
+                            if row[target].as_str().is_some_and(|id| safe.contains(id)) { return true; }
+                            let Some(original) = originals.get(&row[key]) else { return false };
+                            row.clone_from(original);
+                            true
+                        });
                     }
                 }
             }

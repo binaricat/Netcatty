@@ -435,9 +435,10 @@ fn retry_preserves_local_destinations_and_deletions_while_repairing_an_independe
     let native = dir.join("native");
     let device = Device::new(native.clone(), std::sync::Arc::new(MemorySecretStore::default()));
     let store = FileVaultStore::with_device(native, device);
-    let mut hosts = ["edited", "deleted", "unchanged"].map(|id| json!({
-        "id":id, "label":id, "hostname":format!("{id}.invalid"), "port":70000
+    let mut hosts = ["edited", "deleted", "unchanged", "dependent"].map(|id| json!({
+        "id":id, "label":id, "hostname":format!("{id}.invalid"), "username":"lab", "port":70000
     }));
+    hosts[3]["hostChain"] = json!({"hostIds":["deleted"]});
     install_fixture(&root, &[("netcatty_hosts_v1", &json!(hosts).to_string())]);
     let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
     import().unwrap();
@@ -457,7 +458,10 @@ fn retry_preserves_local_destinations_and_deletions_while_repairing_an_independe
     store.repair_import(recovered, settings, None, false, || Ok(true)).unwrap();
     assert!(import().is_none());
     let hosts = store.load_snapshot().unwrap().payload.hosts;
-    assert_eq!(hosts.len(), 2);
+    assert_eq!(hosts.len(), 3);
+    assert_eq!(hosts[2].id, "dependent");
+    assert!(hosts[2].password.is_none());
+    assert!(hosts[2].desktop_execution_error().is_some());
     assert_eq!(hosts[0].hostname, "local.invalid");
     assert!(hosts[0].password.is_none());
     assert_eq!(hosts[1].id, "unchanged");
