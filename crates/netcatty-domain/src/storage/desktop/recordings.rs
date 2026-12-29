@@ -7,7 +7,13 @@ use crate::AppLockVerifier;
 fn receipt(local: &Path, source: &Path, verifier: &AppLockVerifier) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    hash.update(source.as_os_str().as_encoded_bytes());
+    // A portable native profile lives inside its Electron data directory.
+    // They move together, including when Windows assigns another drive letter.
+    if local == source.join("netcatty-gpui") {
+        hash.update(b"portable");
+    } else {
+        hash.update(source.as_os_str().as_encoded_bytes());
+    }
     hash.update(serde_json::to_vec(verifier).unwrap());
     local.join(format!(".desktop-media-{:x}", hash.finalize()))
 }
@@ -118,6 +124,17 @@ fn locked_recording_requires_the_same_unlocked_verifier() {
     assert!(authorized(&dir, &source, &record, Some(&other)));
     assert!(authorized(&dir, &source, &record, None));
     assert!(!authorized(&dir, &dir.join("other"), &record, None));
+    let portable = source.join("netcatty-gpui");
+    fs::create_dir_all(&portable).unwrap();
+    fs::File::create_new(receipt(&portable, &source, &verifier)).unwrap();
+    let moved = dir.join("moved");
+    fs::rename(source, &moved).unwrap();
+    assert!(authorized(
+        &moved.join("netcatty-gpui"),
+        &moved,
+        &record,
+        None
+    ));
     fs::remove_dir_all(dir).unwrap();
 }
 
