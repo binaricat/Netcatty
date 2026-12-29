@@ -33,9 +33,9 @@ fn check(authorized: Option<Recheck>) -> Result<Route, netcatty_domain::DomainEr
 #[cfg(target_os = "macos")]
 fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
     use crate::upgrade_macos::{self, LaunchFailure};
-    upgrade_macos::recover_before_open()?;
-    crate::upgrade_startup::begin(|| Ok(()), upgrade_macos::is_pending)
-        .map_err(|_| LaunchFailure::Update)?;
+    if upgrade_macos::check_application()? {
+        crate::upgrade_startup::begin();
+    }
     open_profile().map(Route::Ready).map_err(|error| match error {
         _ if crate::upgrade_pending() => LaunchFailure::Update,
         netcatty_domain::DomainError::MissingDesktopProfile => LaunchFailure::MissingProfile,
@@ -46,19 +46,9 @@ fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
 
 fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     #[cfg(target_os = "macos")]
-    {
-        FileVaultStore::connect_installed_desktop(|| false)?;
-        if crate::upgrade_pending() {
-            let native = crate::upgrade_macos::native_successor()
-                .map_err(netcatty_domain::DomainError::Storage)?;
-            FileVaultStore::validate_desktop_upgrade(native)?;
-        }
-    }
-    let mut settings = SettingsRuntime::open_default()?;
+    FileVaultStore::connect_installed_desktop(|| false)?;
+    let settings = SettingsRuntime::open_default()?;
     let vault = VaultRuntime::open_default()?;
-    if crate::upgrade_pending() {
-        settings.adopt_history_selections(vault.snapshot())?;
-    }
     Ok(Prepared(Some((vault, settings))))
 }
 
@@ -134,7 +124,7 @@ fn replace_lock(lock: Option<AnyWindowHandle>, cx: &mut App) -> Option<crate::Ma
 
 #[cfg(all(test, target_os = "macos"))]
 #[::core::prelude::v1::test]
-fn first_launch_reads_electron_hosts_and_reopens_after_completed_update() {
+fn first_launch_reads_original_hosts_without_consuming_update_markers() {
     use base64::Engine;
     use std::{env, fs, process::Command};
 
@@ -176,9 +166,26 @@ fn first_launch_reads_electron_hosts_and_reopens_after_completed_update() {
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "{}", String::from_utf8_lossy(&output.stderr));
     };
+    use std::os::unix::fs::MetadataExt;
+    let root = base.join("netcatty");
+    let original = root.metadata().unwrap().ino();
     launch();
     let state = base.join(".netcatty-upgrade");
-    fs::create_dir_all(state.join("healthy")).unwrap();
+    assert!(!state.exists());
+    assert!(!base.join(".netcatty-signed-build").exists());
+    fs::create_dir_all(state.join("prepared/netcatty")).unwrap();
+    fs::create_dir_all(state.join("prepared/netcatty-gpui")).unwrap();
+    for phase in ["prepared", "pending", "failed", "committing", "healthy"] {
+        if phase != "prepared" {
+            fs::rename(state.join("prepared"), state.join(phase)).unwrap();
+        }
+        launch();
+        assert_eq!(root.metadata().unwrap().ino(), original);
+        assert!(!base.join("netcatty-gpui").exists());
+        if phase != "prepared" {
+            fs::rename(state.join(phase), state.join("prepared")).unwrap();
+        }
+    }
     fs::write(state.join("handoff"), "previous installation").unwrap();
     fs::write(state.join(".netcatty-signed-build"), "previous receipt").unwrap();
     launch();
@@ -193,9 +200,8 @@ fn upgrade_reads_preferences_without_an_existing_vault() {
     const CHILD: &str = "NETCATTY_TEST_SETTINGS_HOME";
     if let Some(home) = env::var_os(CHILD) {
         assert_eq!(dirs::data_dir().unwrap(), std::path::PathBuf::from(home).join("Library/Application Support"));
-        crate::upgrade_startup::begin(|| Ok(()), || Ok(true)).unwrap();
         let Prepared(Some((vault, settings))) = open_profile().unwrap() else { panic!("missing profile") };
-        assert!(!vault.shares_desktop());
+        assert!(vault.shares_desktop());
         assert_eq!(settings.settings().theme, "dark");
         assert_eq!(settings.settings().ui_language, "ar");
         return;

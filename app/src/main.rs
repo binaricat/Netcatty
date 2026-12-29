@@ -73,7 +73,7 @@ fn show_startup_error(message: &str) -> ! {
 
 #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
 fn upgrade_failed() -> ! {
-    show_startup_error("The update was interrupted. Netcatty has stopped to allow recovery. Keep the application and its recovery files.\n\n更新中断，Netcatty 已停止本次启动以便恢复。请保留应用和恢复文件。")
+    show_startup_error("Netcatty could not finish starting the updated application.\n\n更新后的 Netcatty 未能完成启动。")
 }
 
 use gpui_kit::*;

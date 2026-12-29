@@ -19,7 +19,7 @@ def check_shipit(app, arch, *, native=False):
     # In optimized Rust the short argument comparison may be split between
     # instructions. Identify the native protected adoption path by its full diagnostic.
     # The packaging job also compares the embedded pinned rescue archive.
-    marker = (b'No signed compatibility rescue ZIP; keep both profiles'
+    marker = (b'Missing signed application rollback ZIP'
               if native else b'___launch___')
     if marker not in helper.read_bytes():
         raise ValueError('missing ShipIt launch marker')

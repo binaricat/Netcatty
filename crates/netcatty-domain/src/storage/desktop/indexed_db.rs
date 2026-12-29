@@ -526,25 +526,6 @@ pub(super) fn exists(root: &Path) -> bool {
     root.join(PATH).join("CURRENT").is_file()
 }
 
-pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), DomainError> {
-    use seed::Reader;
-    let recovery = data.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    if blocked(recovery.as_deref()).is_err() {
-        data.malformed();
-        return Ok(());
-    }
-    let items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
-        Imported::read(&data.root, recovery.as_deref()).map_err(|_| invalid())?
-    } else {
-        Imported::default()
-    };
-    // The reader already isolates unreadable rows and their replay references.
-    // As in seed(), leave them in Electron; database/lock errors above still fail.
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
-        data.malformed();
-    }
-    Ok(())
-}
 
 pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value, deferred: bool) -> std::result::Result<bool, DomainError> {
     let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;

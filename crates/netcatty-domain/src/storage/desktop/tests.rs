@@ -226,7 +226,6 @@ fn shared_passwords_stay_deferred_until_first_use() {
     let root = f.0.join("native");
     system.0.store(0, Ordering::SeqCst);
     let data = Desktop::open(f.0.clone(), &root, system.clone(), system.clone()).unwrap().unwrap();
-    data.validate_upgrade().unwrap();
     assert_eq!(system.0.load(Ordering::SeqCst), 0);
     assert_eq!(data.get_secret("host:password:a").unwrap().as_deref(), Some("saved"));
     assert_eq!(system.0.load(Ordering::SeqCst), 1);
@@ -253,7 +252,6 @@ fn everyday_shared_proxy_does_not_disappear_when_keychain_requires_authorization
         root_dir, device: None,
     };
     let data = store.desktop.as_ref().unwrap();
-    data.validate_upgrade().unwrap();
     let mut snapshot = store.load_snapshot().unwrap();
     assert_eq!(snapshot.payload.hosts[1].desktop_execution_error(), None);
     assert_eq!(snapshot.payload.proxy_profiles[0].config.password.as_deref(), Some("saved"));
@@ -414,7 +412,6 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
     {
         let store = open();
         let data = store.desktop.as_ref().unwrap();
-        data.validate_upgrade().unwrap();
         let mut snapshot = store.load_snapshot().unwrap();
         assert_eq!(snapshot.payload.hosts.len(), 6);
         assert!(snapshot.payload.hosts[2..].iter().all(|h| h.desktop_execution_error().is_some()));
@@ -476,24 +473,6 @@ fn shared_upload_requires_a_complete_projection_of_the_active_profile() {
     assert!(!FileVaultStore::desktop_import_incomplete(&local.join("unrelated")));
     drop(store);
     assert!(FileVaultStore::desktop_import_incomplete(&local));
-}
-
-#[test]
-fn upgrade_checks_deferred_credentials_and_broken_history_before_commit() {
-    let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
-    let store = f.store();
-    let data = store.desktop.as_ref().unwrap();
-    data.validate_upgrade().unwrap();
-    data.slots.lock().unwrap().insert("host:password:h".into(), "enc:v1:broken".into());
-    assert!(data.validate_upgrade().is_err());
-    data.slots.lock().unwrap().clear();
-    data.view.lock().unwrap()["ai"] = json!({"providers":[{"id":"p","apiKey":"enc:v1:broken"}]});
-    assert!(data.validate_upgrade().is_err());
-    data.view.lock().unwrap()["ai"] = json!({});
-    data.validate_upgrade().unwrap();
-    fs::create_dir_all(f.0.join("IndexedDB/app_netcatty_0.indexeddb.leveldb")).unwrap();
-    assert!(data.validate_upgrade().is_err());
-    assert!(!store.vault_file_path().exists());
 }
 
 #[test]
@@ -1135,49 +1114,6 @@ fn missing_file_passphrase_map_does_not_consult_native_storage() {
     assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some("{}"));
 }
 
-#[test]
-fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
-    let root = std::env::temp_dir().join(format!("netcatty-native-health-{}", Uuid::new_v4()));
-    fs::create_dir(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    let _cleanup = Fixture(root.clone());
-    let secret_store = Arc::new(MemorySecretStore::default());
-    let device = Device::new(root.clone(), secret_store.clone());
-    let store = FileVaultStore::with_device(root.clone(), device);
-    let check = |eligible, proof: Option<&Path>| ai::validate_unattached_upgrade(&store, proof, eligible);
-    // Missing original vault never becomes a successful empty default.
-    assert!(check(true, Some(&root)).is_err());
-    let snapshot: VaultSnapshot = serde_json::from_value(json!({"payload":{"hosts":[{
-        "id":"native","hostname":"native.invalid","label":"native only","username":"demo","os":"linux","tags":[],"password":"fixture-secret",
-    }]}})).unwrap();
-    store.save_snapshot(&snapshot).unwrap();
-    check(true, Some(&root)).unwrap();
-    assert!(check(false, Some(&root)).is_err()); // legacy migration still requires Desktop ACTIVE
-    assert!(check(true, None).is_err());
-    assert!(check(true, Some(&root.join("other"))).is_err());
-
-    // An attached or interrupted profile must never fall back to the native branch.
-    for marker in ["desktop-selected", "desktop-state.pending", "desktop-state.json"] {
-        fs::write(root.join(marker), b"electron\n").unwrap();
-        assert!(check(true, Some(&root)).is_err());
-        fs::remove_file(root.join(marker)).unwrap();
-    }
-    let vault = store.vault_file_path();
-    let bytes = fs::read(&vault).unwrap();
-    for corrupt in [b"corrupt".as_slice(), b"{}".as_slice()] {
-        fs::write(&vault, corrupt).unwrap();
-        assert!(check(true, Some(&root)).is_err());
-    }
-    fs::write(&vault, &bytes).unwrap();
-    let missing_key = FileVaultStore::with_device(root.clone(),
-        Device::new(root.clone(), Arc::new(MemorySecretStore::default())));
-    assert!(ai::validate_unattached_upgrade(&missing_key, Some(&root), true).is_err());
-    assert_eq!(fs::read(&vault).unwrap(), bytes);
-    let link_target = root.join("target.json");
-    fs::rename(&vault, &link_target).unwrap();
-    std::os::unix::fs::symlink(&link_target, &vault).unwrap();
-    assert!(check(true, Some(&root)).is_err());
-}
 
 #[test]
 fn everyday_optional_settings_do_not_disable_sync_and_backups() {
