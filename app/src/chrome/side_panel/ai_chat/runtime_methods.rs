@@ -266,6 +266,7 @@ impl LiveAiPanelRuntime {
         Arc::make_mut(&mut self.sessions).insert(
             0,
             LiveChatSession {
+                deferred: false,
                 source:None,
                 stored:None,
                 live_summary_digest: None,
@@ -444,6 +445,7 @@ impl LiveAiPanelRuntime {
     pub(super) fn select_session(&mut self, session_id: &str) {
         if self.active_session_id.as_deref() == Some(session_id) { return; }
         self.hydrate();
+        if !self.load_session_body(session_id) { return; }
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
             self.leave_chat();
             self.reply = self.background_replies.remove(session_id).unwrap_or_else(|| ChatReply {

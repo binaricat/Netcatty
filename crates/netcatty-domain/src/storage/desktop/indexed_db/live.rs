@@ -13,6 +13,7 @@ pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
+    chat_cost: BTreeMap<String, (usize, usize)>,
     log: level::Journal,
     table: Option<(u8, u8)>,
     name: (&'static str, &'static str),
@@ -39,6 +40,9 @@ impl Transaction {
             fcntl_lock(&source._lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| ())?;
         }
         let (rows, log) = level::snapshot(&mut source)?;
+        if name == CHATS {
+            source.external = MAX_CHATS;
+        }
         let table = store(&rows, name.0, name.1)?;
         if let Some((db, table)) = table.filter(|_| write) {
             let get = |kind| {
@@ -55,6 +59,7 @@ impl Transaction {
         Ok(Self {
             source,
             rows,
+            chat_cost: BTreeMap::new(),
             log,
             table,
             name,
@@ -64,44 +69,130 @@ impl Transaction {
     }
 
     pub(in super::super) fn read(&mut self, excluded: &BTreeSet<String>) -> Result<Vec<Value>> {
-        self.select(excluded, None)
+        self.select(excluded, None, None)
     }
 
     pub(in super::super) fn get(&mut self, id: &str) -> Result<Option<Value>> {
-        Ok(self.select(&BTreeSet::new(), Some(id))?.pop())
+        Ok(self.select(&BTreeSet::new(), Some(id), None)?.pop())
     }
 
-    fn select(&mut self, excluded: &BTreeSet<String>, only: Option<&str>) -> Result<Vec<Value>> {
+    pub(in super::super) fn count(&self) -> usize {
+        self.table.map_or(0, |(db, table)| {
+            self.rows
+                .keys()
+                .filter(|key| key.starts_with(&[0, db, table, 1]))
+                .count()
+        })
+    }
+
+    pub(in super::super) fn select(
+        &mut self,
+        excluded: &BTreeSet<String>,
+        only: Option<&str>,
+        mut listing: Option<&mut super::super::history::ChatHistory>,
+    ) -> Result<Vec<Value>> {
         let Some((db, table)) = self.table else {
             return Ok(Vec::new());
         };
         let mut decoder = Decoder {
             source: &mut self.source,
             rows: &self.rows,
-            limit: MAX_TOTAL,
+            limit: if self.name == CHATS {
+                MAX_CHATS
+            } else {
+                MAX_TOTAL
+            },
             nodes: 500_000,
         };
         let mut records = Vec::new();
+        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
             };
             let id = string(&mut tail)?;
             ensure(tail.is_empty() && !id.is_empty())?;
-            if excluded.contains(&id) || only.is_some_and(|wanted| wanted != id) {
+            if excluded.contains(&id) {
                 continue;
             }
-            let row = decoder.decode(key, value, MAX_CHAT)?;
-            ensure(row[if self.name == BLOBS { "key" } else { "id" }].as_str() == Some(&id))?;
-            records.push(row);
+            let selected = listing.is_some() || only.is_none_or(|wanted| wanted == id);
+            let account = self.writable && self.name == CHATS;
+            if !selected && !account {
+                continue;
+            }
+            // Listings and scoped edits discard bodies between records. They
+            // do not require the complete export to fit in memory.
+            if listing.is_some() || (account && only.is_some()) {
+                decoder.source.external = MAX_CHAT;
+                decoder.limit = MAX_CHAT;
+                decoder.nodes = 500_000;
+            }
+            let max = if self.name == CHATS {
+                MAX_CHAT
+            } else {
+                MAX_VALUE
+            };
+            let field = if self.name == BLOBS { "key" } else { "id" };
+            // The wrapper length cannot tell us the Snappy expansion, reference
+            // cost or node count. Measure untouched records one at a time and
+            // never include them in the editable set or infer their deletion.
+            let (bytes, nodes, external) = (decoder.limit, decoder.nodes, decoder.source.external);
+            let decoded = decoder.decode(key, value, max);
+            if account {
+                let size = (bytes - decoder.limit).max(external - decoder.source.external);
+                self.chat_cost
+                    .insert(id.clone(), (size, nodes - decoder.nodes));
+            }
+            if !selected {
+                continue;
+            }
+            match decoded {
+                Ok(mut row) if row[field].as_str() == Some(&id) => {
+                    if let Some(index) =
+                        listing.as_deref_mut().filter(|_| only != Some(id.as_str()))
+                    {
+                        // Bound retained rows separately from the one body being decoded.
+                        let size = bytes - decoder.limit;
+                        let count = nodes - decoder.nodes;
+                        if size < 64 * 1024 && size <= list_bytes / 2 && count <= list_nodes / 2 {
+                            list_bytes -= size;
+                            list_nodes -= count;
+                            records.push(row);
+                            continue;
+                        }
+                        row.as_object_mut().ok_or(())?.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "id" | "title"
+                                    | "agentId"
+                                    | "scope"
+                                    | "scopeDangling"
+                                    | "workspaceNameSnapshot"
+                                    | "createdAt"
+                                    | "updatedAt"
+                                    | "messages"
+                            )
+                        });
+                        for message in row["messages"].as_array_mut().into_iter().flatten() {
+                            if let Some(fields) = message.as_object_mut() {
+                                fields.retain(|k, _| matches!(k.as_str(), "timestamp" | "role"));
+                            } else {
+                                *message = Value::Null;
+                            }
+                        }
+                        let size = encode::encode(&row, &mut list_nodes)?.len();
+                        list_bytes = list_bytes.checked_sub(size).ok_or(())?;
+                        index.deferred.insert(id);
+                    }
+                    records.push(row);
+                }
+                _ => listing.as_deref_mut().ok_or(())?.unavailable.push(id),
+            }
         }
         Ok(records)
     }
 
-    pub(in super::super) fn commit(
-        self,
-        changes: BTreeMap<String, Option<Value>>,
-    ) -> Result<()> {
+    pub(in super::super) fn commit(self, changes: BTreeMap<String, Option<Value>>) -> Result<()> {
         self.commit_with(changes, || Ok(()))
     }
 
@@ -124,6 +215,33 @@ impl Transaction {
         };
         let version_key = vec![0, db, 0, 0, 50, table, 4];
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
+        let generator = vec![0, db, 0, 0, 5];
+        let mut files = chat_blobs::Files::default();
+        // An existing Chromium store may already exceed the full-export limit.
+        // Keep individual replacements and deletions available without letting
+        // an insertion or an edit turn a readable export into an unreadable one.
+        let replacing = changes.keys().all(|id| self.chat_cost.contains_key(id));
+        let mut bytes = 0usize;
+        let mut count = 0usize;
+        let mut replaced_bytes = 0usize;
+        let mut replaced_count = 0usize;
+        for (id, (size, n)) in self.chat_cost {
+            bytes = bytes.saturating_add(size);
+            count = count.saturating_add(n);
+            if changes.contains_key(&id) {
+                replaced_bytes += size;
+                replaced_count += n;
+            }
+        }
+        let available = |limit: usize, used, replaced| {
+            if replacing && used > limit {
+                limit
+            } else {
+                limit.saturating_sub(used - replaced)
+            }
+        };
+        let mut remaining = available(MAX_CHATS, bytes, replaced_bytes);
+        let mut nodes = available(500_000, count, replaced_count);
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -134,9 +252,11 @@ impl Transaction {
             exists[3] = 2;
             let mut blob = key.clone();
             blob[3] = 3;
-            if self.rows.contains_key(&blob) {
-                batch.push((blob, None));
+            let had_blob = self.rows.contains_key(&blob);
+            if had_blob && self.name == CHATS {
+                files.retire(&self.source.path, &self.rows, &blob)?;
             }
+            let mut link = None;
             if let Some(row) = value {
                 ensure(
                     row[if self.name == BLOBS { "key" } else { "id" }].as_str() == Some(&id)
@@ -145,15 +265,28 @@ impl Transaction {
                 version += 1;
                 let mut bytes = Vec::new();
                 put_int(&mut bytes, version as usize);
-                let wire = encode::encode(&row)?;
-                let compressed = snap::raw::Encoder::new()
-                    .compress_vec(&wire)
-                    .map_err(|_| ())?;
-                if compressed.len() + 3 < wire.len() {
-                    bytes.extend([0xff, 0x11, 2]);
-                    bytes.extend(compressed);
+                let wire = encode::encode(&row, &mut nodes)?;
+                remaining = remaining.checked_sub(wire.len()).ok_or(())?;
+                drop(row);
+                if self.name == CHATS && wire.len() >= 64 * 1024 {
+                    link = Some(files.stage(
+                        &self.source.path,
+                        db,
+                        self.rows.get(&generator),
+                        &wire,
+                        &mut bytes,
+                    )?);
                 } else {
-                    bytes.extend(wire);
+                    ensure(wire.len() <= MAX_VALUE)?;
+                    let compressed = snap::raw::Encoder::new()
+                        .compress_vec(&wire)
+                        .map_err(|_| ())?;
+                    if compressed.len() + 3 < wire.len() {
+                        bytes.extend([0xff, 0x11, 2]);
+                        bytes.extend(compressed);
+                    } else {
+                        bytes.extend(wire);
+                    }
                 }
                 batch.push((key, Some(bytes)));
                 batch.push((exists, Some(integer(version))));
@@ -161,6 +294,15 @@ impl Transaction {
                 batch.push((key, None));
                 batch.push((exists, None));
             }
+            if had_blob || link.is_some() {
+                batch.push((blob, link));
+            }
+        }
+        if let Some(next) = files.counter() {
+            if self.table.is_none() {
+                batch.retain(|(key, _)| key != &generator);
+            }
+            batch.push((generator, Some(next)));
         }
         batch.push((version_key, Some(integer(version))));
         // Keep SSTables, earlier logs and CURRENT untouched. A WriteBatch is
@@ -212,19 +354,27 @@ impl Transaction {
                     && self.log.base_bytes + record.len() <= MAX_TOTAL,
             )?;
             let mut original = Vec::new();
-            open(&path)?.take(self.log.length as u64 + 1).read_to_end(&mut original).map_err(|_| ())?;
+            open(&path)?
+                .take(self.log.length as u64 + 1)
+                .read_to_end(&mut original)
+                .map_err(|_| ())?;
             ensure(original.len() == self.log.length)?;
+            files.published = true;
             FileVaultStore::write_atomic(&path, &bytes).map_err(|_| ())?;
             let sync = || {
                 #[cfg(unix)]
-                File::open(&self.source.path).and_then(|dir| dir.sync_all()).map_err(|_| ())?;
+                File::open(&self.source.path)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(|_| ())?;
                 Ok(())
             };
             if sync().and_then(|_| finish()).is_err() {
                 FileVaultStore::write_atomic(&path, &original).map_err(|_| ())?;
                 sync()?;
+                files.published = false;
                 return Err(());
             }
+            files.finish();
             return Ok(());
         }
         let bytes = frame(&record, self.log.length);
@@ -234,12 +384,15 @@ impl Transaction {
         #[cfg(windows)]
         let mut out = super::super::windows_io::append_log(&path)?;
         ensure(out.metadata().map_err(|_| ())?.len() == self.log.length as u64)?;
+        files.published = true;
         if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() || finish().is_err() {
-            out
-                .set_len(self.log.length as u64)
-                .and_then(|_| out.sync_all()).map_err(|_| ())?;
+            out.set_len(self.log.length as u64)
+                .and_then(|_| out.sync_all())
+                .map_err(|_| ())?;
+            files.published = false;
             return Err(());
         }
+        files.finish();
         Ok(())
     }
 }
@@ -294,7 +447,7 @@ fn key_path(key: bool) -> Vec<u8> {
     data
 }
 
-fn put_string(out: &mut Vec<u8>, text: &str) {
+pub(super) fn put_string(out: &mut Vec<u8>, text: &str) {
     put_int(out, text.encode_utf16().count());
     out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
 }
@@ -363,7 +516,7 @@ fn integer(n: u64) -> Vec<u8> {
     n.to_le_bytes()[..(64 - n.leading_zeros()).div_ceil(8).max(1) as usize].to_vec()
 }
 
-fn put_int(out: &mut Vec<u8>, mut value: usize) {
+pub(super) fn put_int(out: &mut Vec<u8>, mut value: usize) {
     while value >= 128 {
         out.push(value as u8 | 128);
         value >>= 7;

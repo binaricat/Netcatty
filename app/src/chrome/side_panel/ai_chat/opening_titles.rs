@@ -119,9 +119,9 @@ pub(super) fn start(
         "You write a concise title for a chat session. Reply with ONLY the title: at most 50 characters, one line, no quotes, no markdown, no explanation. Prefer the user's concrete goal or topic over a generic opening. Write the title in {language}."
     ));
     let task=crate::tokio_bridge::TokioRuntime::handle(cx).spawn(async move{
-        let records=store.read().ok()?;
-        let record=records.iter().find(|row|row["id"]==id && row["title"]==expected && crate::runtime::vault_runtime::chat_sessions::protected_title_version(row).is_none())?;
-        let text=prompt(record);
+        let record=store.read_one(&id).ok()?.filter(|row|row["title"]==expected && crate::runtime::vault_runtime::chat_sessions::protected_title_version(row).is_none())?;
+        let text=prompt(&record);
+        drop(record);
         if text.is_empty() || job.cancel.is_cancelled(){return None;}
         let result=tokio::select!{
             _=job.cancel.cancelled()=>return None,

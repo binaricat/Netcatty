@@ -177,11 +177,8 @@ pub(super) fn rebind(input_owner: gpui_kit::WindowId, arg: &str, state: &AiChatP
                         .any(|t| t.id == id || t.tab == id)
             })
     };
-    match store.read() {
-        Ok(rows)
-            if rows
-                .iter()
-                .any(|row| row["id"] == entry.id && eligible(row)) => {}
+    match store.read_one(&entry.id) {
+        Ok(Some(row)) if eligible(&row) => {}
         Ok(_) => {
             toast_warning(labels.text("ai.chat.rebindUsage"), None);
             return;
