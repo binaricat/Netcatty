@@ -2712,6 +2712,7 @@
   "scripts.running.status.failed": "失败",
   "scripts.running.status.paused": "已暂停",
   "scripts.running.status.running": "运行中",
+  "scripts.running.status.stopped": "已停止",
   "scripts.running.stop": "停止",
   "scripts.running.unnamed": "未命名脚本",
   "scripts.running.viewLogs": "查看日志",

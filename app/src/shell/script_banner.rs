@@ -175,12 +175,15 @@ impl StatusLine {
     fn from_run(
         activity: &ScriptActivity,
         elapsed: &str,
-        done: bool,
-        paused: bool,
+        status: UiScriptRunStatus,
         messages: Messages,
         colors: &netcatty_terminal::themes::TerminalChromeColors,
     ) -> Self {
         let mut line = Self::default();
+        let done = !matches!(status, UiScriptRunStatus::Running | UiScriptRunStatus::Paused);
+        if done {
+            line.text.push_str(messages.text(status.status_key()));
+        }
         if done || activity.operations > 0 {
             line.separator();
             line.text
@@ -214,7 +217,7 @@ impl StatusLine {
             line.styled(&activity.label, colors.surface_fg, FontWeight::NORMAL);
         }
         let amber = rgb(0xf59e0b).into();
-        if paused {
+        if status == UiScriptRunStatus::Paused {
             line.separator();
             line.styled(
                 messages.text("scripts.running.status.paused"),
@@ -262,24 +265,12 @@ impl Render for Banner {
         let messages = Messages::current(cx);
         let info = run.summary();
         let activity = run.activity();
-        let done = info.ended_at.is_some();
-        let failed = matches!(
-            info.status,
-            ScriptRunStatus::Failed | ScriptRunStatus::Cancelled
-        );
-        let icon = if failed {
-            IconName::X
-        } else if done {
-            IconName::Check
-        } else {
-            IconName::LoaderCircle
-        };
-        let color = if failed {
-            colors.status_disconnected
-        } else if done {
-            colors.status_connected
-        } else {
-            colors.accent
+        let status = UiScriptRunStatus::from_run(info.status, run);
+        let (icon, color) = match status {
+            UiScriptRunStatus::Failed => (IconName::X, colors.status_disconnected),
+            UiScriptRunStatus::Stopped => (IconName::Square, colors.muted_fg),
+            UiScriptRunStatus::Completed => (IconName::Check, colors.status_connected),
+            UiScriptRunStatus::Running | UiScriptRunStatus::Paused => (IconName::LoaderCircle, colors.accent),
         };
         let elapsed =
             (info.ended_at.unwrap_or_else(|| run.published_at()) - info.started_at).max(0) / 1000;
@@ -296,8 +287,7 @@ impl Render for Banner {
         let line = StatusLine::from_run(
             &activity,
             &elapsed,
-            done,
-            info.status == ScriptRunStatus::Paused,
+            status,
             messages,
             &colors,
         );
@@ -324,7 +314,7 @@ impl Render for Banner {
             .text_size(px(11.))
             .line_height(px(16.))
             .text_color(colors.surface_fg)
-            .child(if done {
+            .child(if info.ended_at.is_some() {
                 Icon::new(icon)
                     .size(px(14.))
                     .text_color(color)
@@ -343,7 +333,7 @@ impl Render for Banner {
             .child(
                 div()
                     .min_w_0()
-                    .max_w(relative(0.42))
+                    .max_w(relative(if status == UiScriptRunStatus::Failed { 0.30 } else { 0.42 }))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
@@ -356,7 +346,7 @@ impl Render for Banner {
                     .text_color(colors.muted_fg)
                     .child(summary),
             );
-        if let Some(error) = info.error.filter(|_| failed) {
+        if let Some(error) = info.error.filter(|_| status == UiScriptRunStatus::Failed) {
             let full = error.clone();
             let title = error.clone();
             bar = bar.child(
@@ -364,7 +354,7 @@ impl Render for Banner {
                     .id("script-execution-error")
                     .role(Role::Label)
                     .aria_value(title)
-                    .max_w(relative(0.42))
+                    .max_w(relative(0.32))
                     .min_w_0()
                     .truncate()
                     .text_color(colors.status_disconnected)

@@ -481,16 +481,17 @@ pub enum ScriptRunStatus {
     Paused,
     Completed,
     Stopped,
+    Failed,
 }
 
 impl ScriptRunStatus {
-    #[allow(dead_code)]
-    pub const fn label(self) -> &'static str {
+    pub const fn status_key(self) -> &'static str {
         match self {
-            Self::Running => "Running",
-            Self::Paused => "Paused",
-            Self::Completed => "Done",
-            Self::Stopped => "Stopped",
+            Self::Running => "scripts.running.status.running",
+            Self::Paused => "scripts.running.status.paused",
+            Self::Completed => "scripts.running.status.completed",
+            Self::Stopped => "scripts.running.status.stopped",
+            Self::Failed => "scripts.running.status.failed",
         }
     }
 }
@@ -712,4 +713,3 @@ impl Default for ThemeFontPanelState {
 // ---------------------------------------------------------------------------
 // Tool 6: AI / Catty Chat
 // ---------------------------------------------------------------------------
-
