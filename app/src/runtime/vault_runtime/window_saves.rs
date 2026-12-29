@@ -118,7 +118,6 @@ impl VaultRuntime {
         // write from this same view must not delete unseen rows from other windows.
         let hosts_changed=previous.payload.hosts!=proposed.payload.hosts
             || previous.payload.extras.get("managedSources")!=proposed.payload.extras.get("managedSources");
-        let chats_changed=import_chats && previous.payload.ai_sessions!=proposed.payload.ai_sessions;
         previous.clone_from(proposed);
         // Taking a mutable reference would copy the whole vault even when
         // every recording is already stored separately.
@@ -129,7 +128,6 @@ impl VaultRuntime {
         if native && prune_logs {
             super::secret_seal::prune_committed_connection_log_blobs(&self.store);
         }
-        if chats_changed {super::chat_mirror::schedule(self.root_dir());}
         if hosts_changed {
             self.flush_managed_changes();
         }

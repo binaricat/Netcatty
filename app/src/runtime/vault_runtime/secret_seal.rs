@@ -1,6 +1,5 @@
 //! At-rest protection for `SshKey.private_key` (`11a1-054`), `Host.totp.uri` (`11a1-053`),
-//! unreadable `enc:v1:` / sealed-marker preservation (`11a1-052`), boot quarantine for legacy
-//! biometric/WebAuthn key records (`10c-177`), and dedicated side store for `ConnectionLog`
+//! unreadable `enc:v1:` / sealed-marker preservation (`11a1-052`), and dedicated side store for `ConnectionLog`
 //! terminal replay blobs (`11a1-046`).
 
 use std::collections::HashSet;
@@ -18,7 +17,6 @@ pub(crate) const KEY_PRIVATE_KEY_MARKER: &str = "gpuiKeyPrivateKey";
 pub(crate) const HOST_TOTP_URI_MARKER: &str = "gpuiHostTotpUri";
 pub(crate) const LOG_TERMINAL_DATA_BLOB_MARKER: &str = "gpuiTerminalDataBlob";
 pub(crate) const CONNECTION_LOG_BLOBS_DIR: &str = "connection-log-blobs";
-pub(crate) const LEGACY_KEYS_FILE: &str = "legacy-keys.json";
 
 pub(crate) fn key_private_key_slot(id: &str) -> String {
     format!("key:{id}:private-key")
@@ -33,89 +31,7 @@ fn has_bool_marker(extras: &std::collections::BTreeMap<String, Value>, key: &str
 }
 
 // ---------------------------------------------------------------------------
-// 1. Legacy Biometric / Passkey / WebAuthn Key Boot Quarantine (`10c-177`)
-// ---------------------------------------------------------------------------
-
-pub(crate) fn is_legacy_unsupported_key_json(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    if let Some(source) = obj.get("source").and_then(Value::as_str) {
-        if matches!(source, "biometric" | "fido2" | "passkey") {
-            return true;
-        }
-    }
-    obj.contains_key("credentialId")
-        || obj.contains_key("rpId")
-        || obj.contains_key("userVerification")
-}
-
-/// Inspect `vault.json` before typed deserialization and quarantine any legacy
-/// unsupported biometric/fido2/passkey/WebAuthn key records into `legacy-keys.json`
-/// so boot never fails on legacy Electron key records (`10c-177`).
-pub(crate) fn quarantine_legacy_keys_on_disk(store: &FileVaultStore) -> Result<usize, DomainError> {
-    let vault_path = store.vault_file_path();
-    if !vault_path.exists() {
-        return Ok(0);
-    }
-    let Ok(bytes) = fs::read(&vault_path) else {
-        return Ok(0);
-    };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(0);
-    };
-    let has_legacy = parsed
-        .pointer("/payload/keys")
-        .and_then(Value::as_array)
-        .is_some_and(|keys| keys.iter().any(is_legacy_unsupported_key_json));
-    if !has_legacy {
-        return Ok(0);
-    }
-
-    let mut quarantined: Vec<Value> = Vec::new();
-    store.edit_snapshot_fields(|json| {
-        if let Some(keys) = json
-            .get_mut("payload")
-            .and_then(|p| p.get_mut("keys"))
-            .and_then(Value::as_array_mut)
-        {
-            let mut keep = Vec::with_capacity(keys.len());
-            for entry in keys.drain(..) {
-                if is_legacy_unsupported_key_json(&entry) {
-                    quarantined.push(entry);
-                } else {
-                    keep.push(entry);
-                }
-            }
-            *keys = keep;
-        }
-        Ok(())
-    })?;
-
-    if !quarantined.is_empty() {
-        append_legacy_keys_file(store.root_dir(), &quarantined)?;
-    }
-    Ok(quarantined.len())
-}
-
-fn append_legacy_keys_file(root_dir: &Path, incoming: &[Value]) -> Result<(), DomainError> {
-    let path = root_dir.join(LEGACY_KEYS_FILE);
-    let mut existing: Vec<Value> = fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
-        .unwrap_or_default();
-    for item in incoming {
-        if !existing.contains(item) {
-            existing.push(item.clone());
-        }
-    }
-    let bytes = serde_json::to_vec_pretty(&existing)
-        .map_err(|e| DomainError::Storage(format!("serialize legacy-keys.json: {e}")))?;
-    write_atomic_private(&path, &bytes)
-}
-
-// ---------------------------------------------------------------------------
-// 2. Connection-Log Replay Blob Side Store (`11a1-046`)
+// 1. Connection-Log Replay Blob Side Store (`11a1-046`)
 // ---------------------------------------------------------------------------
 
 pub(crate) fn log_blobs_dir(root_dir: &Path) -> PathBuf {
@@ -218,7 +134,7 @@ fn prune_orphan_log_blobs(root_dir: &Path, keep_filenames: &HashSet<String>) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. SSH Key `private_key` & Host `totp.uri` At-Rest Sealing (`11a1-052/053/054`)
+// 2. SSH Key `private_key` & Host `totp.uri` At-Rest Sealing (`11a1-052/053/054`)
 // ---------------------------------------------------------------------------
 
 /// Strip plaintext `SshKey.private_key` and `Host.totp.uri` into their on-disk

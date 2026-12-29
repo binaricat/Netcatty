@@ -266,9 +266,6 @@ impl ChatSessionStore {
             vault.payload.ai_sessions = Some(plan.merged);
             Ok(true)
         })?;
-        if !plan.changed.is_empty() {
-            super::chat_mirror::schedule(self.0.root_dir());
-        }
         Ok(plan.counts.changed())
     }
 }

@@ -143,32 +143,6 @@ impl FileVaultStore {
         Ok(result)
     }
 
-    /// Recover one malformed collection from a local chat backup. Check the latest
-    /// file under its writer lock, validate all other collections and retain their
-    /// original JSON fields. A broken vault as a whole needs its own recovery.
-    pub fn recover_chat_history(
-        &self,
-        chats: Vec<serde_json::Value>,
-        before_commit: impl FnOnce() -> Result<(), DomainError>,
-    ) -> Result<Option<VaultSnapshot>, DomainError> {
-        let _lock = self.write_lock()?;
-        let mut json = self.current_doc()?;
-        if json.get("payload").is_some_and(|v| !v.is_object()) || !json.is_object() {
-            return Ok(None);
-        }
-        if json["payload"]["aiSessions"].is_array() {
-            // A second process may have restored or deliberately cleared the collection.
-            return serde_json::from_value(json)
-                .map(Some)
-                .map_err(|e| DomainError::Storage(e.to_string()));
-        }
-        json["payload"]["aiSessions"] = serde_json::Value::Array(chats);
-        let validated: VaultSnapshot = serde_json::from_value(json.clone())
-            .map_err(|e| DomainError::Storage(e.to_string()))?;
-        before_commit()?;
-        self.write_json(json)?;
-        Ok(Some(validated))
-    }
     fn lock_file(&self)->Result<File,DomainError> {
         fs::create_dir_all(&self.root_dir).map_err(|e|DomainError::Storage(e.to_string()))?;
         let file=File::options().create(true).truncate(false).write(true).read(true).open(self.root_dir.join("vault.lock"))

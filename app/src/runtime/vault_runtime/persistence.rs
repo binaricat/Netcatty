@@ -63,13 +63,7 @@ impl VaultRuntime {
 
     pub(super) fn open_with_provider_keys(store:FileVaultStore,secrets:Arc<dyn SecretStore>,provider_keys:Arc<dyn SecretStore>)->Result<Self,DomainError>{
         let is_brand_new = !store.shares_desktop() && !store.vault_file_path().exists();
-        if !is_brand_new && !store.shares_desktop() {
-            let _ = secret_seal::quarantine_legacy_keys_on_disk(&store);
-        }
-        let mut snapshot = match store.load_snapshot() {
-            Ok(snapshot)=>snapshot,
-            Err(error)=>chat_mirror::recover_if_chat_field_malformed(&store)?.ok_or(error)?,
-        };
+        let mut snapshot = store.load_snapshot()?;
         if is_brand_new {
             snapshot = store.initialize_if_absent(initial_snapshot())?;
         }
@@ -79,7 +73,6 @@ impl VaultRuntime {
             netcatty_domain::credentials::normalize_known_hosts(&mut snapshot.payload.known_hosts);
             snapshot.shell_history.retain(|row| super::super::command_history::recordable(&row.command));
         } else {
-            chat_mirror::restore_missing(&store,&mut snapshot)?;
             Self::repair_local_snapshot(&store, &mut snapshot)?;
         }
         snapshot.payload.port_forwarding_rules =
@@ -120,22 +113,6 @@ impl VaultRuntime {
                 snapshot.clone_from(current);
                 Ok(())
             })?;
-        }
-        if snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
-            // Migrate legacy inline native replays once. Keep the original inline
-            // snapshot readable if the side store or metadata commit fails. Do
-            // not prune during this migration.
-            if let Ok(latest) = store.edit_snapshot_if_changed(|latest| {
-                if !latest.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
-                    return Ok(false);
-                }
-                secret_seal::write_connection_log_blobs_and_project(
-                    store.root_dir(), &mut latest.connection_logs,
-                )?;
-                Ok(true)
-            }) {
-                snapshot.connection_logs = latest.connection_logs;
-            }
         }
         Ok(())
     }

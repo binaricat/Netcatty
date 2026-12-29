@@ -154,7 +154,6 @@ impl NetcattyShell {
                 global_hotkey::cleanup(cx);
                 netcatty_transport::external_mcp_loopback::shared().stop();
             }
-            if let Some(vault)=&shell.vault_runtime {crate::runtime::vault_runtime::chat_mirror::flush(vault.root_dir());}
             shell.persist_session_tabs(cx);
             shell.is_quitting = true;
             #[cfg(target_os = "macos")]
