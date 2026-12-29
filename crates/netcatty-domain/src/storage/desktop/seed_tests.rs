@@ -28,41 +28,6 @@ impl Drop for SeedFixture {
 }
 
 #[test]
-fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
-    use crate::models::SyncStorageKeys as Keys;
-    let fixture = SeedFixture::new(&[
-        (Keys::PROVIDER_WEBDAV, r#"{"provider":"webdav","status":"syncing","resourceId":"/netcatty-vault.json","account":{"id":"example.invalid","name":"alice@example.invalid"},"config":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"basic","password":"enc:v1:broken"}}"#),
-        (Keys::SYNC_PREFERENCES, r#"{"autoSync":false,"syncStrategy":"preferCloud"}"#),
-        (Keys::SYNC_CONFIG, r#"{"autoSync":true,"syncStrategy":"preferLocal"}"#),
-        ("netcatty_cloud_sync_ai_sessions_v1", r#"{"enabled":true}"#),
-    ]);
-    let reopen = || {
-        let memory = Arc::new(MemorySecretStore::default());
-        sync_handoff::DesktopSync(Desktop::mount(fixture.0.clone(), memory.clone(), memory).unwrap())
-    };
-    let sync = reopen();
-    let rows = sync.connections();
-    assert_eq!(rows.len(), 1);
-    let (provider, slot, row) = &rows[0];
-    assert_eq!(*provider, "webdav");
-    assert_eq!(row["account"]["id"], "example.invalid");
-    assert!(row.get("config").is_none());
-    assert!(sync.login(slot).unwrap().webdav_password.is_none());
-    sync.save_connection(provider, Some(slot), None).unwrap();
-    drop(sync);
-
-    let sync = reopen();
-    assert!(sync.connections().is_empty());
-    assert!(sync.login(slot).is_err());
-    assert!(sync.save_connection(provider, Some(slot), Some(json!({}))).is_err());
-    assert!(sync.connections().is_empty());
-    let prefs = sync.prefs();
-    assert_eq!(prefs["autoSyncEnabled"], false);
-    assert_eq!(prefs["syncStrategy"], "preferCloud");
-    assert_eq!(prefs["chatHistory"], true);
-}
-
-#[test]
 fn desktop_session_preserves_omissions_only_for_the_same_session_and_host() {
     let raw = json!({"version":1,"savedAt":1,"sessions":[
         {"id":"a","hostId":"h"}, {"id":"b","hostId":"h","protocol":"local","localStartDir":"/b"}
@@ -380,6 +345,41 @@ fn desktop_sftp_column_toolbar_and_bookmark_scopes() {
     assert_eq!(ui["netcatty_sftp_local_bookmarks_v1"], json!([{"id":"one","label":"Local","path":"/work"}]));
     assert_eq!(envelope.settings.sftp_global_bookmarks.len(), 1);
     assert_eq!(envelope.settings.sftp_global_bookmarks[0].path, "/srv");
+}
+
+#[test]
+fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
+    use crate::models::SyncStorageKeys as Keys;
+    let fixture = SeedFixture::new(&[
+        (Keys::PROVIDER_WEBDAV, r#"{"provider":"webdav","status":"syncing","resourceId":"/netcatty-vault.json","account":{"id":"example.invalid","name":"alice@example.invalid"},"config":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"basic","password":"enc:v1:broken"}}"#),
+        (Keys::SYNC_PREFERENCES, r#"{"autoSync":false,"syncStrategy":"preferCloud"}"#),
+        (Keys::SYNC_CONFIG, r#"{"autoSync":true,"syncStrategy":"preferLocal"}"#),
+        ("netcatty_cloud_sync_ai_sessions_v1", r#"{"enabled":true}"#),
+    ]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        sync_handoff::DesktopSync(Desktop::mount(fixture.0.clone(), memory.clone(), memory).unwrap())
+    };
+    let sync = reopen();
+    let rows = sync.connections();
+    assert_eq!(rows.len(), 1);
+    let (provider, slot, row) = &rows[0];
+    assert_eq!(*provider, "webdav");
+    assert_eq!(row["account"]["id"], "example.invalid");
+    assert!(row.get("config").is_none());
+    assert!(sync.login(slot).unwrap().webdav_password.is_none());
+    sync.save_connection(provider, Some(slot), None).unwrap();
+    drop(sync);
+
+    let sync = reopen();
+    assert!(sync.connections().is_empty());
+    assert!(sync.login(slot).is_err());
+    assert!(sync.save_connection(provider, Some(slot), Some(json!({}))).is_err());
+    assert!(sync.connections().is_empty());
+    let prefs = sync.prefs();
+    assert_eq!(prefs["autoSyncEnabled"], false);
+    assert_eq!(prefs["syncStrategy"], "preferCloud");
+    assert_eq!(prefs["chatHistory"], true);
 }
 
 #[test]
