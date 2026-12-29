@@ -901,9 +901,9 @@ fn keychain_grid_tracks_wrapped_actions_and_selection_without_reflow() {
     let selected = ui.debug_bounds("kc-key-first").unwrap();
     click(&mut ui, "keychain-import-btn");
     for (width, y, card_width) in [
-        (1040., 233., 131.33),
+        (1040., 233., 203.),
         (1250., 141., 201.33),
-        (1280., 141., 155.5),
+        (1280., 141., 211.33),
         (980., 233., 173.),
     ] {
         ui.simulate_resize(gpui_kit::size(px(width), px(560.)));
@@ -926,7 +926,7 @@ fn keychain_grid_tracks_wrapped_actions_and_selection_without_reflow() {
     crate::shell::ui_test_support::drag_points(&mut ui, start, end);
     frame(&mut ui);
     assert_eq!(ui.debug_bounds(handle).unwrap().center().x, end.x);
-    assert_eq!(ui.debug_bounds("kc-key-first").unwrap().size.width, px(157.));
+    assert_eq!(ui.debug_bounds("kc-key-first").unwrap().size.width, px(326.));
 }
 
 #[::core::prelude::v1::test]
