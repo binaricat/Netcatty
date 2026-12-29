@@ -172,13 +172,40 @@ pub(super) fn strip_attachment_blobs(attachments: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Rebinding and forking keep the first scope, never a later device's target.
+pub fn ai_session_scope_origin(session: &Value) -> Option<Value> {
+    let scope = session.get("scopeOrigin").filter(|v| v.is_object()).unwrap_or(&session["scope"]);
+    let kind = scope["type"].as_str()?;
+    if !matches!(kind, "global" | "terminal" | "workspace") || scope.get("pluginId").is_some() {
+        return None;
+    }
+    let mut origin = serde_json::json!({"type": kind});
+    if let Some(ids) = scope["hostIds"].as_array().filter(|ids| !ids.is_empty()) {
+        origin["hostIds"] = Value::Array(ids.clone());
+    }
+    Some(origin)
+}
+
+fn cloud_session(session: &Value) -> Value {
+    let mut portable = strip_ai_session_device_state(session);
+    if let Some(fields) = portable.as_object_mut() {
+        fields.remove("scopeDangling");
+        if fields.remove("scopeOrigin").is_some_and(|v| !v.is_null()) {
+            if let Some(origin) = ai_session_scope_origin(session) {
+                fields.insert("scope".into(), origin);
+            }
+        }
+    }
+    portable
+}
+
 /// Strip inline attachment blobs and device-local work state before cloud sync
 /// (`domain/syncMerge.ts:stripAiSessionPayloadForSync`).
 pub fn strip_ai_session_payload_for_sync(sessions: &[Value]) -> Vec<Value> {
     sessions
         .iter()
         .map(|session| {
-            let mut portable = strip_ai_session_device_state(session);
+            let mut portable = cloud_session(session);
             if let Some(obj) = portable.as_object_mut() {
                 if let Some(Value::Array(msgs)) = obj.get_mut("messages") {
                     for msg in msgs.iter_mut() {
@@ -411,6 +438,11 @@ pub(super) fn merge_ai_session_pair(a: &Value, b: &Value, base: Option<&Value>) 
     merged.insert("updatedAt".into(), Value::Number(a_updated.max(b_updated).into()));
 
     title::merge(&mut merged, newer, older, base);
+    if !merged.contains_key("scopeLabel") {
+        if let Some(label) = older.get("scopeLabel").filter(|v| v.is_string()) {
+            merged.insert("scopeLabel".into(), label.clone());
+        }
+    }
 
     let compaction_source = reset.map_or(newer, |(winner, _)| winner);
     if let Some((winner, _)) = reset {
@@ -474,25 +506,42 @@ pub fn merge_ai_session_lists(local: &[Value], incoming: &[Value]) -> Vec<Value>
 /// threads belong to this device (application/syncPayload.ts, applyAiSessionData).
 pub fn restore_local_chat_data(local: Option<&[Value]>, incoming: Option<&[Value]>) -> Option<Vec<Value>> {
     let Some(incoming)=incoming else{return local.map(<[Value]>::to_vec);};
-    let incoming:Vec<_>=incoming.iter().map(strip_ai_session_device_state).collect();
+    let incoming:Vec<_>=incoming.iter().map(cloud_session).collect();
     let ids:BTreeSet<_>=incoming.iter().filter_map(|row|row["id"].as_str()).collect();
     let survivors:Vec<_>=local.unwrap_or_default().iter().filter(|row|row["id"].as_str().is_some_and(|id|ids.contains(id))).cloned().collect();
     let mut merged=merge_ai_session_lists(&survivors,&incoming);
-    for session in &mut merged{
-        let original=survivors.iter().find(|s|s["id"]==session["id"]);
-        let intact = original.filter(|s| {
-            message::same_transcript(message::messages(s), message::messages(session))
-        });
-        if let Some(object)=session.as_object_mut(){
-            object.remove("externalSessionId");
-            if let Some(thread)=intact.and_then(|s|s.get("externalSessionId")).filter(|s|s.as_str().is_some_and(|id|!id.is_empty())){object.insert("externalSessionId".into(),thread.clone());}
+    restore_local_chat_bindings(&survivors, &mut merged);
+    Some(merged)
+}
+
+/// Apply only to surviving IDs, after the cloud merge has resolved deletions.
+pub fn restore_local_chat_bindings(local: &[Value], merged: &mut [Value]) {
+    let by_id: HashMap<_, _> = local.iter().filter_map(|s| Some((s["id"].as_str()?, s))).collect();
+    for session in merged {
+        let Some(&original) = session["id"].as_str().and_then(|id| by_id.get(id)) else {
+            continue;
+        };
+        if original["scopeOrigin"].is_object()
+            || session["scope"]["targetId"].as_str().is_none_or(str::is_empty)
+        {
+            for key in ["scope", "scopeOrigin", "scopeDangling", "workspaceNameSnapshot"] {
+                import::inherit(session, original, key);
+            }
+        }
+        if let Some(fields) = session.as_object_mut() {
+            fields.remove("externalSessionId");
+        }
+        if let Some(thread) = original["externalSessionId"].as_str().filter(|id| !id.is_empty()) {
+            if original["agentId"] == session["agentId"]
+                && message::same_transcript(message::messages(original), message::messages(session))
+            {
+                session["externalSessionId"] = thread.into();
+            }
         }
     }
-    Some(merged)
 }
 
 
 // ============================================================================
 // Three-Way Merge Engine (`domain/syncMerge.ts`)
 // ============================================================================
-

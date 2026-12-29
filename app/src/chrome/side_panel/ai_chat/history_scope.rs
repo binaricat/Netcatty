@@ -74,6 +74,12 @@ impl ChatScope {
         scope
     }
     pub(super) fn apply_to_branch(&self, source: &Value, branch: &mut Value) {
+        if let Some(origin) = netcatty_domain::sync::ai_session_scope_origin(source) {
+            branch["scopeOrigin"] = origin;
+            if let Some(label) = source.get("scopeLabel") {
+                branch["scopeLabel"] = label.clone();
+            }
+        }
         if self.tab.is_empty() {
             return;
         }
@@ -525,7 +531,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn branching_preserves_source_hosts_and_a_current_workspace_name() {
-        let source = json!({"scope":{"type":"workspace","targetId":"group","hostIds":["original"],"extra":true},"workspaceNameSnapshot":"Source workspace"});
+        let source = json!({"scope":{"type":"workspace","targetId":"group","hostIds":["original"],"extra":true},"workspaceNameSnapshot":"Source workspace","scopeLabel":"Historical"});
         let scope = ChatScope {
             tab: "group".into(),
             target: Some("group".into()),
@@ -536,9 +542,12 @@ mod tests {
         };
         let mut same = source.clone();
         scope.apply_to_branch(&source, &mut same);
-        assert_eq!(same, source);
-        let mut other = source.clone();
+        assert_eq!(same["workspaceNameSnapshot"], "Source workspace");
+        assert_eq!(same["scope"], source["scope"]);
+        let mut other = json!({"scope": source["scope"]});
         ChatScope::from_tab("new").apply_to_branch(&source, &mut other);
+        assert_eq!(other["scopeOrigin"], json!({"type":"workspace","hostIds":["original"]}));
+        assert_eq!(other["scopeLabel"], "Historical");
         assert_eq!(
             other["scope"],
             json!({"type":"terminal","targetId":"new","hostIds":["original"],"extra":true})
