@@ -528,7 +528,10 @@ impl Desktop {
             }
             let bookmarks = doc["payload"]["browserBookmarks"].take();
             browser::commit(&self.root, &current, &mut next, bookmarks, || {
-                let undo = self.stage_history(&mut doc, &mut updates)?;
+                let mut seeded = Vec::new();
+                let undo = self.stage_history(&mut doc, &mut updates, &mut seeded)?;
+                let mut updates: Vec<(&str, _)> = updates;
+                updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
                 if let Err(error) = self.db.commit(&updates) {
                     if !undo.is_empty() {
                         FileVaultStore::save_desktop_replays(&self.root, &undo)?;

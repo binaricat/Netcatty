@@ -265,8 +265,9 @@ impl Desktop {
         &self,
         doc: &mut Value,
         updates: &mut Vec<(&'static str, Option<String>)>,
+        seeded: &mut Vec<String>,
     ) -> Result<std::collections::BTreeMap<String, Option<String>>, DomainError> {
-        completions::stage(self, doc, updates)?;
+        completions::stage(self, doc, updates, seeded)?;
         if let Some(value) = doc.as_object_mut().ok_or_else(invalid)?.remove("shellHistory") {
             let Value::Array(mut next) = value else { return Err(invalid()) };
             let raw = match self.db.read_optional(SHELL, || Some(String::new()))? {

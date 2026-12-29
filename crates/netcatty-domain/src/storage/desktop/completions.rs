@@ -91,6 +91,7 @@ pub(super) fn stage(
     desktop: &Desktop,
     doc: &mut Value,
     updates: &mut Vec<(&'static str, Option<String>)>,
+    seeded: &mut Vec<String>,
 ) -> Result<(), DomainError> {
     let fields = doc.as_object_mut().ok_or_else(invalid)?;
     let next = fields.remove("completionHistory");
@@ -111,9 +112,7 @@ pub(super) fn stage(
             } else {
                 let key = format!("{SEEDED_PREFIX}{id}");
                 if desktop.db.read(&key)?.as_deref() != Some("true") {
-                    // The batch borrows static names. Only a newly seeded saved
-                    // local host needs a dynamic name, once per host.
-                    updates.push((key.leak(), Some("true".into())));
+                    seeded.push(key);
                 }
             }
         }
