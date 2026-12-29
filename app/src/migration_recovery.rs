@@ -53,6 +53,7 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     }
     let mut settings = SettingsRuntime::open_default()?;
     let mut vault = VaultRuntime::open_default()?;
+    adopt_device_files(vault.root_dir(), FileVaultStore::desktop_device_file);
     if crate::upgrade_pending() {
         settings.adopt_history_selections(vault.snapshot())?;
     }
@@ -60,6 +61,69 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
         let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
     }
     Ok(Prepared(Some((vault, settings))))
+}
+
+fn adopt_device_files(profile: &std::path::Path, read: impl Fn(&str) -> Option<serde_json::Value>) {
+    use netcatty_transport::local_pty::validate_temp_root;
+    use std::path::Path;
+    for name in ["window-state.json", "temp-dir-pref.json"] {
+        let target = profile.join(name);
+        // A native reset stores customTempDir: null. Never replace that file,
+        // even if another instance creates it while we are reading Electron.
+        if !matches!(target.try_exists(), Ok(false)) { continue; }
+        let Some(mut value) = read(name) else { continue };
+        if name == "window-state.json" {
+            if !["width", "height"].iter().all(|key| value[*key].as_f64().is_some_and(|n| n > 0.)) {
+                continue;
+            }
+            value = serde_json::json!({
+                "width": value["width"], "height": value["height"],
+                "x": value["x"].as_f64(), "y": value["y"].as_f64(),
+                "isMaximized": value["isMaximized"] == true && value["isFullScreen"] != true,
+            });
+        } else {
+            let Some(path) = value["customTempDir"].as_str().map(Path::new) else { continue };
+            // Don't create a new tree in place of a disconnected volume.
+            if !path.is_absolute() || !path.is_dir() { continue; }
+            let Ok((dir, _)) = validate_temp_root(path) else { continue };
+            value = serde_json::json!({"customTempDir":dir});
+        }
+        let Ok(mut tmp) = tempfile::NamedTempFile::new_in(profile) else { continue };
+        if serde_json::to_writer(&mut tmp, &value).is_ok() {
+            let _ = tmp.persist_noclobber(target);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn device_files_keep_native_changes_and_skip_unavailable_volumes() {
+    use serde_json::{json, Value};
+    use std::fs;
+    let profile = tempfile::tempdir().unwrap();
+    let local = profile.path().canonicalize().unwrap();
+    let dir = local.join("custom/Netcatty");
+    let window = local.join("window-state.json");
+    let temp = local.join("temp-dir-pref.json");
+    let source = |name: &str| Some(match name {
+        "window-state.json" => json!({"width":1101,"height":673,"x":-800,"y":45,"isMaximized":true,"isFullScreen":true}),
+        "temp-dir-pref.json" => json!({"customTempDir":dir}),
+        _ => unreachable!(),
+    });
+    adopt_device_files(&local, source);
+    let saved: Value = serde_json::from_slice(&fs::read(&window).unwrap()).unwrap();
+    assert_eq!(saved["width"], 1101);
+    assert_eq!(saved["x"], -800.0);
+    assert_eq!(saved["isMaximized"], false);
+    assert!(!dir.exists() && !temp.exists());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&window, r#"{"width":981,"height":650}"#).unwrap();
+    adopt_device_files(&local, source);
+    let pref: Value = serde_json::from_slice(&fs::read(&temp).unwrap()).unwrap();
+    assert_eq!(pref, json!({"customTempDir":dir}));
+    fs::write(&temp, r#"{"customTempDir":null}"#).unwrap();
+    adopt_device_files(&local, |_| panic!("native files must win"));
+    assert_eq!(fs::read_to_string(window).unwrap(), r#"{"width":981,"height":650}"#);
+    assert_eq!(fs::read_to_string(temp).unwrap(), r#"{"customTempDir":null}"#);
 }
 
 pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, cx: &mut App) {

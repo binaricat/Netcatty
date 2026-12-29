@@ -43,6 +43,22 @@ use fields::Fields;
 
 // Electron uses its lowercase package name for both the profile and Keychain.
 const ELECTRON_NAME: &str = "netcatty";
+
+impl FileVaultStore {
+    /// These device files live beside Local Storage, including in portable installs.
+    pub fn desktop_device_file(name: &str) -> Option<Value> {
+        if !matches!(name, "window-state.json" | "temp-dir-pref.json") {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        let root = dirs::config_dir()?.join(ELECTRON_NAME);
+        #[cfg(any(target_os = "linux", windows))]
+        let root = first_run::electron_root()?;
+        let file = indexed_db::open(&root.join(name)).ok()?;
+        serde_json::from_reader(std::io::Read::take(file, 64 * 1024)).ok()
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl FileVaultStore {
     pub fn repaired_host(&self, draft: &crate::models::Host, _: &SyncPayload) -> Result<Option<crate::models::Host>, DomainError> {
