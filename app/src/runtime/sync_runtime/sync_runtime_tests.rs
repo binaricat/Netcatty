@@ -111,7 +111,8 @@ pub(crate) mod tests {
     /// `SyncRuntime` end-to-end through the real `GithubGistSyncProvider` over loopback.
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn rotate_connected_backup_over_http_and_resume_a_pending_update() {
-        let dir=std::env::temp_dir().join(format!("nct-rotate-cloud-{}",Uuid::new_v4()));
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("checkpoints");
         let (endpoint,stored)=spawn_mock_gist_server().await;
         let provider=SyncRuntime::build_provider(&SyncProviderConfig::GithubGist{
             token:"fixture".into(),gist_id:Some("gist-mock-1".into()),filename:None,api_base:Some(endpoint),
@@ -122,10 +123,17 @@ pub(crate) mod tests {
         cloud.custom_groups.push("cloud-only".into());
         let mut local=cloud.clone();
         local.custom_groups.push("local-only".into());
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","messages":[]})]);
+        let mut source = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
+        cloud.ai_sessions = Some(vec![serde_json::json!({"id":"remote","messages":[]})]);
+        rt.include_chat_history = true;
+        source.replace_payload(cloud.clone()).unwrap();
         rt.push_payload(provider.clone(),&cloud,&old,None,None,true).await.unwrap();
+        source.replace_payload(local.clone()).unwrap();
         let (_,errors)=rt.rotate_connected_keys("fixture original","fixture rotated",vec![provider.clone()],Some(&local)).await.unwrap();
         assert!(errors.is_empty(),"{errors:?}");
         let remote=SyncRuntime::remote_snapshot(provider.as_ref(),"fixture rotated").await.unwrap().unwrap();
+        assert_eq!(remote.ai_sessions.as_ref().unwrap().len(), 2);
         assert!(cloud.custom_groups.iter().chain(&local.custom_groups).all(|group|remote.custom_groups.contains(group)));
         assert!(SyncRuntime::remote_snapshot(provider.as_ref(),"fixture original").await.is_err());
         let original=transport_to_domain_synced(&provider.pull().await.unwrap().unwrap());

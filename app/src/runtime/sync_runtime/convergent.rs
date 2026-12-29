@@ -173,7 +173,7 @@ impl SyncRuntime {
 
     // Observing a provider while opted out does not mean its chats ever
     // reached this device. Only use shared rows for inferring deletions.
-    fn restrict_chat_base(base: &mut SyncPayload, local: &SyncPayload, previous: &[Value]) {
+    pub(super) fn restrict_chat_base(base: &mut SyncPayload, local: &SyncPayload, previous: &[Value]) {
         let Some(rows) = &mut base.ai_sessions else { return };
         let ids: std::collections::HashSet<_> = local.ai_sessions.iter().flatten()
             .chain(previous)
