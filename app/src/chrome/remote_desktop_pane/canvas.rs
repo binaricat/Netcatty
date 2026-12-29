@@ -594,7 +594,11 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 el.child(canvas(
                     |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
                     move |bounds, hit, w, cx| {
-                        if hit.is_hovered(w) && map_pt(w.mouse_position(), bounds).is_some() {
+                        // Keyboard modality suppresses GPUI hover styling, not the
+                        // pointer. Use the current frame's hit list under occluders.
+                        let over_canvas = hit.is_hovered(w)
+                            || (w.last_input_was_keyboard() && hit.should_handle_scroll(w));
+                        if over_canvas && map_pt(w.mouse_position(), bounds).is_some() {
                             windows_pointer::hide(id, w, cx);
                         }
                     },
