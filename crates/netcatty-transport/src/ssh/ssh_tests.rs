@@ -139,6 +139,27 @@ fn auto_auth_tries_the_saved_password_before_discovered_default_keys() {
     assert!(agent > 0);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_login_tries_agent_before_file_prompt_only_when_opted_in() {
+    let mut cfg = SshConnectConfig {
+        auth_method: SshAuthMethod::Key,
+        use_ssh_agent: true,
+        identities_only: true,
+        add_keys_to_agent: Some(true),
+        use_keychain: Some(true),
+        keys: vec![SshKeyMaterial {
+            key_id: None, label: "sealed".into(), private_key_pem: None,
+            private_key_path: Some("~/.ssh/sealed".into()),
+            certificate_openssh: None, passphrase: None,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(build_auth_attempt_plan(&cfg), [AuthStep::SshAgent, AuthStep::ConfiguredKey(0)]);
+    cfg.use_keychain = Some(false);
+    assert_eq!(build_auth_attempt_plan(&cfg), [AuthStep::ConfiguredKey(0), AuthStep::SshAgent]);
+}
+
 #[test]
 fn parse_distro_and_server_stats() {
     assert_eq!(

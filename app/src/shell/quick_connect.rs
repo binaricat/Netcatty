@@ -763,6 +763,12 @@ impl NetcattyShell {
                 };
                 let agent = netcatty_domain::ssh_auth::agent_selection(&host, &login);
                 c.use_ssh_agent = agent.enabled;
+                // Auto can consult an agent implicitly. Only an explicit login opt-in
+                // carried these directives to Electron's agent preparation.
+                if agent.enabled && host.use_ssh_agent == Some(true) {
+                    c.add_keys_to_agent = host.effective_add_keys_to_agent().map(|v| v.eq_ignore_ascii_case("yes"));
+                    c.use_keychain = host.effective_use_keychain();
+                }
                 c.identities_only = agent.restricted;
                 c.agent_public_keys = agent.public_keys;
                 c.identity_agent = agent.identity_agent;
