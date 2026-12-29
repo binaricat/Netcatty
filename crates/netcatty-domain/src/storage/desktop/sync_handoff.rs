@@ -343,15 +343,14 @@ impl DesktopSync {
         let mode = read(&data.db, "netcatty_convergent_sync_config_v2").unwrap_or_default();
         if mode["initialized"] == true {
             let mut copies = Vec::new();
-            if password.is_some() {
-                let key = "netcatty_convergent_sync_replica_v2";
-                if let Some(Value::String(encoded)) = read(&data.db, key) {
-                    copies.push(encoded);
-                }
-                if let Ok(Some(encoded)) = indexed_db::sync_blob(&data.root, key) {
-                    copies.push(encoded);
-                }
+            let key = "netcatty_convergent_sync_replica_v2";
+            if let Some(Value::String(encoded)) = read(&data.db, key) {
+                copies.push(encoded);
             }
+            if let Ok(Some(encoded)) = indexed_db::sync_blob(&data.root, key) {
+                copies.push(encoded);
+            }
+            copies.retain(|s| BASE64.decode(s).is_ok_and(|bytes| bytes.len() >= 28));
             replica = Some((mode["enabled"] == true, copies));
         }
         if password.is_some() {

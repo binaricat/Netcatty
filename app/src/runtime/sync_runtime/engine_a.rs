@@ -80,6 +80,7 @@ impl SyncRuntime {
                     encrypted_base: persisted.encrypted_base,
                     encrypted_base_snapshots: persisted.encrypted_base_snapshots,
                     encrypted_replica_store:persisted.encrypted_replica_store,
+                    pending_desktop_replica: persisted.pending_desktop_replica,
                     replica_paused:persisted.replica_paused,
                     gist_restore_pending: persisted.gist_restore_pending,
                     resolved_restore_slot: None,
@@ -127,6 +128,7 @@ impl SyncRuntime {
             encrypted_base: None,
             encrypted_base_snapshots: Vec::new(),
             encrypted_replica_store:None,
+            pending_desktop_replica: None,
             replica_paused:false,
             gist_restore_pending: false,
             resolved_restore_slot: None,
@@ -214,6 +216,7 @@ impl SyncRuntime {
             encrypted_base: self.encrypted_base.clone(),
             encrypted_base_snapshots: self.encrypted_base_snapshots.clone(),
             encrypted_replica_store:self.encrypted_replica_store.clone(),
+            pending_desktop_replica: self.pending_desktop_replica.clone(),
             replica_paused:self.replica_paused,
             gist_restore_pending: self.gist_restore_pending,
             checkpoint_generation: self.checkpoint_generation,
@@ -390,6 +393,11 @@ impl SyncRuntime {
             self.set_master_key_config(new_config)?;
         }
         self.unlock_sync_base(&key)?;
+        if self.pending_desktop_replica.is_some() {
+            let _lock = self.state_lock()?;
+            self.assert_saved_config(self.state.master_key_config.as_ref())?;
+            self.restore_desktop_replica(&key)?;
+        }
         self.restore_pending_webdav_timestamp(password);
         self.bump_security_generation();
         self.state.security_state=SecurityState::Unlocked;

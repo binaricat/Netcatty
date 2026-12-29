@@ -159,10 +159,10 @@ impl SyncRuntime {
         self.state.master_key_config = Some(handoff.config.clone());
         // Fence legacy uploads before committing the verifier, even if the
         // password is unavailable or the app locks before publication.
-        self.replica_paused = handoff.replica.is_some();
+        self.pending_desktop_replica = handoff.replica.take();
         if let Err(error) = self.persist_state_locked() {
             self.state.master_key_config = None;
-            self.replica_paused = false;
+            self.pending_desktop_replica = None;
             return Err(error);
         }
         self.desktop_pending = false;
@@ -279,7 +279,7 @@ impl SyncRuntime {
         if !self.can_restore_session() {
             return;
         }
-        if let (Some(handoff), Some((settings, vault))) = (candidate.desktop, profile) {
+        if let (Some(mut handoff), Some((settings, vault))) = (candidate.desktop, profile) {
             // The shell has rechecked the lock epoch. A missing keychain must
             // not prevent unlocking the vault or require a startup prompt.
             if settings.root_dir().join("checkpoints") == self.state.checkpoints_dir
@@ -289,17 +289,17 @@ impl SyncRuntime {
                 && self.awaiting_download.is_none()
                 && self.encrypted_base.is_none()
             {
-                if self.restore_desktop_profile(settings, vault, &handoff, &candidate.key).is_err()
-                    && handoff.replica.is_some() && self.encrypted_replica_store.is_none()
-                {
-                    // RC3 has already saved the verifier without the fence.
-                    self.replica_paused = true;
-                    if self.persist_state_locked().is_err() {
-                        return;
-                    }
+                // RC3 saved the verifier but not the encrypted desktop copies.
+                if self.encrypted_replica_store.is_none() && handoff.replica.is_some() {
+                    self.pending_desktop_replica = handoff.replica.take();
+                    if self.persist_state_locked().is_err() { return; }
                 }
+                let _ = self.restore_desktop_profile(settings, vault, &handoff);
             }
         }
+        // The pending ciphertext itself fences legacy sync on failure.
+        // replica_status surfaces the error without locking unrelated settings.
+        let _ = self.restore_desktop_replica(&candidate.key);
         self.state.last_synced_base = candidate.base;
         self.restore_pending_webdav_timestamp(&candidate.password);
         self.bump_security_generation();
@@ -307,25 +307,29 @@ impl SyncRuntime {
         self.unlocked = Some((candidate.key, candidate.password));
     }
 
+    pub(super) fn restore_desktop_replica(&mut self, key: &DerivedMasterKey) -> Result<(), DomainError> {
+        let Some((enabled, copies)) = &self.pending_desktop_replica else { return Ok(()); };
+        self.encrypted_replica_store = Some(convergent::desktop_replica(copies, key)?);
+        let paused = std::mem::replace(&mut self.replica_paused, !enabled);
+        let pending = self.pending_desktop_replica.take();
+        if let Err(error) = self.persist_state_locked() {
+            self.pending_desktop_replica = pending;
+            self.encrypted_replica_store = None;
+            self.replica_paused = paused;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn restore_desktop_profile(
         &mut self,
         settings: &mut SettingsRuntime,
         vault: &VaultRuntime,
         handoff: &DesktopSync,
-        key: &DerivedMasterKey,
     ) -> Result<(), DomainError> {
         // Keep the fresh device UUID: Electron can still write dots with its
         // original counter. Only the human-readable label follows the user.
         let name = self.state.device_name.clone();
-        let paused = self.replica_paused;
-        let mut imported = false;
-        if let Some((enabled, copies)) = &handoff.replica {
-            if self.encrypted_replica_store.is_none() {
-                self.encrypted_replica_store = Some(convergent::desktop_replica(copies, key)?);
-                self.replica_paused = !enabled;
-                imported = true;
-            }
-        }
         if let Some(label) = handoff
             .device_name
             .as_ref()
@@ -333,13 +337,9 @@ impl SyncRuntime {
         {
             self.state.device_name = label.clone();
         }
-        if imported || name != self.state.device_name {
+        if name != self.state.device_name {
             if let Err(error) = self.persist_state_locked() {
                 self.state.device_name = name;
-                if imported {
-                    self.encrypted_replica_store = None;
-                    self.replica_paused = paused;
-                }
                 return Err(error);
             }
         }
@@ -395,6 +395,26 @@ mod tests {
             assert!(runtime.unlocked_credentials().is_some());
             assert!(matches!(runtime.replica_status(&key), Err(DomainError::SyncBlocked(_))));
         }
+
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let iv = WebCryptoCompatibleCrypto::random_iv();
+        let mut sealed = iv.to_vec();
+        sealed.extend(WebCryptoCompatibleCrypto::encrypt_raw_with_iv(
+            br#"{"schemaVersion":2,"updatedAt":123,"state":{"schemaVersion":2}}"#,
+            &key.raw_key, &iv,
+        ).unwrap());
+        let manual = tempfile::tempdir().unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(manual.path().into()).unwrap();
+        let system = Arc::new(MemorySecretStore::default());
+        let mut rt = open(manual.path(), system.clone());
+        rt.desktop_pending = true;
+        let mut pending = source(pass);
+        pending.password = None;
+        pending.replica = Some((false, vec![STANDARD.encode(sealed)]));
+        assert!(rt.adopt_desktop(&mut settings, Some(pending)).unwrap().is_none());
+        let mut cold = open(manual.path(), system);
+        let unlocked = cold.unlock_master_key(pass).unwrap();
+        assert_eq!(cold.replica_status(&unlocked).unwrap(), (true, false));
 
         for remembered in [pass, "stale password"] {
             let dir = tempfile::tempdir().unwrap();

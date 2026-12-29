@@ -143,6 +143,8 @@ struct PersistedSyncRuntimeState {
     encrypted_base_snapshots: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if="Option::is_none")]
     encrypted_replica_store: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_desktop_replica: Option<(bool, Vec<String>)>,
     #[serde(default)]
     replica_paused: bool,
     #[serde(default)]
@@ -203,6 +205,7 @@ pub struct SyncRuntime {
     encrypted_base: Option<Vec<u8>>,
     encrypted_base_snapshots: Vec<Vec<u8>>,
     encrypted_replica_store: Option<Vec<u8>>,
+    pending_desktop_replica: Option<(bool, Vec<String>)>,
     replica_paused: bool,
     pub(crate) gist_restore_pending: bool,
     pub(crate) resolved_restore_slot: Option<String>,
