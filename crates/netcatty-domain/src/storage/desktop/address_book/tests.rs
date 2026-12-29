@@ -468,21 +468,25 @@ fn saved_local_shell_is_same_profile_only_and_preserves_interactive_target() {
 fn csv_local_shell_reopens_only_in_the_mounted_profile_with_interactive_arguments() {
     let os = std::env::consts::OS;
     let (shell, arg) = if cfg!(windows) { ("pwsh", "-NoLogo") } else { ("bin-bash", "-l") };
-    let spec = json!({"os":os,"shell":shell,"shellArgs":[arg]}).to_string().replace('"', "\"\"");
-    let csv = format!("Label,Hostname,Protocol,LocalShell\nLab,localhost,local,\"{spec}\"\n");
+    let spec = json!({"os":os,"shell":shell,"shellArgs":[arg],"startupCommand":"echo denied"})
+        .to_string().replace('"', "\"\"");
+    let csv = format!("Label,Hostname,Protocol,LocalShell,StartupCommand\nLab,localhost,local,\"{spec}\",echo denied\n");
     let parsed = crate::importers::import_csv_with_existing(&csv, &[]).unwrap();
-    let row = json!(parsed.hosts[0]);
+    let mut row = json!(parsed.hosts[0]);
     assert_eq!(row["port"], 22);
     assert_eq!(row["sshInputCompatibility"], false);
+    assert!(row["startupCommand"].is_null());
+    row["startupCommand"] = json!("echo saved");
     let mut data = SyncPayload::default();
     assert_eq!(transfer(&mut data, vec![row.clone()], vec![], vec![], vec![], None).skipped_hosts, 1);
     let report = transfer_same_profile(&mut data, vec![row.clone()], vec![], vec![], vec![], None);
     assert_eq!(report.imported_hosts, 1);
     assert_eq!(data.hosts[0].local_shell.as_deref(), Some(shell));
-    assert!(data.hosts[0].startup_command.is_none());
+    assert_eq!(data.hosts[0].startup_command.as_deref(), Some("echo saved"));
+    assert!(!local_shell(&row, if os == "linux" { "windows" } else { "linux" }));
     for (key, value) in [
         ("port", json!(2222)), ("sshInputCompatibility", json!(true)),
-        ("startupCommand", json!("echo denied")), ("localShellArgs", json!(["-c", "echo denied"])),
+        ("startupCommand", json!("echo\0denied")), ("localShellArgs", json!(["-c", "echo denied"])),
         ("localShell", json!("untrusted-bin-bash")), ("password", json!("denied")),
     ] {
         let mut invalid = row.clone();

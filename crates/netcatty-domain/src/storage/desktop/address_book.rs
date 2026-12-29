@@ -167,9 +167,9 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 "authPolicyVersion" => value == 1,
                 "osOverride" => value == os || ((os == "linux" || csv_defaults) && value == "auto"),
                 "distro" => value == "",
+                // Editing a local shell in the Vault preserves the CSV network defaults.
                 "startupCommand" => value.as_str().is_some_and(|cmd| {
-                    cmd.is_empty() || (os == current_os && record["port"].is_null()
-                        && record["sshInputCompatibility"].is_null() && !cmd.contains('\0'))
+                    cmd.is_empty() || (os == current_os && !cmd.contains('\0'))
                 }),
                 _ => false,
             }
