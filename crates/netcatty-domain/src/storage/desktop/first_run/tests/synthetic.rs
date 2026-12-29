@@ -436,7 +436,7 @@ fn existing_device_preferences_repair_once_after_metadata_completion() {
     let store = FileVaultStore::with_dir(native.clone());
     install_fixture(&root, &[
         ("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"a.invalid","username":"alice","port":22}]"#),
-        ("netcatty_term_settings_v1", r#"{"hibernateReplayChunkBytes":8192,"hibernatePreferWasmSerialize":true}"#),
+        ("netcatty_term_settings_v1", r#"{"rendererType":"canvas","hibernateReplayChunkBytes":8192,"hibernatePreferWasmSerialize":true}"#),
         ("netcatty_toggle_window_hotkey_v1", ""),
     ]);
     let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
@@ -450,6 +450,7 @@ fn existing_device_preferences_repair_once_after_metadata_completion() {
     old["revision"] = json!(7);
     old["settings"]["systemPrefs"] = json!({"globalHotkeyEnabled":true,"restorePreviousSession":false});
     let key = "netcatty_term_settings_v1";
+    assert_eq!(old["localStorage"][key].as_object_mut().unwrap().remove("rendererType"), Some(json!("dom")));
     old["localStorage"][key].as_object_mut().unwrap().remove("hibernateReplayChunkBytes");
     old["localStorage"][key]["hibernatePreferWasmSerialize"] = json!(false);
     old["localStorage"][key]["futureSetting"] = json!(0);
@@ -459,7 +460,9 @@ fn existing_device_preferences_repair_once_after_metadata_completion() {
     old["localUi"]["desktopDevicePreferencesV1"] = json!(true);
     old["settings"]["systemPrefs"]["globalHotkeyEnabled"] = json!(false);
     old["localStorage"][key]["hibernateReplayChunkBytes"] = json!(8192);
+    old["localStorage"][key]["rendererType"] = json!("dom");
     assert_eq!(read(), old);
+    old["localStorage"][key]["rendererType"] = json!("auto");
     old["localStorage"][key].as_object_mut().unwrap().remove("hibernateReplayChunkBytes");
     fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     assert!(import().is_none());

@@ -218,7 +218,7 @@ impl FileVaultStore {
             } else {
                 &mut settings["settings"]["terminalSettings"]
             };
-            for key in ["hibernateReplayChunkBytes", "hibernatePreferWasmSerialize"] {
+            for key in ["hibernateReplayChunkBytes", "hibernatePreferWasmSerialize", "rendererType"] {
                 if let Some(value) = prefs.settings.terminal_settings.extras.get(key) {
                     terminal[key] = value.clone();
                 }
