@@ -12,6 +12,21 @@ a manual preview. Scheduled and manual builds keep preview artifacts for 14
 days. Only a verified release tag or an explicit retry of a verified tag run
 can publish. Each package set includes SHA256SUMS and recording tool sources.
 
+### Choosing a package
+
+Default manual and scheduled builds produce a portable ZIP on Windows,
+an ad hoc signed app ZIP on Mac, and an AppImage on Linux. Only the desktop
+crate skips optimization in these builds. Use them to check features. Select
+`full_packages` for performance measurements and installer testing.
+Signed Mac builds, upgrade labs, RC tags and stable tags always use normal
+release optimizations. The existing signed ZIP lab still produces only its
+migration ZIP. An unsigned full preview never publishes.
+
+Linux jobs reuse the EL8 compiler image by architecture, Dockerfile digest
+and calendar month. Only the base image and system packages are included.
+A manual build on main warms the shared cache. A build on a feature branch
+can restore that cache and any new image it saves stays on the branch.
+
 Main-branch checks and trusted preview runs populate separate dependency
 caches. A workspace version bump keeps the cache key. Changes to dependencies,
 the lockfile or Cargo settings update it. Cargo still checks the source on every
@@ -29,7 +44,9 @@ wrapped commands only. Linking and metadata-only checks are outside the hit rate
 
 Upgrade rehearsals are manual. For macOS, run
 `bash scripts/packaging/check-upgrade.sh` with the signed migration package.
-Use a disposable Windows VM for manual installation tests.
+Use a disposable Windows VM for manual installation tests. To verify Linux
+installations, place one architecture's DEB and RPM in `dist/` and run
+`bash scripts/packaging/check-linux-install.sh` with Docker on that architecture.
 Regular builds check package contents and dependencies
 without installing an old version or exercising recovery.
 
@@ -73,7 +90,7 @@ of GitHub.
 
 The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
-| Runner | Packages | Scope |
+| Runner | Full preview packages | Scope |
 | --- | --- | --- |
 | macOS arm64 and x64 | ZIP, DMG | Ad hoc previews by default. Trusted manual builds can sign with Developer ID and notarize. |
 | Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
@@ -185,7 +202,7 @@ Native successor update signing remains independent of this process.
 
 The app ships its interface assets, fonts, syntax parsers, recording tools and Mosh/ET clients. Model discovery and connection checks run in process. Keep these functions available without a developer toolchain, a separate media installation or first-run helper downloads. Build inputs below apply only to maintainers.
 
-Staging runs the asset probe with an empty PATH. macOS staging checks the app and helper library paths. Windows packaging includes the app-local x64 Visual C++ runtime in both formats. Native Linux packages declare desktop libraries for the package manager to resolve. CI checks a DEB installation in a fresh Ubuntu 24.04 container. AppImage still assumes a compatible desktop, graphics drivers and AppImage runtime support. A headless asset check does not exercise the display or GPU.
+Staging runs the asset probe with an empty PATH. macOS staging checks the app and helper library paths. Windows packaging includes the app-local x64 Visual C++ runtime in both formats. Native Linux packages declare desktop libraries for the package manager to resolve. The manual installation check uses fresh Ubuntu 24.04 and AlmaLinux 8 containers. AppImage still assumes a compatible desktop, graphics drivers and AppImage runtime support. A headless asset check does not exercise the display or GPU.
 
 Optional integrations that run an external agent, local Git or a custom command need that program. Remote Mosh and ET sessions also need their corresponding server software.
 
@@ -207,7 +224,7 @@ python3 scripts/stage-native-app.py --output stage/Netcatty
 
 Choose the staging command for your OS. Use a clean output directory. Staging executes the embedded asset check and validates the media tools. CI uses release optimization with LTO disabled and 16 codegen units to reduce memory pressure. See the workflow for final packaging commands.
 
-The independent recovery binary does not compile GPUI or its dev dependencies. The signed recovery CI still runs the same recovery test filters against the signed bundle, using `cargo test --locked --release -p netcatty-macos-recovery --bin macos_recovery`. For the additional ignored Electron profile roundtrip and recovered-profile cold-read cases, build the helper and run `cargo test --locked -p netcatty-macos-recovery --bin macos_recovery --features profile-roundtrip -- --ignored mac_content_roundtrip cold_read --test-threads=1` with the documented disposable Electron fixture (`NETCATTY_TEST_ELECTRON`); set `NETCATTY_RECOVERY_CLI` if using a nondefault target directory. These fixture-only dependencies are not part of the shipped recovery binary.
+The independent recovery binary does not compile GPUI or its dev dependencies. Run recovery tests locally with `cargo test --locked --release -p netcatty-macos-recovery --bin macos_recovery`. For the additional ignored Electron profile roundtrip and recovered-profile cold-read cases, build the helper and run `cargo test --locked -p netcatty-macos-recovery --bin macos_recovery --features profile-roundtrip -- --ignored mac_content_roundtrip cold_read --test-threads=1` with the documented disposable Electron fixture (`NETCATTY_TEST_ELECTRON`); set `NETCATTY_RECOVERY_CLI` if using a nondefault target directory. These fixture-only dependencies are not part of the shipped recovery binary.
 
 ## macOS upgrade exercise
 
