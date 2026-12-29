@@ -1,4 +1,4 @@
-//! Keep storage out of the shell until the old lock and import journal are known.
+//! Keep storage out of the shell until the installed profile is authorized.
 use crate::runtime::{settings_runtime::SettingsRuntime, vault_runtime::VaultRuntime};
 use gpui_kit::*;
 use netcatty_domain::{FileVaultStore, profile_directory::{probe_profile, set_profile_detached}};
@@ -16,14 +16,17 @@ enum Route {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn check() -> Result<Route, netcatty_domain::DomainError> {
-    let store = FileVaultStore::default_isolated()?;
-    if store.locked_import_required()? { return Ok(Route::Locked); }
-    // Keep explicit auto-start choices when upgrading this device's own profile.
-    VaultRuntime::import_desktop_snapshot(|_| true)?;
-    crate::upgrade_startup::begin(|| Ok(()), || {
-        store.desktop_import_pending().map_err(|e| e.to_string())
-    }).map_err(netcatty_domain::DomainError::Storage)?;
+fn check(authorized: Option<Recheck>) -> Result<Route, netcatty_domain::DomainError> {
+    if authorized.is_none() && FileVaultStore::desktop_password_required()? {
+        return Ok(Route::Locked);
+    }
+    FileVaultStore::connect_installed_desktop(|| false)?;
+    // The Chromium writer may have held the database while the lock changed.
+    if let Some(recheck) = authorized {
+        recheck()?;
+    } else if FileVaultStore::desktop_password_required()? {
+        return Ok(Route::Locked);
+    }
     open_profile().map(Route::Ready)
 }
 
@@ -56,6 +59,7 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     if crate::upgrade_pending() {
         settings.adopt_history_selections(vault.snapshot())?;
     }
+    #[cfg(target_os = "macos")]
     if !FileVaultStore::desktop_import_incomplete(vault.root_dir()) {
         let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
     }
@@ -67,13 +71,13 @@ pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizin
     load(Box::new(boot), None, None, None, cx);
 }
 
-type AuthorizedImport = (Zeroizing<String>, Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>);
+type Recheck = Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>;
 
-pub(super) fn load(boot: Boot, authorized: Option<AuthorizedImport>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
-        let (pass, import) = authorized.unzip();
-        if fallback.is_some() && import.is_some() {
+        let (pass, recheck) = authorized.unzip();
+        if fallback.is_some() && recheck.is_some() {
             if let Some(previous) = lock.take() {
                 let _ = cx.update(|cx| previous.update(cx, |_, window, _| window.remove_window()));
             }
@@ -82,12 +86,11 @@ pub(super) fn load(boot: Boot, authorized: Option<AuthorizedImport>, previous: O
             // Stay detached until CURRENT's descriptor is back. The ordinary
             // startup check then verifies the lock and reads the database anew.
             #[cfg(target_os = "linux")]
-            probe_profile(FileVaultStore::default_isolated)?.wait_for_desktop_manifest().await?;
-            probe_profile(|| {
-                #[cfg(any(windows, target_os = "linux"))]
-                if let Some(import) = import { import()?; }
-                check()
-            })
+            FileVaultStore::wait_for_desktop_manifest().await?;
+            #[cfg(any(windows, target_os = "linux"))]
+            return probe_profile(|| check(recheck));
+            #[cfg(target_os = "macos")]
+            probe_profile(check)
         });
         let result = if fallback.is_some() { task.await } else {
             use futures::future::{select, Either};

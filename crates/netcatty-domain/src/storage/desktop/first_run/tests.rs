@@ -10,7 +10,7 @@ pub(super) mod kill;
 
 #[cfg(target_os = "linux")]
 #[test]
-fn locked_json_only_requires_password_and_publishes_a_locked_pair() {
+fn locked_json_only_requires_password_without_creating_a_copy() {
     const CHILD: &str = "NETCATTY_TEST_LOCKED_BOOKMARKS";
     if std::env::var_os(CHILD).is_none() {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
@@ -35,37 +35,20 @@ fn locked_json_only_requires_password_and_publishes_a_locked_pair() {
     fs::write(&lock, record.to_string()).unwrap();
     let file = root.join("host-browser-bookmarks.json");
     let local = dir.join("native");
-    let store = FileVaultStore::with_dir(local.clone());
-    let authorize = || store.authorize_desktop_import("synthetic lock", VaultSnapshot::default).unwrap().unwrap();
-    let import = || authorize()();
-    assert!(import().is_err());
-    fs::write(&file, "[").unwrap();
-    assert!(import().is_err());
+    assert!(FileVaultStore::desktop_password_required().unwrap());
+    let authorize = || FileVaultStore::authorize_desktop("synthetic lock").unwrap().unwrap();
     let original = r#"[{"id":"a","hostId":"north","url":"https://docs.test","title":"Docs"}]"#;
     fs::write(&file, original).unwrap();
-    assert!(store.authorize_desktop_import("wrong", VaultSnapshot::default).unwrap().is_none());
+    assert!(FileVaultStore::authorize_desktop("wrong").unwrap().is_none());
     let stale = authorize();
     let mut changed = record.clone();
     changed["timeoutMinutes"] = json!(10);
     fs::write(&lock, changed.to_string()).unwrap();
     assert!(stale().is_err());
     fs::write(&lock, record.to_string()).unwrap();
-    let partial = root.join("Local Storage/leveldb");
-    fs::create_dir_all(&partial).unwrap();
-    assert!(import().is_err());
-    fs::remove_dir(&partial).unwrap();
-    fs::remove_dir(root.join("Local Storage")).unwrap();
-    assert!(!store.vault_file_path().exists());
-    assert!(!local.join(SETTINGS_FILE_NAME).exists());
-    import().unwrap();
-    let prefs: Value = serde_json::from_slice(&fs::read(local.join(SETTINGS_FILE_NAME)).unwrap()).unwrap();
-    assert_eq!(prefs["settings"]["appLockEnabled"], true);
-    assert_eq!(prefs["settings"]["appLockTimeoutMinutes"], 5);
-    assert_eq!(prefs["appLockVerifier"], record["passwordVerifier"]);
-    assert!(store.desktop_import_pending().unwrap());
-    store.confirm_desktop_import().unwrap();
-    assert!(import().is_err());
-    assert_eq!(store.load_snapshot().unwrap().payload.browser_bookmarks.unwrap()[0].id, "a");
+    authorize()().unwrap();
+    assert!(!local.exists());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     assert_eq!(fs::read_to_string(file).unwrap(), original);
     assert_eq!(fs::read_to_string(lock).unwrap(), record.to_string());
 }

@@ -161,26 +161,13 @@ impl FileVaultStore {
         self.import_checked(root, initial, confirm_start, None, retry)
     }
 
-    fn needs_initial_import(&self) -> Result<bool, DomainError> {
-        for name in [SETTINGS_FILE_NAME, health::RECEIPT] {
-            if self.root_dir.join(name).try_exists().map_err(|_| invalid())? {
-                return Ok(false);
-            }
-        }
-        Ok(!self.vault_file_path().try_exists().map_err(|_| invalid())?)
-    }
-
     #[cfg(target_os = "linux")]
-    pub async fn wait_for_desktop_manifest(&self) -> Result<(), DomainError> {
-        if self.needs_initial_import()? {
-            let root = electron_root().ok_or_else(invalid)?;
-            indexed_db::wait_for_manifest(&root).await.map_err(|_| invalid())?;
-        }
-        Ok(())
+    pub async fn wait_for_desktop_manifest() -> Result<(), DomainError> {
+        let root = electron_root().ok_or_else(invalid)?;
+        indexed_db::wait_for_manifest(&root).await.map_err(|_| invalid())
     }
 
-    pub fn locked_import_required(&self) -> Result<bool, DomainError> {
-        if !self.needs_initial_import()? { return Ok(false); }
+    pub fn desktop_password_required() -> Result<bool, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         if record["enabled"] == false { return Ok(false); }
@@ -201,7 +188,7 @@ impl FileVaultStore {
         Ok(verifier)
     }
 
-    pub fn authorize_desktop_import(&self, password: &str, initial: fn() -> VaultSnapshot)
+    pub fn authorize_desktop(password: &str)
         -> Result<Option<impl FnOnce() -> Result<(), DomainError> + Send + 'static>, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
@@ -209,10 +196,8 @@ impl FileVaultStore {
         if !crate::crypto::WebCryptoCompatibleCrypto.verify_app_lock(password, &verifier) {
             return Ok(None);
         }
-        let store = self.clone();
         Ok(Some(move || {
-            store.import_checked(&root, initial, |_| true, Some((&record, verifier)), false)?.ok_or_else(invalid)?;
-            Ok(())
+            (browser::lock_record(&root)? == record).then_some(()).ok_or_else(invalid)
         }))
     }
 

@@ -331,7 +331,7 @@ fn main() {
             register_startup_fonts(cx);
 
             // The normal shell creates settings, vault data and runtime services.
-            // Keep that entire continuation behind the first-run transaction gate.
+            // Do not start them before the installed profile is authorized.
             let continue_boot = move |existing: Option<MainWindow>, pass: Option<zeroize::Zeroizing<String>>, cx: &mut App| {
                 let resumed = existing.is_some();
                 let start_hidden = start_hidden && !resumed && pass.is_none();
@@ -345,7 +345,7 @@ fn main() {
                 } else {
                     open_main_window(init_appearance(cx), start_hidden, cx).expect("Failed to open Netcatty window")
                 };
-                #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
+                #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
                 if upgrade_pending() {
                     let _ = main.update(cx, |_, window, cx| {
                         shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
