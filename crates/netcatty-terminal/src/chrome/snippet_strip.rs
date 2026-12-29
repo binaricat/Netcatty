@@ -162,7 +162,7 @@ where
                                     .text_size(px(10.))
                                     .font_family("JetBrains Mono")
                                     .opacity(0.8)
-                                    .line_clamp(2)
+                                    .whitespace_normal()
                                     .child(first.clone()),
                             )
                             .child(div().mt(px(4.)).text_size(px(10.)).opacity(0.6).child(hint))

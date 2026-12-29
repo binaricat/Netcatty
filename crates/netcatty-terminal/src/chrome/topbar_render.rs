@@ -254,7 +254,7 @@ where
     drag_handle = drag_handle.child(
         div()
             .id(SharedString::from(format!("terminal-title-{session_id}")))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx))
             .debug_selector({
                 let sid = session_id.to_owned();
                 move || format!("terminal-topbar-title-{sid}")
@@ -483,7 +483,7 @@ pub(super) fn pane_layout_button(
         .justify_center()
         .text_color(if matches!(button, PaneButton::Broadcast(true)) { colors.status_connected } else { colors.surface_fg })
         .cursor_pointer()
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation()
         })
@@ -544,7 +544,7 @@ pub(super) fn render_mini_icon_button<F: Fn(&mut Window, &mut App) + 'static>(
         btn.id(SharedString::from(format!("terminal-info-{icon:?}-{session_id}")))
             .role(gpui_kit::Role::Button)
             .aria_label(label)
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone().unwrap_or_else(||label.to_owned())).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tooltip.clone().unwrap_or_else(||label.to_owned())).build(w, cx))
             .a11y_disabled(disabled)
             .into_any_element()
     } else {
@@ -705,7 +705,7 @@ where
         .role(gpui_kit::Role::Button)
         .aria_label(messages.text(label))
         .when(toggle, |b| b.aria_toggled(active.into()))
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(messages.text(label)).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(messages.text(label)).build(w, cx))
         .test_support()
         .a11y_disabled(disabled);
     let Some(toggle_menu) = log_actions else {

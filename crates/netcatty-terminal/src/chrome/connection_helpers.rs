@@ -24,7 +24,7 @@ where
         })
         .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(colors.status_disconnected))
         .child(div().id("disconnected-message").flex_1().min_w_0().truncate().text_color(colors.surface_fg)
-            .tooltip(move |w,cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(w,cx))
+            .tooltip(move |w,cx| netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w,cx))
             .child(gpui_kit::component::live_region::LiveRegion::new("disconnect-status",message.to_owned()).truncate()))
         .when_some(hint, |row, hint| row.child(div().flex_shrink_0()
             .debug_selector(|| "terminal-disconnected-enter-hint".into())

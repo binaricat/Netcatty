@@ -123,7 +123,7 @@ pub fn render_sync_status_popover<V: 'static>(
                                     .id("sync-popover-settings-icon").debug_selector(|| "sync-popover-settings-icon".into())
                                     .role(Role::Button)
                                     .aria_label(labels.text("sync.settings"))
-                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(
+                                    .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(
                                         labels.text("sync.settings"),
                                     ).build(w, cx))
                                     .size(px(22.))

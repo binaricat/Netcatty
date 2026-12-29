@@ -578,7 +578,7 @@ pub(super) fn attach_vault_nav_popovers<V: 'static>(
                                                                     .justify_end()
                                                                     .aria_label(messages.text("vault.nav.alwaysVisible"))
                                                                     .tooltip(move |window, cx| {
-                                                                        Tooltip::new(messages.text("vault.nav.alwaysVisible"))
+                                                                        netcatty_ui::controls::text_tooltip(messages.text("vault.nav.alwaysVisible"))
                                                                             .build(window, cx)
                                                                     })
                                                                     .child(

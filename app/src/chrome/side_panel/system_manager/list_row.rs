@@ -141,7 +141,7 @@ pub(super) fn list_action(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx))
         .hover(move |s| s.bg(bg).text_color(fg))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();

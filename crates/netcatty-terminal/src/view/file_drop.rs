@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{tooltip::Tooltip, Icon};
+use gpui_kit::component::Icon;
 use gpui_kit::{rgb, ExternalPaths, FontWeight, Hsla, StatefulInteractiveElement};
 use netcatty_domain::protocol::TerminalDropMode;
 
@@ -236,7 +236,7 @@ pub(super) fn progress(
                 .p(px(4.))
                 .rounded(px(4.))
                 .hover(|s| s.bg(gpui_kit::white().alpha(0.10)))
-                .tooltip(move |w, cx| Tooltip::new(m.text("zmodem.cancelTransfer")).build(w, cx))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(m.text("zmodem.cancelTransfer")).build(w, cx))
                 .child(
                     Icon::new(IconName::X)
                         .size(px(14.))

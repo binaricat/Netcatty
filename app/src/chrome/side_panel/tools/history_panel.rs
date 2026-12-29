@@ -58,7 +58,7 @@ fn history_button(element: Stateful<Div>, label: &'static str, disabled: bool) -
     element
         .role(Role::Button)
         .aria_label(label)
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .when(!disabled, |el| el.focusable().tab_index(0))
 }
 
@@ -154,7 +154,7 @@ pub fn render_history_panel(
             .items_center()
             .gap(px(4.))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx)
             })
             .role(Role::Tab)
             .aria_label(label.to_owned())
@@ -352,9 +352,8 @@ pub fn render_history_panel(
                     el.tooltip(move |w, cx| {
                         let command = command.clone();
                         let label = label.clone();
-                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                            div()
-                                .max_w(px(384.))
+                        gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                            netcatty_ui::controls::tooltip_content(window)
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -366,8 +365,6 @@ pub fn render_history_panel(
                                         .font_family(MONO_FONT_FAMILY)
                                         .text_size(px(11.))
                                         .line_height(px(15.))
-                                        .max_h(px(144.))
-                                        .overflow_hidden()
                                         .child(if command.is_empty() { "—".to_owned() } else { command.clone() }),
                                 )
                         }).build(w, cx)

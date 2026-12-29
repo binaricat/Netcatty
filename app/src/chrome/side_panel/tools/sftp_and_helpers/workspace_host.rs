@@ -83,8 +83,8 @@ impl SftpWorkspaceHost {
                     )
                     .tooltip(move |w, cx| {
                         let hint = hint.clone();
-                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                            div()
+                        gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                            netcatty_ui::controls::tooltip_content(window)
                                 .debug_selector(|| "sp-sftp-host-tooltip".into())
                                 .child(hint.clone())
                         })

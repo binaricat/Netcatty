@@ -308,7 +308,7 @@ pub fn render_vault_nav_sidebar<V: 'static>(
                         .gap(px(10.0))
                         .cursor_pointer()
                         .tooltip_show_delay(std::time::Duration::from_millis(500))
-                        .tooltip(move |window, cx| Tooltip::new(brand_tooltip.clone()).build(window, cx))
+                        .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(brand_tooltip.clone()).build(window, cx))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             on_toggle_collapse(
                                 view,
@@ -410,7 +410,7 @@ pub fn render_vault_nav_sidebar<V: 'static>(
                         })
                         .when(collapsed && !cx.has_active_drag(), |this| {
                             this.tooltip(move |window, cx| {
-                                Tooltip::new(tooltip_text.clone()).build(window, cx)
+                                netcatty_ui::controls::text_tooltip(tooltip_text.clone()).build(window, cx)
                             })
                         })
                         .on_drag(drag_payload, move |drag, _, _, cx| {
@@ -554,7 +554,7 @@ pub fn render_vault_nav_sidebar<V: 'static>(
                         .hover(move |s| s.bg(hover_bg).text_color(fg))
                         .when(collapsed, |this| {
                             this.justify_center().tooltip(move |window, cx| {
-                                Tooltip::new(settings_label.clone()).build(window, cx)
+                                netcatty_ui::controls::text_tooltip(settings_label.clone()).build(window, cx)
                             })
                         })
                         .when(!collapsed, |this| this.px(px(16.0)).gap(px(12.0)))

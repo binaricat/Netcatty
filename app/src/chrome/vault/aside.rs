@@ -14,7 +14,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(test)]
@@ -140,6 +139,6 @@ fn override_reset(
         .cursor_pointer()
         .text_color(primary)
         .hover(move |s| s.text_color(primary.alpha(0.8)))
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .child(Icon::new(IconName::RotateCcw).size(px(icon_size)))
 }

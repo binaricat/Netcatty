@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, OnceLock};
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use netcatty_transport::system_manager::AcceleratorVendor;
 
@@ -103,7 +102,7 @@ pub fn render_gpu_vendor_badge(
         .text_color(fg)
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .child(img(mark).size(px(12.0)).flex_shrink_0())
         .child(
             div()

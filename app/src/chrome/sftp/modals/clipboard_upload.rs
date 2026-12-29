@@ -96,7 +96,7 @@ impl RenderOnce for ClipboardUploadDialog {
                             })
                             .truncate()
                             .child(name.clone())
-                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx))
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(name.clone()).build(w, cx))
                     }),
             )
             .when(more > 0, |list| {

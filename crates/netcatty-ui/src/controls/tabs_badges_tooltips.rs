@@ -617,14 +617,31 @@ impl RenderOnce for NcCollapsible {
     }
 }
 
+/// GPUI measures hover views at min-content size before positioning them.
+/// Reserve space for the Kit popup's margins, padding and border around the text.
+pub fn tooltip_content(window: &Window) -> Div {
+    div()
+        .max_w((window.viewport_size().width - px(64.)).clamp(px(1.), px(384.)))
+        .whitespace_normal()
+}
+
+pub fn text_tooltip(text: impl Into<SharedString>) -> gpui_kit::component::tooltip::Tooltip {
+    let text = text.into();
+    gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+        tooltip_content(window).child(text.clone())
+    })
+}
+
 pub(super) struct NcTooltipView {
     pub(super) text: SharedString,
     pub(super) tokens: UiTokens,
 }
 
 impl Render for NcTooltipView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(384.)))
+            .whitespace_normal()
             .px(px(10.0))
             .py(px(4.0))
             .rounded(px(6.0))
@@ -683,10 +700,12 @@ impl NcTooltip {
 }
 
 impl RenderOnce for NcTooltip {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
         let _ = self.portal_layer;
         div()
+            .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(384.)))
+            .whitespace_normal()
             .px(px(12.0))
             .py(px(6.0))
             .rounded(px(RADIUS_MD))
@@ -712,4 +731,3 @@ impl RenderOnce for NcTooltip {
             })
     }
 }
-

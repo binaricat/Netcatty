@@ -1,7 +1,6 @@
 use super::*;
 use crate::chrome::settings::sidebar_search::SearchTarget as _;
 use crate::theme::NetcattyTokens;
-use gpui_kit::component::tooltip::Tooltip;
 use netcatty_transport::ssh::diagnostics;
 
 /// Electron's log and storage sections use one padded group without row dividers.
@@ -32,7 +31,7 @@ pub(super) fn open_folder_button(
     div()
         .id(SharedString::from(format!("{id}-tip")))
         .flex_shrink_0()
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .child(
             NcButton::new(id, ui)
                 .accessibility_label(label)
@@ -147,7 +146,7 @@ pub(super) fn section(
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .child(path.clone())
-                        .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(path.clone()).build(w, cx)),
                 )
                 .child(
                     NcButton::new("sys-ssh-log-refresh", ui)

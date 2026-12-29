@@ -220,7 +220,7 @@ fn child_row(
                 .min_w_0()
                 .truncate()
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx)
                 })
                 .child(task.file_name.clone()),
         )

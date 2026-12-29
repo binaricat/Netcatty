@@ -485,7 +485,7 @@ pub(super) fn search_nav_button<F: Fn(&mut Window, &mut App) + 'static>(
                 on_click(window, cx);
             });
     }
-    btn.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(w,cx))
+    btn.tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title).build(w,cx))
         .child(Icon::new(icon).size(px(14.0))).a11y_disabled(disabled).into_any_element()
 }
 

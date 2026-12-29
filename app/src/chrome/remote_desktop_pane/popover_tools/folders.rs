@@ -194,7 +194,7 @@ pub(super) fn render<V: 'static>(
                                     div()
                                         .id(("rd-sf-label", id))
                                         .tooltip(move |w, cx| {
-                                            Tooltip::new(tooltip.clone()).build(w, cx)
+                                            netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx)
                                         })
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
@@ -205,7 +205,7 @@ pub(super) fn render<V: 'static>(
                                         .text_size(px(10.))
                                         .id(("rd-sf-path", id))
                                         .tooltip(move |w, cx| {
-                                            Tooltip::new(full_path.clone()).build(w, cx)
+                                            netcatty_ui::controls::text_tooltip(full_path.clone()).build(w, cx)
                                         })
                                         .line_height(px(13.))
                                         .font_family(if cfg!(target_os = "macos") {
@@ -300,7 +300,7 @@ pub(super) fn render<V: 'static>(
                             div()
                                 .id(("rd-sf-access", id))
                                 .tooltip(move |w, cx| {
-                                    Tooltip::new(
+                                    netcatty_ui::controls::text_tooltip(
                                         messages.text("remoteDesktop.sharedFolders.writeHint"),
                                     )
                                     .build(w, cx)

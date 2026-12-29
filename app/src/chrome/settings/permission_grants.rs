@@ -12,7 +12,6 @@ use std::time::Duration;
 use std::time::{Instant, SystemTime};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_transport::ai::permission_grants::{
@@ -486,7 +485,7 @@ pub(super) fn render_permission_grants(
                             remove_rule(view, &remove_id, window, cx)
                         })),
                 )
-                .tooltip(move |window, cx| Tooltip::new(remove_label).build(window, cx));
+                .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(remove_label).build(window, cx));
 
             rows.push(
                 table_row(&tokens, false)

@@ -208,7 +208,7 @@ pub(super) fn render(
                 .id(("ai-blocklist-rm", idx))
                 .role(Role::Button)
                 .aria_label(labels.text("common.delete"))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(labels.text("common.delete")).build(w, cx))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(labels.text("common.delete")).build(w, cx))
                 .debug_selector(move || format!("ai-blocklist-rm-{idx}"))
                 .cursor_pointer()
                 .size(px(22.))

@@ -367,7 +367,7 @@ impl Render for Banner {
                     .truncate()
                     .text_color(colors.status_disconnected)
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(full.clone()).build(w, cx)
                     })
                     .child(error),
             );
@@ -403,7 +403,7 @@ impl Render for Banner {
                     .hover(move |style| style.bg(colors.toolbar_btn_hover))
                     .focus_visible(move |style| style.border_1().border_color(colors.accent))
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(label).build(w, cx)
                     })
                     .on_click(cx.listener(move |banner, _, _, cx| {
                         banner.control(&id, action, cx);

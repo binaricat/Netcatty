@@ -136,9 +136,8 @@ fn render_library_row(
                 .tooltip(move |w, cx| {
                     let label = tooltip_name.clone();
                     let command = tooltip_command.clone();
-                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                        div()
-                            .max_w(px(384.))
+                    gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                        netcatty_ui::controls::tooltip_content(window)
                             .flex()
                             .flex_col()
                             .gap(px(4.))
@@ -147,9 +146,7 @@ fn render_library_row(
                                 div()
                                     .font_family(MONO_FONT_FAMILY)
                                     .text_size(px(11.))
-                                    .max_h(px(144.))
                                     .line_height(px(15.))
-                                    .overflow_hidden()
                                     .debug_selector(|| "script-library-command-tooltip".into())
                                     .child(if command.is_empty() { "—".to_owned() } else { command.clone() }),
                             )
@@ -905,4 +902,3 @@ pub fn render_scripts_panel(
 // ---------------------------------------------------------------------------
 // 4. Command History
 // ---------------------------------------------------------------------------
-

@@ -225,7 +225,7 @@ pub(super) fn render(
                         .when(!tab.url.is_empty(), |el| {
                             let title = label.clone();
                             el.tooltip(move |w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(title.clone())
+                                netcatty_ui::controls::text_tooltip(title.clone())
                                     .build(w, cx)
                             })
                         })
@@ -380,7 +380,7 @@ pub(super) fn render(
                 .tab_index(0)
                 .focus_visible(move |s| s.bg(ring.alpha(0.2)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
+                    netcatty_ui::controls::text_tooltip(
                         messages.text("terminal.browser.newTab"),
                     )
                     .build(w, cx)

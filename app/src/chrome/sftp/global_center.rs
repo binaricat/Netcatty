@@ -573,7 +573,7 @@ pub fn render<'a, V: 'static>(
             .rounded(px(4.))
             .text_color(color)
             .hover(move |s| s.bg(hover))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(name).build(w, cx))
             .child(Icon::new(icon).size(px(13.)))
             .on_click(move |_, w, cx| {
                 let _ = owner.update(cx, |v, cx| cb(v, action.clone(), w, cx));

@@ -152,7 +152,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-logs-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(view_logs_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(view_logs_label).build(w, cx)
                 })
                 .child(
                     div()
@@ -185,7 +185,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-pause-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(pause_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(pause_label).build(w, cx)
                 })
                 .child(
                     div()
@@ -217,7 +217,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-stop-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(stop_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(stop_label).build(w, cx)
                 })
                 .child(
                     div()

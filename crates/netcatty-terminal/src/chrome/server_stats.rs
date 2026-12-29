@@ -269,7 +269,7 @@ where
             div()
                 .id(SharedString::from(format!("stats-fd-{session_id}")))
                 .child(SharedString::from(format!("FD {}/{}", fd_count(used), fd_count(max))))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)),
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx)),
         );
     }
 
@@ -644,7 +644,7 @@ where
                             .child(
                                 div()
                                     .id(("stats-process", index))
-                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(command.clone()).build(w, cx))
+                                    .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(command.clone()).build(w, cx))
                                     .max_w(px(140.0))
                                     .truncate()
                                     .font_family(netcatty_ui::tokens::MONO_FONT_FAMILY)
@@ -703,7 +703,7 @@ where
                                 .child(
                                     div()
                                         .id(("stats-mount", index))
-                                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(w, cx))
+                                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(path.clone()).build(w, cx))
                                         .max_w(px(120.0))
                                         .truncate()
                                         .font_family(netcatty_ui::tokens::MONO_FONT_FAMILY)
