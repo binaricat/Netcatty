@@ -624,3 +624,262 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     assert!(doc["customGroups"].as_array().unwrap().iter().any(|v| v == "edit from opted-out peer"));
     assert_eq!(doc["aiSessions"], changed_doc["aiSessions"]);
 }
+
+#[test]
+fn pending_hashes_matches_canonical_payload_hash_for_legacy_base_and_detects_real_edits() {
+    use netcatty_domain::models::{
+        Host, PortForwardRule, PortForwardStatus, PortForwardType, SyncReliabilityMeta,
+    };
+    use serde_json::{Map, json};
+
+    let dir = tempdir().unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    rt.unlock_master_key("pending-hash-legacy").unwrap();
+
+    let mut local_extra_obj = Map::new();
+    local_extra_obj.insert("second".into(), json!(2));
+    local_extra_obj.insert("first".into(), json!(1));
+    let mut base_extra_obj = Map::new();
+    base_extra_obj.insert("first".into(), json!(1));
+    base_extra_obj.insert("second".into(), json!(2));
+
+    let mut local_settings = Map::new();
+    local_settings.insert("zCustom".into(), json!({"b": 2, "a": 1}));
+    local_settings.insert("aCustom".into(), json!("kept"));
+    let mut base_settings = Map::new();
+    base_settings.insert("aCustom".into(), json!("kept"));
+    base_settings.insert("zCustom".into(), json!({"a": 1, "b": 2}));
+
+    let chat_with_local_attachment = json!({
+        "id": "chat-1",
+        "title": "initial",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "scope": {"type": "global"},
+        "agentId": "catty",
+        "messages": [{
+            "id": "m1",
+            "role": "user",
+            "timestamp": 2,
+            "content": "hello",
+            "attachments": [{"filename": "a.txt", "mediaType": "text/plain", "base64Data": "Y2F0", "filePath": "/local/only"}]
+        }]
+    });
+
+    let mut local = SyncPayload {
+        hosts: vec![Host {
+            id: "host-1".into(),
+            label: "Prod".into(),
+            hostname: "10.0.0.1".into(),
+            port: Some(22),
+            username: "root".into(),
+            last_connected_at: Some(1_700_000_000_000),
+            ssh_input_compatibility: Some(true),
+            ..Default::default()
+        }],
+        port_forwarding_rules: vec![PortForwardRule {
+            id: "pf-1".into(),
+            label: "Tunnel".into(),
+            order: None,
+            kind: PortForwardType::Local,
+            local_port: 8080,
+            bind_address: "127.0.0.1".into(),
+            remote_host: Some("127.0.0.1".into()),
+            remote_port: Some(80),
+            host_id: Some("host-1".into()),
+            auto_start: None,
+            auto_reconnect: None,
+            status: PortForwardStatus::Active,
+            error: Some("transient error".into()),
+            created_at: 100,
+            last_used_at: Some(999_999),
+            extras: BTreeMap::new(),
+        }],
+        ai_sessions: Some(vec![chat_with_local_attachment]),
+        raw_settings_json: Some(Value::Object(local_settings)),
+        synced_at: 100,
+        ..Default::default()
+    };
+    local
+        .extras
+        .insert("futureMeta".into(), Value::Object(local_extra_obj));
+    vault.replace_payload(local.clone()).unwrap();
+
+    let mut base = local.clone();
+    base.hosts[0].last_connected_at = None;
+    base.hosts[0].ssh_input_compatibility = None;
+    base.port_forwarding_rules[0].status = PortForwardStatus::Inactive;
+    base.port_forwarding_rules[0].error = None;
+    base.port_forwarding_rules[0].last_used_at = None;
+    base.raw_settings_json = Some(Value::Object(base_settings));
+    base.synced_at = 9_999;
+    base.sync_meta = Some(SyncReliabilityMeta {
+        schema_version: 1,
+        generated_at: 9_999,
+        device_id: Some("peer-device".into()),
+        base_synced_at: Some(100),
+        local_changed: true,
+        deletions: Vec::new(),
+        change_summary: Default::default(),
+    });
+    base.convergent_sync = Some(json!({"version": 2, "ignored": true}));
+    base.extras
+        .insert("futureMeta".into(), Value::Object(base_extra_obj));
+    rt.state.last_synced_base = Some(base.clone());
+
+    // Opted out of chat history: key order, host/PF transient fields, syncMeta, convergentSync all match.
+    rt.include_chat_history = false;
+    let (current, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_eq!(base_hash.as_deref(), Some(current.as_str()));
+    let mut expected_no_chats = vault.cloud_payload().unwrap();
+    expected_no_chats.ai_sessions = None;
+    assert_eq!(current, canonical_payload_hash(&expected_no_chats).unwrap());
+
+    // Opted in to chat history: stripped chats still match and real chat edits are detected.
+    rt.include_chat_history = true;
+    let (current, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_eq!(base_hash.as_deref(), Some(current.as_str()));
+    let mut expected_with_chats = vault.cloud_payload().unwrap();
+    expected_with_chats.ai_sessions = Some(
+        netcatty_domain::sync::strip_ai_session_payload_for_sync(
+            expected_with_chats.ai_sessions.as_deref().unwrap_or_default(),
+        ),
+    );
+    assert_eq!(current, canonical_payload_hash(&expected_with_chats).unwrap());
+
+    let mut chat_edited = vault.cloud_payload().unwrap();
+    chat_edited.ai_sessions.as_mut().unwrap()[0]["title"] = json!("renamed chat");
+    vault.replace_payload(chat_edited).unwrap();
+    let (after_chat, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_ne!(base_hash.as_deref(), Some(after_chat.as_str()));
+
+    // Restore chats, then verify changes in unknown top-level extras are still detected.
+    vault.replace_payload(local.clone()).unwrap();
+    let mut extra_edited = vault.cloud_payload().unwrap();
+    extra_edited
+        .extras
+        .insert("futureMeta".into(), json!({"first": 99, "second": 2}));
+    vault.replace_payload(extra_edited).unwrap();
+    let (after_extra, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_ne!(base_hash.as_deref(), Some(after_extra.as_str()));
+}
+
+#[test]
+fn pending_hashes_matches_canonical_payload_hash_for_replica_snapshot_and_detects_real_edits() {
+    use netcatty_domain::models::{Host, PortForwardRule, PortForwardStatus, PortForwardType};
+    use serde_json::{Map, json};
+
+    let dir = tempdir().unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let key = rt.unlock_master_key("pending-hash-replica").unwrap();
+    rt.include_chat_history = true;
+
+    let mut local_extra_obj = Map::new();
+    local_extra_obj.insert("second".into(), json!(2));
+    local_extra_obj.insert("first".into(), json!(1));
+    let mut local_settings = Map::new();
+    local_settings.insert("zCustom".into(), json!({"b": 2, "a": 1}));
+    local_settings.insert("aCustom".into(), json!("kept"));
+
+    let mut local = SyncPayload {
+        hosts: vec![Host {
+            id: "host-r1".into(),
+            label: "Replica Host".into(),
+            hostname: "10.0.0.2".into(),
+            port: Some(22),
+            username: "admin".into(),
+            last_connected_at: Some(123_456),
+            ssh_input_compatibility: Some(true),
+            ..Default::default()
+        }],
+        port_forwarding_rules: vec![PortForwardRule {
+            id: "pf-r1".into(),
+            label: "Replica Tunnel".into(),
+            order: None,
+            kind: PortForwardType::Local,
+            local_port: 9090,
+            bind_address: "127.0.0.1".into(),
+            remote_host: Some("127.0.0.1".into()),
+            remote_port: Some(90),
+            host_id: Some("host-r1".into()),
+            auto_start: None,
+            auto_reconnect: None,
+            status: PortForwardStatus::Inactive,
+            error: None,
+            created_at: 200,
+            last_used_at: None,
+            extras: BTreeMap::new(),
+        }],
+        ai_sessions: Some(vec![json!({
+            "id": "chat-r1",
+            "title": "replica chat",
+            "createdAt": 1,
+            "updatedAt": 2,
+            "scope": {"type": "global"},
+            "agentId": "catty",
+            "messages": []
+        })]),
+        raw_settings_json: Some(Value::Object(local_settings)),
+        ..Default::default()
+    };
+    local
+        .extras
+        .insert("futureMeta".into(), Value::Object(local_extra_obj));
+    vault.replace_payload(local.clone()).unwrap();
+
+    // Build a replica snapshot with differing key order, transient host/PF fields, and convergentSync.
+    let mut snapshot = rt.migration_local(&vault.cloud_payload().unwrap()).unwrap();
+    snapshot["hosts"][0]["lastConnectedAt"] = json!(999_999);
+    snapshot["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sshInputCompatibility");
+    snapshot["portForwardingRules"][0]["status"] = json!("active");
+    snapshot["portForwardingRules"][0]["error"] = json!("stale runtime error");
+    snapshot["portForwardingRules"][0]["lastUsedAt"] = json!(888_888);
+    let mut snap_settings = Map::new();
+    snap_settings.insert("aCustom".into(), json!("kept"));
+    snap_settings.insert("zCustom".into(), json!({"a": 1, "b": 2}));
+    snapshot["settings"] = Value::Object(snap_settings);
+    let mut snap_extra = Map::new();
+    snap_extra.insert("first".into(), json!(1));
+    snap_extra.insert("second".into(), json!(2));
+    snapshot["futureMeta"] = Value::Object(snap_extra);
+    snapshot["syncedAt"] = json!(555_555);
+    snapshot["convergentSync"] = json!({"version": 2, "state": {}});
+
+    let records = Records {
+        replica: Some(netcatty_domain::convergent_sync::state::create_convergent_sync_state()),
+        local_snapshot: Some(snapshot),
+        providers: BTreeMap::new(),
+    };
+    rt.write_replica_store(&records, &key).unwrap();
+
+    let (current, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_eq!(base_hash.as_deref(), Some(current.as_str()));
+    let mut expected = vault.cloud_payload().unwrap();
+    expected.ai_sessions = Some(
+        netcatty_domain::sync::strip_ai_session_payload_for_sync(
+            expected.ai_sessions.as_deref().unwrap_or_default(),
+        ),
+    );
+    assert_eq!(current, canonical_payload_hash(&expected).unwrap());
+
+    // Real changes in aiSessions and extras still mark pending edits.
+    let mut chat_edited = vault.cloud_payload().unwrap();
+    chat_edited.ai_sessions.as_mut().unwrap()[0]["title"] = json!("edited replica chat");
+    vault.replace_payload(chat_edited).unwrap();
+    let (after_chat, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_ne!(base_hash.as_deref(), Some(after_chat.as_str()));
+
+    vault.replace_payload(local).unwrap();
+    let mut extra_edited = vault.cloud_payload().unwrap();
+    extra_edited
+        .extras
+        .insert("futureMeta".into(), json!({"first": 1, "second": 3}));
+    vault.replace_payload(extra_edited).unwrap();
+    let (after_extra, base_hash) = rt.pending_hashes(&vault).unwrap();
+    assert_ne!(base_hash.as_deref(), Some(after_extra.as_str()));
+}

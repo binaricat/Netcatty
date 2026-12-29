@@ -230,6 +230,18 @@ impl SettingsRuntime {
         }
     }
 
+    pub(crate) fn save_plugin_permission_mode(
+        &mut self,
+        key: &str,
+        mode: &str,
+    ) -> Result<u64, DomainError> {
+        let rev = self.update_settings(|settings| {
+            set_plugin_permission_mode(&mut settings.extras, key, mode);
+        })?;
+        set_plugin_permission_mode(&mut self.view_baseline.extras, key, mode);
+        Ok(rev)
+    }
+
     pub fn settings_mut(&mut self) -> &mut AppSettings {
         &mut self.envelope.settings
     }
@@ -757,6 +769,31 @@ impl SettingsRuntime {
             Err(e) => Err(DomainError::Storage(format!("remove {}: {e}", path.display()))),
         }
     }
+}
+
+fn set_plugin_permission_mode(
+    extras: &mut BTreeMap<String, serde_json::Value>,
+    key: &str,
+    mode: &str,
+) {
+    let prefs = extras
+        .entry("pluginPrefs".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    if !prefs.is_object() {
+        *prefs = serde_json::json!({});
+    }
+    let modes = prefs
+        .as_object_mut()
+        .expect("pluginPrefs object")
+        .entry("permissionModes".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    if !modes.is_object() {
+        *modes = serde_json::json!({});
+    }
+    modes
+        .as_object_mut()
+        .expect("permissionModes object")
+        .insert(key.to_owned(), serde_json::Value::String(mode.to_owned()));
 }
 
 fn empty_workspace_tab(tab_id: String, title: String) -> SessionRestoreTab {

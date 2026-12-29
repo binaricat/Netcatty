@@ -214,10 +214,12 @@ impl SyncRuntime {
         self.write_replica_store(&records, key)
     }
 
-    fn migration_local(&self, local: &SyncPayload) -> Result<Value, DomainError> {
+    fn migration_local_payload(&self, local: &SyncPayload) -> Result<SyncPayload, DomainError> {
         let mut payload = with_hosts_sanitized_for_sync(local);
         payload.known_hosts.clear();
         payload.remote_desktop_certs.clear();
+        payload.convergent_sync = None;
+        payload.extras.remove("convergentSync");
         payload.ai_sessions = if self.include_chat_history {
             Some(netcatty_domain::sync::strip_ai_session_payload_for_sync(
                 payload.ai_sessions.as_deref().unwrap_or_default(),
@@ -228,7 +230,13 @@ impl SyncRuntime {
         if !find_sync_payload_encrypted_credential_paths(&payload).is_empty() {
             return Err(blocked("Unlock the saved credentials before syncing"));
         }
-        Ok(strip(serde_json::to_value(payload).map_err(storage)?))
+        Ok(payload)
+    }
+
+    fn migration_local(&self, local: &SyncPayload) -> Result<Value, DomainError> {
+        Ok(strip(
+            serde_json::to_value(self.migration_local_payload(local)?).map_err(storage)?,
+        ))
     }
 
     pub(crate) async fn prepare_migration(
@@ -806,23 +814,33 @@ impl SyncRuntime {
         self.revision.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn pending_hashes(&self, vault:&VaultRuntime)->Result<(String,Option<String>),DomainError>{
-        let (key,_)=self.unlocked_credentials().ok_or(DomainError::DecryptionFailed)?;
-        let local=vault.cloud_payload()?;
-        let hash=|mut value:Value| {
-            if let Some(map)=value.as_object_mut() {
-                for key in ["syncedAt","knownHosts","remoteDesktopCerts","syncMeta","convergentSync"] {map.remove(key);}
-            }
-            let raw=serde_json::to_vec(&value).map_err(storage)?;
-            use sha2::{Sha256,Digest};
-            Ok::<String,DomainError>(format!("{:x}",Sha256::digest(raw)))
+    pub(crate) fn pending_hashes(
+        &self,
+        vault: &VaultRuntime,
+    ) -> Result<(String, Option<String>), DomainError> {
+        let (key, _) = self
+            .unlocked_credentials()
+            .ok_or(DomainError::DecryptionFailed)?;
+        let local = vault.cloud_payload()?;
+        let hash = |payload: &SyncPayload| -> Result<String, DomainError> {
+            canonical_payload_hash(&self.migration_local_payload(payload)?)
         };
-        let records=self.read_replica_store(&key)?;
-        let base=if let Some(snapshot)=records.local_snapshot.as_ref().filter(|_|records.replica.is_some()){
-            Some(hash(snapshot.clone())?)
+        let records = self.read_replica_store(&key)?;
+        let base = if let Some(snapshot) = records
+            .local_snapshot
+            .as_ref()
+            .filter(|_| records.replica.is_some())
+        {
+            let snapshot: SyncPayload =
+                serde_json::from_value(strip(snapshot.clone())).map_err(storage)?;
+            Some(hash(&snapshot)?)
         } else {
-            self.state.last_synced_base.as_ref().map(|p|self.migration_local(p).and_then(&hash)).transpose()?
+            self.state
+                .last_synced_base
+                .as_ref()
+                .map(&hash)
+                .transpose()?
         };
-        Ok((hash(self.migration_local(&local)?)?,base))
+        Ok((hash(&local)?, base))
     }
 }

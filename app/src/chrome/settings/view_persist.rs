@@ -16,6 +16,15 @@ pub(super) fn merge_sync_prefs_for_persist(
 }
 
 impl SettingsWindowView {
+    pub(crate) fn persist_plugin_permission_mode(&mut self, key: &str, mode: &str) {
+        let Some(sr) = self.settings_runtime.as_mut() else {
+            return;
+        };
+        if let Err(error) = sr.save_plugin_permission_mode(key, mode) {
+            crate::chrome::overlays::toast_error(error.to_string(), None);
+        }
+    }
+
     pub(crate) fn persist_settings(&mut self, cx: &App) {
         let Some(sr) = self.settings_runtime.as_mut() else {
             return;
