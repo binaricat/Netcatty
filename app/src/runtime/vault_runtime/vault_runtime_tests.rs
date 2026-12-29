@@ -24,6 +24,9 @@ mod tests {
         FileVaultStore::connect_installed_desktop().unwrap();
         let mut vault = VaultRuntime::open_in_dir(root.clone(), true).unwrap();
         assert!(vault.store.shares_desktop());
+        // The installed Linux provider store must reject unsealed credentials.
+        let field = crate::chrome::settings::tab_ai::decrypt_secret_field("unsealed");
+        assert!(field.unread && field.value.is_none());
         let empty = vault.cloud_payload_with_chats(true).unwrap();
         assert_eq!(empty.ai_sessions, Some(vec![]));
         let mut incoming = empty.clone();
