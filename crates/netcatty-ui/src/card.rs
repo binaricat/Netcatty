@@ -72,7 +72,7 @@ impl RenderOnce for NcCard {
 
 /// Official `HostDetailsSection.tsx` card:
 /// `p-3.5 (14px) space-y-2.5 (10px) bg-card border border-border/60 shadow-none rounded-xl (12px)`
-/// with header: 14px muted icon + `12px font-semibold text-foreground` + optional help icon + right action slot.
+/// with header: 16px muted icon + `12px font-semibold text-foreground` + optional help icon + right action slot.
 #[derive(IntoElement)]
 pub struct NcSectionCard {
     tokens: UiTokens,
@@ -118,8 +118,17 @@ impl ParentElement for NcSectionCard {
 }
 
 impl RenderOnce for NcSectionCard {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
+        let title_size = px(12.);
+        let mut font = window.text_style().font();
+        font.weight = FontWeight::SEMIBOLD;
+        let text = cx.text_system();
+        let id = text.resolve_font(&font);
+        // GPUI centers the ascent/descent box. Some faces (e.g. Helvetica) put
+        // the cap center a full pixel above it. Leave subpixel differences alone.
+        let baseline = (text.ascent(id, title_size) - text.descent(id, title_size).abs()) / 2.;
+        let high_title = text.cap_height(id, title_size) / 2. - baseline >= px(1.);
         div()
             .w_full()
             .p(px(14.0))
@@ -146,9 +155,10 @@ impl RenderOnce for NcSectionCard {
                     })
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .when(high_title, |title| title.relative().top(px(1.)))
+                            .text_size(title_size)
                             .line_height(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(font.weight)
                             .text_color(t.foreground)
                             .child(self.title.clone()),
                     )
