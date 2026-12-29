@@ -69,6 +69,11 @@ complete_bundle() {
 }
 arch=${TARGET_ID#darwin-}
 [[ ! -e "$res/rollback.zip" && ! -L "$res/rollback.zip" ]]
+if [[ ${QUICK_PREVIEW:-false} == true && "$identity" == - ]]; then
+  complete_bundle "$app" native
+  ditto -c -k --keepParent "$app" "$base.zip"
+  exit 0
+fi
 # RC downloads use only the native ZIP and DMG. The dedicated ZIP-only
 # request still produces a signed migration package for offline testing.
 if [[ "$version" != *-rc.* || ${2:-} == --zip-only ]]; then

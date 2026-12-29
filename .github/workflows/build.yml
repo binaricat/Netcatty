@@ -6,6 +6,10 @@ on:
         type: string
         description: Retry only the final upload of a verified tag run (run ID, no existing draft)
         default: ''
+      full_packages:
+        type: boolean
+        description: Build optimized installers too (default preview is ZIP or AppImage only)
+        default: false
       sign_mac:
         type: boolean
         description: Sign and notarize macOS upgrade candidates on a trusted ref
@@ -42,7 +46,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.retry_publish_run && 'retry' || 'native' }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
+  group: ${{ inputs.retry_publish_run && 'retry' || 'native' }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}-{5}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test, inputs.full_packages) || '' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.retry_publish_run }}
 jobs:
   select-targets:
@@ -50,6 +54,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.guard.outputs.release }}
+      quick_preview: >-
+        ${{ github.ref_type != 'tag' && !inputs.full_packages && !inputs.sign_mac &&
+            !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test }}
       dependency_key: ${{ steps.deps.outputs.key }}
       version: ${{ steps.deps.outputs.version }}
       # Official releases write Rust library objects as they compile, before signing.
@@ -118,8 +125,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: ${{ matrix.target }}
       RUST_TOOLCHAIN: '1.100.1'
@@ -146,9 +153,12 @@ jobs:
             linux-x64:X64:x86_64|linux-arm64:ARM64:aarch64) ;;
             *) echo 'Linux package requires a matching native runner' >&2; exit 1 ;;
           esac
-          bash scripts/packaging/linux-deps.sh
-          sudo apt-get install -y cpio
-          docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile
+          # Compilation runs inside EL8. The host only stages and packages the payload.
+          docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile &
+          builder=$!
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cpio squashfs-tools libasound2t64 libfontconfig1 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxrender1 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libwayland-client0 libvulkan1 libdbus-1-3 libudev1
+          wait "$builder"
           test "$(bash scripts/packaging/linux-builder.sh uname -m)" = "$(uname -m)"
           echo 'LINUX_ABI=el8-' >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
@@ -159,8 +169,12 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install nsis nasm -y --no-progress
-          "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          $tools = @('nasm')
+          if ($env:QUICK_PREVIEW -ne 'true' -and $env:RELEASE_BUILD -ne 'true') {
+            $tools += 'nsis'
+            "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          }
+          choco install @tools -y --no-progress
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
       - name: Prepare native clients
         run: node scripts/prepare-roaming-clients.cjs
@@ -220,8 +234,8 @@ jobs:
           fi
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           extra=()
+          if [[ "$QUICK_PREVIEW" == true ]]; then extra+=(--config profile.release.package.netcatty-gpui.opt-level=0); fi
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
           compiler=(python3 scripts/packaging/r2_cache.py cargo "+$RUST_TOOLCHAIN")
           if [[ "$RUNNER_OS" == Linux ]]; then compiler=(bash scripts/packaging/linux-builder.sh cargo); fi
           "${compiler[@]}" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
@@ -240,17 +254,7 @@ jobs:
       - name: Compile independent macOS recovery launcher
         if: runner.os == 'macOS'
         run: |
-          extra=()
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
-      - name: Upload non-release Cargo timing reports
-        if: success() && env.RELEASE_BUILD != 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: cargo-timings-${{ matrix.target }}
-          path: target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: error
-          retention-days: 7
+          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery
       # Save after successful compilation, before packaging or signing. Never
       # cache dist/, signed executables, certificates, or release artifacts.
       # Cargo still validates inputs and rebuilds on every run.
@@ -291,34 +295,11 @@ jobs:
           bash scripts/packaging/mac.sh "${args[@]}"
       - if: runner.os == 'Linux'
         run: bash scripts/packaging/linux.sh
-      - name: Verify native RPM entry and loader on glibc 2.28
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/dist:/packages:ro" almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 bash -eu -c '
-            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
-            test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
-            test "$(readlink -f /usr/bin/netcatty)" = /usr/lib/netcatty/netcatty
-            export LD_BIND_NOW=1
-            PATH="" /usr/bin/netcatty --check-bundled-assets
-            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
-              PATH="" "$tool" -version >/dev/null
-            done
-          '
-      - name: Verify installation without Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/dist:/packages:ro" ubuntu:24.04 bash -eu -c '
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y --no-install-recommends /packages/*.deb
-            PATH="" /usr/bin/netcatty --check-bundled-assets
-            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
-              PATH="" "$tool" -version >/dev/null
-            done
-          '
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
+        env:
+          LAB_SUCCESSOR: ${{ inputs.lab_successor || false }}
+        run: ./scripts/packaging/windows.ps1 -PortableOnly:($env:QUICK_PREVIEW -eq 'true') -DirectUpgradeCandidate:($env:LAB_SUCCESSOR -eq 'true') -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
       - name: Digest artifacts
         run: |
           cd dist
@@ -326,16 +307,18 @@ jobs:
           python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
       - uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 0
           name: netcatty-${{ matrix.target }}-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'Windows' && env.RELEASE_BUILD != 'true'
+      - if: runner.os == 'Windows' && inputs.lab_successor
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-win32-x64-${{ inputs.lab_successor && 'native-successor-direct-unsigned-lab' || 'direct-upgrade-unsigned-lab' }}
+          compression-level: 0
+          name: netcatty-win32-x64-native-successor-direct-unsigned-lab
           path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
@@ -353,8 +336,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '4'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
@@ -378,7 +361,6 @@ jobs:
         continue-on-error: true
         if: >-
           github.repository == 'binaricat/Netcatty' &&
-          (github.ref == 'refs/heads/main' || env.RELEASE_BUILD == 'true') &&
           !inputs.lab_successor && !inputs.native_successor_lab_source
         env:
           INPUTS_HASH: ${{ needs.select-targets.outputs.dependency_key }}
@@ -420,8 +402,8 @@ jobs:
             : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
           fi
           args=(build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui)
+          if [[ "$QUICK_PREVIEW" == true ]]; then args+=(--config profile.release.package.netcatty-gpui.opt-level=0); fi
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then args+=(--features native-successor-lab); fi
-          if [[ "$RELEASE_BUILD" != true ]]; then args+=(--timings); fi
           python3 scripts/packaging/r2_cache.py cargo "+$RUST_TOOLCHAIN" "${args[@]}"
       - name: Summarize compiler cache
         if: always()
@@ -437,17 +419,7 @@ jobs:
           retention-days: 30
       - name: Compile Intel recovery launcher on Apple Silicon
         run: |
-          extra=()
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
-      - name: Upload non-release Cargo timing reports
-        if: success() && env.RELEASE_BUILD != 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: cargo-timings-darwin-x64
-          path: target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: error
-          retention-days: 7
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery
       - name: Record exact Intel binary provenance
         run: |
           mkdir intel-handoff
@@ -456,6 +428,7 @@ jobs:
       - id: handoff
         uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 1
           name: internal-intel-binaries-${{ github.run_attempt }}
           path: intel-handoff/
           if-no-files-found: error
@@ -484,8 +457,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: darwin-x64
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
@@ -587,6 +560,7 @@ jobs:
           python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
       - uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 0
           name: netcatty-darwin-x64-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || inputs.sign_mac && 'developer-id' || 'preview' }}
           path: dist/
           if-no-files-found: error

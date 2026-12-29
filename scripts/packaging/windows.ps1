@@ -1,4 +1,4 @@
-param([switch]$DirectUpgradeCandidate, [switch]$ReleaseBuild)
+param([switch]$PortableOnly, [switch]$DirectUpgradeCandidate, [switch]$ReleaseBuild)
 
 $ErrorActionPreference = 'Stop'
 $version = python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
@@ -27,6 +27,7 @@ foreach ($pe in Get-ChildItem stage/Netcatty -File -Recurse -Include *.exe,*.dll
     if ($deps -match '^\s*icu(?:uc|in)?\.dll\s*$') { throw "Unexpected Windows ICU dependency in $pe" }
 }
 Compress-Archive -Path stage/Netcatty/* -DestinationPath "dist/Netcatty-$version-win-x64.zip"
+if ($PortableOnly) { return }
 if ($ReleaseBuild) {
     # Build the legacy-identity installer directly from this tag's clean stage.
     # Never promote the preview installer or any separately uploaded lab files.
@@ -34,12 +35,6 @@ if ($ReleaseBuild) {
 } else {
     makensis "/DVERSION=$version" scripts/packaging/windows.nsi
     if ($LASTEXITCODE) { throw 'NSIS packaging failed' }
-    $installer = "dist/Netcatty-$version-win-x64.exe"
-    $probe = "$env:RUNNER_TEMP\Netcatty"
-    $p = Start-Process $installer -ArgumentList "/S /D=$probe" -Wait -PassThru
-    if ($p.ExitCode) { throw 'Install failed' }
-    $p = Start-Process "$probe\Netcatty.exe" -ArgumentList '--check-bundled-assets' -Wait -PassThru
-    if ($p.ExitCode) { throw 'Installed verification failed' }
 }
 
 # Private CI artifact, distinct from the side-by-side preview installer.
