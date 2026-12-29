@@ -15,7 +15,6 @@ pub(crate) struct ChatFile {
     preview: Option<Arc<Image>>,
     image_dimensions: Option<netcatty_chat_ui::ai::AiImageDimensions>,
     available: bool,
-    local_attachment: Option<String>,
     pub(super) note_id: Option<String>,
     note_title: Option<String>,
     terminal_selection: bool,
@@ -127,13 +126,10 @@ impl ChatFile {
                 r["previewText"] = json!(text);
             }
         }
-        if let Some(id) = &self.local_attachment {
-            r["localAttachment"] = json!(id);
-            r["base64Data"] = json!("");
-        } else {
-            r["base64Data"] = json!(self.file.base64_data);
-        }
-        if !self.available && self.local_attachment.is_none() {
+        // Existing messages keep their stored records. A new turn (including
+        // undo and resend) must outlive deletion of its source session.
+        r["base64Data"] = json!(self.file.base64_data);
+        if !self.available {
             r["contentUnavailable"] = json!(true);
         }
         r
@@ -167,7 +163,6 @@ impl ChatFile {
             image_dimensions,
             preview,
             available,
-            local_attachment: row["localAttachment"].as_str().map(str::to_owned),
             note_id: row["vaultNoteId"]
                 .as_str()
                 .filter(|v| !v.is_empty())
@@ -218,7 +213,6 @@ impl ChatFile {
             image_dimensions,
             preview,
             available: true,
-            local_attachment: None,
             note_id: None,
             note_title: None,
             terminal_selection: false,
@@ -643,7 +637,6 @@ impl ChosenFile {
                     available: true,
                     image_dimensions,
                     preview,
-                    local_attachment: None,
                     note_id: None,
                     note_title: None,
                     terminal_selection: false,
