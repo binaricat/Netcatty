@@ -224,6 +224,20 @@ fn unavailable() -> DomainError {
 }
 
 #[cfg(target_os = "linux")]
+pub(in crate::storage::desktop) fn profile_key() -> Result<Zeroizing<[u8; 16]>, DomainError> {
+    // Never select a write key by trial decryption or by the display label
+    // (libsecret labels Netcatty's own item "Chromium Safe Storage").
+    std::thread::spawn(|| {
+        let mut passwords = secret_service_passwords(&[ELECTRON_NAME])?;
+        passwords.extend(kwallet_passwords()?);
+        let [password] = passwords.as_slice() else { return Err(unavailable()) };
+        Ok(derive_key(password))
+    })
+    .join()
+    .map_err(|_| unavailable())?
+}
+
+#[cfg(target_os = "linux")]
 fn load(_: &Path) -> Result<Source, DomainError> {
     // Electron on Linux stores its v11 safeStorage key in the desktop keyring.
     // Depending on the backend it lives under Netcatty's own entry or Chromium's
@@ -399,7 +413,6 @@ pub(super) fn seal_with(
     doc: &mut Value,
     mut load_key: impl FnMut() -> Result<Zeroizing<[u8; 16]>, DomainError>,
 ) -> Result<(), DomainError> {
-    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
     let mut cached: Option<Zeroizing<[u8; 16]>> = None;
     for field in COLLECTIONS {
         for row in doc[field].as_array_mut().ok_or_else(invalid)? {
@@ -414,12 +427,7 @@ pub(super) fn seal_with(
                     cached = Some(load_key()?);
                 }
                 let key = cached.as_ref().ok_or_else(invalid)?;
-                let mut bytes = Zeroizing::new(vec![0; text.len() + 16]);
-                let encrypted = cbc::Encryptor::<aes::Aes128>::new((&**key).into(), (&[b' '; 16]).into())
-                    .encrypt_padded_b2b_mut::<Pkcs7>(text.as_bytes(), &mut bytes).map_err(|_| invalid())?;
-                let blob = [b"v11".as_slice(), encrypted].concat();
-                if decrypt(key, &blob)? != text { return Err(invalid()); }
-                *value = format!("enc:v1:{}", BASE64.encode(blob)).into();
+                *value = encrypt(key, text)?.into();
             }
         }
     }
@@ -427,7 +435,18 @@ pub(super) fn seal_with(
 }
 
 #[cfg(target_os = "linux")]
-fn decrypt(key: &[u8; 16], blob: &[u8]) -> Result<String, DomainError> {
+pub(in crate::storage::desktop) fn encrypt(key: &[u8; 16], text: &str) -> Result<String, DomainError> {
+    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+    let mut bytes = Zeroizing::new(vec![0; text.len() + 16]);
+    let encrypted = cbc::Encryptor::<aes::Aes128>::new(key.into(), (&[b' '; 16]).into())
+        .encrypt_padded_b2b_mut::<Pkcs7>(text.as_bytes(), &mut bytes).map_err(|_| invalid())?;
+    let blob = [b"v11".as_slice(), encrypted].concat();
+    if Zeroizing::new(decrypt(key, &blob)?).as_str() != text { return Err(invalid()); }
+    Ok(format!("enc:v1:{}", BASE64.encode(blob)))
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::storage::desktop) fn decrypt(key: &[u8; 16], blob: &[u8]) -> Result<String, DomainError> {
     use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
     let mut bytes = Zeroizing::new(blob.strip_prefix(b"v11").ok_or_else(invalid)?.to_vec());
     let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), (&[b' '; 16]).into())
