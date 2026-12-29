@@ -12,10 +12,12 @@ ui-tests = ["gpui-kit/test-support"]
 [dependencies]
 netcatty-ui.workspace = true
 netcatty-domain.workspace = true
+netcatty-settings-core.workspace = true
 alacritty_terminal.workspace = true
 async-channel.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+fancy-regex = "0.20.2"
 gpui-kit.workspace = true
 parking_lot.workspace = true
 regex.workspace = true

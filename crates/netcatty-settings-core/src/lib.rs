@@ -3,13 +3,17 @@ use netcatty_domain::models::{KeywordHighlightRule, default_keyword_highlight_ru
 pub mod backup_retention;
 pub mod cloud_preferences;
 
+pub mod keyword_patterns {
+    pub const URL_PATTERN: &str = r#"(?:\bhttps?:\/\/\[[0-9A-Fa-f:.]+\](?::\d+)?(?:[/?#][^\s<>"'`]*)?(?<![.,;:!?\)}])|\b(?:https?:\/\/|www\.)[^\s<>"'`]+(?<![.,;:!?\])}]))"#;
+    pub const IPV4_PATTERN: &str = r"(?<![\w.])(?<!\bver\s)(?<!\bversion\s)(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])";
+    pub const IPV6_PATTERN: &str = r"(?<![\w:.])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})(?![\w:.])";
+    pub const UNIX_PATH_PATTERN: &str = "(?<=\")(?:/|~/)[^\"\\r\\n]+(?=\")|(?<=')(?:/|~/)[^'\\r\\n]+(?=')|(?<![\\w.:/\"'\\u0080-\\uFFFF])(?:/|~/)[^\\s\"']+";
+}
+
 /// Official 7 built-in keyword highlight rules (`domain/models/terminal.ts:282-317`).
 pub fn official_default_keyword_highlight_rules() -> Vec<KeywordHighlightRule> {
-    const URL_PATTERN: &str = r#"(?:\bhttps?:\/\/\[[0-9A-Fa-f:.]+\](?::\d+)?(?:[/?#][^\s<>"'`]*)?(?<![.,;:!?\)}])|\b(?:https?:\/\/|www\.)[^\s<>"'`]+(?<![.,;:!?\])}]))"#;
-    const IPV4_PATTERN: &str = r"(?<![\w.])(?<!\bver\s)(?<!\bversion\s)(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])";
-    const IPV6_PATTERN: &str = r"(?<![\w:.])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})(?![\w:.])";
+    use keyword_patterns::*;
     const MAC_PATTERN: &str = r"\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b";
-    const UNIX_PATH_PATTERN: &str = "(?<=\")(?:/|~/)[^\"\\r\\n]+(?=\")|(?<=')(?:/|~/)[^'\\r\\n]+(?=')|(?<![\\w.:/\"'\\u0080-\\uFFFF])(?:/|~/)[^\\s\"']+";
 
     let mut rules = default_keyword_highlight_rules();
     rules.extend([
