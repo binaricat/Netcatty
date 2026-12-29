@@ -1,6 +1,48 @@
 use super::*;
 
 impl NetcattyShell {
+    pub(super) fn start_desktop_history(&mut self, cx: &mut Context<Self>) {
+        if self.desktop_history_started || self.app_locked || crate::upgrade_pending()
+            || self.window_role != ShellWindowRole::Primary {
+            return;
+        }
+        let Some(vault) = &self.vault_runtime else { return };
+        let root = vault.root_dir().to_path_buf();
+        self.desktop_history_started = true;
+        cx.spawn(async move |owner, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let store = netcatty_domain::FileVaultStore::default_isolated()?;
+                if store.root_dir() != root || !store.desktop_history_pending() {
+                    return Ok(false);
+                }
+                store.finish_desktop_history()
+            }).await;
+            match result {
+                Ok(false) => return,
+                Err(_) => {
+                    eprintln!("Could not load saved desktop history. The original history was retained.");
+                    return;
+                }
+                Ok(true) => (),
+            }
+            // Keep live host edits, terminals, input entities and chat drafts.
+            // Only the history reads need fresh data from the current profile.
+            let _ = owner.update(cx, |shell, cx| {
+                let Some(vault) = &mut shell.vault_runtime else { return };
+                if vault.refresh_desktop_history().is_err() {
+                    eprintln!("Could not refresh saved desktop history.");
+                    return;
+                }
+                if let Some(settings) = &mut shell.settings_runtime {
+                    let _ = settings.adopt_history_selections(vault.snapshot());
+                }
+                crate::chrome::side_panel::ai_chat::history_files::reload(vault.root_dir(), cx);
+                shell.refresh_connection_history();
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(crate) fn attach_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = window.focused(cx);
         let mut ready = Self::new(self.appearance.clone(), window, cx);

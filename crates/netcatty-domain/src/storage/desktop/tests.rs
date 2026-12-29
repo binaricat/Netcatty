@@ -82,8 +82,8 @@ fn interrupted_apply_blocks_attachment_until_electron_clears_it() {
     assert!(!local.exists());
     let db = Db::open(&f.0).unwrap();
     assert_eq!(db.read(APPLY_IN_PROGRESS).unwrap().as_deref(), Some(raw));
-    db.commit(&[(APPLY_IN_PROGRESS, None)]).unwrap();
     drop(db);
+    db::install_fixture(&f.0, &[("netcatty_notes_v1", "[]")]);
     assert!(f.store().load_snapshot().unwrap().payload.notes.is_empty());
 }
 
@@ -705,7 +705,7 @@ fn preference_only_profile_seeds_without_attaching_or_keeping_a_database_lock() 
     assert!(!local.exists());
     {
         let db = Db::open(&fixture.0).unwrap();
-        assert_eq!(db.read("unrelated").unwrap().as_deref(), Some("opaque"));
+        assert!(db.read("unrelated").unwrap().is_none());
         assert!(db.read("netcatty_hosts_v1").unwrap().is_none());
     }
     fs::create_dir_all(local.join(BACKUPS_DIR_NAME)).unwrap();

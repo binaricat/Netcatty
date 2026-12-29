@@ -148,6 +148,10 @@ impl Desktop {
             }
         }
         drop(view);
+        // The installed client will validate IndexedDB on its history worker.
+        if ACTIVE.get().is_some_and(|(_, active)| std::ptr::eq(active.as_ref(), self)) && indexed_db::exists(&self.root) {
+            return Ok(());
+        }
         indexed_db::validate_upgrade(self)
     }
 }

@@ -34,7 +34,8 @@ impl BookmarkRecovery {
         #[cfg(windows)]
         {
             use crate::profile_directory::{electron_directory, profile_directory};
-            electron_directory().is_some_and(|root| profile_directory() == Some(root.join("netcatty-gpui")))
+            electron_directory().is_some_and(|root| root.file_name() == Some("data".as_ref())
+                && profile_directory().is_some_and(|local| local.parent() == Some(root.as_path())))
         }
         #[cfg(not(windows))]
         true

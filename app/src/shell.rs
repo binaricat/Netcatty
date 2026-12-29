@@ -589,6 +589,7 @@ pub struct NetcattyShell {
     host_context_menu: Option<HostContextMenuState>,
     editor_sessions: std::collections::HashMap<String, editor_setup::Setup>,
     app_locked: bool,
+    desktop_history_started: bool,
     startup_landing: startup_landing::StartupLanding,
     pending_deep_links: Vec<netcatty_domain::launch_args::LaunchIntent>,
     app_lock_presented: bool,

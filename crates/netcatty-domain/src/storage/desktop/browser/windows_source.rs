@@ -28,7 +28,7 @@ impl Source {
 
     fn paired(local: &Path, native: PathBuf, root: PathBuf) -> Result<Self, DomainError> {
         if local != native
-            || native != root.join("netcatty-gpui")
+            || (native != root.join("netcatty-gpui") && native != root.join("native-v2"))
             || !root.is_absolute()
             || root.file_name() != Some("data".as_ref())
             || !matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))

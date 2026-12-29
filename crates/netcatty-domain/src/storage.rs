@@ -94,12 +94,16 @@ impl FileVaultStore {
     }
 
     pub fn vault_file_path(&self) -> PathBuf {
+        #[cfg(any(target_os = "linux", windows))]
+        if self.mounted() { return self.root_dir.join("desktop-overrides.json"); }
         if self.shares_desktop(){return self.root_dir.join("desktop-state.json")}
         self.root_dir.join(VAULT_FILE_NAME)
     }
 
     pub fn initialize_if_absent(&self, initial: VaultSnapshot) -> Result<VaultSnapshot, DomainError> {
         let _lock = self.write_lock()?;
+        #[cfg(any(target_os = "linux", windows))]
+        if self.mounted() { return self.load_snapshot(); }
         if self.shares_desktop() || self.vault_file_path().exists() {
             return self.load_snapshot();
         }
