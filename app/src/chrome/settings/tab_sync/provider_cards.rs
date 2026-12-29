@@ -38,7 +38,9 @@ pub(super) fn render_provider_card(
         Icon::new(glyph).size(px(24.)).text_color(icon_color).into_any_element()
     };
     let available = !p.is_plugin() || p.plugin.is_some();
-    let dot_color = if p.last_error.is_some() { tokens.destructive } else if p.busy { tokens.primary } else if p.connected && available {
+    let paused = p.connected && available && !p.busy && view.migration.initialized
+        && !view.state.sync_convergent_enabled;
+    let dot_color = if p.last_error.is_some() { tokens.destructive } else if p.busy { tokens.primary } else if p.connected && available && !paused {
         rgb(0x00c950).into()
     } else {
         tokens.muted_foreground.alpha(0.45)
@@ -136,6 +138,11 @@ pub(super) fn render_provider_card(
                                                 .rounded(px(RADIUS_FULL))
                                                 .bg(dot_color),
                                         )
+                                        .when(paused, |el| {
+                                            el.child(div().debug_selector(|| "sync-provider-paused".into())
+                                                .child(NcBadge::new(messages.text("sync.blocked.title"), ui)
+                                                    .variant(NcBadgeVariant::Secondary)))
+                                        })
                                         .when(p.busy, |el| {
                                             el.child(
                                                 NcBadge::new(busy, ui)
