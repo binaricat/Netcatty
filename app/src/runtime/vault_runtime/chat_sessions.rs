@@ -131,7 +131,8 @@ impl ChatSessionStore {
         }
         let mut updated = Value::Null;
         let mut pending = None;
-        self.edit_chats(|snapshot| {
+        let id = expected["id"].as_str().ok_or_else(|| DomainError::Storage("Invalid chat".into()))?;
+        self.0.edit_chat(id, None, |snapshot| {
             let row = snapshot
                 .payload
                 .ai_sessions

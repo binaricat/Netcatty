@@ -256,18 +256,13 @@ pub(crate) fn finish_last_member(
     let Some(store) = state.vault_dir.clone().map(ChatSessionStore::new) else {
         return;
     };
-    let rows = match store.read() {
-        Ok(rows) => rows,
+    let row = match store.read_one(active) {
+        Ok(Some(row)) if row["scope"]["type"] == "terminal" => row,
+        Ok(_) => return,
         Err(err) => {
             crate::chrome::overlays::toast_error(err.to_string(), None);
             return;
         }
-    };
-    let Some(row) = rows
-        .iter()
-        .find(|row| row["id"] == active.as_str() && row["scope"]["type"] == "terminal")
-    else {
-        return;
     };
     let Some(owner) = row["scope"]["targetId"]
         .as_str()

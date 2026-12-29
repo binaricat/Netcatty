@@ -41,7 +41,11 @@ fn start(
     let Some(store) = panel.history_store.clone() else {
         return;
     };
-    let records = match store.read() {
+    let records = match if let [id] = ids.as_slice() {
+        store.read_one(id).map(|row| row.into_iter().collect())
+    } else {
+        store.read()
+    } {
         Ok(rows) => rows,
         Err(e) => {
             crate::chrome::overlays::toast_error(e.to_string(), None);

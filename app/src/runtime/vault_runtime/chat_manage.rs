@@ -46,7 +46,7 @@ impl ChatSessionStore {
         owner: &str,
         workspace: &str,
     ) -> Result<(), DomainError> {
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             if let Some(chat) = vault.payload.ai_sessions.iter_mut().flatten().find(|row| {
                 row["id"] == id
                     && row["scope"]["type"] == "terminal"
@@ -67,7 +67,7 @@ impl ChatSessionStore {
         target: &str,
     ) -> Result<Option<i64>, DomainError> {
         let mut time = None;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let Some(chat) = vault
                 .payload
                 .ai_sessions
@@ -162,7 +162,7 @@ impl ChatSessionStore {
     }
     pub(crate) fn rebind_if(&self,id:&str,scope:Value,name:Option<&str>,eligible: impl FnOnce(&Value)->bool)->Result<bool,DomainError>{
         let mut applied=false;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let chat = vault
                 .payload
                 .ai_sessions
@@ -208,7 +208,7 @@ impl ChatSessionStore {
         title: &str,
     ) -> Result<TitleChange, DomainError> {
         let mut result = TitleChange::Missing;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let Some(chat) = vault.payload.ai_sessions.as_mut()
                 .and_then(|rows| rows.iter_mut().find(|r| r["id"] == id))
             else { return Ok(()); };
