@@ -2,7 +2,7 @@
 //! exclusive handle on LOCK, and reject links, junctions and reparse points.
 use super::*;
 mod credentials;
-pub(super) use credentials::{decrypt_field, encrypt_field};
+pub(super) use credentials::{decrypt_field, encrypt_field, new_profile_key};
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},

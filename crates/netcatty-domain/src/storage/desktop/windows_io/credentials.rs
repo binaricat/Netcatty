@@ -13,6 +13,15 @@ struct Blob {
 
 #[link(name = "crypt32")]
 extern "system" {
+    fn CryptProtectData(
+        input: *const Blob,
+        description: *const u16,
+        entropy: *const Blob,
+        reserved: *mut (),
+        prompt: *mut (),
+        flags: u32,
+        output: *mut Blob,
+    ) -> i32;
     fn CryptUnprotectData(
         input: *const Blob,
         description: *mut *mut u16,
@@ -28,7 +37,14 @@ extern "system" {
     fn LocalFree(data: *mut u8) -> *mut u8;
 }
 
-fn unprotect(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, ()> {
+pub(crate) fn new_profile_key() -> Result<String, ()> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    OsRng.try_fill_bytes(&mut *key).map_err(|_| ())?;
+    let wrapped = dpapi(&*key, true)?;
+    Ok(STANDARD.encode([b"DPAPI".as_slice(), &wrapped].concat()))
+}
+
+fn dpapi(bytes: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>, ()> {
     let input = Blob {
         len: bytes.len().try_into().map_err(|_| ())?,
         data: bytes.as_ptr().cast_mut(),
@@ -39,17 +55,28 @@ fn unprotect(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, ()> {
     };
     // SAFETY: input stays live; DPAPI allocates the result on success. Forbid UI.
     unsafe {
-        if CryptUnprotectData(
-            &input,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            1,
-            &mut output,
-        ) == 0
-            || output.data.is_null()
-        {
+        let ok = if protect {
+            CryptProtectData(
+                &input,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                1,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                1,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.data.is_null() {
             return Err(());
         }
         let plain = std::slice::from_raw_parts_mut(output.data, output.len as usize);
@@ -65,7 +92,7 @@ pub(super) fn cipher(local_state: &[u8]) -> Result<Aes256Gcm, ()> {
     let wrapped = STANDARD
         .decode(state["os_crypt"]["encrypted_key"].as_str().ok_or(())?)
         .map_err(|_| ())?;
-    let key = unprotect(wrapped.strip_prefix(b"DPAPI").ok_or(())?)?;
+    let key = dpapi(wrapped.strip_prefix(b"DPAPI").ok_or(())?, false)?;
     Aes256Gcm::new_from_slice(&key).map_err(|_| ())
 }
 
@@ -80,7 +107,7 @@ pub(crate) fn encrypt_field(local_state: &[u8], text: &str) -> Result<Vec<u8>, (
 pub(crate) fn decrypt_field(local_state: &[u8], blob: &[u8]) -> Result<String, ()> {
     if blob.starts_with(b"\x01\0\0\0\xd0\x8c\x9d\xdf\x01\x15\xd1\x11\x8c\x7a\0\xc0\x4f\xc2\x97\xeb")
     {
-        return std::str::from_utf8(&unprotect(blob)?)
+        return std::str::from_utf8(&dpapi(blob, false)?)
             .map(str::to_owned)
             .map_err(|_| ());
     }
