@@ -22,7 +22,12 @@ fn restore(
     open: impl Fn(&str) -> Option<Zeroizing<String>>,
 ) -> Option<S3Config> {
     let mut cfg: S3Config = serde_json::from_value(row["config"].clone()).ok()?;
-    let prefix = cfg.prefix.as_deref().unwrap_or_default().trim_matches('/');
+    let prefix = cfg
+        .prefix
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/');
     let key = if prefix.is_empty() {
         "netcatty-vault.json".to_owned()
     } else {
@@ -72,7 +77,7 @@ mod tests {
 
     #[test]
     fn s3_preserves_temporary_credentials_only_for_the_original_object() {
-        let draft = json!({"endpoint":"https://store.invalid:9443","bucket":"vaults","region":"local","prefix":"/lab/","forcePathStyle":true});
+        let draft = json!({"endpoint":"https://store.invalid:9443","bucket":"vaults","region":"local","prefix":" /lab/ ","forcePathStyle":true});
         let mut row = json!({"provider":"s3","status":"syncing","config":draft,
             "account":{"id":"vaults@https://store.invalid:9443","name":"vaults (local)"},
             "resourceId":"lab/netcatty-vault.json"});
