@@ -30,6 +30,8 @@ pub(crate) const SEC_APPLE_ARD: u8 = 30;
 pub(crate) const SEC_RA2_256: u8 = 129;
 pub(crate) const SEC_RA2_NE_256: u8 = 130;
 
+pub(crate) const VENCRYPT_NONE: u32 = SEC_NONE as u32;
+pub(crate) const VENCRYPT_VNC_AUTH: u32 = SEC_VNC_AUTH as u32;
 pub(crate) const VENCRYPT_PLAIN: u32 = 256;
 pub(crate) const VENCRYPT_TLS_NONE: u32 = 257;
 pub(crate) const VENCRYPT_TLS_VNC: u32 = 258;
@@ -37,6 +39,13 @@ pub(crate) const VENCRYPT_TLS_PLAIN: u32 = 259;
 pub(crate) const VENCRYPT_X509_NONE: u32 = 260;
 pub(crate) const VENCRYPT_X509_VNC: u32 = 261;
 pub(crate) const VENCRYPT_X509_PLAIN: u32 = 262;
+
+pub(crate) const VENCRYPT_ANON_DH_UNSUPPORTED: &str =
+    "VNC server only offers anonymous-DH VeNCrypt subtypes (TLSNone/TLSVnc/TLSPlain), which are unsupported by TLS";
+
+pub(crate) fn is_vencrypt_anon_dh_error(err: &TransportError) -> bool {
+    matches!(err, TransportError::Unsupported(msg) if msg == VENCRYPT_ANON_DH_UNSUPPORTED)
+}
 
 /// Select the preferred RFB 3.7/3.8 security type, prioritizing encrypted types
 /// (VeNCrypt `19`, RealVNC RA2 `129/5/130/6`, Apple ARD `30`) ahead of plaintext
@@ -80,22 +89,38 @@ pub(crate) fn select_vencrypt_subtype(
     has_username: bool,
     has_password: bool,
 ) -> Result<u32, TransportError> {
-    let order: &[u32] = if has_username {
-        &[
+    let order: &[u32] = match (has_username, has_password) {
+        (true, true) => &[
             VENCRYPT_X509_PLAIN,
             VENCRYPT_X509_VNC,
             VENCRYPT_X509_NONE,
             VENCRYPT_PLAIN,
-        ]
-    } else if has_password {
-        &[
+            VENCRYPT_VNC_AUTH,
+            VENCRYPT_NONE,
+        ],
+        (true, false) => &[
+            VENCRYPT_X509_PLAIN,
+            VENCRYPT_X509_VNC,
+            VENCRYPT_X509_NONE,
+            VENCRYPT_PLAIN,
+            VENCRYPT_NONE,
+            VENCRYPT_VNC_AUTH,
+        ],
+        (false, true) => &[
             VENCRYPT_X509_VNC,
             VENCRYPT_X509_PLAIN,
             VENCRYPT_X509_NONE,
             VENCRYPT_PLAIN,
-        ]
-    } else {
-        &[VENCRYPT_X509_NONE, VENCRYPT_X509_VNC, VENCRYPT_X509_PLAIN]
+            VENCRYPT_VNC_AUTH,
+            VENCRYPT_NONE,
+        ],
+        (false, false) => &[
+            VENCRYPT_X509_NONE,
+            VENCRYPT_X509_VNC,
+            VENCRYPT_X509_PLAIN,
+            VENCRYPT_NONE,
+            VENCRYPT_VNC_AUTH,
+        ],
     };
 
     for &candidate in order {
@@ -109,8 +134,7 @@ pub(crate) fn select_vencrypt_subtype(
         .any(|s| matches!(*s, VENCRYPT_TLS_NONE | VENCRYPT_TLS_VNC | VENCRYPT_TLS_PLAIN))
     {
         return Err(TransportError::Unsupported(
-            "VNC server only offers anonymous-DH VeNCrypt subtypes (TLSNone/TLSVnc/TLSPlain), which are unsupported by TLS"
-                .into(),
+            VENCRYPT_ANON_DH_UNSUPPORTED.into(),
         ));
     }
 
@@ -217,14 +241,18 @@ pub(crate) async fn negotiate_vencrypt(
     .await
     .map_err(|_| TransportError::Timeout("VeNCrypt subtype write timed out".into()))??;
 
-    let mut ack = [0u8; 1];
-    tokio::time::timeout(io_timeout, stream.read_exact(&mut ack))
-        .await
-        .map_err(|_| TransportError::Timeout("VeNCrypt subtype ack timed out".into()))??;
-    if ack[0] != 1 {
-        return Err(TransportError::Auth(format!(
-            "VeNCrypt subtype {selected} rejected by server"
-        )));
+    // Standard RFB subtypes (1=None, 2=VncAuth) do not send a VeNCrypt subtype ack
+    // byte or upgrade to TLS; they proceed directly to standard RFB authentication.
+    if !matches!(selected, VENCRYPT_NONE | VENCRYPT_VNC_AUTH) {
+        let mut ack = [0u8; 1];
+        tokio::time::timeout(io_timeout, stream.read_exact(&mut ack))
+            .await
+            .map_err(|_| TransportError::Timeout("VeNCrypt subtype ack timed out".into()))??;
+        if ack[0] != 1 {
+            return Err(TransportError::Auth(format!(
+                "VeNCrypt subtype {selected} rejected by server"
+            )));
+        }
     }
 
     // 3. TLS Upgrade + TOFU certificate gate for X509 subtypes (260, 261, 262)
@@ -297,14 +325,20 @@ pub(crate) async fn negotiate_vencrypt(
         stream = Box::new(tls_stream);
     }
 
-    // 4. Post-TLS (or Plain) authentication
+    // 4. Post-TLS (or Plain / standard RFB) authentication
     stage("Authenticating VNC session");
     let label = match selected {
+        VENCRYPT_NONE => {
+            if negotiated_minor >= 8 {
+                read_rfb_security_result(&mut stream, negotiated_minor, io_timeout).await?;
+            }
+            "VeNCrypt None"
+        }
         VENCRYPT_X509_NONE => {
             read_rfb_security_result(&mut stream, negotiated_minor, io_timeout).await?;
             "VeNCrypt X509None"
         }
-        VENCRYPT_X509_VNC => {
+        VENCRYPT_X509_VNC | VENCRYPT_VNC_AUTH => {
             let mut challenge = [0u8; 16];
             tokio::time::timeout(io_timeout, stream.read_exact(&mut challenge))
                 .await
@@ -318,7 +352,11 @@ pub(crate) async fn negotiate_vencrypt(
             .await
             .map_err(|_| TransportError::Timeout("VNC challenge write timed out".into()))??;
             read_rfb_security_result(&mut stream, negotiated_minor, io_timeout).await?;
-            "VeNCrypt X509Vnc"
+            if selected == VENCRYPT_X509_VNC {
+                "VeNCrypt X509Vnc"
+            } else {
+                "VeNCrypt VNCAuth"
+            }
         }
         VENCRYPT_X509_PLAIN | VENCRYPT_PLAIN => {
             let user = config.username.as_deref().unwrap_or("").as_bytes();
@@ -849,6 +887,352 @@ mod tests {
         assert_eq!(session.security_label(), Some("Apple ARD"));
         assert_eq!(session.dimensions(), (640, 480));
         let _ = session.close().await;
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn vencrypt_subtype_selection_supports_standard_rfb_and_prioritizes_x509() {
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_TLS_VNC, VENCRYPT_VNC_AUTH], false, true).unwrap(),
+            VENCRYPT_VNC_AUTH
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_TLS_VNC, VENCRYPT_VNC_AUTH], false, false).unwrap(),
+            VENCRYPT_VNC_AUTH
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_TLS_NONE, VENCRYPT_NONE], false, false).unwrap(),
+            VENCRYPT_NONE
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_TLS_NONE, VENCRYPT_NONE], false, true).unwrap(),
+            VENCRYPT_NONE
+        );
+
+        // Standard RFB 2 vs 1 matches top-level select_vnc_security_type preference.
+        let both_standard = [VENCRYPT_TLS_VNC, VENCRYPT_VNC_AUTH, VENCRYPT_NONE];
+        assert_eq!(
+            select_vencrypt_subtype(&both_standard, false, true).unwrap(),
+            VENCRYPT_VNC_AUTH
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&both_standard, false, false).unwrap(),
+            VENCRYPT_NONE
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&both_standard, true, false).unwrap(),
+            VENCRYPT_NONE
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&both_standard, true, true).unwrap(),
+            VENCRYPT_VNC_AUTH
+        );
+
+        // X509 encrypted subtypes remain prioritized ahead of plaintext (256, 2, 1).
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_VNC_AUTH, VENCRYPT_X509_VNC], false, true).unwrap(),
+            VENCRYPT_X509_VNC
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_NONE, VENCRYPT_X509_NONE], false, false).unwrap(),
+            VENCRYPT_X509_NONE
+        );
+        assert_eq!(
+            select_vencrypt_subtype(
+                &[VENCRYPT_NONE, VENCRYPT_VNC_AUTH, VENCRYPT_PLAIN, VENCRYPT_X509_PLAIN],
+                true,
+                true
+            )
+            .unwrap(),
+            VENCRYPT_X509_PLAIN
+        );
+
+        // Existing relative behavior of VENCRYPT_PLAIN (256) is preserved.
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_VNC_AUTH, VENCRYPT_PLAIN], true, true).unwrap(),
+            VENCRYPT_PLAIN
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_VNC_AUTH, VENCRYPT_PLAIN], false, true).unwrap(),
+            VENCRYPT_PLAIN
+        );
+        assert_eq!(
+            select_vencrypt_subtype(&[VENCRYPT_VNC_AUTH, VENCRYPT_PLAIN], false, false).unwrap(),
+            VENCRYPT_VNC_AUTH
+        );
+        let plain_no_creds = select_vencrypt_subtype(&[VENCRYPT_PLAIN], false, false).unwrap_err();
+        assert!(matches!(plain_no_creds, TransportError::Unsupported(_)));
+        assert!(!is_vencrypt_anon_dh_error(&plain_no_creds));
+
+        let anon_only = select_vencrypt_subtype(&[VENCRYPT_TLS_VNC], false, true).unwrap_err();
+        assert!(is_vencrypt_anon_dh_error(&anon_only));
+    }
+
+    async fn serve_vencrypt_subtypes(
+        tcp: &mut tokio::net::TcpStream,
+        rfb_banner: &[u8; 12],
+        top_level: &[u8],
+        subtypes: &[u32],
+    ) {
+        tcp.write_all(rfb_banner).await.unwrap();
+        let mut cv = [0u8; 12];
+        tcp.read_exact(&mut cv).await.unwrap();
+
+        let mut sec_pkt = Vec::with_capacity(1 + top_level.len());
+        sec_pkt.push(top_level.len() as u8);
+        sec_pkt.extend_from_slice(top_level);
+        tcp.write_all(&sec_pkt).await.unwrap();
+
+        let mut chosen = [0u8; 1];
+        tcp.read_exact(&mut chosen).await.unwrap();
+        assert_eq!(chosen[0], SEC_VENCRYPT);
+
+        tcp.write_all(&[0, 2]).await.unwrap();
+        let mut cver = [0u8; 2];
+        tcp.read_exact(&mut cver).await.unwrap();
+        assert_eq!(cver, [0, 2]);
+        tcp.write_all(&[0]).await.unwrap();
+
+        let mut sub_pkt = Vec::with_capacity(1 + subtypes.len() * 4);
+        sub_pkt.push(subtypes.len() as u8);
+        for &sub in subtypes {
+            sub_pkt.extend_from_slice(&sub.to_be_bytes());
+        }
+        tcp.write_all(&sub_pkt).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vnc_vencrypt_standard_vnc_auth_subtype_completes_without_ack_or_tls() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let challenge = [0x37u8; 16];
+        let expected_resp = vnc_des_encrypt_challenge(b"vnc-pass", &challenge);
+
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            serve_vencrypt_subtypes(
+                &mut tcp,
+                b"RFB 003.008\n",
+                &[SEC_VENCRYPT],
+                &[VENCRYPT_TLS_VNC, VENCRYPT_VNC_AUTH],
+            )
+            .await;
+
+            let mut chosen_sub = [0u8; 4];
+            tcp.read_exact(&mut chosen_sub).await.unwrap();
+            assert_eq!(u32::from_be_bytes(chosen_sub), VENCRYPT_VNC_AUTH);
+
+            // Standard RFB VncAuth inside VeNCrypt 0.2: no 1-byte ack, no TLS upgrade.
+            tcp.write_all(&challenge).await.unwrap();
+            let mut resp = [0u8; 16];
+            tcp.read_exact(&mut resp).await.unwrap();
+            assert_eq!(resp, expected_resp);
+            tcp.write_all(&0u32.to_be_bytes()).await.unwrap();
+            finish_rfb_server_init(&mut tcp).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+
+        let cfg = VncConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            password: Some("vnc-pass".into()),
+            connect_timeout_secs: 5,
+            ..Default::default()
+        };
+        let session = VncSession::connect(cfg).await.unwrap();
+        let label = session.security_label().unwrap();
+        assert_eq!(label, "VeNCrypt VNCAuth");
+        assert!(!label.starts_with("VeNCrypt X509"));
+        assert_eq!(session.dimensions(), (640, 480));
+        let _ = session.close().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vnc_vencrypt_standard_none_subtype_completes_for_rfb_38_and_37() {
+        for (banner, send_security_result) in [(b"RFB 003.008\n", true), (b"RFB 003.007\n", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            let server = tokio::spawn(async move {
+                let (mut tcp, _) = listener.accept().await.unwrap();
+                serve_vencrypt_subtypes(
+                    &mut tcp,
+                    banner,
+                    &[SEC_VENCRYPT],
+                    &[VENCRYPT_TLS_NONE, VENCRYPT_NONE],
+                )
+                .await;
+
+                let mut chosen_sub = [0u8; 4];
+                tcp.read_exact(&mut chosen_sub).await.unwrap();
+                assert_eq!(u32::from_be_bytes(chosen_sub), VENCRYPT_NONE);
+
+                // Standard RFB None inside VeNCrypt 0.2: no 1-byte ack, no TLS upgrade;
+                // SecurityResult is sent only on RFB 3.8+.
+                if send_security_result {
+                    tcp.write_all(&0u32.to_be_bytes()).await.unwrap();
+                }
+                finish_rfb_server_init(&mut tcp).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            });
+
+            let cfg = VncConfig {
+                hostname: "127.0.0.1".into(),
+                port,
+                connect_timeout_secs: 5,
+                ..Default::default()
+            };
+            let session = VncSession::connect(cfg).await.unwrap();
+            let label = session.security_label().unwrap();
+            assert_eq!(label, "VeNCrypt None");
+            assert!(!label.starts_with("VeNCrypt X509"));
+            assert_eq!(session.dimensions(), (640, 480));
+            let _ = session.close().await;
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn vnc_vencrypt_anon_dh_only_without_alternative_returns_unsupported() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            serve_vencrypt_subtypes(
+                &mut tcp,
+                b"RFB 003.008\n",
+                &[SEC_VENCRYPT],
+                &[VENCRYPT_TLS_VNC],
+            )
+            .await;
+
+            let mut leaked = Vec::new();
+            let _ = tcp.read_to_end(&mut leaked).await;
+            assert!(leaked.is_empty(), "client must not send subtype or credentials");
+        });
+
+        let cfg = VncConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            password: Some("secret".into()),
+            connect_timeout_secs: 5,
+            ..Default::default()
+        };
+        let err = VncSession::connect(cfg).await.err().unwrap();
+        assert!(is_vencrypt_anon_dh_error(&err), "unexpected error: {err:?}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vnc_vencrypt_anon_dh_only_retries_once_without_vencrypt_when_fallback_exists() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let challenge = [0x5au8; 16];
+        let expected_resp = vnc_des_encrypt_challenge(b"fallback-pass", &challenge);
+
+        let server = tokio::spawn(async move {
+            // Attempt 1: server offers [VeNCrypt, VncAuth]; inside VeNCrypt only anon-DH 258.
+            let (mut tcp1, _) = listener.accept().await.unwrap();
+            serve_vencrypt_subtypes(
+                &mut tcp1,
+                b"RFB 003.008\n",
+                &[SEC_VENCRYPT, SEC_VNC_AUTH],
+                &[VENCRYPT_TLS_VNC],
+            )
+            .await;
+            let mut leaked = Vec::new();
+            let _ = tcp1.read_to_end(&mut leaked).await;
+            assert!(leaked.is_empty(), "attempt 1 must abort before sending subtype/credentials");
+
+            // Attempt 2: client retries once excluding SEC_VENCRYPT and picks SEC_VNC_AUTH.
+            let (mut tcp2, _) = listener.accept().await.unwrap();
+            tcp2.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut cv = [0u8; 12];
+            tcp2.read_exact(&mut cv).await.unwrap();
+            tcp2.write_all(&[2, SEC_VENCRYPT, SEC_VNC_AUTH]).await.unwrap();
+            let mut chosen = [0u8; 1];
+            tcp2.read_exact(&mut chosen).await.unwrap();
+            assert_eq!(chosen[0], SEC_VNC_AUTH);
+
+            tcp2.write_all(&challenge).await.unwrap();
+            let mut resp = [0u8; 16];
+            tcp2.read_exact(&mut resp).await.unwrap();
+            assert_eq!(resp, expected_resp);
+            tcp2.write_all(&0u32.to_be_bytes()).await.unwrap();
+            finish_rfb_server_init(&mut tcp2).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+
+        let cfg = VncConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            password: Some("fallback-pass".into()),
+            connect_timeout_secs: 5,
+            ..Default::default()
+        };
+        let session = VncSession::connect(cfg).await.unwrap();
+        assert_eq!(session.security_label(), Some("VNCAuth"));
+        assert_eq!(session.dimensions(), (640, 480));
+        let _ = session.close().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vnc_vencrypt_cert_rejection_does_not_fallback_to_plaintext() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = test_tls_acceptor();
+
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            serve_vencrypt_subtypes(
+                &mut tcp,
+                b"RFB 003.008\n",
+                &[SEC_VENCRYPT, SEC_VNC_AUTH],
+                &[VENCRYPT_X509_VNC],
+            )
+            .await;
+            let mut chosen_sub = [0u8; 4];
+            tcp.read_exact(&mut chosen_sub).await.unwrap();
+            assert_eq!(u32::from_be_bytes(chosen_sub), VENCRYPT_X509_VNC);
+            tcp.write_all(&[1]).await.unwrap();
+
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            let mut leaked = Vec::new();
+            let _ = tls.read_to_end(&mut leaked).await;
+            assert!(leaked.is_empty());
+
+            // Confirm no second fallback connection is opened after certificate rejection.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err(),
+                "must not redial plaintext fallback after certificate rejection"
+            );
+        });
+
+        let (tx, rx) = async_channel::bounded(16);
+        let cfg = VncConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            password: Some("secret".into()),
+            connect_timeout_secs: 5,
+            ..Default::default()
+        };
+        let connect_fut = VncSession::connect_over(cfg, Some(tx), DesktopRoute::Direct);
+        let reject_fut = async {
+            loop {
+                if let Ok(RemoteDesktopEvent::CertificatePrompt { respond, .. }) = rx.recv().await {
+                    respond.send(false).await.unwrap();
+                    break;
+                }
+            }
+        };
+
+        let (res, ()) = tokio::join!(connect_fut, reject_fut);
+        assert!(matches!(res, Err(TransportError::HostKeyRejected(_))));
         server.await.unwrap();
     }
 }
