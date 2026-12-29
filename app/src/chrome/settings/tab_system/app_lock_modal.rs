@@ -6,15 +6,17 @@ pub(super) fn open_app_lock_dialog(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-        let input_owner = window.window_handle().window_id();
+    let input_owner = window.window_handle().window_id();
+    let messages = crate::chrome::i18n::Messages::current(cx);
     UiInputRegistry::remove_prefix(input_owner, "settings.applock.", &mut *cx);
     view.state.app_lock_dialog_mode = Some(mode);
     view.state.app_lock_dialog_error = None;
-    let first_key = match mode {
-        AppLockDialogMode::Setup => "settings.applock.new",
-        AppLockDialogMode::Change | AppLockDialogMode::Disable => "settings.applock.current",
+    let (first_key, placeholder) = match mode {
+        AppLockDialogMode::Setup => ("settings.applock.new", "settings.appLock.newPasswordPlaceholder"),
+        AppLockDialogMode::Change => ("settings.applock.current", "settings.appLock.currentPasswordForChangePlaceholder"),
+        AppLockDialogMode::Disable => ("settings.applock.current", "settings.appLock.currentPasswordForDisablePlaceholder"),
     };
-    let _ = UiInputRegistry::ensure_masked(first_key, "", "Enter password", window, &mut *cx);
+    let _ = UiInputRegistry::ensure_masked(first_key, "", messages.text(placeholder), window, &mut *cx);
     UiInputRegistry::focus(first_key, window, &mut *cx);
     cx.notify();
 }
@@ -25,7 +27,8 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> Option<AnyElement> {
-        let input_owner = window.window_handle().window_id();
+    let input_owner = window.window_handle().window_id();
+    let messages = crate::chrome::i18n::Messages::current(cx);
     let mode = view.state.app_lock_dialog_mode?;
     let saving=view.state.app_lock_saving;
     let tokens = view.tokens(cx).security_surface();
@@ -34,48 +37,52 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
     let current_state = UiInputRegistry::ensure_masked(
         "settings.applock.current",
         "",
-        "Current master password",
+        messages.text(if matches!(mode, AppLockDialogMode::Disable) {
+            "settings.appLock.currentPasswordForDisablePlaceholder"
+        } else {
+            "settings.appLock.currentPasswordForChangePlaceholder"
+        }),
         window,
         &mut *cx,
     );
     let new_state = UiInputRegistry::ensure_masked(
         "settings.applock.new",
         "",
-        "New master password (min 4 characters)",
+        messages.text("settings.appLock.newPasswordPlaceholder"),
         window,
         &mut *cx,
     );
     let confirm_state = UiInputRegistry::ensure_masked(
         "settings.applock.confirm",
         "",
-        "Confirm new master password",
+        messages.text("settings.appLock.confirmPasswordPlaceholder"),
         window,
         &mut *cx,
     );
 
     let (title, description, submit_label, submit_variant) = match mode {
         AppLockDialogMode::Setup => (
-            "Set Master Password",
-            "Protect Netcatty with a PBKDF2-HMAC-SHA256 master password. Plaintext passwords are never stored.",
-            "Enable App Lock",
+            "settings.appLock.setupPasswordTitle",
+            "settings.appLock.setupPasswordDescription",
+            "settings.appLock.savePassword",
             NcButtonVariant::Default,
         ),
         AppLockDialogMode::Change => (
-            "Change Master Password",
-            "Verify your current master password and choose a new one.",
-            "Update Password",
+            "settings.appLock.changePasswordTitle",
+            "settings.appLock.changePasswordDescription",
+            "settings.appLock.replacePassword",
             NcButtonVariant::Default,
         ),
         AppLockDialogMode::Disable => (
-            "Disable App Lock",
-            "Confirm your current master password to remove App Lock protection.",
-            "Disable App Lock",
+            "settings.appLock.disableTitle",
+            "settings.appLock.disableDescription",
+            "settings.appLock.disable",
             NcButtonVariant::Destructive,
         ),
     };
 
-    let mut dialog = NcDialog::new("settings-applock-dialog", title, &ui)
-        .description(description)
+    let mut dialog = NcDialog::new("settings-applock-dialog", messages.text(title), &ui)
+        .description(messages.text(description))
         .width(440.0)
         .hide_close_button(saving).dismiss_on_escape(!saving).dismiss_on_backdrop(!saving)
         .on_close(cx.listener(move |this, _, _, cx| {
@@ -87,7 +94,7 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
 
     if matches!(mode, AppLockDialogMode::Change | AppLockDialogMode::Disable) {
         dialog = dialog.child(
-            NcField::new("Current Password", &ui)
+            NcField::new(messages.text("settings.appLock.currentPassword"), &ui)
                 .required(true)
                 .control(
                     NcInput::new(&current_state, &ui)
@@ -100,7 +107,7 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
     if matches!(mode, AppLockDialogMode::Setup | AppLockDialogMode::Change) {
         dialog = dialog
             .child(
-                NcField::new("New Password", &ui)
+                NcField::new(messages.text("settings.appLock.newPassword"), &ui)
                     .required(true)
                     .control(
                         NcInput::new(&new_state, &ui)
@@ -109,7 +116,7 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                     ),
             )
             .child(
-                NcField::new("Confirm Password", &ui)
+                NcField::new(messages.text("settings.appLock.confirmPassword"), &ui)
                     .required(true)
                     .control(
                         NcInput::new(&confirm_state, &ui)
@@ -145,7 +152,7 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                 NcButton::new("applock-dialog-cancel", &ui).disabled(saving)
                     .variant(NcButtonVariant::Outline)
                     .size(NcButtonSize::Sm)
-                    .label("Cancel")
+                    .label(messages.text("common.cancel"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.app_lock_dialog_mode = None;
                         this.state.app_lock_dialog_error = None;
@@ -157,7 +164,11 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                 NcButton::new("applock-dialog-submit", &ui).disabled(saving)
                     .variant(submit_variant)
                     .size(NcButtonSize::Sm)
-                    .label(submit_label)
+                    .label(messages.text(match (saving, mode) {
+                        (true, AppLockDialogMode::Disable) => "settings.appLock.disabling",
+                        (true, _) => "settings.appLock.savingPassword",
+                        _ => submit_label,
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let current = UiInputRegistry::value(input_owner, "settings.applock.current", &*cx);
                         let next_pw = UiInputRegistry::value(input_owner, "settings.applock.new", &*cx);
@@ -172,13 +183,13 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                         );
                         if let Err(err) = validation {
                             this.state.app_lock_dialog_error =
-                                Some(map_app_lock_change_error(err).to_string());
+                                Some(messages.text(map_app_lock_change_error(err)).to_string());
                             cx.notify();
                             return;
                         }
 
                         let Some(profile)=this.settings_runtime.as_ref().map(|s|s.root_dir().to_owned()) else {
-                            this.state.app_lock_dialog_error=Some("Settings are unavailable.".into());cx.notify();return;
+                            this.state.app_lock_dialog_error=Some(messages.text("toast.settingsUnavailable").into());cx.notify();return;
                         };
                         if this.state.app_lock_saving {return;}
                         this.state.app_lock_saving=true;
@@ -204,6 +215,9 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                                         view.state.app_lock_dialog_error=None;
                                         UiInputRegistry::remove_prefix(input_owner, "settings.applock.", &mut *cx);
                                         cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(profile));
+                                    }
+                                    Ok(Err(netcatty_domain::DomainError::Validation(reason))) if reason == "Current master password is incorrect." => {
+                                        view.state.app_lock_dialog_error = Some(messages.text("settings.appLock.validation.incorrect").into());
                                     }
                                     Ok(Err(e))=>{view.state.app_lock_dialog_error=Some(e.to_string());}
                                     Err(e)=>{view.state.app_lock_dialog_error=Some(e.to_string());}

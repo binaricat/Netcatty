@@ -696,14 +696,11 @@ fn app_lock_timeout_and_typed_error_mapping_match_official_spec() {
         ),
         Err(super::AppLockChangeError::Incorrect)
     );
-    assert!(
-        super::map_app_lock_change_error(super::AppLockChangeError::Locked)
-            .contains("Unlock")
-    );
-    assert!(
-        super::map_app_lock_change_error(super::AppLockChangeError::Unsupported)
-            .contains("unavailable")
-    );
+    let messages = crate::chrome::i18n::Messages::for_locale("zh-CN");
+    let error = |err| messages.text(super::map_app_lock_change_error(err));
+    assert_eq!(error(super::AppLockChangeError::Locked), "请先解锁 Netcatty，再更改系统解锁。");
+    assert_eq!(error(super::AppLockChangeError::Unsupported), "此设备当前无法使用系统解锁。");
+    assert_eq!(error(super::AppLockChangeError::Mismatch), "两次输入的新密码不一致。");
 }
 
 #[test]

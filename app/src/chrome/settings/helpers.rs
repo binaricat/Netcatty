@@ -129,14 +129,14 @@ pub enum AppLockChangeError {
 
 pub fn map_app_lock_change_error(err: AppLockChangeError) -> &'static str {
     match err {
-        AppLockChangeError::EmptyCurrent => "Enter your current master password.",
-        AppLockChangeError::EmptyNext => "Enter a new master password.",
-        AppLockChangeError::Mismatch => "Passwords do not match.",
-        AppLockChangeError::Incorrect => "Current master password is incorrect.",
+        AppLockChangeError::EmptyCurrent => "settings.appLock.validation.currentRequired",
+        AppLockChangeError::EmptyNext => "settings.appLock.validation.newRequired",
+        AppLockChangeError::Mismatch => "settings.appLock.validation.mismatch",
+        AppLockChangeError::Incorrect => "settings.appLock.validation.incorrect",
         #[cfg(test)]
-        AppLockChangeError::Locked => "Unlock the app before changing system unlock settings.",
+        AppLockChangeError::Locked => "settings.appLock.systemUnlock.locked",
         #[cfg(test)]
-        AppLockChangeError::Unsupported => "System unlock is unavailable on this device.",
+        AppLockChangeError::Unsupported => "settings.appLock.systemUnlock.unavailable",
     }
 }
 
