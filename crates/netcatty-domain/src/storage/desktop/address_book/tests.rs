@@ -888,7 +888,7 @@ fn same_profile_does_not_admit_opaque_execution_or_redirect_routes() {
 }
 
 #[test]
-fn disabled_orphan_exception_requires_same_profile_and_both_flags_off() {
+fn same_profile_disables_orphans_without_relaxing_cross_profile_or_target_checks() {
     let mut data = SyncPayload::default();
     transfer_same_profile(
         &mut data,
@@ -915,8 +915,10 @@ fn disabled_orphan_exception_requires_same_profile_and_both_flags_off() {
         for value in [json!(true), Value::Null] {
             let mut row = rule.clone();
             row[field] = value;
-            assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 1);
-            assert!(data.port_forwarding_rules.is_empty());
+            assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 0);
+            let saved = &data.port_forwarding_rules[0];
+            assert_eq!(saved.auto_start, Some(false));
+            assert_eq!(saved.auto_reconnect, Some(false));
         }
     }
 }
@@ -959,7 +961,10 @@ fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
     let dangling = rule("dynamic", "missing");
     assert_eq!(
         forwards::transfer_same_profile(&mut data, vec![dangling], |_| panic!()),
-        1
+        0
     );
-    assert!(data.port_forwarding_rules.is_empty());
+    let saved = &data.port_forwarding_rules[0];
+    assert_eq!(saved.host_id.as_deref(), Some("missing"));
+    assert_eq!(saved.auto_start, Some(false));
+    assert_eq!(saved.auto_reconnect, Some(false));
 }

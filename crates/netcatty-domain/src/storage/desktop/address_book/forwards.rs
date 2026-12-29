@@ -97,13 +97,12 @@ fn transfer_checked(
                 Some(host)
                     if host.serial_config.is_none()
                         && host.protocol.as_ref().is_none_or(|p| p.built_in().is_some() && p.as_str() != "local") => {}
-                // Electron can retain a rule after its host is deleted. Keep an
-                // explicitly disabled rule editable, without binding it to another host.
-                None if same_profile
-                    && !id.trim().is_empty()
-                    && rule.auto_start == Some(false)
-                    && rule.auto_reconnect == Some(false) =>
-                {}
+                // Electron leaves rules behind on host deletion. Preserve the
+                // reference for editing, but revoke both automatic actions.
+                None if same_profile && !id.trim().is_empty() => {
+                    rule.auto_start = Some(false);
+                    rule.auto_reconnect = Some(false);
+                }
                 _ => return None,
             }
             Some(crate::credentials::to_persisted_port_forwarding_rule(&rule))

@@ -178,7 +178,7 @@ fn malformed_system_preferences_are_only_repaired_in_a_new_seed() {
 }
 
 #[test]
-fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
+fn first_run_keeps_forwards_inactive_after_their_host_was_deleted() {
     let root = std::env::temp_dir()
         .canonicalize()
         .unwrap()
@@ -188,7 +188,11 @@ fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
          "remoteHost":"db.invalid","remotePort":5432,"hostId":"deleted","createdAt":1,
          "autoStart":false,"autoReconnect":false,"status":"active"},
         {"id":"socks","label":"SOCKS","type":"dynamic","bindAddress":"127.0.0.1",
-         "localPort":1080,"hostId":"ssh","createdAt":2,"autoStart":true}
+         "localPort":1080,"hostId":"ssh","createdAt":2,"autoStart":true},
+        {"id":"old","label":"Old","type":"dynamic","bindAddress":"127.0.0.1",
+         "localPort":1081,"hostId":"deleted","createdAt":3,"autoStart":true,"autoReconnect":true},
+        {"id":"legacy","label":"Legacy","type":"remote","bindAddress":"127.0.0.1",
+         "localPort":1082,"remoteHost":"db.invalid","remotePort":5432,"hostId":"deleted","createdAt":4}
     ]);
     install_fixture(
         &root,
@@ -209,9 +213,19 @@ fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
     assert_eq!(report.skipped_forwards, 0);
     store.confirm_desktop_import().unwrap();
 
+    assert!(!FileVaultStore::desktop_import_incomplete(&native));
     let reopened = FileVaultStore::with_dir(native);
-    let rules = reopened.load_snapshot().unwrap().payload.port_forwarding_rules;
-    assert_eq!(rules.len(), 2);
+    let snapshot = reopened.load_snapshot().unwrap();
+    assert_eq!(snapshot.payload.hosts.len(), 1);
+    assert!(snapshot.manual_forward_ids.is_empty());
+    let rules = snapshot.payload.port_forwarding_rules;
+    assert_eq!(rules.len(), 4);
+    for rule in &rules[2..] {
+        assert_eq!(rule.host_id.as_deref(), Some("deleted"));
+        assert_eq!(rule.auto_start, Some(false));
+        assert_eq!(rule.auto_reconnect, Some(false));
+        assert_eq!(rule.status, crate::models::PortForwardStatus::Inactive);
+    }
     assert_eq!(rules[0].host_id.as_deref(), Some("deleted"));
     assert_eq!(rules[0].auto_start, Some(false));
     assert_eq!(rules[0].auto_reconnect, Some(false));
@@ -226,6 +240,12 @@ fn first_run_keeps_a_disabled_forward_after_its_host_was_deleted() {
     assert_eq!(saved.payload.port_forwarding_rules, rules);
     assert_eq!(saved.manual_forward_ids, ["socks"]);
     assert!(serde_json::to_value(saved.payload).unwrap().get("manualForwardIds").is_none());
+    reopened.edit_snapshot(|s| {
+        s.payload.port_forwarding_rules.clear();
+        Ok(())
+    }).unwrap();
+    assert!(reopened.import_from(&root, || panic!(), |_| panic!()).unwrap().is_none());
+    assert!(reopened.load_snapshot().unwrap().payload.port_forwarding_rules.is_empty());
     fs::remove_dir_all(root).unwrap();
 }
 

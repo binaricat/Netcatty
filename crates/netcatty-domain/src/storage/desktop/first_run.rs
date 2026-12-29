@@ -421,7 +421,12 @@ impl FileVaultStore {
         if partial || retry {
             envelope.settings.external_mcp_enabled = false;
         }
+        // Only restore preferences for rules whose original host still exists.
+        let hosts: std::collections::HashSet<_> = payload.hosts.iter().map(|h| h.id.as_str()).collect();
         for rule in &mut payload.port_forwarding_rules {
+            if !rule.host_id.as_deref().is_some_and(|id| hosts.contains(id)) {
+                continue;
+            }
             if let Some(&(start, reconnect)) = original_flags.get(&rule.id) {
                 if start == Some(true) && (partial || retry || rule.auto_start != Some(true)) {
                     snapshot.manual_forward_ids.push(rule.id.clone());
