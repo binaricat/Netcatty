@@ -102,25 +102,9 @@ fn totp_recovery_guidance_only_identifies_unsupported_syntax() {
 }
 
 #[test]
-fn credentials_require_both_encrypted_source_and_device_protection() {
-    for (protected, value) in [(false, "enc:v1:YWJj"), (true, "plaintext"), (true, "enc:v1:!")] {
-        let mut doc = json!({"payload":{"proxyProfiles":[{"config":{"password":value}}]}});
-        assert!(credentials::open(Path::new(""), &mut doc, protected).is_err());
-        #[cfg(target_os = "linux")]
-        {
-            let mut doc = json!({"payload":{"hosts":[{"totp":{"uri":value}}]}});
-            assert!(credentials::open(Path::new(""), &mut doc, protected).is_err());
-        }
-    }
-}
-
-#[test]
-fn same_profile_import_allows_local_key_reference_not_portable_backup() {
+fn portable_backup_rejects_local_key_references() {
     let mut payload = SyncPayload::default();
     payload.keys.push(serde_json::from_value(json!({"id":"k", "label":"fixture", "type":"ED25519", "privateKey":"", "filePath":"~/.ssh/fixture key", "source":"reference", "category":"key", "created":1})).unwrap());
     payload.hosts.push(serde_json::from_value(json!({"id":"h", "hostname":"fixture.invalid", "label":"fixture", "authMethod":"key", "identityFileId":"k", "identityFilePaths":["~/.ssh/fixture key"]})).unwrap());
     assert!(credentials::validate(&payload).is_err());
-    credentials::validate_same_profile(&payload).unwrap();
-    payload.keys[0].file_path = Some("bad\npath".into());
-    assert!(credentials::validate_same_profile(&payload).is_err());
 }

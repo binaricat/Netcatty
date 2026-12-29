@@ -1,10 +1,10 @@
 use super::*;
-use crate::models::{HostAuthMethod, IdentityAuthMethod, KeyCategory, KeySource};
+use crate::models::{HostAuthMethod, IdentityAuthMethod, KeySource};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
-pub(super) mod recovery;
-pub(super) use recovery::open_file_passphrases;
+#[cfg(all(test, target_os = "linux"))]
+mod kwallet;
 
 pub(in crate::storage::desktop) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>, DomainError> {
     let state = load(root)?;
@@ -12,31 +12,13 @@ pub(in crate::storage::desktop) fn open_backup(root: &Path, blob: &[u8]) -> Resu
 }
 
 pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
-    validate_checked(payload, false)
-}
-
-#[cfg(test)]
-pub(super) fn validate_same_profile(payload: &SyncPayload) -> Result<(), DomainError> {
-    validate_checked(payload, true)
-}
-
-fn valid_key(key: &crate::models::SshKey, same_profile: bool) -> bool {
-    if !key.extras.is_empty() && (!same_profile || !key.extras.iter().all(|(k, v)| address_book::metadata(k, v))) {
-        return false;
-    }
-    if key.source != KeySource::Reference {
-        return !key.private_key.is_empty();
-    }
-    same_profile && key.category == KeyCategory::Key && key.private_key.is_empty()
-        && key.file_path.as_deref().is_some_and(address_book::valid_reference_path)
-}
-
-fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), DomainError> {
     let mut keys = HashSet::new();
     for key in &payload.keys {
         if key.id.trim().is_empty()
             || !keys.insert(key.id.as_str())
-            || !valid_key(key, same_profile)
+            || !key.extras.is_empty()
+            || key.source == KeySource::Reference
+            || key.private_key.is_empty()
         {
             return Err(invalid());
         }
@@ -60,7 +42,6 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
             &h.identity_id,
             &h.telnet_identity_id,
             &h.identity_file_id,
-            &h.identity_file_paths,
             h.auth_method,
         )
     });
@@ -69,11 +50,10 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
             &g.identity_id,
             &g.telnet_identity_id,
             &g.identity_file_id,
-            &g.identity_file_paths,
             g.auth_method,
         )
     });
-    for (identity, telnet, key, paths, method) in hosts.chain(groups) {
+    for (identity, telnet, key, method) in hosts.chain(groups) {
         if [identity, telnet].into_iter().any(|v| {
             v.as_deref()
                 .is_some_and(|id| !id.is_empty() && !identities.contains(id))
@@ -84,10 +64,7 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
                 method,
                 Some(HostAuthMethod::Key | HostAuthMethod::Certificate)
             ) && key.as_deref().unwrap_or_default().is_empty()
-                && identity.as_deref().unwrap_or_default().is_empty()
-                && !(same_profile && method == Some(HostAuthMethod::Key)
-                    && paths.as_ref().is_some_and(|v| !v.is_empty()
-                        && v.iter().all(|p| address_book::valid_reference_path(p)))))
+                && identity.as_deref().unwrap_or_default().is_empty())
         {
             return Err(invalid());
         }
@@ -95,42 +72,17 @@ fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), Dom
     Ok(())
 }
 
-// Only provider records, their selected model and web-search config are carried.
-// External agent commands, executable definitions, and cloud sign-ins remain local.
-pub(super) fn reprotect_ai(
-    root: &Path, mut ai: Value, envelope: &mut SettingsDiskEnvelope, device: Option<&std::sync::Arc<Device>>,
-    partial: &mut bool,
-) -> Result<(), DomainError> {
-    if ai.as_object().is_some_and(|map| map.is_empty()) { return Ok(()); }
-    let device = device.ok_or_else(invalid)?;
-    let source = recovery::SourceCache::new();
-    recovery::filter_ai(root, &source, &mut ai, partial)?;
-    let target = ProfileSecrets::new(device.clone(), "ai");
-    let mut payload = SyncPayload::default();
-    payload.raw_settings_json = Some(json!({"ai": ai}));
-    super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
-        source.get().and_then(Option::as_ref).ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
-    })?;
-    let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
-        .and_then(Value::as_object).ok_or_else(invalid)?;
-    // Keep the native security defaults and settings already seeded separately.
-    let mut local = serde_json::to_value(&envelope.settings.ai).map_err(|_| invalid())?;
-    let local = local.as_object_mut().ok_or_else(invalid)?;
-    for &(_, field) in electron::AI {
-        if let Some(value) = incoming.get(field) { local.insert(field.into(), value.clone()); }
-    }
-    envelope.settings.ai = serde_json::from_value(Value::Object(local.clone())).map_err(|_| invalid())?;
-    Ok(())
-}
-
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];
+#[cfg(target_os = "linux")]
 const FIELDS: [&str; 6] = ["/password", "/telnetPassword", "/proxyConfig/password", "/config/password", "/privateKey", "/passphrase"];
 
+#[cfg(target_os = "linux")]
 fn paths(collection: &str) -> impl Iterator<Item = &'static str> {
     FIELDS.into_iter().chain((collection == "hosts").then_some("/totp/uri"))
 }
 
+#[cfg(target_os = "linux")]
 fn check_totp(row: &Value) -> Result<(), DomainError> {
     use crate::totp::TotpEngine;
     let Some(config) = row.get("totp").filter(|v| !v.is_null()) else { return Ok(()) };
@@ -146,21 +98,6 @@ fn check_totp(row: &Value) -> Result<(), DomainError> {
                 return Err(DomainError::UnsupportedTotpPrompt);
             }
             return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(super) fn open(root: &Path, doc: &mut Value, protected: bool) -> Result<(), DomainError> {
-    let source = recovery::SourceCache::new();
-    for name in COLLECTIONS {
-        if let Some(rows) = doc["payload"].get_mut(name).and_then(Value::as_array_mut) {
-            for row in rows {
-                if !recovery::open_row(root, &source, protected, name, row)? {
-                    return Err(invalid());
-                }
-            }
         }
     }
     Ok(())

@@ -4,8 +4,6 @@
 pub(super) mod forwards;
 mod routes;
 mod same_profile;
-#[cfg(any(windows, target_os = "linux"))]
-pub(super) use same_profile::metadata;
 #[cfg(test)]
 mod tests;
 use super::*;

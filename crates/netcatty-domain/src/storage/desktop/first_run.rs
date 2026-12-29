@@ -1,7 +1,7 @@
 //! Verify the installed profile before mounting its shared database.
-mod collections;
 pub(super) mod credentials;
 pub(super) use credentials::open_backup as open_sync_password;
+#[cfg(target_os = "linux")]
 mod health;
 #[cfg(target_os = "linux")]
 mod export;
@@ -33,20 +33,6 @@ pub(super) fn electron_root() -> Option<PathBuf> {
     return dirs::config_dir().map(|base| base.join(ELECTRON_NAME));
 }
 
-// Electron restarts its local bridge only for an explicit Always-on + enabled
-// pair. Keep this out of generic preference seeding, portable profiles and
-// backup restores. HTTP listeners and client grants still require local opt-in.
-fn persistent_mcp_enabled(
-    db: &Db,
-    prefs: &SettingsDiskEnvelope,
-    root: &Path,
-    account_config: Option<&Path>,
-) -> bool {
-    account_config.is_some_and(|dir| root == dir.join(ELECTRON_NAME))
-        && prefs.local_ui.get(chat::MCP_MODE).and_then(Value::as_str) == Some("persistent")
-        && matches!(db.read("netcatty_ai_external_mcp_enabled_v1"), Ok(Some(raw)) if raw == "true")
-}
-
 fn inherit_update_opt_out(root: &Path, prefs: &mut SettingsDiskEnvelope) {
     use std::io::Read;
     let Ok(file) = indexed_db::open(&root.join("auto-update-pref.json")) else {
@@ -66,7 +52,6 @@ fn inherit_update_opt_out(root: &Path, prefs: &mut SettingsDiskEnvelope) {
 }
 
 impl FileVaultStore {
-    // A settings file alone would make fresh() reject a later vault migration.
     pub fn seed_update_opt_out(local: &Path, initial: &mut SettingsDiskEnvelope) {
         if crate::profile_directory::profile_directory().as_deref() != Some(local)
             || local.join(SETTINGS_FILE_NAME).try_exists().unwrap_or(true)
@@ -92,8 +77,9 @@ impl FileVaultStore {
         }
         let db = Db::open(root)?;
         check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
-        let count = |name| db.records(name, &mut false).unwrap_or_default()
-            .iter().filter(|item| item.is_object()).count();
+        let count = |name| db.read(name).ok().flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+            .unwrap_or_default().iter().filter(|item| item.is_object()).count();
         let counts = [
             count("netcatty_hosts_v1"),
             count("netcatty_notes_v1"),

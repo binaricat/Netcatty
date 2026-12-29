@@ -265,11 +265,6 @@ impl ProfileSecrets {
     fn location(&self, key: &str) -> Result<(PathBuf, String), DomainError> {
         Ok((Self::slot_path(&self.device()?.root, self.namespace, key), Self::context(self.namespace, key)))
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(super) fn stage_value(&self, key: &str, value: &str) -> Result<String, DomainError> {
-        let (_, aad) = self.location(key)?;
-        self.device()?.seal(&aad, value.as_bytes())
-    }
 }
 impl SecretStore for ProfileSecrets {
     fn protection_available(&self, refresh: bool) -> Option<bool> {
