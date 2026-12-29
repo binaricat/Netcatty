@@ -507,7 +507,6 @@ impl SettingsRuntime {
     pub fn save(&self) -> Result<(), DomainError> {
         let mut json = serde_json::to_value(&self.envelope).map_err(|e| DomainError::Storage(e.to_string()))?;
         if netcatty_domain::FileVaultStore::desktop_lock_path(&self.root_dir).is_some() {
-            #[cfg(target_os="macos")]
             netcatty_domain::FileVaultStore::save_desktop_ai(
                 &self.root_dir, &self.view_baseline.ai, &mut json["settings"]["ai"]
             )?;

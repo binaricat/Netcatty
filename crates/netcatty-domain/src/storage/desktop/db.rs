@@ -218,6 +218,12 @@ impl Db {
             let mut options = WriteOptions::new();
             options.sync = true;
             db.0.write(options, &batch).map_err(|_| invalid())?;
+            #[cfg(all(target_os = "linux", not(test)))]
+            if crate::profile_directory::profile_directory().as_deref() == Some(root)
+                && !root.join("Local State").try_exists().unwrap_or(true)
+            {
+                Fields::initialize_fresh();
+            }
         }
         Ok(db)
     }
