@@ -25,13 +25,15 @@ fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String
     let text = read_secret(root, source, value)?;
     // A readable Electron key does not imply permission to create the native
     // key. Keep the owner pending rather than persisting a cleared credential.
+    target_ready(source).then_some(text)
+}
+
+fn target_ready(source: &SourceCache) -> bool {
     #[cfg(target_os = "linux")]
     if let Some(device) = &source.device {
-        if !source.target.get_or_init(|| device.prepare_import_key()) {
-            return None;
-        }
+        return *source.target.get_or_init(|| device.prepare_import_key());
     }
-    Some(text)
+    true
 }
 
 fn read_secret(root: &Path, source: &SourceCache, value: &Value) -> Option<String> {
@@ -302,14 +304,18 @@ pub(in super::super) fn open_file_passphrases(
     if file.entries.is_empty() {
         return Ok(None);
     }
+    // Even a map containing only empty passphrases is sealed as one slot.
+    if !target_ready(source) {
+        *partial = true;
+        return Ok(None);
+    }
     serde_json::to_string(&file)
         .map(Zeroizing::new)
         .map(Some)
         .map_err(|_| invalid())
 }
 
-// Check the source only. The strict backup codec subsequently seals and
-// verifies every retained field; no target error is treated as recoverable.
+// The strict backup codec subsequently seals and verifies every retained field.
 pub(super) fn filter_ai(
     root: &Path,
     source: &SourceCache,

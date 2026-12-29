@@ -248,6 +248,10 @@ fn unreadable_source_or_unwritable_target_defers_only_credential_owners() {
     recover_with_source(root, &mut pending, true, &mut partial, &cache()).unwrap();
     assert!(partial);
     assert_eq!(pending, unavailable);
+    partial = false;
+    assert!(open_file_passphrases(root, Some(r#"{"/good":""}"#), true, &mut partial, &cache())
+        .unwrap().is_none());
+    assert!(partial);
     fs::remove_dir(native.join("storage-key.lock")).unwrap();
     let source = cache();
     partial = false;
