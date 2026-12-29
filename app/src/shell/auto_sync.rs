@@ -298,22 +298,10 @@ impl NetcattyShell {
                         if settings.active_restore_deadline(chrono::Utc::now().timestamp_millis()).is_some() {
                             return Ok((None, false));
                         }
-                        let enabled = settings.auto_sync_enabled();
-                        let should_sync = match action {
-                            Tick::Edits => enabled,
-                            Tick::Inspect => matches!(inspection, CloudInspection::Changed | CloudInspection::InspectMirrors)
-                                && (enabled
-                                    || !sync
-                                        .replica_status(
-                                            &sync
-                                                .unlocked_credentials()
-                                                .ok_or(
-                                                    netcatty_domain::DomainError::DecryptionFailed,
-                                                )?
-                                                .0,
-                                        )?
-                                        .0),
-                        };
+                        // Startup inspection can run while automatic sync is off.
+                        let should_sync = settings.auto_sync_enabled()
+                            && (action == Tick::Edits
+                                || matches!(inspection, CloudInspection::Changed | CloudInspection::InspectMirrors));
                         if should_sync {
                             sync.sync_profile(&mut vault, &mut settings, &mut progress, Some(action)).await?;
                         }
