@@ -112,7 +112,10 @@ impl Transaction {
         Ok((!self.rows.contains_key(&key)).then_some(key))
     }
 
-    pub(in super::super) fn commit(self, changes: BTreeMap<String, Option<Value>>) -> Result<()> {
+    pub(in super::super) fn commit(
+        mut self,
+        changes: BTreeMap<String, Option<Value>>,
+    ) -> Result<()> {
         let marker = self.chat_marker()?;
         if changes.is_empty() && marker.is_none() {
             return Ok(());
@@ -183,6 +186,35 @@ impl Transaction {
             }
         }
         batch.push((version_key, Some(integer(version))));
+        // Keep SSTables, earlier logs and CURRENT untouched. A WriteBatch is
+        // replayed in sequence order by Chromium's idb_cmp1, not byte order.
+        // Retain opaque keys and deletes that may shadow an older table.
+        let added = batch
+            .iter()
+            .map(|(k, v)| k.len() + v.as_ref().map_or(0, Vec::len))
+            .sum::<usize>();
+        let compact = self.log.length >= 8 << 20
+            || self.log.count - self.log.base_count >= 50_000
+            || self.log.count + batch.len() > 250_000
+            || self.log.decoded + added > MAX_TOTAL
+            || added + added / 1024 + batch.len() * 12 + 32 > self.source.remaining;
+        if compact {
+            let mut latest = BTreeMap::new();
+            for (seq, key) in self.log.keys {
+                let value = self.rows.remove(&key);
+                latest.insert(key, (seq, value));
+            }
+            for (index, (key, value)) in batch.drain(..).enumerate() {
+                latest.insert(key, (self.log.last + 1 + index as u64, value));
+            }
+            let mut ordered: Vec<_> = latest
+                .into_iter()
+                .filter(|(_, (_, value))| value.is_some() || self.log.base_count != 0)
+                .collect();
+            ordered.sort_unstable_by_key(|(_, (seq, _))| *seq);
+            batch.extend(ordered.into_iter().map(|(key, (_, value))| (key, value)));
+            ensure(self.log.base_count + batch.len() <= 250_000)?;
+        }
         ensure(self.log.last < (1 << 56) - batch.len() as u64)?;
         let mut record = (self.log.last + 1).to_le_bytes().to_vec();
         record.extend(u32::try_from(batch.len()).map_err(|_| ())?.to_le_bytes());
@@ -195,9 +227,23 @@ impl Transaction {
                 record.extend(data);
             }
         }
+        let path = self.source.path.join(self.log.name);
+        if compact {
+            let bytes = frame(&record, 0);
+            ensure(
+                bytes.len() <= self.source.remaining + self.log.length
+                    && self.log.base_bytes + record.len() <= MAX_TOTAL,
+            )?;
+            ensure(open(&path)?.metadata().map_err(|_| ())?.len() == self.log.length as u64)?;
+            FileVaultStore::write_atomic(&path, &bytes).map_err(|_| ())?;
+            #[cfg(unix)]
+            File::open(&self.source.path)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| ())?;
+            return Ok(());
+        }
         let bytes = frame(&record, self.log.length);
         ensure(bytes.len() <= self.source.remaining)?;
-        let path = self.source.path.join(self.log.name);
         #[cfg(unix)]
         let mut out = checked_open(&path, OFlags::WRONLY | OFlags::APPEND)?;
         #[cfg(windows)]

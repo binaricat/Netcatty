@@ -91,7 +91,8 @@ impl Manifest {
 
 #[derive(Default)]
 struct Records {
-    rows: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+    rows: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>, bool)>,
+    final_log: bool,
     count: usize,
     decoded: usize,
 }
@@ -102,7 +103,7 @@ impl Records {
         self.decoded += key.len() + value.map_or(0, <[u8]>::len);
         ensure(self.decoded <= MAX_TOTAL)?;
         ensure(self.count <= 250_000 && key.len() <= 8192 && seq < (1 << 56))?;
-        if let Some((prev, data)) = self.rows.get(key) {
+        if let Some((prev, data, _)) = self.rows.get(key) {
             if *prev > seq {
                 return Ok(());
             }
@@ -111,7 +112,7 @@ impl Records {
             }
         }
         self.rows
-            .insert(key.to_vec(), (seq, value.map(<[u8]>::to_vec)));
+            .insert(key.to_vec(), (seq, value.map(<[u8]>::to_vec), self.final_log));
         Ok(())
     }
     fn batch(&mut self, mut data: &[u8]) -> Result<()> {
@@ -213,10 +214,16 @@ pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     snapshot(source).map(|(rows, _)| rows)
 }
 
+#[derive(Default)]
 pub(super) struct Journal {
     pub(super) name: String,
     pub(super) length: usize,
     pub(super) last: u64,
+    pub(super) base_count: usize,
+    pub(super) base_bytes: usize,
+    pub(super) count: usize,
+    pub(super) decoded: usize,
+    pub(super) keys: Vec<(u64, Vec<u8>)>,
 }
 
 pub(super) fn snapshot(source: &mut Source) -> Result<(Rows, Journal)> {
@@ -253,20 +260,29 @@ pub(super) fn snapshot(source: &mut Source) -> Result<(Rows, Journal)> {
             && (wal == 0 || logs.contains(&wal))
             && (manifest.previous == 0 || logs.contains(&manifest.previous)),
     )?;
-    let mut journal = Journal { name: String::new(), length: 0, last: manifest.last };
+    let mut journal = Journal { last: manifest.last, ..Default::default() };
+    let newest = logs.last().copied().ok_or(())?;
     for num in logs {
+        if num == newest {
+            rows.final_log = true;
+            journal.base_count = rows.count;
+            journal.base_bytes = rows.decoded;
+        }
         journal.name = format!("{num:06}.log");
         let bytes = source.read(&journal.name, MAX_TOTAL)?;
         journal.length = bytes.len();
         log(&bytes, |batch| rows.batch(batch))?;
     }
     ensure(source.read("CURRENT", 128)? == current)?;
-    for (seq, _) in rows.rows.values() {
-        journal.last = journal.last.max(*seq);
+    journal.count = rows.count;
+    journal.decoded = rows.decoded;
+    let mut live = Rows::new();
+    for (key, (seq, value, final_log)) in rows.rows {
+        journal.last = journal.last.max(seq);
+        if final_log {
+            journal.keys.push((seq, key.clone()));
+        }
+        if let Some(value) = value { live.insert(key, value); }
     }
-    Ok((rows
-        .rows
-        .into_iter()
-        .filter_map(|(k, (_, v))| v.map(|v| (k, v)))
-        .collect(), journal))
+    Ok((live, journal))
 }

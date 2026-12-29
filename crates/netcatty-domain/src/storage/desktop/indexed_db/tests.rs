@@ -563,6 +563,29 @@ fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
     assert!(reopen().read_chats().unwrap().is_empty());
 }
 
+#[test]
+fn repeated_blob_edits_can_exceed_the_read_budget_and_still_be_deleted() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    write_sync_blob(root, "untouched", Some("keep")).unwrap();
+    // Use high-entropy ASCII so Snappy cannot shrink the writes below 64 MiB.
+    let mut state = 937u32;
+    let mut value: String = (0..9 * 1024 * 1024).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (32 + (state % 90) as u8) as char
+    }).collect();
+    for _ in 0..8 {
+        value.push('a');
+        write_sync_blob(root, "edited", Some(&value)).unwrap();
+    }
+    assert!(sync_blob(root, "edited").unwrap().as_ref() == Some(&value));
+    write_sync_blob(root, "edited", None).unwrap();
+    assert!(sync_blob(root, "edited").unwrap().is_none());
+    assert_eq!(sync_blob(root, "untouched").unwrap().as_deref(), Some("keep"));
+}
+
 #[cfg(target_os = "macos")]
 fn legacy_store(root: &Path) -> FileVaultStore {
     let local = root.join("native");
