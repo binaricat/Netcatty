@@ -308,6 +308,8 @@ pub(super) fn render_file_row<V: 'static>(
                 })
                 .child(
                     div()
+                        .min_w_0()
+                        .when(list && column_visibility.modified, |el| el.mr(px(8.)))
                         .truncate()
                         .id("sftp-file-name")
                         .text_size(px(font))
