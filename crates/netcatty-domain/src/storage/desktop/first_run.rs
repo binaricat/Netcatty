@@ -355,6 +355,9 @@ impl FileVaultStore {
             if let Ok(Some(row)) = data.db.read(crate::models::SyncStorageKeys::PROVIDER_WEBDAV) {
                 envelope.local_ui.insert("desktopWebDavSource".into(), json!(backup_codec::digest(row.as_bytes())));
             }
+            if let Ok(Some(row)) = data.db.read(crate::models::SyncStorageKeys::PROVIDER_S3) {
+                envelope.local_ui.insert("desktopS3Source".into(), json!(backup_codec::digest(row.as_bytes())));
+            }
         }
         if self.device.is_some() {
             envelope.settings.external_mcp_enabled =

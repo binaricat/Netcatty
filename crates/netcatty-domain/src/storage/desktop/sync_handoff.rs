@@ -7,12 +7,15 @@ use zeroize::Zeroizing;
 
 const PASSWORD: &str = "netcatty_cloud_sync_master_password_v1";
 
+mod s3;
+
 pub struct DesktopSync {
     pub config: MasterKeyConfig,
     pub preferences: Value,
     pub drafts: Value,
     pub password: Option<Zeroizing<String>>,
     pub webdav_password: Option<Zeroizing<String>>,
+    pub s3: Option<crate::models::S3Config>,
     pub oauth: Vec<DesktopOAuth>,
     pub device_name: Option<String>,
     pub replica: Option<(bool, Vec<String>)>,
@@ -408,6 +411,17 @@ impl DesktopSync {
                 open_secret(&data, webdav_field(&row, &drafts["webdav"])?)
                     .filter(|p| !p.is_empty() && !p.starts_with("enc:"))
             });
+        let s3 = password.as_ref().and_then(|_| {
+            if legacy_selected || (replica.is_none() && read(&data.db, Keys::PROVIDER_WEBDAV)
+                .is_some_and(|row| row.get("config").is_some())) {
+                return None;
+            }
+            // A first-run receipt without S3 must not adopt a later addition.
+            if source.is_some() && receipts["s3"].is_null() && receipts["drafts"]["s3"].is_null() {
+                return None;
+            }
+            s3::load(&data, receipts, &drafts["s3"])
+        });
         if browser::lock_record(&data.root)? != lock {
             return Err(invalid());
         }
@@ -422,6 +436,7 @@ impl DesktopSync {
             drafts,
             password,
             webdav_password,
+            s3,
         }))
     }
 }

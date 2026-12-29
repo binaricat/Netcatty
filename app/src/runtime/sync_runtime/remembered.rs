@@ -57,6 +57,7 @@ impl SyncRuntime {
         let receipts = serde_json::json!({
             "oauth": settings.local_ui::<serde_json::Value>("desktopOAuthSources"),
             "webdav": settings.local_ui::<serde_json::Value>("desktopWebDavSource"),
+            "s3": settings.local_ui::<serde_json::Value>("desktopS3Source"),
             "drafts": settings.local_ui::<serde_json::Value>("desktopSyncDrafts"),
         });
         DesktopSync::load(
@@ -358,12 +359,26 @@ mod tests {
         let source = |password: &str| DesktopSync {
             config: config.clone(),
             preferences: serde_json::json!({"autoSyncEnabled":true,"autoSyncInterval":11,"chatHistory":true}),
-            drafts: serde_json::json!({"webdav":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"digest"}}),
-            password: Some(Zeroizing::new(password.to_owned())),
-            webdav_password: Some(Zeroizing::new(" provider fixture ".into())),
             oauth: Vec::new(),
             device_name: Some("Studio Mac".into()),
             replica: None,
+            drafts: serde_json::json!({
+                "webdav":{"endpoint":"https://example.invalid/dav","username":"alice","authType":"digest"},
+                "s3":{"endpoint":"https://store.invalid","bucket":"vaults","region":"local"}
+            }),
+            password: Some(Zeroizing::new(password.to_owned())),
+            webdav_password: Some(Zeroizing::new(" provider fixture ".into())),
+            s3: Some(netcatty_domain::models::S3Config {
+                endpoint: "https://store.invalid".into(),
+                bucket: "vaults".into(),
+                region: "local".into(),
+                access_key_id: "provider fixture id".into(),
+                secret_access_key: "provider fixture key".into(),
+                session_token: Some("provider fixture token".into()),
+                prefix: None,
+                force_path_style: Some(false),
+                allow_insecure: Some(true),
+            }),
         };
         for remembered in [pass, "stale password"] {
             let dir = tempfile::tempdir().unwrap();
@@ -409,11 +424,19 @@ mod tests {
                     netcatty_domain::models::WebDavAuthType::Digest
                 );
                 assert_eq!(creds.webdav_url, "https://example.invalid/dav");
+                let slot = &cloud_connections::list(&fresh)["s3"].credential_slot;
+                let s3 = vault.cloud_credentials::<cloud_connections::SyncProviderCredentials>(slot)
+                    .unwrap().unwrap();
+                assert_eq!(s3.s3_access_key, "provider fixture id");
+                assert_eq!(s3.s3_secret_key, "provider fixture key");
+                assert_eq!(s3.s3_session_token, "provider fixture token");
+                assert!(s3.s3_allow_insecure && !s3.s3_force_path_style);
                 assert!(cloud_connections::automatic(&fresh, false).is_empty());
                 assert!(!fs::read_to_string(root.join("settings.json"))
                     .unwrap()
                     .contains("provider fixture"));
                 cloud_connections::disconnect(&mut fresh, &vault, "webdav").unwrap();
+                cloud_connections::disconnect(&mut fresh, &vault, "s3").unwrap();
                 let mut cold = open(root, system.clone());
                 let session = cold.prepare_session(&[]).unwrap();
                 cold.restore_session(session, Some((&mut fresh, &vault)));

@@ -70,6 +70,26 @@ fn connections(handoff: &DesktopSync) -> BTreeMap<String, (SyncProviderCredentia
         };
         rows.insert("webdav".into(), (creds, connection));
     }
+    if let Some(s3) = &handoff.s3 {
+        let creds = SyncProviderCredentials {
+            s3_endpoint: s3.endpoint.clone(),
+            s3_bucket: s3.bucket.clone(),
+            s3_region: s3.region.clone(),
+            s3_prefix: s3.prefix.clone(),
+            s3_access_key: s3.access_key_id.clone(),
+            s3_secret_key: s3.secret_access_key.clone(),
+            s3_session_token: s3.session_token.clone().unwrap_or_default(),
+            s3_force_path_style: s3.force_path_style.unwrap_or(true),
+            s3_allow_insecure: s3.allow_insecure.unwrap_or(false),
+            ..Default::default()
+        };
+        let connection = Connection {
+            name: "S3 Compatible".into(),
+            account: Some(format!("{} ({})", s3.bucket, s3.region)),
+            ..Default::default()
+        };
+        rows.insert("s3".into(), (creds, connection));
+    }
     rows
 }
 

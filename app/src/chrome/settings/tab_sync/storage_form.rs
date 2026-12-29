@@ -9,10 +9,22 @@ pub(in crate::chrome::settings) struct StorageDraft {
     pub(super) show_secret: bool,
     pub(super) webdav_insecure: Option<bool>,
     pub(super) s3_insecure: Option<bool>,
+    s3_target_changed: bool,
     pub(super) path_style: Option<bool>,
 }
 
 impl StorageDraft {
+    fn change_s3_target(&mut self, owner: gpui_kit::WindowId, cx: &mut App) {
+        self.s3_target_changed = true;
+        self.s3_insecure = Some(false);
+        self.show_secret = false;
+        UiInputRegistry::remove_inputs(owner, [
+            "settings.sync.s3.access_key".into(),
+            "settings.sync.s3.secret_key".into(),
+            "settings.sync.s3.session_token".into(),
+        ], cx);
+    }
+
     pub(super) fn apply(&self, id: &str, creds: &mut SyncProviderCredentials) {
         match id {
             "webdav" => {
@@ -21,6 +33,11 @@ impl StorageDraft {
                     self.webdav_insecure.unwrap_or(creds.webdav_allow_insecure);
             }
             "s3" => {
+                if self.s3_target_changed {
+                    creds.s3_access_key.clear();
+                    creds.s3_secret_key.clear();
+                    creds.s3_session_token.clear();
+                }
                 creds.s3_allow_insecure = self.s3_insecure.unwrap_or(creds.s3_allow_insecure);
                 creds.s3_force_path_style = self.path_style.unwrap_or(creds.s3_force_path_style);
             }
@@ -42,6 +59,7 @@ pub(super) fn fields(
     let draft = &view.state.storage_draft;
     let creds = &p.creds;
     let owner = cx.weak_entity();
+    let connected = p.connected;
     let checkbox =
         |id: &'static str, label: &'static str, checked: bool, set: fn(&mut StorageDraft, bool)| {
             let entity = owner.clone();
@@ -50,6 +68,9 @@ pub(super) fn fields(
                 .disabled(p.busy)
                 .on_change(move |value, _, cx| {
                     let _ = entity.update(cx, |v, cx| {
+                        if connected && id == "sync-s3-path-style" {
+                            v.state.storage_draft.change_s3_target(v.input_owner, cx);
+                        }
                         set(&mut v.state.storage_draft, value);
                         cx.notify();
                     });
@@ -222,23 +243,36 @@ pub(super) fn fields(
         window,
         cx,
     );
+    // Virtual-host addressing makes the bucket part of the host. Never carry
+    // saved credentials or a certificate exception to an edited destination.
+    if connected {
+        for key in ["settings.sync.s3.endpoint", "settings.sync.s3.bucket"] {
+            let entity = owner.clone();
+            UiInputRegistry::on_input_change(key, window, cx, move |_, cx| {
+                let _ = entity.update(cx, |v, cx| {
+                    v.state.storage_draft.change_s3_target(v.input_owner, cx);
+                    cx.notify();
+                });
+            });
+        }
+    }
     let access = UiInputRegistry::ensure(
         "settings.sync.s3.access_key",
-        &creds.s3_access_key,
+        if draft.s3_target_changed { "" } else { &creds.s3_access_key },
         "",
         window,
         cx,
     );
     let secret = UiInputRegistry::ensure_masked(
         "settings.sync.s3.secret_key",
-        &creds.s3_secret_key,
+        if draft.s3_target_changed { "" } else { &creds.s3_secret_key },
         "",
         window,
         cx,
     );
     let session = UiInputRegistry::ensure_masked(
         "settings.sync.s3.session_token",
-        &creds.s3_session_token,
+        if draft.s3_target_changed { "" } else { &creds.s3_session_token },
         "",
         window,
         cx,
