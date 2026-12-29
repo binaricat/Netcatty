@@ -812,7 +812,8 @@ fn desktop_preferences_only_edits_use_the_shared_profile() {
 fn electron_backup_history_restores_secrets_and_preserves_source() {
     let profile = tempfile::tempdir().unwrap();
     let local = tempfile::tempdir().unwrap();
-    let root = profile.path();
+    // The IndexedDB lock rejects symlink ancestors, including macOS /var.
+    let root = &profile.path().canonicalize().unwrap();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-backup", 1);
     let mut vault = open(root, local.path());
