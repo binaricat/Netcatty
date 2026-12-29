@@ -183,6 +183,39 @@ mod tests {
     }
 
     #[test]
+    fn forwarding_edits_preserve_sparse_order_until_dragged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        vault.snapshot.payload.port_forwarding_rules = serde_json::from_value(serde_json::json!([
+            {"id":"a","label":"A","type":"dynamic","localPort":1080,"bindAddress":"127.0.0.1","createdAt":10,"hostId":"old"},
+            {"id":"b","label":"B","type":"dynamic","localPort":1081,"bindAddress":"127.0.0.1","createdAt":11,"order":500,"future":42},
+            {"id":"c","label":"C","type":"dynamic","localPort":1082,"bindAddress":"127.0.0.1","createdAt":12,"autoStart":false}
+        ])).unwrap();
+        vault.save().unwrap();
+        let mut expected = vault.payload().port_forwarding_rules.clone();
+        let mut pages = vault.to_ui_subpages();
+        assert_eq!(pages.port_forwarding.rules[1].id, "a");
+        pages.port_forwarding.rules[1].host_id = Some("new".into());
+        expected[0].host_id = Some("new".into());
+        vault.sync_from_ui_subpages(&pages).unwrap();
+        let mut reopened = vault.reopen().unwrap();
+        assert_eq!(reopened.payload().port_forwarding_rules, expected);
+
+        let mut pages = reopened.to_ui_subpages();
+        pages.notes.groups.push("Other page".into());
+        reopened.sync_from_ui_subpages(&pages).unwrap();
+        let mut reopened = reopened.reopen().unwrap();
+        assert_eq!(reopened.payload().note_groups, ["Other page"]);
+        assert_eq!(reopened.payload().port_forwarding_rules, expected);
+
+        let mut pages = reopened.to_ui_subpages();
+        pages.port_forwarding.rules.rotate_right(1);
+        reopened.sync_from_ui_subpages(&pages).unwrap();
+        let after = reopened.reopen().unwrap().to_ui_subpages();
+        assert_eq!(after.port_forwarding.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
+    }
+
+    #[test]
     fn notes_sparse_order_survives_reopen_append_and_reorder() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
