@@ -129,6 +129,16 @@ impl RenderOnce for NcSectionCard {
         // the cap center a full pixel above it. Leave subpixel differences alone.
         let baseline = (text.ascent(id, title_size) - text.descent(id, title_size).abs()) / 2.;
         let high_title = text.cap_height(id, title_size) / 2. - baseline >= px(1.);
+        // Descenders already pull the visible center down. Check only once per
+        // title and resolved face, ignoring the small overshoot of round letters.
+        let lower_title = high_title && *window
+            .use_keyed_state((self.title.clone(), id.0), cx, |_, cx| {
+                !self.title.chars().any(|ch| {
+                    cx.text_system().typographic_bounds(id, title_size, ch)
+                        .is_ok_and(|bounds| bounds.origin.y <= px(-1.))
+                })
+            })
+            .read(cx);
         div()
             .w_full()
             .p(px(14.0))
@@ -155,7 +165,7 @@ impl RenderOnce for NcSectionCard {
                     })
                     .child(
                         div()
-                            .when(high_title, |title| title.relative().top(px(1.)))
+                            .when(lower_title, |title| title.relative().top(px(1.)))
                             .text_size(title_size)
                             .line_height(px(20.0))
                             .font_weight(font.weight)
