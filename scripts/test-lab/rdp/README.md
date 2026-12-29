@@ -29,6 +29,12 @@ docker exec netcatty-rdp-$UID openssl x509 -in /etc/xrdp/cert.pem -noout -finger
 
 Electron 和 GPUI 均选 RDP、127.0.0.1、23389、用户 lab、TLS（非 NLA）。在独立测试 profile 使用 `docker exec netcatty-rdp-$UID cat /run/password | xclip -selection clipboard`，只在私有 X11 无剪贴板历史时使用，粘贴后清空。不要打印、持久保存口令或在此桌面输入真实数据。核对 SHA-256 后选 Accept Once。每次重建更换口令和自签证书，证书有效一天。
 
+## Windows 指针回归
+
+在 1:1 和适应窗口下，分别把鼠标移到桌面和文本框，再移回桌面。点击后核对远端坐标回显。远端指针已经画在帧内时，画面中只能看到一个指针。移到黑边、工具栏或切走标签页，本地指针应恢复。`PrintWindow` 不含系统光标，需同时用 `WindowFromPoint` 核对命中的窗口，再读 `GetCursorInfo` 的 `CURSOR_SHOWING` 和光标句柄。
+
+另用能发送系统指针更新的 RDP 服务依次发送 `PTR_DEFAULT`、`PTR_NULL`、`PTR_DEFAULT`，预期本地可见标志依次为 1、0、1。停在隐藏区域时移出画布也应恢复。仅在 X11 设置全透明图案不能替代此项：部分 xorgxrdp 版本会跳过它，不发送隐藏指令。
+
 ## GPUI 实窗验收
 
 另需 jq、Xvfb、xauth、dbus-run-session、xdotool 和 ImageMagick。`$r/gpui /绝对路径/fs-bin` 在独立 Xvfb 启动，临时 HOME 和 XDG 位于 /dev/shm，退出时删除。另一个终端 export 启动器显示的 DISPLAY 和 XAUTHORITY，执行以下操作，每步用 `import -window root screen.png` 核对画面后再继续：

@@ -67,6 +67,7 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
         }
     };
     session_ui.remote_cursor = live_snapshot.and_then(|s| s.cursor.clone());
+    session_ui.rdp_pointer_hidden = live_snapshot.is_some_and(|s| s.rdp_pointer_hidden);
     session_ui.supports_dynamic_resize = protocol == HostProtocol::Rdp || live_snapshot.is_some_and(|s| s.supports_dynamic_resize);
     if let Some(live)=live_snapshot.filter(|s| !s.monitors.is_empty()) {
         session_ui.monitors=live.monitors.clone();

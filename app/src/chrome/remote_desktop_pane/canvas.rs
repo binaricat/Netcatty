@@ -1,5 +1,7 @@
 use super::*;
 mod cursor;
+#[cfg(windows)]
+mod windows_pointer;
 
 fn is_sync_lock(key: &str) -> bool {
     (cfg!(any(windows, target_os = "macos")) && key.eq_ignore_ascii_case("capslock"))
@@ -163,7 +165,9 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
     let remote_cursor = session_ui.remote_cursor.clone().filter(|_| {
         vnc && session_ui.show_remote_cursor && !snipping && session_ui.open_popover.is_none()
     });
-    let track_cursor = remote_cursor.is_some();
+    let hide_pointer = cfg!(windows) && protocol == HostProtocol::Rdp && session_ui.rdp_pointer_hidden
+        && !view_only && !snipping && session_ui.open_popover.is_none();
+    let track_cursor = remote_cursor.is_some() || hide_pointer;
     let base = div()
         .id("remote-desktop-canvas-area")
         .debug_selector(|| "remote-desktop-canvas-area".into())
@@ -584,6 +588,18 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
 
     let with_content = match spec.kind {
         RemoteDesktopCanvasKind::Framebuffer => base.when_some(live_frame, |this, frame| {
+            #[cfg(windows)]
+            let this = this.when(hide_pointer, |el| {
+                let id = SharedString::from(format!("rdp-pointer-{session_id}"));
+                el.child(canvas(
+                    |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hit, w, cx| {
+                        if hit.is_hovered(w) && map_pt(w.mouse_position(), bounds).is_some() {
+                            windows_pointer::hide(id, w, cx);
+                        }
+                    },
+                ).absolute().inset_0())
+            });
             this.child(tiles::DesktopCanvas {
                 id: SharedString::from(format!("desktop-frame-{session_id}")),
                 frame,
