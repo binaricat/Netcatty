@@ -144,6 +144,81 @@ fn merge(field: &str, base: &Value, current: &mut Value, recovered: &Value) -> b
 }
 
 impl FileVaultStore {
+    // Called under the vault lock after journal recovery, independently of row
+    // count growth. Do not replay settings, credentials or other collections.
+    pub(super) fn backfill_existing(&self, root: &Path) -> Result<(), DomainError> {
+        let done = self.root_dir.join(".electron-metadata-v1");
+        if done.try_exists().map_err(|_| invalid())?
+            || self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?
+            || !root.join("Local Storage/leveldb/CURRENT").is_file()
+        {
+            return Ok(());
+        }
+        let _settings = self.settings_guard()?;
+        let settings: Value = serde_json::from_slice(&read(&self.root_dir.join(SETTINGS_FILE_NAME))?)
+            .map_err(|_| invalid())?;
+        if !settings["settings"].is_object()
+            || settings["settings"].get("appLockEnabled").is_some_and(|v| v != false)
+            || !settings["appLockVerifier"].is_null() || !unlocked(root)?
+        {
+            return Ok(());
+        }
+        let mut vault: Value = serde_json::from_slice(&read(&self.vault_file_path())?)
+            .map_err(|_| invalid())?;
+        let mut unpacked = vault.clone();
+        electron::unpack(&mut unpacked)?;
+        let snapshot: VaultSnapshot = serde_json::from_value(unpacked).map_err(|_| invalid())?;
+        let missing_sources = !snapshot.payload.extras.contains_key("managedSources")
+            && snapshot.payload.hosts.iter().any(|h| h.managed_source_id.is_some())
+            && !self.root_dir.join("managed-ssh-files.json").try_exists().map_err(|_| invalid())?;
+        if !missing_sources || snapshot.local_restore_id.is_some() {
+            return Self::write_atomic(&done, b"1");
+        }
+        let db = Db::open(root)?;
+        check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
+        let hosts: Vec<Value> = db.read("netcatty_hosts_v1")?.map(|raw| serde_json::from_str(&raw))
+            .transpose().map_err(|_| invalid())?.unwrap_or_default();
+        let repeated = credentials::recovery::duplicates(&hosts);
+        let hosts: std::collections::HashMap<_, _> = hosts.iter()
+            .filter_map(|h| Some((h["id"].as_str()?, h))).collect();
+        let matches_host = |h: &crate::models::Host| {
+            let Some(old) = hosts.get(h.id.as_str()) else { return false };
+            !h.id.is_empty() && !repeated.contains(&h.id)
+                && old["hostname"] == h.hostname && old["username"] == h.username
+                && old["port"].as_u64() == h.port.map(u64::from)
+                && old["protocol"].as_str().unwrap_or("ssh") == h.protocol.as_ref().map_or("ssh", |p| p.as_str())
+        };
+        // 2.0.0 consumed its receipt. Require a surviving local association;
+        // a recorded master configuration mismatch always vetoes a match.
+        if let Some(source) = settings["localUi"].get("desktopSyncSource") {
+            let raw = db.read(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG)?.ok_or_else(invalid)?;
+            if source != &json!(backup_codec::digest(raw.as_bytes())) {
+                return Self::write_atomic(&done, b"1");
+            }
+        } else if !snapshot.payload.hosts.iter().any(matches_host) {
+            return Self::write_atomic(&done, b"1");
+        }
+        if !unlocked(root)? { return Ok(()); }
+        let mut sources = db.managed_sources().unwrap_or_default();
+        sources.retain(|source| snapshot.payload.hosts.iter().any(|h| {
+            let Some(old) = hosts.get(h.id.as_str()) else { return false };
+            matches_host(h)
+                && h.managed_source_id.as_deref() == source["id"].as_str()
+                && old["managedSourceId"] == source["id"]
+                && h.group.as_deref() == old["group"].as_str()
+                && h.group.as_deref().zip(source["groupName"].as_str()).is_some_and(|(group, path)| {
+                    group == path || group.strip_prefix(path).is_some_and(|tail| tail.starts_with('/'))
+                })
+        }));
+        if !sources.is_empty() {
+            if !unlocked(root)? { return Ok(()); }
+            // Patch the packed document so even encrypted bytes remain unchanged.
+            vault["payload"]["managedSources"] = sources.into();
+            Self::write_atomic(&self.vault_file_path(), &serde_json::to_vec_pretty(&vault).map_err(|_| invalid())?)?;
+        }
+        Self::write_atomic(&done, b"1")
+    }
+
     pub fn desktop_import_incomplete(root: &Path) -> bool {
         [PARTIAL, REPAIR].iter().any(|name| {
             !matches!(root.join(name).symlink_metadata(),

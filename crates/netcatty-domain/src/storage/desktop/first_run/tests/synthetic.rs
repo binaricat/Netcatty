@@ -429,6 +429,54 @@ fn explicit_port_repair_revalidates_the_original_route_and_survives_retry() {
 }
 
 #[test]
+fn managed_metadata_survives_upgrade_without_granting_file_access_or_replaying_deletions() {
+    for partial in [false, true] {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+        let root = dir.join("source");
+        let native = dir.join("native");
+        let store = FileVaultStore::with_dir(native.clone());
+        let sources = json!([{"type":"ssh_config","id":"s","groupName":"Ops",
+            "filePath":dir.join("config"),"lastSyncedAt":42,"futureColor":"blue"}]);
+        install_fixture(&root, &[
+            ("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"a.invalid","username":"alice","group":"Ops/DB","managedSourceId":"s","port":22}]"#),
+            ("netcatty_managed_sources_v1", &sources.to_string()),
+            ("netcatty_notes_v1", if partial { "[null]" } else { "[]" }),
+        ]);
+        let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+        import().unwrap();
+        store.confirm_desktop_import().unwrap();
+        let current = || store.load_snapshot().unwrap().payload;
+        assert_eq!(current().extras["managedSources"], sources);
+        // Model the pre-fix vault, which stored membership but not its source.
+        store.edit_snapshot(|s| {
+            s.payload.extras.remove("managedSources");
+            s.payload.hosts[0].label = "Edited".into();
+            Ok(())
+        }).unwrap();
+        let lock = root.join("app-lock-settings.json");
+        write_private_file(&lock, br#"{"enabled":true}"#);
+        assert!(import().is_none());
+        assert!(!current().extras.contains_key("managedSources"));
+        fs::remove_file(lock).unwrap();
+        assert!(import().is_none());
+        assert_eq!(current().extras["managedSources"], sources);
+        assert_eq!(current().hosts[0].label, "Edited");
+        assert_eq!(FileVaultStore::desktop_import_incomplete(&native), partial);
+        assert!(!native.join("managed-ssh-files.json").exists());
+        assert!(!dir.join("config").exists());
+        store.edit_snapshot(|s| {
+            s.payload.extras.insert("managedSources".into(), json!([]));
+            s.payload.hosts[0].managed_source_id = None;
+            Ok(())
+        }).unwrap();
+        let before = fs::read(store.vault_file_path()).unwrap();
+        assert!(import().is_none());
+        assert_eq!(fs::read(store.vault_file_path()).unwrap(), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn mixed_collections_preserve_healthy_rows_and_local_edits_across_retry() {
     let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
     let root = dir.join("source");

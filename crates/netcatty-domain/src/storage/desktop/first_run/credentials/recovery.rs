@@ -35,7 +35,7 @@ fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String
         .filter(|s| !s.is_empty() && !s.starts_with("enc:"))
 }
 
-fn duplicates(rows: &[Value]) -> HashSet<String> {
+pub(in super::super) fn duplicates(rows: &[Value]) -> HashSet<String> {
     let mut seen = HashSet::new();
     rows.iter()
         .filter_map(|row| row["id"].as_str())

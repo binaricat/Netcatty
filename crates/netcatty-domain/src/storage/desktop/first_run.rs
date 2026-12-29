@@ -152,15 +152,18 @@ impl FileVaultStore {
         initial: impl FnOnce() -> VaultSnapshot,
         confirm_start: impl FnOnce(usize) -> bool,
     ) -> Result<Option<DesktopImport>, DomainError> {
-        let retry = Self::desktop_import_incomplete(&self.root_dir)
-            && self.vault_file_path().is_file() && self.root_dir.join(SETTINGS_FILE_NAME).is_file()
+        let existing = self.vault_file_path().is_file() && self.root_dir.join(SETTINGS_FILE_NAME).is_file()
             && !self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?;
-        if retry {
+        if existing {
             let _guard = self.write_lock()?;
             self.resume_repair()?;
+            // An unavailable old profile must never prevent opening a confirmed pair.
+            if self.backfill_existing(root).is_err() {
+                eprintln!("Deferred optional desktop metadata import; existing profile retained.");
+            }
             if !Self::desktop_import_incomplete(&self.root_dir) { return Ok(None); }
         }
-        self.import_checked(root, initial, confirm_start, None, retry)
+        self.import_checked(root, initial, confirm_start, None, existing)
     }
 
     pub fn locked_import_required(&self) -> Result<bool, DomainError> {
@@ -352,6 +355,12 @@ impl FileVaultStore {
         data.recover_history(&mut doc, &mut partial)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
         collections::load(&data.db, &mut snapshot.payload, &mut partial);
+        // Retry merges must not reattach sources the user has since detached.
+        if !retry && !self.root_dir.join("managed-ssh-files.json").try_exists().map_err(|_| invalid())? {
+            if let Some(sources) = data.db.managed_sources() {
+                snapshot.payload.extras.insert("managedSources".into(), sources.into());
+            }
+        }
         let groups = collections::groups(&data.db, &mut partial);
         let group_count = groups.len();
         let mut broken_configs = false;

@@ -5,6 +5,21 @@ use crate::models::{Identity, KnownHost, Note, Snippet, SshKey};
 use std::collections::HashSet;
 
 impl Db {
+    // Device-local metadata only. Never register or open an Electron file path.
+    pub(super) fn managed_sources(&self) -> Option<Vec<Value>> {
+        let raw = self.read("netcatty_managed_sources_v1").ok()??;
+        let mut rows: Vec<Value> = serde_json::from_str(&raw).ok()?;
+        let repeated = credentials::recovery::duplicates(&rows);
+        rows.retain(|row| {
+            row["type"] == "ssh_config"
+                && ["id", "groupName", "filePath"].iter().all(|&key| {
+                    row[key].as_str().is_some_and(|s| !s.trim().is_empty())
+                })
+                && !repeated.contains(row["id"].as_str().unwrap_or_default())
+        });
+        Some(rows)
+    }
+
     pub(super) fn optional(&self, key: &str, partial: &mut bool) -> Option<String> {
         // The DB was already read under lock. Only value decoding can fail here.
         self.read(key).unwrap_or_else(|_| {
