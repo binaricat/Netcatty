@@ -103,6 +103,8 @@ impl Process {
     ) -> Result<Self, String> {
         let env = build_sanitized_env(std::env::vars(), extra_env);
         let mut cmd = Command::new(command);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd.args(args)
             .current_dir(cwd)
             .env_clear()

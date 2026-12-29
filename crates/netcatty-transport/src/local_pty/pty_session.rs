@@ -453,6 +453,7 @@ impl TerminalTransport for LocalPtyTransport {
             let mut cmd = Command::new(std::path::PathBuf::from(root)
                 .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
             cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
                 .kill_on_drop(true);
             cmd
         };
