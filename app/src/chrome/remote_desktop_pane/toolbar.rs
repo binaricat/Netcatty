@@ -290,7 +290,8 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                             NcButtonSize::Xs
                         })
                         .icon(IconName::Keyboard).gap_px(px(8.))
-                        .text_colors(if session_ui.grab.desired() {tokens.primary}else{muted},fg).active(session_ui.grab.desired())
+                        .when(!session_ui.grab.desired(), |btn| btn.text_colors(muted, fg))
+                        .active(session_ui.grab.desired())
                         .disabled(grab_disabled)
                         .on_click(move |_, w, cx| {
                             // Keep subsequent keystrokes on the desktop after either toggle.
