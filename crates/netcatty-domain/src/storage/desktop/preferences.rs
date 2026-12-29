@@ -275,8 +275,19 @@ pub(super) fn backfill(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> R
     const REPLAY: &str = "hibernateReplayChunkBytes";
     const WASM: &str = "hibernatePreferWasmSerialize";
     let terminal = &mut initial.settings.terminal_settings.extras;
-    if !terminal.contains_key(REPLAY) || !terminal.contains_key(WASM) {
+    // Preserve the Electron choice for the form and sync, not GPUI's GPU backend.
+    let missing_renderer = !terminal.contains_key("rendererType") && !terminal.contains_key("renderer")
+        && !initial.local_ui.get("explicitCloudPreferences").and_then(Value::as_array)
+            .is_some_and(|fields| fields.iter().any(|f| f == "terminalSettings/rendererType"));
+    if !terminal.contains_key(REPLAY) || !terminal.contains_key(WASM) || missing_renderer {
         if let Some(raw) = db.json::<Value>("netcatty_term_settings_v1")? {
+            if missing_renderer {
+                let renderer = raw.get("rendererType").or_else(|| raw.get("renderer")).and_then(Value::as_str);
+                if let Some(choice @ ("auto" | "webgl" | "dom" | "canvas")) = renderer {
+                    let choice = if choice == "canvas" { "dom" } else { choice };
+                    terminal.insert("rendererType".into(), choice.into());
+                }
+            }
             if let Some(n) = raw[REPLAY].as_f64() {
                 terminal.entry(REPLAY.to_owned()).or_insert_with(|| (n.round().clamp(4096., 65536.) as u32).into());
             }
