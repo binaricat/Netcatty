@@ -231,6 +231,7 @@ impl Source {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> {
     drop(Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", true)?);
     if has_indexed_db {
@@ -239,6 +240,7 @@ pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> 
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn wait_for_history(root: &Path) -> Result<()> {
     Source::database_with_lock(root, PATH, b"idb_cmp1", true).map(drop)
 }
@@ -280,6 +282,7 @@ pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
     }
 }
 
+#[cfg(any(test, windows, target_os = "linux"))]
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
     let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;

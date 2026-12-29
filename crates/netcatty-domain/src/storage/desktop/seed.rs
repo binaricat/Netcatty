@@ -36,8 +36,10 @@ impl Reader for Db {
     }
 }
 
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(super) struct Recovery<'a>(pub(super) &'a Db, pub(super) &'a std::cell::Cell<bool>);
 
+#[cfg(all(test, any(windows, target_os = "linux")))]
 impl Reader for Recovery<'_> {
     fn malformed(&self) {
         self.1.set(true);
@@ -176,7 +178,7 @@ fn shell_row(row: &Value) -> bool {
 }
 
 impl Desktop {
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn recover_history(
         &self,
         doc: &mut Value,
@@ -187,11 +189,6 @@ impl Desktop {
         indexed_db::seed(self, &db, doc, false)?;
         browser::seed(&self.root, doc);
         Ok(())
-    }
-
-    pub(super) fn recover_history_without_indexed_db(&self, doc: &mut Value, partial: &mut bool) -> Result<(), DomainError> {
-        let db = &Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        self.local_history(db, doc).map(|_| ())
     }
 
     pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
@@ -206,6 +203,7 @@ impl Desktop {
         Ok(completions::seed(self, doc)? || found)
     }
 
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     fn local_history(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
         let mut found = false;
         for &(name, field) in electron::HISTORY {
@@ -319,6 +317,7 @@ impl FileVaultStore {
         }
     }
 
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn recover_preferences(
         db: &Db,
         local: &Path,

@@ -211,13 +211,13 @@ impl FileVaultStore {
         if candidate.payload.raw_settings_json.is_some() || candidate.payload.settings.is_some() {
             candidate.local_restore_id = Some(Uuid::new_v4().to_string());
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         if let Some(data) = &self.desktop {
             data.restore_snapshot(self, &mut candidate)?;
         } else {
             self.write_snapshot(&candidate)?;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         self.write_snapshot(&candidate)?;
         Ok(candidate)
     }
@@ -230,13 +230,13 @@ impl FileVaultStore {
         versions: BackupVersions,
     ) -> Result<Option<PathBuf>, DomainError> {
         self.check_backup_key(Some(key))?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         let full = self
             .desktop
             .as_ref()
             .map(|data| data.backup_snapshot(snapshot))
             .transpose()?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         let snapshot = full.as_ref().unwrap_or(snapshot);
         // Trust records are local-only but covered by Electron's backup guard.
         if snapshot.payload.known_hosts.is_empty() && !snapshot.payload.has_meaningful_cloud_data()

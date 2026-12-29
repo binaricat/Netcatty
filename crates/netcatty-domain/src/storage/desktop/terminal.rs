@@ -1,6 +1,6 @@
 //! First-run, read-only adoption of Electron's TerminalSettings. Do not run
 //! desktop default migrations against cloud imports or subsequent native loads.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(test)]
 use super::Db;
 use super::{DomainError, seed::Reader};
 use crate::{
@@ -280,7 +280,7 @@ fn read_encoding(db: &dyn Reader, key: &str) -> Result<Option<String>, DomainErr
     }))
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(super) fn recover_host_preferences(
     db: &Db,
     hosts: &[crate::models::Host],
@@ -292,7 +292,7 @@ pub(super) fn recover_host_preferences(
 
 /// Snapshot adapters cannot consult Electron on the next attach. Read only
 /// keys for imported hosts, leaving the syncable host charset untouched.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(test)]
 pub(super) fn seed_host_preferences(
     db: &dyn Reader,
     hosts: &[crate::models::Host],

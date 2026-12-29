@@ -197,7 +197,9 @@ impl History {
         Ok(payload)
     }
 
-    #[cfg(target_os = "macos")]
+}
+
+impl Desktop {
     pub(in crate::storage) fn backup_snapshot(
         &self,
         snapshot: &VaultSnapshot,
@@ -230,7 +232,6 @@ impl History {
         serde_json::from_value(doc).map_err(|_| invalid())
     }
 
-    #[cfg(target_os = "macos")]
     pub(in crate::storage) fn restore_snapshot(
         &self,
         store: &FileVaultStore,
