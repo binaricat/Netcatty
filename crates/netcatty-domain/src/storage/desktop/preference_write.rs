@@ -43,6 +43,26 @@ const SETTINGS: &[(&str, &str)] = &[
     ("netcatty_vault_known_hosts_view_mode_v1", "netcatty_known_hosts_view_mode_v1"),
 ];
 
+const AI_SETTINGS: &[(&str, &str)] = &[
+    (chat::AGENTS, "externalAgents"),
+    ("netcatty_ai_default_agent_v1", "defaultAgentId"),
+    ("netcatty_ai_permission_mode_v1", "globalPermissionMode"),
+    ("netcatty_ai_tool_integration_mode_v1", "toolIntegrationMode"),
+    ("netcatty_ai_show_terminal_selection_action_v1", "showTerminalSelectionAction"),
+    ("netcatty_ai_command_blocklist_v1", "commandBlocklist"),
+    ("netcatty_ai_command_timeout_v1", "commandTimeout"),
+    ("netcatty_ai_max_iterations_v1", "maxIterations"),
+    ("netcatty_ai_tool_output_max_chars_v1", "toolOutputMaxChars"),
+    ("netcatty_ai_session_message_cap_v1", "sessionMessageCap"),
+    ("netcatty_ai_auto_llm_title_v1", "autoLlmTitle"),
+    ("netcatty_ai_title_model_v1", "titleModel"),
+    ("netcatty_ai_quick_messages_v1", "quickMessages"),
+    ("netcatty_ai_response_idle_timeout_v1", "responseIdleTimeout"),
+    ("netcatty_ai_agent_provider_map_v1", "agentProviderMap"),
+    ("netcatty_ai_agent_model_map_v1", "agentModelMap"),
+    ("netcatty_ai_agent_thinking_map_v1", "agentThinkingMap"),
+];
+
 const SYSTEM: &[(&str, &str)] = &[
     ("netcatty_restore_previous_session_v1", "restorePreviousSession"),
     ("netcatty_restore_terminal_cwd_v1", "restoreTerminalCwd"),
@@ -140,6 +160,29 @@ fn encode(db: &Db, key: &str, old: &Value, new: &Value) -> Result<Option<String>
 }
 
 impl FileVaultStore {
+    /// A stored default (including an empty list) is an explicit choice. Only
+    /// exported fields consume these names; device-only keys stay local.
+    pub fn desktop_explicit_preferences(root: &Path) -> Result<std::collections::BTreeSet<String>, DomainError> {
+        let mut present = std::collections::BTreeSet::new();
+        let Some(data) = active(root) else { return Ok(present) };
+        for &(key, field) in electron::PREFERENCES.iter().chain(SETTINGS) {
+            let Some(raw) = data.db.read_optional(key, || None)? else { continue };
+            if field == "terminalSettings" {
+                if let Ok(Value::Object(fields)) = serde_json::from_str(&raw) {
+                    present.extend(fields.keys().map(|name| format!("terminalSettings/{name}")));
+                }
+            } else {
+                present.insert(field.into());
+            }
+        }
+        for &(key, field) in AI_SETTINGS.iter().chain(electron::AI) {
+            if data.db.read_optional(key, || None)?.is_some() {
+                present.insert(format!("ai/{field}"));
+            }
+        }
+        Ok(present)
+    }
+
     pub fn desktop_settings_modified(root: &Path) -> Option<std::time::SystemTime> {
         active(root).map(|data| data.db.settings_modified())
     }
@@ -189,25 +232,7 @@ impl Desktop {
         for &(key, field) in SYSTEM {
             edit(key, &old["systemPrefs"][field], &new["systemPrefs"][field])?;
         }
-        for (key, field) in [
-            (chat::AGENTS, "externalAgents"),
-            ("netcatty_ai_default_agent_v1", "defaultAgentId"),
-            ("netcatty_ai_permission_mode_v1", "globalPermissionMode"),
-            ("netcatty_ai_tool_integration_mode_v1", "toolIntegrationMode"),
-            ("netcatty_ai_show_terminal_selection_action_v1", "showTerminalSelectionAction"),
-            ("netcatty_ai_command_blocklist_v1", "commandBlocklist"),
-            ("netcatty_ai_command_timeout_v1", "commandTimeout"),
-            ("netcatty_ai_max_iterations_v1", "maxIterations"),
-            ("netcatty_ai_tool_output_max_chars_v1", "toolOutputMaxChars"),
-            ("netcatty_ai_session_message_cap_v1", "sessionMessageCap"),
-            ("netcatty_ai_auto_llm_title_v1", "autoLlmTitle"),
-            ("netcatty_ai_title_model_v1", "titleModel"),
-            ("netcatty_ai_quick_messages_v1", "quickMessages"),
-            ("netcatty_ai_response_idle_timeout_v1", "responseIdleTimeout"),
-            ("netcatty_ai_agent_provider_map_v1", "agentProviderMap"),
-            ("netcatty_ai_agent_model_map_v1", "agentModelMap"),
-            ("netcatty_ai_agent_thinking_map_v1", "agentThinkingMap"),
-        ] {
+        for &(key, field) in AI_SETTINGS {
             edit(key, &old["ai"][field], &new["ai"][field])?;
         }
         for (field, key) in chat::RESELECT {

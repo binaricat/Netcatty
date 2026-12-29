@@ -134,13 +134,6 @@ pub(super) fn stage(
 }
 
 impl FileVaultStore {
-    pub fn desktop_has_providers(dir: &Path) -> Result<bool, DomainError> {
-        let Some(data) = active(dir) else {
-            return Ok(false);
-        };
-        let view = data.view.lock().map_err(|_| invalid())?;
-        Ok(view["ai"].get("providers").is_some())
-    }
     pub fn read_desktop_ai(dir: &Path, ai: &mut AiSettings) -> Result<(), DomainError> {
         let Some(data) = active(dir) else {
             return Ok(());

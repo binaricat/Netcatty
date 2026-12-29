@@ -51,6 +51,8 @@ app
         netcatty_ui_language_v1: "ar",
         netcatty_term_font_size_v1: "19|3|window",
         netcatty_global_default_proxy_profile_v1: "proxy-one",
+        netcatty_custom_themes_v1: "[]",
+        netcatty_term_settings_v1: JSON.stringify({scrollback: 10000}),
         netcatty_ai_providers_v1: JSON.stringify([{id:"one", providerId:"openai", name:"Synthetic", enabled:true}]),
         netcatty_side_panel_position: "bottom",
         netcatty_workspace_layout_preset_v1: JSON.stringify({

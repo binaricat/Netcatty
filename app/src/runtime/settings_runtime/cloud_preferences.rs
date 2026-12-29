@@ -203,10 +203,7 @@ impl SettingsRuntime {
             )
         });
         let mut touched = explicit(&self.envelope);
-        // Electron distinguishes an explicitly emptied list from a missing setting.
-        if FileVaultStore::desktop_has_providers(&self.root_dir)? {
-            touched.insert("ai/providers".into());
-        }
+        touched.extend(FileVaultStore::desktop_explicit_preferences(&self.root_dir)?);
         let mut wire = payload
             .raw_settings_json
             .clone()

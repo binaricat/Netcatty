@@ -797,6 +797,13 @@ fn desktop_preferences_only_edits_use_the_shared_profile() {
     assert_eq!(open().settings().theme, "dark");
     assert_eq!(open().settings().terminal_font_size, 19.);
     assert_eq!(open().settings().ai.providers.len(), 1);
+    let mut exported = SyncPayload::default();
+    open().export_cloud_preferences(&mut exported).unwrap();
+    let wire = exported.raw_settings_json.unwrap();
+    assert_eq!(wire["customTerminalThemes"], serde_json::json!([]));
+    assert_eq!(wire["terminalSettings"]["scrollback"], 10000);
+    assert!(wire["terminalSettings"].get("cursorBlink").is_none());
+    assert!(wire.get("customKeyBindings").is_none());
     assert_eq!(vault.local_backup_retention(), 32);
     settings.set_panel_position("right").unwrap();
     settings.save_panel_preset(None).unwrap();
