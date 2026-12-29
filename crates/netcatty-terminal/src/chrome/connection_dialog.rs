@@ -46,10 +46,8 @@ where
     let is_host_key = matches!(prompt, Some(TerminalPrompt::HostKeyVerify { .. }));
     let is_host_key_changed = matches!(
         prompt,
-        Some(TerminalPrompt::HostKeyVerify {
-            previous_fingerprint: Some(_),
-            ..
-        })
+        Some(TerminalPrompt::HostKeyVerify { disputed: true, .. }
+            | TerminalPrompt::HostKeyVerify { previous_fingerprint: Some(_), .. })
     );
     let needs_auth = matches!(prompt, Some(TerminalPrompt::Password { .. }));
     let has_error = error.is_some() || status == SessionStatus::Error;
@@ -360,17 +358,22 @@ where
             hostname,
             key_type,
             fingerprint_sha256,
+            disputed,
             previous_fingerprint,
             ..
         }) => {
-            let is_changed = previous_fingerprint.is_some();
+            let is_changed = is_host_key_changed;
             let tone = if is_changed { destructive } else { amber };
-            let title_text = messages.text(if is_changed {
+            let title_text = messages.text(if *disputed {
+                "terminal.hostKey.disputedTitle"
+            } else if is_changed {
                 "terminal.hostKey.changedTitle"
             } else {
                 "terminal.hostKey.unknownTitle"
             });
-            let desc_text = messages.format(if is_changed {
+            let desc_text = messages.format(if *disputed {
+                "terminal.hostKey.disputedDescription"
+            } else if is_changed {
                 "terminal.hostKey.changedDescription"
             } else {
                 "terminal.hostKey.unknownDescription"

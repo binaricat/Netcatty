@@ -603,6 +603,7 @@ pub enum SftpModalState {
         port: u16,
         key_type: String,
         fingerprint: String,
+        disputed: bool,
         previous_fingerprint: Option<String>,
         progress_logs: Vec<String>,
     },
@@ -616,4 +617,3 @@ impl SftpModalState {
         }
     }
 }
-

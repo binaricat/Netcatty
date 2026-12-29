@@ -4839,6 +4839,8 @@
   "terminal.hostKey.changedDescription": "The saved key for {host} no longer matches this server.",
   "terminal.hostKey.changedHint": "Only continue if you expected this host to change.",
   "terminal.hostKey.changedTitle": "Host key changed",
+  "terminal.hostKey.disputedTitle": "Conflicting host key records",
+  "terminal.hostKey.disputedDescription": "Saved key details for {host} conflict. Verify the fingerprint with the administrator before continuing.",
   "terminal.hostKey.fingerprintLabel": "{keyType} fingerprint is SHA256:",
   "terminal.hostKey.savedFingerprintLabel": "Saved fingerprint",
   "terminal.hostKey.unknownDescription": "The authenticity of {host} cannot be established yet.",

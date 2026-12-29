@@ -152,6 +152,7 @@ pub fn bridge_auth_prompt_with_context(
             port,
             key_type,
             fingerprint_sha256,
+            disputed,
             previous_fingerprint,
             respond,
         } => {
@@ -173,6 +174,7 @@ pub fn bridge_auth_prompt_with_context(
                 port,
                 key_type,
                 fingerprint_sha256,
+                disputed,
                 previous_fingerprint,
                 respond: ui_tx,
             }

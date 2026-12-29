@@ -240,6 +240,15 @@ async fn host_key_verifier_handles_accept_all_save_rekey_and_mismatch() {
     }
     let (mut disputed, _) = make_handler(HostKeyPolicy::AcceptNew, Arc::new(Disputed));
     assert!(!disputed.check_server_key(&wrap(&key1)).await.unwrap());
+    let (mut disputed, prompts) = make_handler(HostKeyPolicy::Prompt, Arc::new(Disputed));
+    let responder = tokio::spawn(async move {
+        let TransportEvent::Prompt(AuthPrompt::HostKeyVerify {
+            disputed: true, previous_fingerprint: None, respond, ..
+        }) = prompts.recv().await.unwrap() else { panic!("expected disputed key warning") };
+        respond.send(HostKeyDecision::Reject).await.unwrap();
+    });
+    assert!(!disputed.check_server_key(&wrap(&key1)).await.unwrap());
+    responder.await.unwrap();
 
     // 2. Prompt + AcceptAndSave persists to store and pins for rekey.
     let (mut h_prompt, ev_rx_prompt) = make_handler(HostKeyPolicy::Prompt, store.clone());

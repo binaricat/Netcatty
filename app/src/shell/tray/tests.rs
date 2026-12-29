@@ -173,6 +173,7 @@ fn tray_host_verification_fits_and_each_choice_reaches_only_its_request() {
                         key_type: "ssh-ed25519".into(),
                         fingerprint: "SHA256:abcdefg123456789abcdefg123456789abcdefg1234".into(),
                         previous_fingerprint: previous.clone(),
+                        disputed: false,
                         progress_logs: vec![],
                     },
                     tx,

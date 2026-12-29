@@ -65,12 +65,12 @@ pub fn render_sftp_modal<V: 'static>(
                     let _=weak.update(cx,|view,cx| on_action(view,SftpAction::AnswerCredentials{request,values},window,cx));
                 }).into_any_element()
             }
-            SftpModalState::HostKeyVerification { request, hostname, port, fingerprint, key_type, previous_fingerprint, progress_logs, .. } => {
+            SftpModalState::HostKeyVerification { request, hostname, port, fingerprint, key_type, disputed, previous_fingerprint, progress_logs, .. } => {
                 let request = *request;
                 let close = on_action.clone();
-                let changed = previous_fingerprint.is_some();
-                let title = messages.text(if changed { "terminal.hostKey.changedTitle" } else { "terminal.hostKey.unknownTitle" });
-                let description = messages.format(if changed { "terminal.hostKey.changedDescription" } else { "terminal.hostKey.unknownDescription" }, &[("host", hostname)]);
+                let changed = *disputed || previous_fingerprint.is_some();
+                let title = messages.text(if *disputed { "terminal.hostKey.disputedTitle" } else if changed { "terminal.hostKey.changedTitle" } else { "terminal.hostKey.unknownTitle" });
+                let description = messages.format(if *disputed { "terminal.hostKey.disputedDescription" } else if changed { "terminal.hostKey.changedDescription" } else { "terminal.hostKey.unknownDescription" }, &[("host", hostname)]);
                 let address = format!("{hostname}:{port}");
                 let mut body = div().flex().flex_col().gap(px(8.0))
                     .child(div().id("sftp-host-key-address").role(Role::Label)

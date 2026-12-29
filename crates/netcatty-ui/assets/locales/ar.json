@@ -3147,6 +3147,8 @@
   "terminal.connection.protocol.local": "Shell محلي",
   "terminal.hostKey.unknownTitle": "تأكيد مفتاح المضيف هذا",
   "terminal.hostKey.changedTitle": "تغيّر مفتاح المضيف",
+  "terminal.hostKey.disputedTitle": "تعارض في سجلات مفتاح المضيف",
+  "terminal.hostKey.disputedDescription": "بيانات المفتاح المحفوظة لـ {host} متعارضة. تحقّق من البصمة مع المسؤول قبل المتابعة.",
   "terminal.hostKey.unknownDescription": "لا يمكن التحقق من موثوقية {host} حتى الآن.",
   "terminal.hostKey.changedDescription": "لم يعد المفتاح المحفوظ لـ {host} يطابق هذا الخادم.",
   "terminal.hostKey.fingerprintLabel": "بصمة {keyType} بتنسيق SHA256:",

@@ -4839,6 +4839,8 @@
   "terminal.hostKey.changedDescription": "La clave guardada de {host} ya no coincide con este servidor.",
   "terminal.hostKey.changedHint": "Continúa solo si esperabas que este host cambiara.",
   "terminal.hostKey.changedTitle": "La clave del host cambió",
+  "terminal.hostKey.disputedTitle": "Conflicto de claves del host",
+  "terminal.hostKey.disputedDescription": "Los datos de la clave de {host} no coinciden. Verifica la huella con el administrador antes de continuar.",
   "terminal.hostKey.fingerprintLabel": "La huella digital de {keyType} es SHA256:",
   "terminal.hostKey.savedFingerprintLabel": "Huella guardada",
   "terminal.hostKey.unknownDescription": "Aún no se puede establecer la autenticidad de {host}.",

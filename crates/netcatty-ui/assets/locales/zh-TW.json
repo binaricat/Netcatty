@@ -4839,6 +4839,8 @@
   "terminal.hostKey.changedDescription": "{host} 的已儲存指紋與目前伺服器不一致。",
   "terminal.hostKey.changedHint": "只有在你確認這台主機確實變更過時才繼續。",
   "terminal.hostKey.changedTitle": "主機指紋已變化",
+  "terminal.hostKey.disputedTitle": "主機金鑰記錄衝突",
+  "terminal.hostKey.disputedDescription": "{host} 的已儲存金鑰資訊不一致。請先向管理員核實指紋再繼續。",
   "terminal.hostKey.fingerprintLabel": "{keyType} 指紋為 SHA256：",
   "terminal.hostKey.savedFingerprintLabel": "已儲存的指紋",
   "terminal.hostKey.unknownDescription": "尚未確認 {host} 的真實性。",

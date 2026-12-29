@@ -149,6 +149,7 @@ mod tests {
             port: 22222,
             key_type: "ssh-ed25519".into(),
             fingerprint_sha256: "SHA256:test".into(),
+            disputed: false,
             previous_fingerprint: None,
             respond: tx,
         };

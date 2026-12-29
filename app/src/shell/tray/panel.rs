@@ -105,14 +105,17 @@ impl Panel {
             port,
             key_type,
             fingerprint,
+            disputed,
             previous_fingerprint,
             ..
         } = modal
         else {
             return None;
         };
-        let changed = previous_fingerprint.is_some();
-        let title = m.text(if changed {
+        let changed = *disputed || previous_fingerprint.is_some();
+        let title = m.text(if *disputed {
+            "terminal.hostKey.disputedTitle"
+        } else if changed {
             "terminal.hostKey.changedTitle"
         } else {
             "terminal.hostKey.unknownTitle"

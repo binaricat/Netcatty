@@ -148,6 +148,7 @@ impl Handler for NetcattySshHandler {
                     port: self.port,
                     key_type: key_type.clone(),
                     fingerprint_sha256: fingerprint.clone(),
+                    disputed: conflict,
                     previous_fingerprint,
                     respond: resp_tx,
                 };

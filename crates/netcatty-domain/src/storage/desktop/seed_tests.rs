@@ -28,34 +28,6 @@ impl Drop for SeedFixture {
 }
 
 #[test]
-fn known_host_history_survives_unrelated_edits_without_blocking_sync() {
-    let key = "netcatty_known_hosts_v1";
-    let pin = |id, hostname, public_key| json!({
-        "id":id,"hostname":hostname,"port":2222,"keyType":"ssh-ed25519",
-        "publicKey":public_key,"discoveredAt":10
-    });
-    let pins = json!([pin("a", "same", "A"), pin("b", "same", "A"),
-        pin("c", "conflict", "A"), pin("d", "conflict", "B"),
-        pin("e", "(hashed)", "A"), pin("f", "(hashed)", "B"), pin("g", "normal", "C")]);
-    let fixture = SeedFixture::new(&[(key, &pins.to_string())]);
-    let open = || {
-        let secrets = Arc::new(MemorySecretStore::default());
-        Desktop::mount(fixture.0.clone(), secrets.clone(), secrets).unwrap()
-    };
-    let data = open();
-    assert!(!data.incomplete_outside_hosts.load(std::sync::atomic::Ordering::Acquire));
-    let mut doc = data.installed_doc().unwrap();
-    let rows = doc["payload"]["knownHosts"].as_array_mut().unwrap();
-    assert_eq!(rows.len(), 7);
-    rows.retain(|row| row["id"] != "g");
-    data.save(doc).unwrap();
-    drop(data);
-    let reopened = open();
-    let raw: Value = serde_json::from_str(&reopened.db.read(key).unwrap().unwrap()).unwrap();
-    assert_eq!(raw.as_array().unwrap(), &pins.as_array().unwrap()[..6]);
-}
-
-#[test]
 fn desktop_session_preserves_omissions_only_for_the_same_session_and_host() {
     let raw = json!({"version":1,"savedAt":1,"sessions":[
         {"id":"a","hostId":"h"}, {"id":"b","hostId":"h","protocol":"local","localStartDir":"/b"}
@@ -180,6 +152,34 @@ fn live_history_preserves_valid_siblings_of_malformed_records() {
     assert!(log.terminal_data.is_none());
     assert_eq!(log.remote_desktop_meta.as_ref().unwrap().security_label.as_deref(), Some("TLS"));
     assert_eq!(log.remote_desktop_events.as_ref().unwrap().len(), 1);
+}
+
+#[test]
+fn known_host_history_survives_unrelated_edits_without_blocking_sync() {
+    let key = "netcatty_known_hosts_v1";
+    let pin = |id, hostname, public_key| json!({
+        "id":id,"hostname":hostname,"port":2222,"keyType":"ssh-ed25519",
+        "publicKey":public_key,"discoveredAt":10
+    });
+    let pins = json!([pin("a", "same", "A"), pin("b", "same", "A"),
+        pin("c", "conflict", "A"), pin("d", "conflict", "B"),
+        pin("e", "(hashed)", "A"), pin("f", "(hashed)", "B"), pin("g", "normal", "C")]);
+    let fixture = SeedFixture::new(&[(key, &pins.to_string())]);
+    let open = || {
+        let secrets = Arc::new(MemorySecretStore::default());
+        Desktop::mount(fixture.0.clone(), secrets.clone(), secrets).unwrap()
+    };
+    let data = open();
+    assert!(!data.incomplete_outside_hosts.load(std::sync::atomic::Ordering::Acquire));
+    let mut doc = data.installed_doc().unwrap();
+    let rows = doc["payload"]["knownHosts"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), 7);
+    rows.retain(|row| row["id"] != "g");
+    data.save(doc).unwrap();
+    drop(data);
+    let reopened = open();
+    let raw: Value = serde_json::from_str(&reopened.db.read(key).unwrap().unwrap()).unwrap();
+    assert_eq!(raw.as_array().unwrap(), &pins.as_array().unwrap()[..6]);
 }
 
 #[test]
