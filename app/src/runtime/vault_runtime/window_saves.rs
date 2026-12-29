@@ -32,8 +32,19 @@ impl VaultRuntime {
         let native = !self.store.shares_desktop();
         let mut prune_logs = false;
         self.store.edit_snapshot(|latest| {
+            let replace_chats = !native && import_chats && proposed.payload.ai_sessions.is_some();
+            if replace_chats {
+                self.store.attach_chats(&mut latest.payload)?;
+            }
             validate(latest)?;
-            let chats = if import_chats {
+            let chats = if replace_chats {
+                if latest.payload.ai_sessions != proposed.payload.ai_sessions {
+                    super::chat_proof::forget_all(self.store.root_dir())?;
+                }
+                latest.payload.ai_sessions = None;
+                latest.payload.sync_meta = None;
+                proposed.payload.ai_sessions.clone()
+            } else if native && import_chats {
                 if proposed.payload.ai_sessions.is_some() || previous.payload.ai_sessions.is_some() {
                     super::chat_proof::forget_all(self.store.root_dir())?;
                 }
@@ -48,6 +59,9 @@ impl VaultRuntime {
             // ChatSessionStore has its own message-level merge and deletion rules.
             let mut before = VaultSnapshot::clone(&previous);
             before.payload.ai_sessions = None;
+            if !native {
+                before.payload.sync_meta = None;
+            }
             // The shared desktop adapter decrypts privateKey and totp.uri on
             // read and encrypts them inline on write. Electron cannot resolve
             // native keychain markers. Merge all three snapshots in the same form.
@@ -58,6 +72,9 @@ impl VaultRuntime {
 
             let mut local = VaultSnapshot::clone(proposed);
             local.payload.ai_sessions = None;
+            if !native {
+                local.payload.sync_meta = None;
+            }
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, &mut local)?;
                 super::secret_seal::write_connection_log_blobs_and_project(
@@ -84,6 +101,9 @@ impl VaultRuntime {
                 netcatty_domain::host_tree::prune_jump_references(&mut latest.payload,&removed);
             }
             latest.payload.ai_sessions = chats;
+            if replace_chats {
+                latest.payload.sync_meta.clone_from(&proposed.payload.sync_meta);
+            }
             update_merged(latest);
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;

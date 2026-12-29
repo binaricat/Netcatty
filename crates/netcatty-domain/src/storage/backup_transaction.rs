@@ -81,6 +81,7 @@ impl FileVaultStore {
     ) -> Result<Option<PathBuf>, DomainError> {
         let _guard = self.write_lock()?;
         let mut latest = self.load_snapshot()?;
+        self.attach_chats(&mut latest.payload)?;
         collect(&mut latest.payload)?;
         let written = self.backup_locked(&latest, label, key, versions)?;
         if let Some(path) = written.as_deref() {
@@ -168,6 +169,7 @@ impl FileVaultStore {
     ) -> Result<VaultSnapshot, DomainError> {
         let _guard = self.write_lock()?;
         let mut latest = self.load_snapshot()?;
+        self.attach_chats(&mut latest.payload)?;
         let payload = read(&latest.payload)?;
         // The reference restores vault data, not command logs, completion
         // history, device import markers or pending credential cleanup.

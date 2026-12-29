@@ -1,6 +1,7 @@
 //! Access chat and replay records only when their consumers request them.
 use super::*;
 use indexed_db::live::{CHATS, REPLAYS, Transaction};
+use crate::models::SyncStorageKeys;
 
 fn excluded(data: &Desktop) -> Result<std::collections::BTreeSet<String>, DomainError> {
     let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
@@ -8,6 +9,24 @@ fn excluded(data: &Desktop) -> Result<std::collections::BTreeSet<String>, Domain
 }
 
 impl FileVaultStore {
+    /// Export a consistent revision without opening IndexedDB on normal startup.
+    pub fn load_snapshot_with_chats(&self) -> Result<VaultSnapshot, DomainError> {
+        let _lock = self.write_lock()?;
+        let mut snapshot = self.load_snapshot()?;
+        self.attach_chats(&mut snapshot.payload)?;
+        Ok(snapshot)
+    }
+
+    /// Caller holds the vault writer lock, shared by chat and vault edits.
+    pub fn attach_chats(&self, payload: &mut SyncPayload) -> Result<(), DomainError> {
+        if let Some(data) = &self.desktop {
+            payload.ai_sessions = Some(self.read_chats()?);
+            payload.sync_meta = data.db.read(SyncStorageKeys::LOCAL_SYNC_META)?
+                .as_deref().map(serde_json::from_str).transpose().map_err(|_| invalid())?;
+        }
+        Ok(())
+    }
+
     pub fn read_chats(&self) -> Result<Vec<Value>, DomainError> {
         let Some(data) = self.desktop.as_deref() else {
             return Ok(self
@@ -22,14 +41,11 @@ impl FileVaultStore {
             .try_exists()
             .map_err(|_| invalid())?
         {
-            return indexed_db::legacy_chats(data, Vec::new());
+            return Ok(Vec::new());
         }
         let blocked = excluded(data)?;
         let mut tx = Transaction::open(&data.root, CHATS, false).map_err(|_| invalid())?;
         let mut rows = tx.read(&blocked).map_err(|_| invalid())?;
-        if tx.chat_marker().map_err(|_| invalid())?.is_some() {
-            rows = indexed_db::legacy_chats(data, rows)?;
-        }
         rows.sort_by_key(|row| std::cmp::Reverse(row["updatedAt"].as_u64().unwrap_or_default()));
         Ok(rows)
     }
@@ -41,16 +57,30 @@ impl FileVaultStore {
         let Some(data) = self.desktop.as_deref() else {
             return self.edit_snapshot_if_changed(edit).map(drop);
         };
+        let _lock = self.write_lock()?;
+        let mut snapshot = VaultSnapshot::default();
+        let raw = data.db.read(SyncStorageKeys::LOCAL_SYNC_META)?;
+        snapshot.payload.sync_meta = raw.as_deref().map(serde_json::from_str).transpose().map_err(|_| invalid())?;
+        let before = snapshot.payload.sync_meta.clone();
+        Self::commit_chats(data, snapshot, edit, |snapshot| {
+            if snapshot.payload.sync_meta == before {
+                return Ok(());
+            }
+            let meta = snapshot.payload.sync_meta.map(|m| serde_json::to_string(&m)).transpose().map_err(|_| invalid())?;
+            data.db.commit(&[(SyncStorageKeys::LOCAL_SYNC_META, meta)])
+        })
+    }
+
+    pub(super) fn commit_chats(
+        data: &Desktop,
+        mut snapshot: VaultSnapshot,
+        edit: impl FnOnce(&mut VaultSnapshot) -> Result<bool, DomainError>,
+        finish: impl FnOnce(VaultSnapshot) -> Result<(), DomainError>,
+    ) -> Result<(), DomainError> {
         let blocked = excluded(data)?;
         let mut tx = Transaction::open(&data.root, CHATS, true).map_err(|_| invalid())?;
         let rows = tx.read(&blocked).map_err(|_| invalid())?;
-        let mut snapshot = VaultSnapshot::default();
-        snapshot.payload.ai_sessions =
-            Some(if tx.chat_marker().map_err(|_| invalid())?.is_some() {
-                indexed_db::legacy_chats(data, rows.clone())?
-            } else {
-                rows.clone()
-            });
+        snapshot.payload.ai_sessions = Some(rows.clone());
         if !edit(&mut snapshot)? {
             return Ok(());
         }
@@ -60,7 +90,7 @@ impl FileVaultStore {
             .collect();
         let mut changes = BTreeMap::new();
         let mut seen = std::collections::BTreeSet::new();
-        for row in snapshot.payload.ai_sessions.unwrap_or_default() {
+        for row in snapshot.payload.ai_sessions.take().unwrap_or_default() {
             let id = row["id"].as_str().ok_or_else(invalid)?.to_owned();
             if blocked.contains(&id) || !seen.insert(id.clone()) {
                 return Err(invalid());
@@ -70,7 +100,7 @@ impl FileVaultStore {
             }
         }
         changes.extend(previous.into_keys().map(|id| (id, None)));
-        tx.commit(changes).map_err(|_| invalid())
+        tx.commit_with(changes, || finish(snapshot).map_err(|_| ())).map_err(|_| invalid())
     }
 
     pub fn desktop_replays(root: &Path) -> Option<Result<BTreeMap<String, String>, DomainError>> {

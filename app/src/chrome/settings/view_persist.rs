@@ -681,7 +681,7 @@ impl SettingsWindowView {
             return;
         };
 
-        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload()).transpose() {
+        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload_with_chats(self.state.sync_chat_history)).transpose() {
             Ok(payload) => payload.unwrap_or_default(),
             Err(error) => {
                 self.state.sync_last_status = crate::chrome::settings::sync_feedback::failure(&error.to_string(), crate::chrome::i18n::Messages::current(cx));
@@ -837,7 +837,7 @@ impl SettingsWindowView {
             return;
         };
 
-        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload()).transpose() {
+        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload_with_chats(self.state.sync_chat_history)).transpose() {
             Ok(payload) => payload.unwrap_or_default(),
             Err(error) => {
                 self.state.sync_last_status = crate::chrome::settings::sync_feedback::failure(&error.to_string(), crate::chrome::i18n::Messages::current(cx));

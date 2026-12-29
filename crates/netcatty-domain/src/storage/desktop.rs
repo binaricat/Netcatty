@@ -201,7 +201,6 @@ impl Desktop {
                     && ["sessions", "workspaces"].iter().any(|key|
                         v[*key].as_array().is_some_and(|rows| !rows.is_empty())))
             && !indexed_db::exists(&root)
-            && !indexed_db::has_legacy(&reader, &root)?
         {
             drop(reader);
             // Read only supported preferences under the existing database lock.
@@ -508,13 +507,27 @@ impl Desktop {
             for &(name, field) in LOCAL_METADATA {
                 updates.push((name, doc.get(field).map(Value::to_string)));
             }
+            let chats = doc["payload"].get_mut("aiSessions").map(Value::take)
+                .map(serde_json::from_value::<Vec<Value>>).transpose().map_err(|_| invalid())?;
+            if chats.is_some() {
+                if let Some(meta) = doc["payload"].get("syncMeta") {
+                    updates.push((crate::models::SyncStorageKeys::LOCAL_SYNC_META, Some(meta.to_string())));
+                }
+            }
             let bookmarks = doc["payload"]["browserBookmarks"].take();
             browser::commit(&self.root, &current, &mut next, bookmarks, || {
                 let mut seeded = Vec::new();
                 let undo = self.stage_history(&mut doc, &mut updates, &mut seeded)?;
                 let mut updates: Vec<(&str, _)> = updates;
                 updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
-                if let Err(error) = self.db.commit(&updates) {
+                let result = match chats {
+                    Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), |snapshot| {
+                        snapshot.payload.ai_sessions = Some(rows);
+                        Ok(true)
+                    }, |_| self.db.commit(&updates)),
+                    None => self.db.commit(&updates),
+                };
+                if let Err(error) = result {
                     if !undo.is_empty() {
                         FileVaultStore::save_desktop_replays(&self.root, &undo)?;
                     }

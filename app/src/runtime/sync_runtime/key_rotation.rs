@@ -291,7 +291,8 @@ mod tests {
         let mut payload = SyncPayload::default();
         payload.custom_groups.push("original テスト".into());
         runtime.state.last_synced_base = Some(payload.clone());
-        runtime.unlock_sync_base(&old).unwrap();
+        runtime.encrypted_base = Some(SyncRuntime::encrypt_base(&payload, &old).unwrap());
+        runtime.persist_state().unwrap();
         let cp = create_recovery_checkpoint(&payload, &old.raw_key, 1).unwrap();
         runtime.persist_checkpoint_file(&cp).unwrap();
         let mut later = payload.clone();

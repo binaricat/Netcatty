@@ -26,15 +26,24 @@ impl VaultRuntime {
         Ok(profile.config.password.clone())
     }
 
-    pub(crate) fn cloud_payload(&self)->Result<SyncPayload,DomainError>{
-        let mut data=self.portable_payload()?;
+    pub(crate) fn cloud_payload(&self) -> Result<SyncPayload, DomainError> {
+        self.cloud_payload_with_chats(true)
+    }
+
+    pub(crate) fn cloud_payload_with_chats(&self, include_chats: bool) -> Result<SyncPayload, DomainError> {
+        let mut data = self.portable_collections(include_chats)?;
         crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(self.root_dir().into())?.export_cloud_preferences(&mut data)?;
         self.unseal_provider_preferences(&mut data)?;
         Ok(data)
     }
 
     pub fn portable_payload(&self) -> Result<SyncPayload, DomainError> {
-        let mut payload = self.payload_for_export(false)?;
+        self.portable_collections(true)
+    }
+
+    fn portable_collections(&self, include_chats: bool) -> Result<SyncPayload, DomainError> {
+        let _guard = self.host_credential_lock()?;
+        let mut payload = self.export_collections(false, include_chats)?;
         netcatty_domain::importers::managed_sources::strip_managed_sources(&mut payload);
         Ok(payload)
     }
@@ -48,11 +57,19 @@ impl VaultRuntime {
     }
 
     pub(super) fn payload_for_export_locked(&self, csv: bool) -> Result<SyncPayload, DomainError> {
+        self.export_collections(csv, !csv)
+    }
+
+    fn export_collections(&self, csv: bool, include_chats: bool) -> Result<SyncPayload, DomainError> {
         let optional = |result: Result<Option<String>, DomainError>| match result {
             Err(_) if csv => Ok(Some(UNAVAILABLE.to_owned())),
             other => other,
         };
-        let mut payload = self.store.load_snapshot()?.payload;
+        let mut payload = if include_chats {
+            self.store.load_snapshot_with_chats()?.payload
+        } else {
+            self.store.load_snapshot()?.payload
+        };
         if csv {
             for identity in &mut payload.identities {
                 identity.password = optional(self.identity_password(identity))?;

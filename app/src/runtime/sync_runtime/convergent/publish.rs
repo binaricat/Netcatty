@@ -44,7 +44,7 @@ impl SyncRuntime {
             .as_ref()
             .ok_or_else(|| blocked("Review and confirm the sync setup first"))?
             .clone();
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let local = self.migration_local(&before)?;
         let materialized =
             envelope::materialized_payload(&replica, &Value::Null, stamp()).map_err(blocked)?;
@@ -217,7 +217,7 @@ impl SyncRuntime {
                 continue;
             }
             stop::begin_commit()?;
-            let latest = vault.cloud_payload()?;
+            let latest = vault.cloud_payload_with_chats(self.include_chat_history)?;
             let latest_local = self.migration_local(&latest)?;
             if !legacy::same_cloud_content(&latest_local, &local) {
                 return Err(blocked(
@@ -239,7 +239,7 @@ impl SyncRuntime {
             let local_applied = !legacy::same_cloud_content(&latest_local, &outgoing_local);
             let snapshot = if local_applied {
                 self.apply_replica_payload(vault, &latest, &outgoing, key)?;
-                self.migration_local(&vault.cloud_payload()?)?
+                self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?
             } else {
                 latest_local
             };

@@ -15,18 +15,8 @@ mod blink;
 mod encode;
 pub(super) mod live;
 mod level;
-mod legacy;
-pub(super) use legacy::has_legacy;
 #[cfg(test)]
 mod tests;
-
-pub(super) fn legacy_chats(data: &Desktop, rows: Vec<Value>) -> std::result::Result<Vec<Value>, DomainError> {
-    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    blocked(recovery.as_deref()).map_err(|_| invalid())?;
-    let mut items = Imported { chats: Some(rows), ..Default::default() };
-    legacy::recover_from(data, data, &mut items, recovery.as_deref())?;
-    Ok(items.chats.unwrap_or_default())
-}
 
 type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
@@ -397,8 +387,6 @@ impl Decoder<'_> {
 
 #[derive(Default)]
 struct Imported {
-    migration_completed: bool,
-    unreadable_ids: BTreeSet<String>,
     report: crate::models::DesktopHistoryImport,
     chats: Option<Vec<Value>>,
     replay: BTreeMap<String, String>,
@@ -409,13 +397,11 @@ impl Imported {
         let rows = level::live(&mut source)?;
         let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
         let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
-        // Older profiles can lack the optional mirror. A broken recovery
+        // Profiles can lack the optional mirror. A broken recovery
         // marker must not allow a chat read or suppress unrelated replays.
-        let metadata = store(&rows, "netcatty_ai_sessions", "meta");
-        let meta = metadata.ok().flatten();
+        let meta = store(&rows, "netcatty_ai_sessions", "meta").ok().flatten();
         let excluded = blocked(recovery);
         let mut output = Self {
-            migration_completed: metadata.is_err(),
             chats: chats.map(|_| Vec::new()),
             ..Default::default()
         };
@@ -439,9 +425,6 @@ impl Imported {
             let id = string(&mut tail)?;
             ensure(tail.is_empty() && !id.is_empty())?;
             if source_id == meta {
-                if id == "migrationCompleted" {
-                    output.migration_completed = true;
-                }
                 if id == "activeSessionMap" {
                     mirror = Some((key, value));
                 }
@@ -470,7 +453,6 @@ impl Imported {
                     attachments::strip_oversized(&mut item);
                     output.chats.as_mut().ok_or(())?.push(item);
                 } else {
-                    output.unreadable_ids.insert(id);
                     output.report.skipped_chats += 1;
                 }
             } else if let Some(Value::String(text)) = decoded.map(|mut row| row["data"].take()) {
@@ -551,14 +533,11 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
         data.malformed();
         return Ok(());
     }
-    let mut items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
+    let items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
         Imported::read(&data.root, recovery.as_deref()).map_err(|_| invalid())?
     } else {
         Imported::default()
     };
-    if !items.migration_completed {
-        legacy::recover_from(data, data, &mut items, recovery.as_deref())?;
-    }
     // The reader already isolates unreadable rows and their replay references.
     // As in seed(), leave them in Electron; database/lock errors above still fail.
     if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
@@ -590,9 +569,6 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value, defer
             return Ok(false);
         }
     };
-    if !items.migration_completed {
-        legacy::recover_from(data, db, &mut items, recovery.as_deref())?;
-    }
     if !items.report.selections.is_empty()
         && db.read("netcatty_ai_active_session_map_v1")?.is_some()
     {

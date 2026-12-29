@@ -342,7 +342,7 @@ impl SyncRuntime {
         } else {
             before.ai_sessions.clone()
         };
-        vault.replace_payload(next)
+        vault.replace_payload_if_chats_unchanged(next, before)
     }
 
     pub(crate) fn initialize_replica(
@@ -376,7 +376,7 @@ impl SyncRuntime {
             .payload
             .as_ref()
             .ok_or_else(|| blocked("Missing sync setup payload"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if !legacy::same_cloud_content(&self.migration_local(&before)?, &prepared.local) {
             return Err(blocked(
                 "Local data changed after the preview. Review the latest changes before enabling sync.",
@@ -389,9 +389,10 @@ impl SyncRuntime {
             records.providers.insert(id.clone(), seed);
         }
         records.replica = Some(state.clone());
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.migration_local(&applied)?);
         if let Err(error) = self.write_replica_store(&records, key) {
-            vault.replace_payload(before)?;
+            vault.replace_payload_if_chats_unchanged(before, &applied)?;
             return Err(error);
         }
         Ok(())
@@ -609,7 +610,7 @@ impl SyncRuntime {
             .replica
             .as_ref()
             .ok_or_else(|| blocked("This device has no multi-device replica"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let local = self.migration_local(&before)?;
         let baseline = records.local_snapshot.as_ref().unwrap_or(&local);
         let now = stamp();
@@ -625,7 +626,7 @@ impl SyncRuntime {
         let document = envelope::materialized_payload(&resolved, &local, now).map_err(blocked)?;
         self.apply_replica_payload(vault, &before, &document, key)?;
         records.replica = Some(resolved);
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?);
         self.write_replica_store(&records, key)
     }
 }
@@ -651,7 +652,7 @@ impl SyncRuntime {
             .replica
             .as_ref()
             .ok_or_else(|| blocked("Multi-device sync has not been initialized"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let local = self.migration_local(&before)?;
         let original = envelope::materialized_payload(replica, &local, stamp()).map_err(blocked)?;
         let base = records.local_snapshot.as_ref().unwrap_or(&original);
@@ -701,7 +702,7 @@ impl SyncRuntime {
             &records,
             self.state.strategy,
         )?);
-        let latest = vault.cloud_payload()?;
+        let latest = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if !legacy::same_cloud_content(&local, &self.migration_local(&latest)?) {
             return Err(blocked(
                 "Local data changed during downgrade. Review it again.",
@@ -709,7 +710,7 @@ impl SyncRuntime {
         }
         self.apply_replica_payload(vault, &latest, &outgoing, key)?;
         records.replica = Some(canonical.clone());
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?);
         self.write_replica_store(&records, key)?;
         let mut done = Vec::new();
         for (provider, (id, previous)) in providers.iter().zip(&copies) {
@@ -821,7 +822,7 @@ impl SyncRuntime {
 
     pub(crate) fn pending_hashes(&self, vault:&VaultRuntime)->Result<(String,Option<String>),DomainError>{
         let (key,_)=self.unlocked_credentials().ok_or(DomainError::DecryptionFailed)?;
-        let local=vault.cloud_payload()?;
+        let local=vault.cloud_payload_with_chats(self.include_chat_history)?;
         let hash=|mut value:Value| {
             if let Some(map)=value.as_object_mut() {
                 for key in ["syncedAt","knownHosts","remoteDesktopCerts","syncMeta","convergentSync"] {map.remove(key);}

@@ -63,7 +63,7 @@ impl VaultRuntime {
 
     pub(super) fn open_with_provider_keys(store:FileVaultStore,secrets:Arc<dyn SecretStore>,provider_keys:Arc<dyn SecretStore>)->Result<Self,DomainError>{
         let is_brand_new = !store.shares_desktop() && !store.vault_file_path().exists();
-        if !is_brand_new {
+        if !is_brand_new && !store.shares_desktop() {
             let _ = secret_seal::quarantine_legacy_keys_on_disk(&store);
         }
         let mut snapshot = match store.load_snapshot() {
@@ -73,12 +73,36 @@ impl VaultRuntime {
         if is_brand_new {
             snapshot = store.initialize_if_absent(initial_snapshot())?;
         }
-        chat_mirror::restore_missing(&store,&mut snapshot)?;
+        if store.shares_desktop() {
+            // Opening a window must not rewrite the user's original records.
+            netcatty_domain::models::repair_duplicate_note_ids(&mut snapshot.payload.notes);
+            netcatty_domain::credentials::normalize_known_hosts(&mut snapshot.payload.known_hosts);
+            snapshot.shell_history.retain(|row| super::super::command_history::recordable(&row.command));
+        } else {
+            chat_mirror::restore_missing(&store,&mut snapshot)?;
+            Self::repair_local_snapshot(&store, &mut snapshot)?;
+        }
+        snapshot.payload.port_forwarding_rules =
+            netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
+                &snapshot.payload.port_forwarding_rules,
+            );
+        if !store.shares_desktop() {
+            secret_seal::hydrate_snapshot_from_secrets(&*secrets, &mut snapshot);
+        }
+        let snapshot = SharedSnapshot::from(snapshot);
+        let mut vault = Self { store, secrets, provider_keys, last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot };
+        if !vault.store.shares_desktop() {
+            let _ = vault.finish_host_secret_deletions();
+        }
+        Ok(vault)
+    }
+
+    fn repair_local_snapshot(store: &FileVaultStore, snapshot: &mut VaultSnapshot) -> Result<(), DomainError> {
         let mut seen_ids = BTreeSet::new();
         if snapshot.payload.notes.iter().any(|note| !seen_ids.insert(&note.id)) {
             // Recheck inside the write lock. Another window may have repaired
             // the vault since our initial read. Preserve unrelated raw fields.
-            snapshot = store.edit_snapshot_fields(|json| {
+            *snapshot = store.edit_snapshot_fields(|json| {
                 if let Some(notes) = json["payload"]["notes"].as_array_mut() {
                     let ids = notes.iter().map(|note| note["id"].as_str().unwrap_or_default());
                     for (index, new_id) in netcatty_domain::models::duplicate_note_id_repairs(ids) {
@@ -97,11 +121,7 @@ impl VaultRuntime {
                 Ok(())
             })?;
         }
-        snapshot.payload.port_forwarding_rules =
-            netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
-                &snapshot.payload.port_forwarding_rules,
-            );
-        if !store.shares_desktop() && snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
+        if snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
             // Migrate legacy inline native replays once. Keep the original inline
             // snapshot readable if the side store or metadata commit fails. Do
             // not prune during this migration.
@@ -117,17 +137,7 @@ impl VaultRuntime {
                 snapshot.connection_logs = latest.connection_logs;
             }
         }
-        // Shared desktop keys and TOTP are inline, not native secret slots.
-        if !store.shares_desktop() {
-            secret_seal::hydrate_snapshot_from_secrets(&*secrets, &mut snapshot);
-        }
-        let snapshot = SharedSnapshot::from(snapshot);
-        let mut vault = Self { store, secrets, provider_keys, last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot };
-        // A locked keychain can be retried after the user unlocks it.
-        if !vault.store.shares_desktop() {
-            let _ = vault.finish_host_secret_deletions();
-        }
-        Ok(vault)
+        Ok(())
     }
 
     pub fn reopen(&self)->Result<Self,DomainError>{
@@ -754,6 +764,28 @@ impl VaultRuntime {
     /// Replace the in-memory `SyncPayload` (e.g., after Cloud Sync pull/merge) and persist.
     pub fn replace_payload(&mut self, payload: SyncPayload) -> Result<(), DomainError> {
         self.replace_payload_checked(payload, |_| Ok(()))
+    }
+
+    pub(crate) fn replace_payload_if_chats_unchanged(&mut self, payload: SyncPayload, expected: &SyncPayload) -> Result<(), DomainError> {
+        self.apply_cloud_revision(payload, expected, false)
+    }
+
+    pub(crate) fn restore_empty_vault_if_chats_unchanged(&mut self, payload: SyncPayload, expected: &SyncPayload) -> Result<(), DomainError> {
+        self.apply_cloud_revision(payload, expected, true)
+    }
+
+    fn apply_cloud_revision(&mut self, mut payload: SyncPayload, expected: &SyncPayload, empty: bool) -> Result<(), DomainError> {
+        if self.store.shares_desktop() && expected.ai_sessions.is_none() {
+            payload.ai_sessions = None;
+        }
+        let check_chats = payload.ai_sessions.is_some();
+        self.replace_payload_checked(payload, |latest| {
+            if (empty && latest.has_vault_entities()) || (check_chats &&
+                (latest.ai_sessions != expected.ai_sessions || latest.sync_meta != expected.sync_meta)) {
+                return Err(DomainError::SyncBlocked("The local vault changed. Review the changes again.".into()));
+            }
+            Ok(())
+        })
     }
 
     /// A second window can add data after the last cloud read. Recheck the

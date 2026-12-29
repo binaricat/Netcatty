@@ -543,24 +543,68 @@ fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
         }
     };
     let store = reopen();
-    assert_eq!(store.read_chats().unwrap().len(), 2);
+    // Old chunks never backfill a missing database, including after reopen.
+    assert!(store.desktop.is_some());
+    assert!(store.read_chats().unwrap().is_empty());
+    drop(store);
+    let store = reopen();
+    assert!(store.read_chats().unwrap().is_empty());
     assert!(!root.join(PATH).exists());
     store.edit_chats_if_changed(|snapshot| {
-        snapshot.payload.ai_sessions.as_mut().unwrap()[0]["title"] = json!("updated");
+        assert!(snapshot.payload.ai_sessions.as_ref().unwrap().is_empty());
+        snapshot.payload.ai_sessions = Some(vec![old_chat("current", 5)]);
         Ok(true)
     }).unwrap();
     drop(store);
     let store = reopen();
-    assert_eq!(store.read_chats().unwrap(), [
-        { let mut row = old_chat("split", 4); row["title"] = json!("updated"); row },
-        old_chat("other", 3),
-    ]);
+    assert_eq!(store.read_chats().unwrap(), [old_chat("current", 5)]);
     store.edit_chats_if_changed(|snapshot| {
         snapshot.payload.ai_sessions = Some(vec![]);
         Ok(true)
     }).unwrap();
     drop(store);
     assert!(reopen().read_chats().unwrap().is_empty());
+}
+
+#[test]
+fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(root, &[("netcatty_notes_v1", "[]")]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        FileVaultStore {
+            desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+            device: None,
+            root_dir: root.clone(),
+        }
+    };
+    let store = reopen();
+    assert!(store.desktop.is_some());
+    let mut full = store.load_snapshot_with_chats().unwrap();
+    assert_eq!(full.payload.ai_sessions, Some(vec![]));
+    assert!(!root.join(PATH).exists());
+    let chat = old_chat("saved", 7);
+    full.payload.ai_sessions = Some(vec![chat.clone()]);
+    store.save_snapshot(&full).unwrap();
+    let light = store.load_snapshot().unwrap();
+    assert!(light.payload.ai_sessions.is_none());
+    store.save_snapshot(&light).unwrap();
+    let key = [9; 32];
+    let backup = store.create_versioned_backup("manual", 3, &key, BackupVersions::default()).unwrap().unwrap();
+    assert_eq!(store.read_backup(&backup, &key).unwrap().payload.ai_sessions, Some(vec![chat.clone()]));
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), |s| {
+        s.payload.ai_sessions = Some(vec![old_chat("uncommitted", 9)]);
+        Ok(true)
+    }, |_| Err(invalid()));
+    assert!(rejected.is_err());
+    assert_eq!(store.read_chats().unwrap(), [chat.clone()]);
+    full.payload.ai_sessions = Some(vec![]);
+    store.save_snapshot(&full).unwrap();
+    assert!(store.read_chats().unwrap().is_empty());
+    store.restore_with_backup(&backup, &key, 3, BackupVersions::default(), |_, _| Ok(())).unwrap();
+    drop(store);
+    assert_eq!(reopen().read_chats().unwrap(), [chat]);
 }
 
 #[test]
@@ -584,222 +628,6 @@ fn repeated_blob_edits_can_exceed_the_read_budget_and_still_be_deleted() {
     write_sync_blob(root, "edited", None).unwrap();
     assert!(sync_blob(root, "edited").unwrap().is_none());
     assert_eq!(sync_blob(root, "untouched").unwrap().as_deref(), Some("keep"));
-}
-
-#[cfg(target_os = "macos")]
-fn legacy_store(root: &Path) -> FileVaultStore {
-    let local = root.join("native");
-    let memory = Arc::new(MemorySecretStore::default());
-    let data = Desktop::open(root.into(), &local, memory.clone(), memory.clone())
-        .unwrap()
-        .unwrap();
-    FileVaultStore {
-        desktop: Some(data),
-        device: Some(Device::new(local.clone(), memory)),
-        root_dir: local,
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn legacy_chunks_merge_and_only_marked_disk_sessions_survive_once() {
-    let temp = Temp::new();
-    let root = &temp.0;
-    let dir = root.join("ai-sessions-backup");
-    fs::create_dir(&dir).unwrap();
-    let backup = json!([old_chat("disk", 5), old_chat("removed", 8)]).to_string();
-    fs::write(dir.join("ai-sessions-1.json"), &backup).unwrap();
-    fs::write(dir.join("ai-sessions-2.json"), "{").unwrap();
-    let mut equal = old_chat("tie", 3);
-    equal["title"] = "old".into();
-    let chunk = json!([old_chat("split", 2), old_chat("newer", 4), equal]).to_string();
-    let (a, b) = chunk.split_at(chunk.find('🐈').unwrap());
-    let primary = json!([old_chat("tie", 3), old_chat("newer", 1), null]).to_string();
-    db::install_fixture(
-        root,
-        &[
-            ("netcatty_ai_sessions_v1", &primary),
-            ("netcatty_ai_sessions_overflow_v1", a),
-            ("netcatty_ai_sessions_overflow_v1_2", b),
-            (
-                "netcatty_ai_sessions_disk_overflow_v1",
-                r#"["disk","missing"]"#,
-            ),
-        ],
-    );
-    {
-        let store = legacy_store(root);
-        let mut snapshot = store.load_snapshot().unwrap();
-        assert_eq!(
-            snapshot.payload.ai_sessions.take().unwrap(),
-            vec![
-                old_chat("disk", 5),
-                old_chat("newer", 4),
-                old_chat("tie", 3),
-                old_chat("split", 2)
-            ]
-        );
-        assert_eq!(
-            snapshot
-                .desktop_history_import
-                .as_ref()
-                .unwrap()
-                .skipped_chats,
-            2
-        );
-        snapshot.payload.ai_sessions = Some(vec![]);
-        store.save_snapshot(&snapshot).unwrap();
-    }
-    assert_eq!(
-        legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions,
-        Some(vec![])
-    );
-    assert_eq!(
-        fs::read_to_string(dir.join("ai-sessions-1.json")).unwrap(),
-        backup
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn partial_history_skips_quarantine_stale_primary_and_cleared_generations() {
-    let temp = Temp::new();
-    let root = &temp.0;
-    let dir = root.join("ai-sessions-backup");
-    fs::create_dir(&dir).unwrap();
-    fs::write(
-        dir.join("ai-sessions-1.json"),
-        json!([old_chat("old", 1)]).to_string(),
-    )
-    .unwrap();
-    fs::write(dir.join("ai-sessions-2.json"), "[]").unwrap();
-    let raw = json!([
-        old_chat("blocked", 6),
-        old_chat("unreadable", 7),
-        old_chat("live", 5),
-        old_chat("removed", 4),
-        old_chat("missing", 3)
-    ])
-    .to_string();
-    db::install_fixture(
-        root,
-        &[
-            ("netcatty_ai_sessions_v1", &raw),
-            (
-                "netcatty_ai_sessions_disk_overflow_v1",
-                r#"["old","blocked","live","missing","unreadable"]"#,
-            ),
-        ],
-    );
-    let store = legacy_store(root);
-    let mut items = Imported {
-        chats: Some(vec![old_chat("live", 1)]),
-        unreadable_ids: BTreeSet::from(["unreadable".into()]),
-        ..Default::default()
-    };
-    legacy::recover(
-        store.desktop.as_ref().unwrap(),
-        &mut items,
-        Some(r#"{"quarantinedIds":["blocked"]}"#),
-    )
-    .unwrap();
-    assert_eq!(
-        items.chats.unwrap(),
-        vec![old_chat("missing", 3), old_chat("live", 1)]
-    );
-    assert_eq!(items.report.skipped_chats, 1);
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "Requires NETCATTY_TEST_ELECTRON. Uses a new temporary profile only."]
-fn cleared_electron_store_blocks_legacy_recovery() {
-    let generated = Temp::new();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../research/electron-idb-check/tests/fixture.cjs");
-    assert!(
-        std::process::Command::new(std::env::var_os("NETCATTY_TEST_ELECTRON").unwrap())
-            .arg(script)
-            .arg(&generated.0)
-            .arg("--cleared")
-            .status()
-            .unwrap()
-            .success()
-    );
-    let temp = Temp::new();
-    let root = &temp.0;
-    fs::rename(generated.0.join("IndexedDB"), root.join("IndexedDB")).unwrap();
-    db::install_fixture(
-        root,
-        &[(
-            "netcatty_ai_sessions_v1",
-            &json!([old_chat("old", 1)]).to_string(),
-        )],
-    );
-    assert!(Imported::read(root, None).unwrap().migration_completed);
-    assert_eq!(
-        legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions,
-        Some(vec![])
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn missing_or_corrupt_legacy_restores_latest_but_never_after_valid_empty() {
-    for (primary, sync, expected) in [
-        (None, false, 50),
-        (Some("{"), false, 50),
-        (None, true, 56),
-        (Some("[]"), false, 0),
-    ] {
-        let temp = Temp::new();
-        let root = &temp.0;
-        let dir = root.join("ai-sessions-backup");
-        fs::create_dir(&dir).unwrap();
-        let mut row = old_chat("saved", 20);
-        row["messages"] = Value::Array(
-            (0..56)
-                .map(
-                    |n| json!({"id":n.to_string(),"role":"user","content":"content","timestamp":n}),
-                )
-                .collect(),
-        );
-        row["contextCompaction"] = json!({"compactedMessageCount":9});
-        fs::write(dir.join("ai-sessions-1.json"), json!([row]).to_string()).unwrap();
-        fs::write(dir.join("export-2.json"), "[]").unwrap();
-        let mut fields = vec![("netcatty_ai_session_message_cap_v1", "50")];
-        if sync {
-            fields.push(("netcatty_cloud_sync_ai_sessions_v1", r#"{"enabled":true}"#));
-        }
-        if let Some(value) = primary {
-            fields.push(("netcatty_ai_sessions_v1", value));
-        }
-        db::install_fixture(root, &fields);
-        let chats = legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions
-            .unwrap();
-        if expected == 0 {
-            assert!(chats.is_empty());
-            continue;
-        }
-        assert_eq!(chats.len(), 1);
-        assert_eq!(chats[0]["messages"].as_array().unwrap().len(), expected);
-        assert_eq!(
-            chats[0]["contextCompaction"]["compactedMessageCount"],
-            if sync { 9 } else { 3 }
-        );
-    }
 }
 
 // A separate process must own the exclusive POSIX record lock; another fd in

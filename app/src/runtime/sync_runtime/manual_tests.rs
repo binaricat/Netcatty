@@ -2515,8 +2515,10 @@ fn local_reset_rolls_back_when_remembered_password_cannot_be_removed() {
     let mut rt = SyncRuntime::new(checkpoints.clone());
     let key = rt.unlock_master_key("fixture").unwrap();
     rt.state.local_version = 19;
-    rt.state.last_synced_base = Some(vault.cloud_payload().unwrap());
-    rt.unlock_sync_base(&key).unwrap();
+    let payload = vault.cloud_payload().unwrap();
+    rt.encrypted_base = Some(SyncRuntime::encrypt_base(&payload, &key).unwrap());
+    rt.state.last_synced_base = Some(payload);
+    rt.persist_state().unwrap();
     let base = rt.encrypted_base.clone();
     struct Denied;
     impl SecretStore for Denied {

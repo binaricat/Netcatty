@@ -172,15 +172,17 @@ impl SettingsRuntime {
         Self::open_in_dir(dir.to_owned()).map_or(Some(200), |settings| settings.local_message_cap())
     }
 
-    pub(crate) fn local_message_cap(&self) -> Option<usize> {
-        let config = self.settings();
-        let synced = config
+    pub(crate) fn sync_chat_history(&self) -> bool {
+        self.settings()
             .extras
             .get("syncPrefs")
             .and_then(|p| p.get("chatHistory"))
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        (!synced).then(|| config.ai.session_message_cap())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn local_message_cap(&self) -> Option<usize> {
+        (!self.sync_chat_history()).then(|| self.settings().ai.session_message_cap())
     }
     pub fn root_dir(&self) -> &Path {
         &self.root_dir

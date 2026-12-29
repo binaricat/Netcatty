@@ -74,7 +74,7 @@ impl SyncRuntime {
         if self.recovering_vault() || self.replica_status(key)?.0 || payload.convergent_sync.is_some() {
             return Err(DomainError::SyncBlocked("Finish recovery or review multi-device sync before restoring history.".into()));
         }
-        let local = vault.cloud_payload()?;
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if local.convergent_sync.is_some() {
             return Err(DomainError::SyncBlocked("Review multi-device sync before restoring history.".into()));
         }
@@ -96,7 +96,7 @@ impl SyncRuntime {
         } else {
             local.ai_sessions.clone()
         };
-        if vault.reopen()?.cloud_payload()? != local {
+        if vault.reopen()?.cloud_payload_with_chats(self.include_chat_history)? != local {
             return Err(DomainError::SyncBlocked(
                 "The local vault changed. Review recovery again.".into(),
             ));
@@ -105,7 +105,7 @@ impl SyncRuntime {
         self.set_gist_restore_pending(true)?;
         self.resolved_restore_slot = None;
         self.bump_security_generation();
-        vault.replace_payload(incoming)?;
+        vault.replace_payload_if_chats_unchanged(incoming, &local)?;
         Ok(backup)
     }
 

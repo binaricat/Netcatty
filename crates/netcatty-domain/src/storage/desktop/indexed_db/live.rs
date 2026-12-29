@@ -6,7 +6,6 @@ use std::io::Write;
 static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(in super::super) const CHATS: (&str, &str) = ("netcatty_ai_sessions", "sessions");
-const COMPLETED: &str = "migrationCompleted";
 pub(in super::super) const REPLAYS: (&str, &str) =
     ("netcatty_connection_log_terminal_data", "entries");
 pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
@@ -99,52 +98,30 @@ impl Transaction {
         Ok(records)
     }
 
-    pub(in super::super) fn chat_marker(&self) -> Result<Option<Vec<u8>>> {
-        if self.name != CHATS {
-            return Ok(None);
-        }
-        let (db, meta) = match self.table {
-            None => (0, 2), // create_database assigns the actual db id below.
-            Some(_) => store(&self.rows, CHATS.0, "meta")?.ok_or(())?,
-        };
-        let mut key = vec![0, db, meta, 1, 1];
-        put_string(&mut key, COMPLETED);
-        Ok((!self.rows.contains_key(&key)).then_some(key))
-    }
-
     pub(in super::super) fn commit(
-        mut self,
+        self,
         changes: BTreeMap<String, Option<Value>>,
     ) -> Result<()> {
-        let marker = self.chat_marker()?;
-        if changes.is_empty() && marker.is_none() {
-            return Ok(());
+        self.commit_with(changes, || Ok(()))
+    }
+
+    // Keep both the process guard and origin lock until Local Storage accepts
+    // the companion batch. Roll back the journal before releasing either lock.
+    pub(in super::super) fn commit_with(
+        mut self,
+        changes: BTreeMap<String, Option<Value>>,
+        finish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if changes.is_empty() {
+            return finish();
         }
         ensure(self.writable)?;
         let mut batch = Vec::new();
         let (db, table) = match self.table {
             Some(pair) => pair,
-            None if marker.is_none() && changes.values().all(Option::is_none) => return Ok(()),
+            None if changes.values().all(Option::is_none) => return finish(),
             None => create_database(&self.rows, self.name, &mut batch)?,
         };
-        // A deliberate clear must remain empty in both clients, even if an
-        // old Local Storage chunk or a backup generation is still present.
-        if let Some(mut key) = marker {
-            key[1] = db;
-            let meta = key[2];
-            let version_key = vec![0, db, 0, 0, 50, meta, 4];
-            let version = last_version(&self.rows, &version_key, self.table.is_none())? + 1;
-            let mut bytes = Vec::new();
-            put_int(&mut bytes, version as usize);
-            bytes.extend(encode::encode(
-                &json!({"key": COMPLETED, "value": {"migrationCompleted": true}}),
-            )?);
-            let mut exists = key.clone();
-            exists[3] = 2;
-            batch.push((key, Some(bytes)));
-            batch.push((exists, Some(integer(version))));
-            batch.push((version_key, Some(integer(version))));
-        }
         let version_key = vec![0, db, 0, 0, 50, table, 4];
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         for (id, value) in changes {
@@ -234,12 +211,20 @@ impl Transaction {
                 bytes.len() <= self.source.remaining + self.log.length
                     && self.log.base_bytes + record.len() <= MAX_TOTAL,
             )?;
-            ensure(open(&path)?.metadata().map_err(|_| ())?.len() == self.log.length as u64)?;
+            let mut original = Vec::new();
+            open(&path)?.take(self.log.length as u64 + 1).read_to_end(&mut original).map_err(|_| ())?;
+            ensure(original.len() == self.log.length)?;
             FileVaultStore::write_atomic(&path, &bytes).map_err(|_| ())?;
-            #[cfg(unix)]
-            File::open(&self.source.path)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|_| ())?;
+            let sync = || {
+                #[cfg(unix)]
+                File::open(&self.source.path).and_then(|dir| dir.sync_all()).map_err(|_| ())?;
+                Ok(())
+            };
+            if sync().and_then(|_| finish()).is_err() {
+                FileVaultStore::write_atomic(&path, &original).map_err(|_| ())?;
+                sync()?;
+                return Err(());
+            }
             return Ok(());
         }
         let bytes = frame(&record, self.log.length);
@@ -249,10 +234,10 @@ impl Transaction {
         #[cfg(windows)]
         let mut out = super::super::windows_io::append_log(&path)?;
         ensure(out.metadata().map_err(|_| ())?.len() == self.log.length as u64)?;
-        if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() {
-            let _ = out
+        if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() || finish().is_err() {
+            out
                 .set_len(self.log.length as u64)
-                .and_then(|_| out.sync_all());
+                .and_then(|_| out.sync_all()).map_err(|_| ())?;
             return Err(());
         }
         Ok(())

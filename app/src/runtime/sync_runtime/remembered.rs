@@ -117,8 +117,8 @@ mod tests {
         let key = first.unlock_master_key(pass).unwrap();
         let mut base = SyncPayload::default();
         base.custom_groups.push("group".into());
-        first.state.last_synced_base = Some(base.clone());
-        first.unlock_sync_base(&key).unwrap();
+        first.encrypted_base = Some(SyncRuntime::encrypt_base(&base, &key).unwrap());
+        first.persist_state().unwrap();
         drop(first);
         for path in fs::read_dir(root.join("credentials")).unwrap() {
             let raw = fs::read_to_string(path.unwrap().path()).unwrap();

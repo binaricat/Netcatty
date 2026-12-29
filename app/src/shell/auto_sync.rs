@@ -147,6 +147,7 @@ impl NetcattyShell {
                 return;
             };
             settings.clear_expired_restore(now_ms);
+            gate.include_chat_history = settings.sync_chat_history();
             let prefs = settings.settings().extras.get("syncPrefs");
             let mut projected = netcatty_domain::models::SyncPayload::default();
             if settings.export_cloud_preferences(&mut projected).is_err() {
