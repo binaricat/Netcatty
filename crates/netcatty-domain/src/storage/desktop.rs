@@ -55,6 +55,31 @@ const REMOTE_CERTS: &str = "netcatty_known_remote_desktop_certs_v1";
 const RETENTION: &str = "netcatty_local_vault_backup_max_count_v1";
 const APPLY_IN_PROGRESS: &str = "netcatty_vault_apply_in_progress_v1";
 
+impl Db {
+    fn save_session_restore(&self, next: Option<Value>) -> Result<(), DomainError> {
+        let Some(mut next) = next else { return self.commit(&[(SESSION_RESTORE, None)]) };
+        if let Some(mut original) = self.read(SESSION_RESTORE)?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| v["version"] == 1 && v["sessions"].is_array())
+        {
+            // Host defaults resolve the launch, but must not become session overrides.
+            let rows: std::collections::HashMap<_, _> = original["sessions"].as_array().unwrap().iter()
+                .filter_map(|r| Some(((r["id"].as_str()?, r["hostId"].as_str()?), r))).collect();
+            for row in next["sessions"].as_array_mut().ok_or_else(invalid)? {
+                let key = (row["id"].as_str().ok_or_else(invalid)?, row["hostId"].as_str().ok_or_else(invalid)?);
+                let Some(old) = rows.get(&key) else { continue };
+                let omitted = ["protocol", "localStartDir"].map(|field| (field, old.get(field).is_none()));
+                for (field, missing) in omitted {
+                    if missing { row.as_object_mut().ok_or_else(invalid)?.remove(field); }
+                }
+            }
+            original["savedAt"] = next["savedAt"].clone();
+            if original == next { return Ok(()) }
+        }
+        self.commit(&[(SESSION_RESTORE, Some(next.to_string()))])
+    }
+}
+
 // Match readInterruptedVaultApply in Electron. The source DB is locked for
 // this check. Only a successful restore by its owner can clear the marker.
 fn check_vault_apply(raw: Option<String>) -> Result<(), DomainError> {
@@ -455,8 +480,10 @@ impl FileVaultStore {
         Ok(())
     }
 
-    pub fn save_desktop_session_restore(root: &Path, next: Option<String>) -> Result<(), DomainError> {
-        active(root).ok_or_else(invalid)?.db.commit(&[(SESSION_RESTORE, next)])
+    pub fn save_desktop_session_restore(root: &Path, next: Option<Value>) -> Result<(), DomainError> {
+        let data = active(root).ok_or_else(invalid)?;
+        let _guard = data.view.lock().map_err(|_| invalid())?;
+        data.db.save_session_restore(next)
     }
 
     /// A device-only snapshot. Never read session launches from sync payloads.
@@ -468,11 +495,11 @@ impl FileVaultStore {
         let Some(raw) = data.db.read(SESSION_RESTORE)? else { return Ok(None) };
         let Ok(mut snapshot) = serde_json::from_str::<Value>(&raw) else { return Ok(None) };
         let Some(rows) = snapshot.get_mut("sessions").and_then(Value::as_array_mut) else { return Ok(None) };
-        // Never convert a legacy launch into an independent direct connection
+        // Never convert a saved launch into an independent direct connection
         // when the shared host needs repair or explicit manual selection.
         rows.retain(|row| !row["hostId"].as_str().is_some_and(|id| data.blocked_sessions.contains(id)));
-        // Older snapshots omitted the protocol. Only consult matching hosts
-        // in the active device profile, never copy host credentials or commands.
+        // Resolve optional launch fields for runtime use only. Never copy
+        // host credentials or commands into the session.
         let view = data.view.lock().map_err(|_| invalid())?;
         let hosts: std::collections::HashMap<_, _> = view.get("hosts")
             .and_then(Value::as_array).into_iter().flatten()

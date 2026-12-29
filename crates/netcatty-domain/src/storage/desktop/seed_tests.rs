@@ -27,6 +27,33 @@ impl Drop for SeedFixture {
     }
 }
 
+#[test]
+fn desktop_session_preserves_omissions_only_for_the_same_session_and_host() {
+    let raw = json!({"version":1,"savedAt":1,"sessions":[
+        {"id":"a","hostId":"h"}, {"id":"b","hostId":"h","protocol":"local","localStartDir":"/b"}
+    ]});
+    let fixture = SeedFixture::new(&[(SESSION_RESTORE, &raw.to_string())]);
+    let db = fixture.db();
+    let read = || serde_json::from_str::<Value>(&db.read(SESSION_RESTORE).unwrap().unwrap()).unwrap();
+    let mut next = raw.clone();
+    next["savedAt"] = 2.into();
+    next["sessions"][0]["protocol"] = "local".into();
+    next["sessions"][0]["localStartDir"] = "/default".into();
+    db.save_session_restore(Some(next.clone())).unwrap();
+    assert_eq!(read(), raw);
+    next["sessions"][1]["localStartDir"] = "/edited".into();
+    next["sessions"].as_array_mut().unwrap().push(json!({"id":"c","hostId":"h","protocol":"ssh"}));
+    db.save_session_restore(Some(next.clone())).unwrap();
+    let mut expected = next.clone();
+    expected["sessions"][0] = raw["sessions"][0].clone();
+    assert_eq!(read(), expected);
+    next["sessions"][0]["hostId"] = "another".into();
+    db.save_session_restore(Some(next.clone())).unwrap();
+    assert_eq!(read(), next);
+    db.save_session_restore(None).unwrap();
+    assert_eq!(db.read(SESSION_RESTORE).unwrap(), None);
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn recovery_keeps_valid_settings_but_never_rebinds_an_orphaned_command() {
@@ -205,7 +232,7 @@ fn seed_system_does_not_enable_logs_or_trust_invalid_paths_from_malformed_values
 }
 
 #[test]
-fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
+fn desktop_sftp_reads_device_options_without_transfer_pool_ttl() {
     let download_dir = if cfg!(windows) { "C:/Fixture/Downloads" } else { "/tmp/Downloads" };
     let opener_path = if cfg!(windows) { "C:/Fixture/Editor.exe" } else { "/Applications/Fixture.app" };
     let padded_download_dir = format!(" {download_dir} ");
@@ -246,7 +273,7 @@ fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
     assert_eq!(
         settings.extras["sftpExtras"],
         json!({
-            "downloadDir":download_dir, "idleTtl":"15 minutes", "defaultOpener":"Built-in Editor"
+            "downloadDir":download_dir, "defaultOpener":"Built-in Editor"
         })
     );
     assert_eq!(

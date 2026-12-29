@@ -267,9 +267,6 @@ impl Desktop {
                 edit(key, a, b)?;
             }
         }
-        if !ttl(&old).is_null() && ttl(&new).is_null() {
-            updates.insert("netcatty_sftp_transfer_pool_idle_ttl_ms_v1".into(), None);
-        }
         Ok(updates)
     }
 }

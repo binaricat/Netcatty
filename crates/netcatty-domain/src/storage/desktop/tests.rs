@@ -162,6 +162,7 @@ fn installed_agent_edits_preserve_unexposed_fields_and_do_not_activate_manual_pa
 #[test]
 fn installed_preferences_round_trip_through_the_original_electron_records() {
     let f = Fixture::new(&[
+        ("netcatty_sftp_transfer_pool_idle_ttl_ms_v1", "900000"),
         ("netcatty_show_recent_hosts_v1", "true"),
         ("netcatty_term_settings_v1", r#"{"future":11,"autoCloseOnExit":false}"#),
         ("netcatty_term_font_size_v1", "17|19|electron"),
@@ -213,6 +214,11 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     assert!(!actual.settings.ai.show_terminal_selection_action);
     assert_eq!(actual.local_ui["cattyReselect"], true);
     assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
+    let mut reset = actual.clone();
+    reset.settings.extras.get_mut("sftpExtras").unwrap().as_object_mut().unwrap().remove("idleTtl");
+    FileVaultStore::save_desktop_preferences(&f.0, &actual, &reset).unwrap();
+    assert_eq!(read("netcatty_ssh_transport_idle_ttl_ms_v1"), None);
+    assert_eq!(read("netcatty_sftp_transfer_pool_idle_ttl_ms_v1").as_deref(), Some("900000"));
     for path in ["native-v2", "netcatty-gpui", "desktop-overrides.json", "settings.json", "desktop-state.json"] {
         assert!(!f.0.join(path).exists(), "unexpected {path}");
     }

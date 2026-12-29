@@ -54,7 +54,7 @@ impl SettingsRuntime {
             self.session_base.lock().take();
             return netcatty_domain::FileVaultStore::save_desktop_session_restore(
                 &self.root_dir,
-                (!snapshot.tabs.is_empty()).then(|| desktop_session::encode(&snapshot).to_string()),
+                (!snapshot.tabs.is_empty()).then(|| desktop_session::encode(&snapshot)),
             );
         }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);

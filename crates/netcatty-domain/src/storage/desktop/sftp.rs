@@ -178,13 +178,8 @@ pub(super) fn seed(db: &dyn Reader, envelope: &mut SettingsDiskEnvelope) -> Resu
     {
         extras.insert("transferConcurrency".into(), (n as u8).into());
     }
-    let millis = |key| -> Result<_, DomainError> {
-        Ok(db.read(key)?.and_then(|s| s.trim().parse::<u64>().ok()))
-    };
-    let ttl = match millis("netcatty_ssh_transport_idle_ttl_ms_v1")? {
-        Some(v) => Some(v),
-        None => millis("netcatty_sftp_transfer_pool_idle_ttl_ms_v1")?,
-    };
+    let ttl = db.read("netcatty_ssh_transport_idle_ttl_ms_v1")?
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let preset = match ttl {
         Some(0) => Some("Never"),
         Some(60_000) => Some("1 minute"),
