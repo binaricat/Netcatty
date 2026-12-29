@@ -84,9 +84,13 @@ pub fn apply_http_network_proxy_config(
             if bypass.split(',').any(|part| part.trim().eq_ignore_ascii_case("<local>")) {
                 // reqwest's custom callback doesn't apply NoProxy. Use its own
                 // underlying matcher for the remaining domains, IPs and CIDRs.
-                let address = trimmed_url.to_owned();
+                // Proxy::all accepts scheme-less addresses and Unicode hosts,
+                // whereas the matcher expects an absolute ASCII URI.
+                let address = reqwest::Url::parse(trimmed_url).ok().filter(|u| u.has_host())
+                    .map(Ok).unwrap_or_else(|| reqwest::Url::parse(&format!("http://{trimmed_url}")))
+                    .map_err(|e| TransportError::Connect(e.to_string()))?;
                 let matcher = hyper_util::client::proxy::matcher::Matcher::builder()
-                    .all(&address).no(&bypass).build();
+                    .all(address.as_str()).no(&bypass).build();
                 proxy = reqwest::Proxy::custom(move |url| {
                     if url.domain().is_some_and(|host| !host.contains('.')) {
                         return None;
@@ -191,6 +195,7 @@ mod tests {
         let (proxy, _) = spawn_simple_http_server("proxy", Arc::default()).await;
         let (origin, _) = spawn_simple_http_server("origin", Arc::default()).await;
         let url = format!("http://127.0.0.1:{proxy}");
+        let bare = format!("127.0.0.1:{proxy}/");
         let mixed = "<local>;example.org,127.0.0.0/8";
         for (mode, address, bypass, host, expected) in [
             ("custom", "", "<local>", "intranet", "proxy"),
@@ -199,6 +204,7 @@ mod tests {
             ("custom", url.as_str(), mixed, "example.org", "origin"),
             ("custom", url.as_str(), mixed, "127.0.0.1", "origin"),
             ("custom", url.as_str(), mixed, "lab.invalid", "proxy"),
+            ("custom", bare.as_str(), mixed, "lab.invalid", "proxy"),
             ("custom", url.as_str(), "example.org", "intranet", "proxy"),
         ] {
             let builder = reqwest::Client::builder()
