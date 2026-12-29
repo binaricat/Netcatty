@@ -1,9 +1,23 @@
 //! Read-only lookup for imported log entries. Quota, cleanup and deletion
 //! always operate in the native recordings directory.
 use super::*;
+use crate::AppLockVerifier;
+
+#[cfg(any(target_os = "linux", windows))]
+fn authorized(record: &Value, unlocked: Option<&AppLockVerifier>) -> bool {
+    record["enabled"] == false
+        || unlocked
+            .is_some_and(|v| FileVaultStore::import_verifier(record).as_ref().ok() == Some(v))
+}
 
 impl FileVaultStore {
-    pub fn desktop_recording(local: &Path, log: &str, id: &str, poster: bool) -> Option<PathBuf> {
+    pub fn desktop_recording(
+        local: &Path,
+        log: &str,
+        id: &str,
+        poster: bool,
+        _unlocked: Option<&AppLockVerifier>,
+    ) -> Option<PathBuf> {
         if crate::profile_directory::profile_directory().as_deref() != Some(local) {
             return None;
         }
@@ -15,12 +29,13 @@ impl FileVaultStore {
         #[cfg(any(target_os = "linux", windows))]
         {
             let root = first_run::electron_root()?;
-            if !browser::unlocked(&root).ok()? {
+            let record = browser::lock_record(&root).ok()?;
+            if !authorized(&record, _unlocked) {
                 return None;
             }
             let db = Db::open(&root).ok()?;
             let path = lookup(&db, &root, log, id, poster)?;
-            browser::unlocked(&root).ok()?.then_some(path)
+            (browser::lock_record(&root).ok()? == record).then_some(path)
         }
     }
 }
@@ -50,6 +65,21 @@ fn lookup(db: &Db, root: &Path, log: &str, id: &str, poster: bool) -> Option<Pat
     let path = root.join("recordings").join(format!("{id}.{extension}"));
     indexed_db::open(&path).ok()?;
     Some(path)
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[test]
+fn locked_recording_requires_the_same_unlocked_verifier() {
+    let verifier = crate::WebCryptoCompatibleCrypto
+        .create_app_lock_verifier("fixture", 100_000)
+        .unwrap();
+    let record = json!({"enabled":true,"passwordVerifier":verifier,"timeoutMinutes":5,
+        "systemUnlockEnabled":false,"systemUnlockAutoPromptEnabled":false});
+    assert!(!authorized(&record, None));
+    assert!(authorized(&record, Some(&verifier)));
+    let mut other = verifier;
+    other.iterations += 1;
+    assert!(!authorized(&record, Some(&other)));
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]

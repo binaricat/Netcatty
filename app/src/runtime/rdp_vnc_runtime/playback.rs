@@ -23,14 +23,14 @@ pub(crate) fn clip_path(root: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Only playback and export may fall back to Electron. Keep clip_path native
 /// for callers that stage files for removal.
-pub(crate) fn read_path(root: &Path, log: &str, id: &str, poster: bool) -> Result<PathBuf, String> {
+pub(crate) fn read_path(root: &Path, log: &str, id: &str, poster: bool, unlocked: Option<&netcatty_domain::AppLockVerifier>) -> Result<PathBuf, String> {
     let mut path = clip_path(root, id)?;
     if poster {
         path.set_extension("jpg");
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-        if let Some(original) = netcatty_domain::FileVaultStore::desktop_recording(root, log, id, poster) {
+        if let Some(original) = netcatty_domain::FileVaultStore::desktop_recording(root, log, id, poster, unlocked) {
             return Ok(original);
         }
     }
