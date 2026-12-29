@@ -31,19 +31,20 @@ impl VaultRuntime {
     }
 
     pub(crate) fn cloud_payload_with_chats(&self, include_chats: bool) -> Result<SyncPayload, DomainError> {
-        let mut data = self.portable_collections(include_chats)?;
+        let (unread, _) = netcatty_domain::FileVaultStore::desktop_unread_hosts(self.root_dir())?;
+        let mut data = self.portable_collections(include_chats, &unread)?;
         crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(self.root_dir().into())?.export_cloud_preferences(&mut data)?;
         self.unseal_provider_preferences(&mut data)?;
         Ok(data)
     }
 
     pub fn portable_payload(&self) -> Result<SyncPayload, DomainError> {
-        self.portable_collections(true)
+        self.portable_collections(true, &Default::default())
     }
 
-    fn portable_collections(&self, include_chats: bool) -> Result<SyncPayload, DomainError> {
+    fn portable_collections(&self, include_chats: bool, omit: &std::collections::HashSet<String>) -> Result<SyncPayload, DomainError> {
         let _guard = self.host_credential_lock()?;
-        let mut payload = self.export_collections(false, include_chats)?;
+        let mut payload = self.export_collections(false, include_chats, omit)?;
         netcatty_domain::importers::managed_sources::strip_managed_sources(&mut payload);
         Ok(payload)
     }
@@ -57,10 +58,10 @@ impl VaultRuntime {
     }
 
     pub(super) fn payload_for_export_locked(&self, csv: bool) -> Result<SyncPayload, DomainError> {
-        self.export_collections(csv, !csv)
+        self.export_collections(csv, !csv, &Default::default())
     }
 
-    fn export_collections(&self, csv: bool, include_chats: bool) -> Result<SyncPayload, DomainError> {
+    fn export_collections(&self, csv: bool, include_chats: bool, omit: &std::collections::HashSet<String>) -> Result<SyncPayload, DomainError> {
         let optional = |result: Result<Option<String>, DomainError>| match result {
             Err(_) if csv => Ok(Some(UNAVAILABLE.to_owned())),
             other => other,
@@ -70,6 +71,7 @@ impl VaultRuntime {
         } else {
             self.store.load_snapshot()?.payload
         };
+        payload.hosts.retain(|host| !omit.contains(&host.id));
         if csv {
             for identity in &mut payload.identities {
                 identity.password = optional(self.identity_password(identity))?;

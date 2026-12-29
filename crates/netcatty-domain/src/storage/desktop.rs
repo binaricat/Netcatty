@@ -118,9 +118,11 @@ pub(super) struct Desktop {
     pending_repair: Mutex<Option<String>>,
     dirty: Mutex<std::collections::BTreeSet<&'static str>>,
     incomplete: std::sync::atomic::AtomicBool,
+    incomplete_outside_hosts: std::sync::atomic::AtomicBool,
 }
 impl seed::Reader for Desktop {
     fn malformed(&self) {
+        self.incomplete_outside_hosts.store(true, std::sync::atomic::Ordering::Release);
         self.incomplete.store(true, std::sync::atomic::Ordering::Release);
     }
     fn recovering(&self) -> bool { true }
@@ -228,7 +230,8 @@ impl Desktop {
         #[cfg(not(target_os = "macos"))]
         let fields = Fields::new(&root, keychain);
         let host_count = view["hosts"].as_array().map_or(0, Vec::len);
-        partial |= records::select(&fields, &mut view, proxy)?;
+        let (host_loss, other_loss) = records::select(&fields, &mut view, proxy)?;
+        partial |= other_loss;
         let mut slots = records::Slots::new();
         for (_, field) in names() {
             if let Some(rows) = view.get_mut(field) {
@@ -273,7 +276,8 @@ impl Desktop {
             cold_transfers: OnceLock::new(),
             pending_repair: Mutex::default(),
             dirty: Mutex::default(),
-            incomplete: partial.into(),
+            incomplete: (partial || host_loss).into(),
+            incomplete_outside_hosts: partial.into(),
         };
         fs::create_dir_all(local).map_err(|_| invalid())?;
         if data.root != local { data.recover(local)?; }
@@ -542,6 +546,14 @@ impl FileVaultStore {
             false
         };
         Ok(attached)
+    }
+
+    /// Only identifiable host rows can be excluded from a cloud edit. Backups
+    /// still require a complete view, including those rows.
+    pub fn desktop_sync_incomplete(root: &Path) -> bool {
+        let Some(data) = active(root) else { return Self::desktop_import_incomplete(root) };
+        data.incomplete_outside_hosts.load(std::sync::atomic::Ordering::Acquire)
+            || !matches!(Self::desktop_unread_hosts(root), Ok((_, false)))
     }
 
     /// Recompute on every attachment. A local edit does not prove that

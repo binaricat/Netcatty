@@ -4,6 +4,32 @@ use super::*;
 pub(crate) mod tests {
     use super::*;
     pub(crate) use super::manual::tests::{drive_write_server, read_only_snapshots};
+
+    #[test]
+    fn unread_host_is_not_a_deletion_in_either_sync_format() {
+        use netcatty_domain::convergent_sync::{legacy::diff_legacy, types::ConvergentMutation};
+        let host = |id: &str| Host {
+            id: id.into(), hostname: format!("{id}.invalid"), label: id.into(), ..Default::default()
+        };
+        let base = SyncPayload {
+            hosts: vec![host("unread"), host("edited"), host("removed")], ..Default::default()
+        };
+        let mut outgoing = SyncPayload { hosts: vec![host("edited")], ..Default::default() };
+        outgoing.hosts[0].label = "new label".into();
+        let unread = std::collections::HashSet::from(["unread".to_owned()]);
+        retain_unread_hosts(&mut outgoing.hosts, &base.hosts, &unread, |h| &h.id);
+        assert_eq!(outgoing.hosts[0], base.hosts[0]);
+        assert_eq!(outgoing.hosts[1].label, "new label");
+        let published = with_sync_reliability_meta(&outgoing, Some(&base), None, 42);
+        let deletions = published.sync_meta.unwrap().deletions;
+        assert_eq!(deletions.len(), 1);
+        assert_eq!(deletions[0].id, "removed");
+        let edits = diff_legacy(&serde_json::to_value(base).unwrap(), &serde_json::to_value(outgoing).unwrap()).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityUpsert { entity_id, .. } if entity_id == "edited")));
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityDelete { entity_id, .. } if entity_id == "removed")));
+    }
+
     #[tokio::test]
     async fn b5_paused_rotation_must_not_export_restored_data() {
         if let Some(root) = std::env::var_os("NETCATTY_B5_RESTORE_CHILD") {

@@ -49,11 +49,12 @@ impl SyncRuntime {
         let materialized =
             envelope::materialized_payload(&replica, &Value::Null, stamp()).map_err(blocked)?;
         let baseline = records.local_snapshot.as_ref().unwrap_or(&materialized);
+        let observed = self.observed_hosts(local.clone(), baseline)?;
         let vault_finding = if strategy != CloudSyncStrategy::PreferCloud
             && !is_preserve_deletions_strategy(strategy)
         {
             let finding = detect_suspicious_shrink(
-                &before,
+                &serde_json::from_value(observed.clone()).map_err(storage)?,
                 Some(&serde_json::from_value(materialized.clone()).map_err(storage)?),
                 None,
             );
@@ -61,7 +62,7 @@ impl SyncRuntime {
         } else {
             None
         };
-        let edits = legacy::diff_legacy(baseline, &local).map_err(blocked)?;
+        let edits = legacy::diff_legacy(baseline, &observed).map_err(blocked)?;
         let mut local_state =
             apply_mutations(&replica, &self.state.device_id, &edits, stamp()).map_err(blocked)?;
         let mut canonical = local_state.clone();
@@ -130,8 +131,8 @@ impl SyncRuntime {
                 if strategy != CloudSyncStrategy::PreferCloud
                     || !copies.iter().any(|(_, c)| c.is_some())
                 {
-                    store_changed |= records.local_snapshot.as_ref() != Some(&local);
-                    records.local_snapshot = Some(local.clone());
+                    store_changed |= records.local_snapshot.as_ref() != Some(&observed);
+                    records.local_snapshot = Some(observed.clone());
                 }
                 // Save new local mutations before touching cloud copies; a
                 // stable persisted baseline does not need to be rewritten.
@@ -236,10 +237,12 @@ impl SyncRuntime {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             );
+            let latest_local = self.observed_hosts(latest_local, &outgoing_local)?;
             let local_applied = !legacy::same_cloud_content(&latest_local, &outgoing_local);
             let snapshot = if local_applied {
                 self.apply_replica_payload(vault, &latest, &outgoing, key)?;
-                self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?
+                let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+                self.observed_hosts(self.migration_local(&applied)?, &outgoing_local)?
             } else {
                 latest_local
             };

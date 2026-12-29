@@ -227,6 +227,19 @@ impl SyncRuntime {
         self.write_replica_store(&records, key)
     }
 
+    // Keep unavailable rows at their observed values when computing local edits.
+    // Saving the canonical row in the baseline also makes a later, explicit
+    // deletion distinguishable from a row that is still unreadable.
+    fn observed_hosts(&self, mut local: Value, observed: &Value) -> Result<Value, DomainError> {
+        let unread = self.unread_hosts()?;
+        if !unread.is_empty() {
+            let rows = local["hosts"].as_array_mut().ok_or_else(|| blocked("Invalid host collection"))?;
+            let prior = observed["hosts"].as_array().map_or(&[][..], Vec::as_slice);
+            retain_unread_hosts(rows, prior, &unread, |row| row["id"].as_str().unwrap_or_default());
+        }
+        Ok(local)
+    }
+
     fn migration_local(&self, local: &SyncPayload) -> Result<Value, DomainError> {
         let mut payload = with_hosts_sanitized_for_sync(local);
         payload.known_hosts.clear();
@@ -304,8 +317,9 @@ impl SyncRuntime {
                 .iter()
                 .all(|raw| legacy::same_cloud_content(first, raw))
         });
+        let preview = self.observed_hosts(local.clone(), baseline.unwrap_or(&Value::Null))?;
         let plan = migration::plan(
-            &local,
+            &preview,
             baseline,
             &inputs,
             &self.state.device_id,
@@ -390,7 +404,7 @@ impl SyncRuntime {
         }
         records.replica = Some(state.clone());
         let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
-        records.local_snapshot = Some(self.migration_local(&applied)?);
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, visible)?);
         if let Err(error) = self.write_replica_store(&records, key) {
             vault.replace_payload_if_chats_unchanged(before, &applied)?;
             return Err(error);
@@ -617,7 +631,7 @@ impl SyncRuntime {
         let with_local = netcatty_domain::convergent_sync::mutations::apply_mutations(
             state,
             &self.state.device_id,
-            &legacy::diff_legacy(baseline, &local).map_err(blocked)?,
+            &legacy::diff_legacy(baseline, &self.observed_hosts(local.clone(), baseline)?).map_err(blocked)?,
             now,
         )
         .map_err(blocked)?;
@@ -626,7 +640,8 @@ impl SyncRuntime {
         let document = envelope::materialized_payload(&resolved, &local, now).map_err(blocked)?;
         self.apply_replica_payload(vault, &before, &document, key)?;
         records.replica = Some(resolved);
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, &document)?);
         self.write_replica_store(&records, key)
     }
 }
@@ -659,7 +674,7 @@ impl SyncRuntime {
         let mut canonical = apply_mutations(
             replica,
             &self.state.device_id,
-            &legacy::diff_legacy(base, &local).map_err(blocked)?,
+            &legacy::diff_legacy(base, &self.observed_hosts(local.clone(), base)?).map_err(blocked)?,
             stamp(),
         )
         .map_err(blocked)?;
@@ -710,7 +725,8 @@ impl SyncRuntime {
         }
         self.apply_replica_payload(vault, &latest, &outgoing, key)?;
         records.replica = Some(canonical.clone());
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, &outgoing)?);
         self.write_replica_store(&records, key)?;
         let mut done = Vec::new();
         for (provider, (id, previous)) in providers.iter().zip(&copies) {
@@ -833,10 +849,11 @@ impl SyncRuntime {
         };
         let records=self.read_replica_store(&key)?;
         let base=if let Some(snapshot)=records.local_snapshot.as_ref().filter(|_|records.replica.is_some()){
-            Some(hash(snapshot.clone())?)
+            Some(snapshot.clone())
         } else {
-            self.state.last_synced_base.as_ref().map(|p|self.migration_local(p).and_then(&hash)).transpose()?
+            self.state.last_synced_base.as_ref().map(|p|self.migration_local(p)).transpose()?
         };
-        Ok((hash(self.migration_local(&local)?)?,base))
+        let current = self.observed_hosts(self.migration_local(&local)?, base.as_ref().unwrap_or(&Value::Null))?;
+        Ok((hash(current)?, base.map(hash).transpose()?))
     }
 }

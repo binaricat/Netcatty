@@ -721,6 +721,11 @@ impl VaultRuntime {
     }
 
     fn apply_cloud_revision(&mut self, mut payload: SyncPayload, expected: &SyncPayload, empty: bool) -> Result<(), DomainError> {
+        let (unread, _) = netcatty_domain::FileVaultStore::desktop_unread_hosts(self.root_dir())?;
+        if !unread.is_empty() {
+            let current = self.store.load_snapshot()?.payload;
+            crate::runtime::sync_runtime::retain_unread_hosts(&mut payload.hosts, &current.hosts, &unread, |h| &h.id);
+        }
         if self.store.shares_desktop() && expected.ai_sessions.is_none() {
             payload.ai_sessions = None;
         }

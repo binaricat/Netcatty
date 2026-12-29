@@ -344,7 +344,7 @@ impl FileVaultStore {
 
 // Only selected records may populate runtime slots. Keep the original LevelDB
 // values as the authoritative copy of everything outside this projection.
-pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> Result<bool, DomainError> {
+pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> Result<(bool, bool), DomainError> {
     let original: Vec<_> = names().filter_map(|(_, field)| {
         Some((field, view.get(field)?.as_array().map(Vec::len)))
     }).collect();
@@ -487,9 +487,19 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
     view["groupConfigs"] = serde_json::to_value(checked.group_configs).map_err(|_| invalid())?;
     view["proxyProfiles"] = serde_json::to_value(checked.proxy_profiles).map_err(|_| invalid())?;
     view["portForwardingRules"] = serde_json::to_value(checked.port_forwarding_rules).map_err(|_| invalid())?;
-    Ok(repaired || missing_proxy || report.skipped_hosts > 0 || report.skipped_group_configs > 0
-        || report.skipped_proxies > 0 || skipped > 0
-        || original.into_iter().any(|(field, count)| count != view[field].as_array().map(Vec::len)))
+    let mut host_loss = report.skipped_hosts > 0;
+    let mut other_loss = repaired || missing_proxy || report.skipped_group_configs > 0
+        || report.skipped_proxies > 0 || skipped > 0;
+    for (field, count) in original {
+        if count != view[field].as_array().map(Vec::len) {
+            if field == "hosts" && count.is_some() {
+                host_loss = true;
+            } else {
+                other_loss = true;
+            }
+        }
+    }
+    Ok((host_loss, other_loss))
 }
 
 // Materialize referenced values only for the encrypted protective snapshot.

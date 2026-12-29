@@ -18,6 +18,23 @@ pub(crate) use cloud_key_rotation::RotationError;
 mod history;
 pub(crate) use history::{HistoryFailure, HistoryEvent};
 
+/// A device that cannot read a row must leave that row at its destination,
+/// including its position. CRDT diffs treat moving a row as a full upsert.
+pub(crate) fn retain_unread_hosts<T: Clone>(
+    rows: &mut Vec<T>,
+    destination: &[T],
+    unread: &std::collections::HashSet<String>,
+    id: impl Fn(&T) -> &str,
+) {
+    if unread.is_empty() { return; }
+    rows.retain(|row| !unread.contains(id(row)));
+    for (index, row) in destination.iter().enumerate() {
+        if unread.contains(id(row)) {
+            rows.insert(index.min(rows.len()), row.clone());
+        }
+    }
+}
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
