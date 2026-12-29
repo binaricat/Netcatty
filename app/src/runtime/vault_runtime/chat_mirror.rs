@@ -33,7 +33,18 @@ fn generations(root: &Path) -> Vec<PathBuf> {
     files
 }
 fn write_generation(root: &Path, records: &[Value]) -> Result<(), DomainError> {
-    let bytes = serde_json::to_vec(records).map_err(|e| DomainError::Storage(e.to_string()))?;
+    let store = FileVaultStore::with_dir(root.to_owned());
+    let mut bytes = vec![b'['];
+    for (index, record) in records.iter().enumerate() {
+        if index != 0 { bytes.push(b','); }
+        let mut row = record.clone();
+        store.expand_chat_files(&mut row, &mut (MAX_BYTES as usize).saturating_sub(bytes.len()))?;
+        serde_json::to_writer(&mut bytes, &row).map_err(|e| DomainError::Storage(e.to_string()))?;
+        if bytes.len() as u64 >= MAX_BYTES {
+            return Err(DomainError::Storage("Chat backup exceeds 64 MiB".into()));
+        }
+    }
+    bytes.push(b']');
     if bytes.len() as u64 > MAX_BYTES {
         return Err(DomainError::Storage("Chat backup exceeds 64 MiB".into()));
     }

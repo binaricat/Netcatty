@@ -65,7 +65,14 @@ impl FileVaultStore {
         if let Some(data) = &self.desktop {
             return data.save(self, json);
         }
-        Self::write_atomic(&self.vault_file_path(), &self.native_bytes(json)?)
+        #[cfg(any(target_os = "linux", windows))]
+        let live = json["payload"]["aiSessions"].as_array().map(|rows| Self::chat_file_ids(rows));
+        Self::write_atomic(&self.vault_file_path(), &self.native_bytes(json)?)?;
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(live) = live {
+            self.prune_chat_files(&live);
+        }
+        Ok(())
     }
     pub(super) fn native_bytes(&self, mut json: Value) -> Result<Vec<u8>, DomainError> {
         if let Some(device) = &self.device {

@@ -82,7 +82,7 @@ impl FileVaultStore {
         let _guard = self.write_lock()?;
         let mut latest = self.load_snapshot()?;
         collect(&mut latest.payload)?;
-        let written = self.backup_locked(&latest, label, key, versions)?;
+        let written = self.backup_locked(&mut latest, label, key, versions)?;
         if let Some(path) = written.as_deref() {
             let _ = self.prune_locked(retention, Some(path));
         }
@@ -180,7 +180,7 @@ impl FileVaultStore {
         collect(&mut latest.payload)?;
         // Provisioning a first backup key writes to the destination credential store.
         let key = protection_key()?;
-        let protected = self.backup_locked(&latest, "before_restore", &key, versions)?;
+        let protected = self.backup_locked(&mut latest, "before_restore", &key, versions)?;
         prepare(&latest, &mut candidate)?;
         let candidate = self.commit_restored(candidate)?;
         // A failed commit must not remove the user's chosen source, even at retention 1.
@@ -224,12 +224,19 @@ impl FileVaultStore {
 
     pub(super) fn backup_locked(
         &self,
-        snapshot: &VaultSnapshot,
+        snapshot: &mut VaultSnapshot,
         label: &str,
         key: &BackupKey,
         versions: BackupVersions,
     ) -> Result<Option<PathBuf>, DomainError> {
         self.check_backup_key(Some(key))?;
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(rows) = &mut snapshot.payload.ai_sessions {
+            let mut budget = 128 << 20;
+            for row in rows {
+                self.expand_chat_files(row, &mut budget)?;
+            }
+        }
         #[cfg(target_os = "macos")]
         let full = self
             .desktop

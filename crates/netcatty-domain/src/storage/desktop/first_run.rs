@@ -356,7 +356,7 @@ impl FileVaultStore {
                 persistent_mcp_enabled(&data.db, &envelope, root, dirs::config_dir().as_deref());
         }
         let mut doc = serde_json::to_value(initial()).map_err(|_| invalid())?;
-        let deferred_chats = data.recover_history(&mut doc, &mut partial)?;
+        let deferred_chats = data.recover_history(&mut doc, &mut partial, self.device.as_deref())?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
         collections::load(&data.db, &mut snapshot.payload, &mut partial);
         let groups = collections::groups(&data.db, &mut partial);
@@ -447,6 +447,9 @@ impl FileVaultStore {
         }
         let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
         self.publish_import(root, doc, envelope, passphrases, state, retry, authorization.as_ref(), authorized)?;
+        if let Ok(saved) = self.load_snapshot() {
+            self.prune_chat_files(&Self::chat_file_ids(saved.payload.ai_sessions.as_deref().unwrap_or_default()));
+        }
         if retry && Self::desktop_import_incomplete(&self.root_dir) { return Ok(None); }
         Ok(Some(report))
     }

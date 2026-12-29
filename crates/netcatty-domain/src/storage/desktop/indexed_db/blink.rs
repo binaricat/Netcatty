@@ -64,6 +64,8 @@ fn value<'a>(
                     break;
                 }
                 let key = string(input, kind)?;
+                // Only the native importer can issue a reference to a profile file.
+                ensure(key != "localAttachment")?;
                 let item = value(input, depth + 1, nodes, refs, replay)?;
                 ensure(map.insert(key, item).is_none())?;
             }

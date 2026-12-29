@@ -71,8 +71,22 @@ impl ChatSessionStore {
         if let Some(id) = only {
             rows.retain(|row| row["id"] == id);
         }
-        let raw = serde_json::to_vec(&rows).map_err(|e| DomainError::Storage(e.to_string()))?;
-        crate::runtime::settings_runtime::write_atomic(path, &raw)
+        let io = |e: std::io::Error| DomainError::Storage(e.to_string());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut file = netcatty_transport::atomic_file::AtomicFile::new(path).map_err(io)?;
+        file.append(b"[").map_err(io)?;
+        for (index, mut row) in rows.into_iter().enumerate() {
+            if index != 0 {
+                file.append(b",").map_err(io)?;
+            }
+            self.0.expand_chat_files(&mut row, &mut (128 << 20))?;
+            let raw = serde_json::to_vec(&row).map_err(|e| DomainError::Storage(e.to_string()))?;
+            file.append(&raw).map_err(io)?;
+        }
+        file.append(b"]").map_err(io)?;
+        file.publish(|| true).map_err(io)
     }
     #[cfg(test)]
     pub(crate) fn import_backup(

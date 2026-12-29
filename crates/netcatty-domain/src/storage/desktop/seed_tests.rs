@@ -121,7 +121,7 @@ fn recovery_preserves_replay_and_valid_history_siblings() {
     };
     let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
     let mut partial = false;
-    data.recover_history(&mut doc, &mut partial).unwrap();
+    data.recover_history(&mut doc, &mut partial, None).unwrap();
     assert!(partial);
     assert_eq!(doc["payload"]["aiSessions"][0]["id"], "chat");
     let snapshot: VaultSnapshot = serde_json::from_value(doc).unwrap();

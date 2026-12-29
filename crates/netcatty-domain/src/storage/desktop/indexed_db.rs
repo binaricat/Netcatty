@@ -12,6 +12,7 @@ pub(super) use super::windows_io::open;
 #[cfg(windows)]
 use super::windows_io::{lock_database, check_directory};
 mod attachments;
+mod local_files;
 mod blink;
 mod level;
 mod legacy;
@@ -216,7 +217,7 @@ impl Source {
         Ok(bytes)
     }
 
-    fn blob(&mut self, db: u8, mut link: &[u8], mut wrapper: &[u8], max: usize) -> Result<Option<Vec<u8>>> {
+    fn blob(&self, db: u8, mut link: &[u8], mut wrapper: &[u8]) -> Result<(PathBuf, usize)> {
         ensure(byte(&mut link)? == 0)?;
         let number = varint(&mut link)?;
         // Chromium partitions external objects by the next byte of
@@ -235,18 +236,7 @@ impl Source {
             .path
             .with_extension("blob")
             .join(format!("{db:x}/{:02x}/{number:x}", number >> 8));
-        if size > max || size > self.remaining {
-            // A missing, linked or truncated blob is not a budget deferral.
-            let mut file = open(&path)?;
-            ensure(file.metadata().map_err(|_| ())?.len() == size as u64)?;
-            let mut header = [0; 17];
-            file.read_exact(&mut header).map_err(|_| ())?;
-            blink::expanded_size(&header)?;
-            return Ok(None);
-        }
-        let data = self.copy(&path, size)?;
-        ensure(data.len() == size)?;
-        Ok(Some(data))
+        Ok((path, size))
     }
 }
 
@@ -331,6 +321,8 @@ fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
 struct Decoder<'a> {
     source: &'a mut Source,
     rows: &'a Rows,
+    device: Option<&'a Device>,
+    attachment_budget: usize,
     limit: usize,
     nodes: usize,
 }
@@ -344,10 +336,23 @@ impl Decoder<'_> {
         let data = if let Some(wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) {
             let mut blob_key = key.to_owned();
             blob_key[3] = 3;
-            let Some(blob) = self.source.blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper, max)? else {
-                return Ok(None);
-            };
-            separate = blob;
+            let (path, size) = self.source.blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper)?;
+            if size > max || size > self.source.remaining || (self.device.is_some() && max == MAX_CHAT && size > MAX_ROW) {
+                let mut file = open(&path)?;
+                let meta = file.metadata().map_err(|_| ())?;
+                ensure(meta.len() == size as u64)?;
+                let mut header = [0; 17];
+                file.read_exact(&mut header).map_err(|_| ())?;
+                blink::expanded_size(&header)?;
+                if max == MAX_CHAT && header.starts_with(&[255, 21, 254]) {
+                    if let Some(device) = self.device {
+                        return self.stream_chat(file, meta, header, device);
+                    }
+                }
+                if size > max || size > self.source.remaining { return Ok(None); }
+            }
+            separate = self.source.copy(&path, size)?;
+            ensure(separate.len() == size)?;
             separate.as_slice()
         } else {
             data
@@ -376,9 +381,9 @@ impl Imported {
 
     #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
-        Self::read_until(root, recovery, None)
+        Self::read_until(root, recovery, None, None)
     }
-    fn read_until(root: &Path, recovery: Option<&str>, deadline: Option<std::time::Instant>) -> Result<Self> {
+    fn read_until(root: &Path, recovery: Option<&str>, deadline: Option<std::time::Instant>, device: Option<&Device>) -> Result<Self> {
         let mut source = match deadline {
             None => Source::new(root)?,
             Some(deadline) => Source::database_until(root, PATH, b"idb_cmp1", Some(deadline))?,
@@ -400,9 +405,27 @@ impl Imported {
         // cost of its files charged and never reset the budget between rows.
         let limit = if chats.is_some() { MAX_HISTORY } else { MAX_TOTAL };
         source.remaining += limit - MAX_TOTAL;
+        // Keep ordinary profiles inline. Decide before decoding the first chat:
+        // otherwise many medium sessions can already fill the native snapshot.
+        let device = device.filter(|_| {
+            let mut remaining = source.remaining;
+            rows.iter().any(|(key, value)| {
+                let [0, db, table, 1, ..] = key.as_slice() else { return false };
+                if Some((*db, *table)) != chats { return false; }
+                let mut data = value.as_slice();
+                if varint(&mut data).is_err() { return false; }
+                let Some(mut wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) else { return false };
+                let Ok(size) = varint(&mut wrapper) else { return false };
+                if size > MAX_CHAT || size > remaining { return true; }
+                remaining -= size;
+                false
+            })
+        });
         let mut decoder = Decoder {
             source: &mut source,
             rows: &rows,
+            device,
+            attachment_budget: 2 * MAX_HISTORY,
             limit,
             nodes: 500_000,
         };
@@ -557,17 +580,17 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
     Ok(())
 }
 
-pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<(bool, bool), DomainError> {
+pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value, device: Option<&Device>) -> std::result::Result<(bool, bool), DomainError> {
     let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
     if db.recovering() && blocked(recovery.as_deref()).is_err() {
         db.malformed();
     }
     let read = if exists(&data.root) {
         #[cfg(target_os = "linux")]
-        let result = Imported::read_until(&data.root, recovery.as_deref(), data.lock_deadline);
+        let deadline = data.lock_deadline;
         #[cfg(not(target_os = "linux"))]
-        let result = Imported::read(&data.root, recovery.as_deref());
-        result
+        let deadline = None;
+        Imported::read_until(&data.root, recovery.as_deref(), deadline, device)
     } else {
         Ok(Imported::default())
     };

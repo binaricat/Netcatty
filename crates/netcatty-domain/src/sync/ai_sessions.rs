@@ -127,6 +127,16 @@ pub fn strip_ai_session_device_state(session: &Value) -> Value {
                 };
                 next.remove("statusText");
                 next.remove("pendingApproval");
+                // Imports and other devices cannot name private files in this profile.
+                for field in ["attachments", "images"] {
+                    for item in next.get_mut(field).and_then(Value::as_array_mut).into_iter().flatten() {
+                        if let Some(obj) = item.as_object_mut() {
+                            if obj.remove("localAttachment").is_some() && obj.get("base64Data").and_then(Value::as_str).is_none_or(str::is_empty) {
+                                obj.insert("contentUnavailable".into(), true.into());
+                            }
+                        }
+                    }
+                }
                 if matches!(
                     next.get("executionStatus").and_then(Value::as_str),
                     Some("pending" | "running")
@@ -245,7 +255,7 @@ pub(super) fn retain_available_attachments(preferred: &Value, other: &Value) -> 
                         .get("base64Data")
                         .and_then(Value::as_str)
                         .is_some_and(|s| !s.is_empty());
-                    if !has_bytes {
+                    if !has_bytes && !candidate["localAttachment"].is_string() {
                         return false;
                     }
                     ["filename", "mediaType", "terminalSelection", "vaultNoteId"]
@@ -269,7 +279,7 @@ pub(super) fn retain_available_attachments(preferred: &Value, other: &Value) -> 
                 if let Some(mi) = match_idx {
                     used.insert(mi);
                 }
-                if meta
+                if attachment["localAttachment"].is_string() || meta
                     .get("base64Data")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.is_empty())
@@ -286,7 +296,7 @@ pub(super) fn retain_available_attachments(preferred: &Value, other: &Value) -> 
                 if let Some(b64) = matched.get("base64Data") {
                     restored.insert("base64Data".into(), b64.clone());
                 }
-                for key in ["previewText", "dataUrl", "filePath"] {
+                for key in ["previewText", "dataUrl", "filePath", "localAttachment"] {
                     if let Some(v) = matched.get(key) {
                         restored.insert(key.into(), v.clone());
                     }
@@ -495,4 +505,3 @@ pub fn restore_local_chat_data(local: Option<&[Value]>, incoming: Option<&[Value
 // ============================================================================
 // Three-Way Merge Engine (`domain/syncMerge.ts`)
 // ============================================================================
-

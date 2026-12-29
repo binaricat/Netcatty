@@ -72,6 +72,53 @@ fn rejects_bad_lengths_and_unknown_wire_values() {
     assert!(blink::decode(&body, &mut 1024, &mut 100, MAX_ROW).is_err());
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn streamed_chat_keeps_private_bytes_across_sync_and_portable_backup() {
+    let dir = Temp::new();
+    let path = dir.0.join("blob");
+    let mut wire = vec![0xff, 21, 0xfe];
+    wire.resize(15, 0);
+    wire.extend_from_slice(b"\xff\x10o\"\x08messagesA\x01o\"\x0battachmentsA\x01o\"\x0abase64Data\"\x80\x80\x80\x04");
+    wire.resize(wire.len() + (8 << 20), b'A');
+    wire.extend_from_slice(b"{\x01$\0\x01{\x01$\0\x01{\x01");
+    fs::write(&path, &wire).unwrap();
+    let mut file = File::open(&path).unwrap();
+    let mut header = [0; 17];
+    file.read_exact(&mut header).unwrap();
+    let mut source = Source {
+        comparator: b"idb_cmp1", path: dir.0.clone(), _lock: File::open(&path).unwrap(), remaining: 1024,
+    };
+    let device = Device::new(dir.0.clone(), std::sync::Arc::new(MemorySecretStore::default()));
+    let mut decoder = Decoder {
+        source: &mut source, rows: &Rows::new(), device: Some(&device),
+        attachment_budget: MAX_HISTORY, limit: 1024, nodes: 100,
+    };
+    let mut row = decoder.stream_chat(file, path.metadata().unwrap(), header, &device).unwrap().unwrap();
+    assert_eq!(fs::read(path).unwrap(), wire);
+    row["id"] = "session".into();
+    row["messages"][0]["id"] = "turn".into();
+    let id = row["messages"][0]["attachments"][0]["localAttachment"].as_str().unwrap().to_owned();
+    let store = FileVaultStore::with_device(dir.0.clone(), device);
+    let cloud = crate::sync::strip_ai_session_payload_for_sync(std::slice::from_ref(&row));
+    assert_eq!(cloud[0]["messages"][0]["attachments"][0], json!({"base64Data":"", "contentUnavailable":true}));
+    let restored = crate::sync::restore_local_chat_data(Some(&[row]), Some(&cloud)).unwrap();
+    assert_eq!(restored[0]["messages"][0]["attachments"][0]["localAttachment"], id);
+    let mut vault = VaultSnapshot::default();
+    vault.payload.ai_sessions = Some(restored);
+    vault.payload.hosts.push(crate::models::Host { id: "host".into(), ..Default::default() });
+    store.save_snapshot(&vault).unwrap();
+    let key = generate_backup_key();
+    let backup = store.create_backup("manual", 1, &key).unwrap().unwrap();
+    vault.payload.ai_sessions = Some(vec![]);
+    store.save_snapshot(&vault).unwrap();
+    assert!(!dir.0.join(format!("chat-attachment-{id}")).exists());
+    let saved = store.read_backup(&backup, &key).unwrap().payload.ai_sessions.unwrap();
+    let item = &saved[0]["messages"][0]["attachments"][0];
+    assert!(item.get("localAttachment").is_none());
+    assert_eq!(item["base64Data"], "A".repeat(8 << 20));
+}
+
 #[test]
 fn compressed_chat_attachments_share_one_expansion_budget() {
     // V8 array of two 17 MiB base64 strings, each below Electron's file cap.

@@ -666,7 +666,7 @@ impl LiveAiPanelRuntime {
             .filter(|r| {
                 r["vaultNoteId"].as_str().is_some_and(|s| !s.is_empty())
                     || (r["contentUnavailable"] != true
-                        && r["base64Data"].as_str().is_some_and(|s| !s.is_empty()))
+                        && (r["localAttachment"].is_string() || r["base64Data"].as_str().is_some_and(|s| !s.is_empty())))
             })
             .filter_map(ChatFile::from_record)
             .collect::<Vec<_>>();

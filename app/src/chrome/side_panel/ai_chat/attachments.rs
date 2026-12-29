@@ -15,6 +15,7 @@ pub(crate) struct ChatFile {
     preview: Option<Arc<Image>>,
     image_dimensions: Option<netcatty_chat_ui::ai::AiImageDimensions>,
     available: bool,
+    local_attachment: Option<String>,
     pub(super) note_id: Option<String>,
     note_title: Option<String>,
     terminal_selection: bool,
@@ -126,21 +127,31 @@ impl ChatFile {
                 r["previewText"] = json!(text);
             }
         }
-        r["base64Data"] = json!(self.file.base64_data);
-        if !self.available {
+        if let Some(id) = &self.local_attachment {
+            r["localAttachment"] = json!(id);
+            r["base64Data"] = json!("");
+        } else {
+            r["base64Data"] = json!(self.file.base64_data);
+        }
+        if !self.available && self.local_attachment.is_none() {
             r["contentUnavailable"] = json!(true);
         }
         r
     }
     pub(crate) fn from_record(row: &Value) -> Option<Self> {
+        let mut content = row["base64Data"].as_str().map(str::to_owned);
+        if let Some(id) = row["localAttachment"].as_str().filter(|_| row["contentUnavailable"] != true) {
+            content = netcatty_domain::FileVaultStore::default_isolated().ok()?.chat_attachment(id);
+        }
+        let present = content.is_some();
         let file = AiMessageFile {
             filename: row["filename"].as_str().unwrap_or_default().to_owned(),
             media_type: row["mediaType"].as_str()?.to_owned(),
-            base64_data: row["base64Data"].as_str().unwrap_or_default().to_owned(),
+            base64_data: content.unwrap_or_default(),
         };
         let bytes = STANDARD.decode(&file.base64_data).ok();
         let available =
-            bytes.is_some() && row["contentUnavailable"] != true && row.get("base64Data").is_some();
+            bytes.is_some() && row["contentUnavailable"] != true && present;
         let size = bytes.as_ref().map(Vec::len).unwrap_or(0);
         let path = available
             .then(|| row["filePath"].as_str().map(PathBuf::from))
@@ -156,6 +167,7 @@ impl ChatFile {
             image_dimensions,
             preview,
             available,
+            local_attachment: row["localAttachment"].as_str().map(str::to_owned),
             note_id: row["vaultNoteId"]
                 .as_str()
                 .filter(|v| !v.is_empty())
@@ -206,6 +218,7 @@ impl ChatFile {
             image_dimensions,
             preview,
             available: true,
+            local_attachment: None,
             note_id: None,
             note_title: None,
             terminal_selection: false,
@@ -630,6 +643,7 @@ impl ChosenFile {
                     available: true,
                     image_dimensions,
                     preview,
+                    local_attachment: None,
                     note_id: None,
                     note_title: None,
                     terminal_selection: false,
