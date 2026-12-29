@@ -392,7 +392,8 @@ pub(crate) mod tests {
         assert_eq!(joined.ai_sessions.as_ref().unwrap().len(), 2);
         assert!(joined.ai_sessions.as_ref().unwrap().iter().any(|row| row["id"] == "remote"));
         vault.replace_payload(joined.clone()).unwrap();
-        vault.remove_chats(&["remote".into()]).unwrap();
+        crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(dir.path().into())
+            .remove_chats(&["remote".into()]).unwrap();
         let deleted = vault.cloud_payload().unwrap();
         rt.push_payload(provider.clone(), &deleted, &key, Some(&joined), None, true).await.unwrap();
         let cloud = SyncRuntime::remote_snapshot(provider.as_ref(), pass).await.unwrap().unwrap();
