@@ -72,14 +72,15 @@ pub(crate) mod tests {
         reopened.unlock_master_key("fixture original").unwrap();
     }
     #[test]
-    fn master_key_survives_restart_rejects_wrong_password_and_protects_legacy_base() {
+    fn master_key_survives_restart_rejects_wrong_password_and_protects_base() {
         let dir=std::env::temp_dir().join(format!("netcatty-sync-master-{}",uuid::Uuid::new_v4()));
         let mut runtime=SyncRuntime::new(dir.clone());
-        let mut legacy=SyncPayload::default();
-        legacy.custom_groups.push("private-sync-marker".into());
-        runtime.state.last_synced_base=Some(legacy.clone());
-        runtime.persist_state().unwrap();
+        let mut base=SyncPayload::default();
+        base.custom_groups.push("private-sync-marker".into());
         let first=runtime.unlock_master_key("unique fixture password").unwrap();
+        runtime.encrypted_base=Some(SyncRuntime::encrypt_base(&base,&first).unwrap());
+        runtime.state.last_synced_base=Some(base.clone());
+        runtime.persist_state().unwrap();
         let path=SyncRuntime::state_file_path(&dir);
         let raw=fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("private-sync-marker"));
@@ -95,7 +96,7 @@ pub(crate) mod tests {
         let second=runtime.unlock_master_key("unique fixture password").unwrap();
         assert_eq!(first.salt,second.salt);
         assert_eq!(&*first.raw_key,&*second.raw_key);
-        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&legacy));
+        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&base));
         fs::remove_dir_all(dir).unwrap();
     }
 

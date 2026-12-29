@@ -110,21 +110,14 @@ impl DesktopSync {
         Ok(())
     }
 
-    pub fn replica(&self) -> Result<Option<Vec<String>>, DomainError> {
+    pub fn replica(&self) -> Result<Option<String>, DomainError> {
         if self.object(MODE)?["initialized"] != true {
             return Ok(None);
         }
-        let key = Keys::CONVERGENT_REPLICA;
-        let mut copies = vec![];
-        if let Some(Value::String(s)) = read(&self.0.db, key) {
-            copies.push(s);
-        }
-        if let Some(s) = indexed_db::sync_blob(&self.0.root, key)? {
-            if copies.first() != Some(&s) {
-                copies.push(s);
-            }
-        }
-        Ok(Some(copies))
+        // An initialized replica cannot be treated as empty after a failed read.
+        indexed_db::sync_blob(&self.0.root, Keys::CONVERGENT_REPLICA)?
+            .map(Some)
+            .ok_or(DomainError::DecryptionFailed)
     }
 
     pub fn save_replica(&self, encoded: Option<&str>, paused: bool) -> Result<(), DomainError> {
@@ -136,15 +129,7 @@ impl DesktopSync {
         mode["initialized"] = encoded.is_some().into();
         mode["enabled"] = (encoded.is_some() && !paused).into();
         indexed_db::write_sync_blob(&self.0.root, key, encoded)?;
-        self.0.db.commit(&[
-            (
-                key,
-                encoded
-                    .filter(|s| s.len() < 1024 * 1024)
-                    .map(|s| json!(s).to_string()),
-            ),
-            (MODE, Some(mode.to_string())),
-        ])
+        self.0.db.commit(&[(MODE, Some(mode.to_string()))])
     }
 
     pub fn prefs(&self) -> Value {
@@ -182,16 +167,7 @@ impl DesktopSync {
         ] {
             if before[field] != after[field] && !after[field].is_null() {
                 if prefs.is_none() {
-                    let mut current = self.object(Keys::SYNC_PREFERENCES)?;
-                    if self.0.db.read(Keys::SYNC_PREFERENCES)?.is_none() {
-                        let old = self.object(Keys::SYNC_CONFIG)?;
-                        for k in ["autoSync", "interval", "syncStrategy"] {
-                            if !old[k].is_null() {
-                                current[k] = old[k].clone();
-                            }
-                        }
-                    }
-                    prefs = Some(current);
+                    prefs = Some(self.object(Keys::SYNC_PREFERENCES)?);
                 }
                 prefs.as_mut().unwrap()[key] = after[field].clone();
             }
@@ -419,11 +395,8 @@ fn read(db: &Db, key: &str) -> Option<Value> {
 }
 
 fn preferences(db: &Db) -> Value {
-    // Electron coalesces whole objects. A stale legacy autoSync must not
-    // override the default-off setting of a partial split preference object.
     let prefs = read(db, Keys::SYNC_PREFERENCES)
         .filter(Value::is_object)
-        .or_else(|| read(db, Keys::SYNC_CONFIG))
         .unwrap_or_default();
     let get = |k: &str| &prefs[k];
     let mut result = json!({});

@@ -120,7 +120,7 @@ impl SyncRuntime {
                         remote_version: 0,
                         remote_updated_at_ms: None,
                         last_content_hash: persisted.last_content_hash,
-                        last_synced_base: persisted.last_synced_base,
+                        last_synced_base: None,
                         tombstones: persisted.tombstones,
                         strategy: persisted.strategy,
                         security_state,
@@ -243,7 +243,6 @@ impl SyncRuntime {
             checkpoint_generation: self.checkpoint_generation,
             pending_key_updates: self.pending_key_updates.clone(),
             remote_anchors: self.remote_anchors.clone(),
-            last_synced_base: if self.encrypted_base.is_none() { self.state.last_synced_base.clone() } else { None },
             tombstones: self.state.tombstones.clone(),
             strategy: self.state.strategy,
             master_key_config: self.state.master_key_config.clone(),
@@ -487,9 +486,6 @@ impl SyncRuntime {
                 let raw=WebCryptoCompatibleCrypto::decrypt_gzip_blob(encrypted,&key.raw_key)?;
                 self.state.last_synced_base=Some(serde_json::from_slice(&raw).map_err(|e|DomainError::Storage(e.to_string()))?);
             }
-        } else if let Some(legacy)=&self.state.last_synced_base {
-            self.encrypted_base=Some(Self::encrypt_base(legacy,key)?);
-            self.persist_state()?;
         }
         Ok(())
     }

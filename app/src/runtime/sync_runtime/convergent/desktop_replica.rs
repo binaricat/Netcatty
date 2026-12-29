@@ -14,36 +14,27 @@ pub(super) fn read(
     sync: &DesktopSync,
     key: &DerivedMasterKey,
 ) -> Result<Option<Replica>, DomainError> {
-    let Some(copies) = sync.replica()? else {
+    let Some(encoded) = sync.replica()? else {
         return Ok(None);
     };
-    // IndexedDB is last and wins ties, as in Electron.
-    copies
-        .iter()
-        .filter_map(|encoded| {
-            let blob = STANDARD.decode(encoded).ok()?;
-            let (iv, ciphertext) = blob.split_at_checked(12)?;
-            let raw = zeroize::Zeroizing::new(
-                WebCryptoCompatibleCrypto::decrypt_raw(
-                    ciphertext,
-                    &key.raw_key,
-                    iv.try_into().ok()?,
-                )
+    let decode = || {
+        let blob = STANDARD.decode(encoded).ok()?;
+        let (iv, ciphertext) = blob.split_at_checked(12)?;
+        let raw = zeroize::Zeroizing::new(
+            WebCryptoCompatibleCrypto::decrypt_raw(ciphertext, &key.raw_key, iv.try_into().ok()?)
                 .ok()?,
-            );
-            let record: Replica = serde_json::from_slice(&raw).ok()?;
-            if record.schema_version != 2 {
-                return None;
-            }
-            netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(
-                &record.state,
-            )
-            .ok()?;
-            Some(record)
-        })
-        .max_by_key(|r| r.updated_at)
-        .map(Some)
-        .ok_or(DomainError::DecryptionFailed)
+        );
+        let record: Replica = serde_json::from_slice(&raw).ok()?;
+        if record.schema_version != 2 {
+            return None;
+        }
+        netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(
+            &record.state,
+        )
+        .ok()?;
+        Some(record)
+    };
+    decode().map(Some).ok_or(DomainError::DecryptionFailed)
 }
 
 pub(super) fn encode(
@@ -115,4 +106,6 @@ fn shared_replica_pause_rotation_and_restart() {
     assert_eq!(reopened.replica_status(&key).unwrap(), (true, false));
     reopened.pause_replica(&key, false).unwrap();
     assert_eq!(sync.state().unwrap()["paused"], false);
+    sync.save_replica(Some("broken"), false).unwrap();
+    assert!(reopened.replica_status(&key).is_err());
 }

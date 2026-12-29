@@ -138,8 +138,6 @@ struct PersistedSyncRuntimeState {
     local_version: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_content_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_synced_base: Option<SyncPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encrypted_base: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

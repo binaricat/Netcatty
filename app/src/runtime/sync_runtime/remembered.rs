@@ -1,7 +1,6 @@
 //! Device-only memory for the sync master password. Never include it in sync
 //! state, a vault export, or a cloud payload.
 use super::*;
-use netcatty_domain::storage::ProfileSecrets;
 use zeroize::Zeroizing;
 
 const SLOT: &str = "master-password-v1";
@@ -22,10 +21,9 @@ impl SyncRuntime {
             && netcatty_domain::profile_directory::profile_directory()
                 .is_some_and(|root| root.join("checkpoints") == self.state.checkpoints_dir)
         {
-            self.remembered = Some(match self.desktop() {
-                Some(store) => Arc::new(store),
-                None => Arc::new(ProfileSecrets::current("sync-unlock")),
-            });
+            if let Some(store) = self.desktop() {
+                self.remembered = Some(Arc::new(store));
+            }
         }
     }
 
@@ -74,8 +72,6 @@ impl SyncRuntime {
                 );
                 Some(serde_json::from_slice(&bytes).ok()?)
             }
-            // Upgrading a legacy plaintext baseline requires an explicit unlock.
-            None if self.state.last_synced_base.is_some() => return None,
             None => None,
         };
         Some(RememberedSession {
@@ -101,7 +97,7 @@ impl SyncRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use netcatty_domain::storage::{Device, MemorySecretStore, SecretStore};
+    use netcatty_domain::storage::{Device, MemorySecretStore, ProfileSecrets, SecretStore};
 
     fn open(root: &Path, keychain: Arc<dyn SecretStore>) -> SyncRuntime {
         let mut rt = SyncRuntime::new(root.join("checkpoints"));
