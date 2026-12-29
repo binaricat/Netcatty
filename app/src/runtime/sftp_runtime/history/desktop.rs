@@ -43,6 +43,11 @@ pub(super) fn display_only(tasks: &mut Vec<PersistedTransferTask>, cold: &HashSe
         task.lifecycle_epoch = None;
         task.packed_target_paths = None;
         task.phase = None;
+        // Electron can store instructions to resume in an interrupted row's
+        // error text. Only the localized, non-actionable status applies here.
+        if task.status == Status::Interrupted {
+            task.error = None;
+        }
         task.reconnect_required = Some(false);
         task.speed = 0;
         true
@@ -91,6 +96,7 @@ mod tests {
         packed["controlKind"] = "packed-download".into();
         let mut folder = row("folder", "paused");
         folder["isDirectory"] = true.into();
+        folder["error"] = "Transfer is no longer active. Resume will reconnect.".into();
         let mut child = row("child", "completed");
         child["parentTaskId"] = "folder".into();
         let mut expired = row("expired", "completed");
@@ -107,6 +113,7 @@ mod tests {
         assert_eq!(rows.len(), 6);
         let find = |name: &str| rows.iter().find(|row| row.file_name == name).unwrap();
         assert_eq!(find("folder").status, SftpTransferStatus::Interrupted);
+        assert!(find("folder").error.is_none());
         assert_eq!(
             find("child").details.parent_id.as_deref(),
             Some(find("folder").id.as_str())
