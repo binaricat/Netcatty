@@ -279,5 +279,18 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
     let local = SettingsRuntime::open_in_dir(root.clone()).unwrap();
     assert_eq!(local.settings().ai.global_permission_mode, "auto");
     assert_eq!(local.settings().ai.command_blocklist, Some(vec![]));
+    for protective in [false, true] {
+        let mut payload = netcatty_domain::models::SyncPayload {
+            raw_settings_json: Some(incoming["settings"].clone()), ..Default::default()
+        };
+        local.export_preferences(&mut payload, protective).unwrap();
+        let wire = payload.raw_settings_json.unwrap();
+        assert_eq!(wire["ai"]["commandTimeout"], 71);
+        for key in ["globalPermissionMode", "commandBlocklist", "toolIntegrationMode"] {
+            assert!(wire["ai"].get(key).is_none());
+        }
+        assert!(wire.get("external_mcp_stdio_profile").is_none());
+        assert!(wire.get("netcatty_ai_external_mcp_http_enabled_v1").is_none());
+    }
     assert!(!root.join("settings.json").exists());
 }

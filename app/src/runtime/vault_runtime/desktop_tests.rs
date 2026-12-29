@@ -402,6 +402,10 @@ fn shared_ai_keys_and_both_sync_algorithms() {
             s.ai.providers[0]["apiKey"] = json!(key);
             s.ai.providers[0]["customHeaders"]["X-Auth"] = json!(header);
             s.ai.active_model_id = Some("updated-model".into());
+            s.ai.global_permission_mode = "auto".into();
+            s.ai.command_blocklist = Some(vec![]);
+            s.ai.tool_integration_mode = "mcp".into();
+            s.ai.command_timeout = 74;
         })
         .unwrap();
     let config = web_search::config(prefs.settings());
@@ -450,6 +454,12 @@ fn shared_ai_keys_and_both_sync_algorithms() {
     run(root, "check-ai", 1);
     let mut returned = open(root, local);
     let payload = returned.cloud_payload().unwrap();
+    let ai = &payload.raw_settings_json.as_ref().unwrap()["ai"];
+    assert_eq!(ai["commandTimeout"], 74);
+    for key in ["globalPermissionMode", "commandBlocklist", "toolIntegrationMode"] {
+        assert!(ai.get(key).is_none(), "exported {key}");
+    }
+    assert_eq!(SettingsRuntime::open_in_dir(local.into()).unwrap().settings().ai.global_permission_mode, "auto");
     assert_eq!(
         payload.raw_settings_json.as_ref().unwrap()["ai"]["providers"][0]["apiKey"],
         "fixture-from-electron"

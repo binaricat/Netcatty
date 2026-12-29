@@ -391,6 +391,9 @@ app
       assert.deepEqual(payload.knownHosts, []);
       assert.deepEqual(payload.browserBookmarks, []);
       assert.deepEqual(payload.settings.ai.providers, []);
+      for (const key of ["globalPermissionMode", "commandBlocklist", "toolIntegrationMode"]) {
+        assert.equal(Object.hasOwn(payload.settings.ai, key), false, key);
+      }
       assert.equal(payload.settings.defaultProxyProfileId, "");
       assert.equal(payload.settings.theme, "system");
       assert.equal(payload.settings.terminalFontSize, 14);

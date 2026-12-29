@@ -241,13 +241,13 @@ impl SettingsRuntime {
             }
         }
         normalize_preference_wire(&mut wire);
+        netcatty_domain::cloud_preferences::omit_tool_authority(&mut wire);
         // These fields are device-owned in the original application's collector.
         let wire_object = wire.as_object_mut().expect("validated record");
         for key in [
             "windowOpacity",
             "windowBackgroundBlur",
             "appLockEnabled",
-            "externalMcpEnabled",
             "autoSyncIntervalMinutes",
             "syncPrefs",
             "cloudProviderConnections",

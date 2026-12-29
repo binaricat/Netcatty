@@ -152,6 +152,20 @@ const AI_PREFERENCES: &[&str] = &[
 ];
 pub type Fields = BTreeMap<String, Value>;
 
+/// A portable settings object must not authorize tools on either device.
+pub fn omit_tool_authority(wire: &mut Value) {
+    if let Some(fields) = wire.as_object_mut() {
+        fields.remove("externalMcpEnabled");
+        fields.remove("external_mcp_stdio_profile");
+        fields.retain(|key, _| !key.starts_with("netcatty_ai_external_mcp_"));
+    }
+    if let Some(ai) = wire.get_mut("ai").and_then(Value::as_object_mut) {
+        for key in ["globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode"] {
+            ai.remove(key);
+        }
+    }
+}
+
 // A matching agent ID on another machine need not identify the same executable.
 const LOCAL_AI: &[&str] = &[
     "globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode",

@@ -207,12 +207,7 @@ impl Desktop {
     pub(super) fn incoming_preferences(&self, wire: &mut Value) -> Result<BTreeMap<String, Option<String>>, DomainError> {
         use crate::cloud_preferences::{apply_changes, normalize_preference_wire, read_fields};
         normalize_preference_wire(wire);
-        // Only a local settings edit can change what tools may run here.
-        if let Some(ai) = wire.get_mut("ai").and_then(Value::as_object_mut) {
-            for key in ["globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode"] {
-                ai.remove(key);
-            }
-        }
+        crate::cloud_preferences::omit_tool_authority(wire);
         let fields = read_fields(wire, false);
         if fields.is_empty() { return Ok(BTreeMap::new()); }
         let mut before = SettingsDiskEnvelope::default();
