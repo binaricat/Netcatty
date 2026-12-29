@@ -66,6 +66,21 @@ def key(vk):
     time.sleep(.3)
 
 
+def fill(x, y, text):
+    click(x,y)
+    win32api.keybd_event(c.VK_CONTROL,0,0,0)
+    try:
+        key(ord('A'))
+    finally:
+        win32api.keybd_event(c.VK_CONTROL,0,c.KEYEVENTF_KEYUP,0)
+    time.sleep(.15)
+    check()
+    for ch in text:
+        gui.PostMessage(window, c.WM_CHAR, ord(ch), 1)
+        time.sleep(.035)
+    time.sleep(.4)
+
+
 try:
     for _ in range(120):
         assert app.poll() is None, ('GPUI exited', app.returncode)
@@ -84,28 +99,37 @@ try:
         gui.SetForegroundWindow(window)
     rect = gui.GetWindowRect(window)
     print('Native PID/HWND/rect', app.pid, window, rect, flush=True)
-    assert rect[0:2] == (0,0)
+    assert rect == (0,0,1024,720)
     snap('start')
     if phase == 'existing':
         click(580, 245, True)
-        snap('menu')
         key(c.VK_END)
-        snap('last')
         key(c.VK_RETURN)
         snap('confirm')
-        key(c.VK_ESCAPE)
+        click(650,395)
+        snap('deleted')
         click(450, 249)
-    else:
+        fill(736,175,'QA Edited')
+        snap('edit')
+        click(780,669)
+        snap('edited')
+    if phase != 'reverse':
         click(903, 65)
-    snap('editor')
-    win32api.SetCursorPos((825, 454))
-    time.sleep(.3)
-    for _ in range(4):
-        check()
-        win32api.mouse_event(c.MOUSEEVENTF_WHEEL,0,0,-120)
-        time.sleep(.25)
-    snap('lower')
-    key(c.VK_ESCAPE)
+        fill(736,175,'QA Added')
+        fill(736,392,'added.invalid')
+        snap('editor')
+        win32api.SetCursorPos((825, 454))
+        time.sleep(.3)
+        for _ in range(4):
+            check()
+            win32api.mouse_event(c.MOUSEEVENTF_WHEEL,0,0,-120)
+            time.sleep(.25)
+        time.sleep(.6)
+        fill(735,499,'lab5150only')
+        snap('credential')
+        click(780,669)
+        time.sleep(2)
+        snap('saved')
     gui.PostMessage(window, c.WM_SYSCOMMAND, c.SC_CLOSE, 0)
     try:
         assert app.wait(8) == 0

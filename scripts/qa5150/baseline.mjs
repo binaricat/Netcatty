@@ -38,7 +38,7 @@ function nativeWindow(phase) {
   for(const file of fs.readdirSync(root,{recursive:true})) assert(!/(^|[\\/])(native-v2|netcatty-gpui|desktop-selected|desktop-overrides\.json|vault\.json|desktop-state\.json)([\\/]|$)/i.test(file),file);
 }
 
-async function run(seed) {
+async function run(seed, stage = 'original') {
   fs.rmSync(portFile, { force: true });
   const child = spawn(QA5150_EXE, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--disable-background-networking'], {
     cwd: path.dirname(QA5150_EXE), stdio: 'ignore',
@@ -90,13 +90,37 @@ async function run(seed) {
     } else {
       const result = await evaluate(`(async () => {
         const rows = JSON.parse(localStorage.getItem('netcatty_hosts_v1') || '[]');
+        const keep = rows.find(h => h.id === 'qa-2');
+        const added = rows.find(h => h.label === 'QA Added');
         return { labels: rows.map(r => r.label), rendered: rows.filter(r => document.body.innerText.includes(r.label)).length,
-          decrypted: rows.length === 3 && await window.netcatty.credentialsDecrypt(rows[2].password) === ${JSON.stringify(secret)} };
+          originalID: rows.find(r => r.id === 'qa-0')?.label,
+          originalDeleted: !rows.some(r => r.id === 'qa-1'),
+          addedHost: added?.hostname,
+          firstWrite: !!added?.password && added.password !== 'lab5150only' && await window.netcatty.credentialsDecrypt(added.password) === 'lab5150only',
+          decrypted: !!keep && await window.netcatty.credentialsDecrypt(keep.password) === ${JSON.stringify(secret)} };
       })()`);
-      console.log('Installed restart:', result);
-      assert.deepEqual(result.labels, labels);
-      assert.equal(result.rendered, 3);
-      assert(result.decrypted);
+      console.log('Installed restart:', stage, result);
+      const expected = fresh ? ['QA Added'] : stage === 'original' ? labels : stage === 'native' ? ['QA Edited','QA Keep','QA Added'] : ['QA Reverse','QA Keep','QA Return'];
+      assert.deepEqual(result.labels.sort(), [...expected].sort());
+      assert.equal(result.rendered, expected.length);
+      if (!fresh) {
+        assert(result.decrypted);
+        assert.equal(result.originalID, expected[0]);
+        assert.equal(result.originalDeleted, stage !== 'original');
+      }
+      if (stage === 'native') {
+        assert.equal(result.addedHost, 'added.invalid');
+        assert(result.firstWrite, 'Native password was not stored as a decryptable credential');
+        if (!fresh) {
+          assert(await evaluate(`(() => {
+            const rows = JSON.parse(localStorage.getItem('netcatty_hosts_v1')).filter(r => r.label !== 'QA Added');
+            rows.find(r => r.id === 'qa-0').label = 'QA Reverse';
+            rows.push({id:'qa-return',label:'QA Return',hostname:'return.invalid',port:22,protocol:'ssh',username:'fixture'});
+            localStorage.setItem('netcatty_hosts_v1',JSON.stringify(rows));return true;
+          })()`));
+          await wait(2000);
+        }
+      }
       await evaluate(`(() => {
         const input = document.createElement('input'); input.id = 'qa5150';
         input.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;background:#15a26b;color:black;text-align:left;z-index:2147483647';
@@ -130,4 +154,11 @@ if (!fresh) {
 install(true);
 nativeWindow(fresh ? 'fresh' : 'existing');
 install(false);
-if (!fresh) await run(false);
+await run(false, 'native');
+if (!fresh) {
+  await run(false, 'reverse');
+  install(true);
+  nativeWindow('reverse');
+  install(false);
+  await run(false, 'reverse');
+}
