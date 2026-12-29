@@ -64,6 +64,8 @@ pub(super) fn trigger_provider_connection_probe(input_owner: gpui_kit::WindowId,
         let req_id = ed.probe_request_id;
         ed.is_testing = true;
         ed.probe_result = None;
+        let skip_tls = ed.tls_base.as_deref() == Some(raw_base_url.trim())
+            && custom_tls_base(ed.preset_id, &resolved_base);
         Some((ed.instance, req_id, model_probe::ProviderProbe {
             id: ed.preset_id,
             base: resolved_base,
@@ -73,7 +75,7 @@ pub(super) fn trigger_provider_connection_probe(input_owner: gpui_kit::WindowId,
             model: UiInputRegistry::value(input_owner, "settings.ai.provider.default_model", cx),
             style: resolved_style,
             format: ed.openai_api,
-            skip_tls: ed.skip_tls_verify,
+            skip_tls,
         }))
     });
     cx.notify();
@@ -285,7 +287,7 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
             },
             custom_headers: fixed_protocol.then(|| existing.custom_headers.clone()).flatten(),
             enabled: existing.enabled,
-            skip_tls_verify: ed.skip_tls_verify,
+            skip_tls_verify: ed.tls_base.as_deref() == Some(base_url_raw.trim()),
             context_window: manual_cw,
             model_context_windows: ed.model_context_windows.clone(),
             advanced_params: if cleaned_ap.is_empty() {
@@ -735,4 +737,3 @@ pub(super) fn render_provider_card(
 
     card
 }
-
