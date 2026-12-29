@@ -1,0 +1,18 @@
+[package]
+name = "xim-ctext"
+description = "compound text en/decoder"
+# Backport for zed-xim 0.4.0-zed. src/lib.rs and LICENSE are unmodified from
+# https://github.com/Riey/xim-rs/tree/cf9ad48d86c7f1b512f2966445324b1cd58cf036/xim-ctext
+version = "0.3.0"
+publish = false
+authors = ["Riey <creeper844@gmail.com>"]
+repository = "https://github.com/Riey/xim-rs"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+encoding_rs = "0.8.35"
+
+[features]
+default = ["std"]
+std = []
