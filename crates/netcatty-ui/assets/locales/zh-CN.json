@@ -4839,6 +4839,8 @@
   "terminal.hostKey.changedDescription": "{host} 的已保存指纹与当前服务器不一致。",
   "terminal.hostKey.changedHint": "只有在你确认这台主机确实变更过时才继续。",
   "terminal.hostKey.changedTitle": "主机指纹已变化",
+  "terminal.hostKey.disputedTitle": "主机密钥记录冲突",
+  "terminal.hostKey.disputedDescription": "{host} 的已保存密钥信息不一致。请先向管理员核实指纹再继续。",
   "terminal.hostKey.fingerprintLabel": "{keyType} 指纹为 SHA256：",
   "terminal.hostKey.savedFingerprintLabel": "已保存的指纹",
   "terminal.hostKey.unknownDescription": "尚未确认 {host} 的真实性。",

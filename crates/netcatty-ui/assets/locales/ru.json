@@ -4839,6 +4839,8 @@
   "terminal.hostKey.changedDescription": "Сохранённый ключ для {host} больше не совпадает с этим сервером.",
   "terminal.hostKey.changedHint": "Продолжайте только если вы ожидали, что этот хост изменится.",
   "terminal.hostKey.changedTitle": "Ключ хоста изменился",
+  "terminal.hostKey.disputedTitle": "Конфликт ключей хоста",
+  "terminal.hostKey.disputedDescription": "Данные ключа {host} противоречат друг другу. Сверьте отпечаток с администратором, прежде чем продолжить.",
   "terminal.hostKey.fingerprintLabel": "Отпечаток {keyType} — SHA256:",
   "terminal.hostKey.savedFingerprintLabel": "Сохранённый отпечаток",
   "terminal.hostKey.unknownDescription": "Подлинность {host} пока не может быть установлена.",

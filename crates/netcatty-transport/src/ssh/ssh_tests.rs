@@ -232,6 +232,24 @@ async fn host_key_verifier_handles_accept_all_save_rekey_and_mismatch() {
     assert!(ev_rx_all.try_recv().is_err());
     assert!(store.lookup("verify-unit.invalid", 2222, "ssh-ed25519").is_none());
 
+    struct Disputed;
+    impl HostKeyStore for Disputed {
+        fn lookup(&self, _: &str, _: u16, _: &str) -> Option<KnownHostRecord> { None }
+        fn has_conflict(&self, _: &str, _: u16, _: &str) -> bool { true }
+        fn save(&self, _: KnownHostRecord) { panic!("must not overwrite disputed history") }
+    }
+    let (mut disputed, _) = make_handler(HostKeyPolicy::AcceptNew, Arc::new(Disputed));
+    assert!(!disputed.check_server_key(&wrap(&key1)).await.unwrap());
+    let (mut disputed, prompts) = make_handler(HostKeyPolicy::Prompt, Arc::new(Disputed));
+    let responder = tokio::spawn(async move {
+        let TransportEvent::Prompt(AuthPrompt::HostKeyVerify {
+            disputed: true, previous_fingerprint: None, respond, ..
+        }) = prompts.recv().await.unwrap() else { panic!("expected disputed key warning") };
+        respond.send(HostKeyDecision::Reject).await.unwrap();
+    });
+    assert!(!disputed.check_server_key(&wrap(&key1)).await.unwrap());
+    responder.await.unwrap();
+
     // 2. Prompt + AcceptAndSave persists to store and pins for rekey.
     let (mut h_prompt, ev_rx_prompt) = make_handler(HostKeyPolicy::Prompt, store.clone());
     let responder = tokio::spawn(async move {
@@ -254,6 +272,16 @@ async fn host_key_verifier_handles_accept_all_save_rekey_and_mismatch() {
         saved.fingerprint_sha256,
         key1.fingerprint(HashAlg::Sha256).to_string()
     );
+
+    for (material, expected) in [(&key1, true), (&key2, false)] {
+        let text_store = Arc::new(InMemoryHostKeyStore::new());
+        text_store.save(KnownHostRecord {
+            public_key_openssh: String::from_utf8_lossy(&material.to_bytes().unwrap()).into_owned(),
+            ..saved.clone()
+        });
+        let (mut verifier, _) = make_handler(HostKeyPolicy::Strict, text_store);
+        assert_eq!(verifier.check_server_key(&wrap(&key1)).await.unwrap(), expected);
+    }
 
     // 3. Synchronous rekey with same key succeeds; different key on rekey is rejected.
     assert!(h_prompt.check_server_key(&wrap(&key1)).await.unwrap());

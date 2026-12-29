@@ -7,7 +7,8 @@ use netcatty_transport::{
 use std::collections::HashMap;
 
 pub(super) struct TrustedHostKeys {
-    records: parking_lot::RwLock<HashMap<(String, u16, String), KnownHostRecord>>,
+    // A present selector without a usable record is disputed, not new.
+    records: parking_lot::RwLock<HashMap<(String, u16, String), Option<KnownHostRecord>>>,
     saved: async_channel::Sender<KnownHostRecord>,
 }
 impl TrustedHostKeys {
@@ -53,9 +54,15 @@ impl TrustedHostKeys {
         cache
     }
     pub(super) fn load(&self, hosts: &[KnownHost]) {
+        use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+        use netcatty_transport::ssh::system_known_hosts::{fingerprint_from_public_key, get_known_host_fingerprint};
         let mut records = self.records.write();
         records.clear();
         for h in hosts {
+            let key = normalize_known_host_key(&h.hostname, h.port, &h.key_type);
+            if key.0.is_empty() || key.0 == "(hashed)" || matches!(records.get(&key), Some(None)) {
+                continue;
+            }
             let mut record = KnownHostRecord {
                 hostname: h.hostname.clone(),
                 port: h.port,
@@ -63,23 +70,53 @@ impl TrustedHostKeys {
                 fingerprint_sha256: h.fingerprint.clone().unwrap_or_default(),
                 public_key_openssh: h.public_key.clone(),
             };
-            let fp = netcatty_transport::ssh::system_known_hosts::get_known_host_fingerprint(&record);
-            if !fp.is_empty() {
-                record.fingerprint_sha256 = format!("SHA256:{fp}");
-                records.insert(normalize_known_host_key(&h.hostname, h.port, &h.key_type), record);
+            let fp = get_known_host_fingerprint(&record);
+            record.fingerprint_sha256 = format!("SHA256:{fp}");
+            // Wire bytes stored as text cannot be hashed after UTF-8 replacement.
+            // The verifier checks that text against the actual packet as well as the pin.
+            let material = &record.public_key_openssh;
+            let valid = if material.is_empty() || material.starts_with('\0') {
+                STANDARD_NO_PAD.decode(&fp).is_ok_and(|bytes| bytes.len() == 32)
+            } else {
+                !fp.is_empty() && fp == fingerprint_from_public_key(material)
+            };
+            // Never let insertion order resolve conflicting history, including
+            // a third matching row after two disagreeing ones.
+            if !valid {
+                records.insert(key, None);
+                continue;
             }
+            if let Some(Some(prior)) = records.get(&key) {
+                let saved = &prior.public_key_openssh;
+                let consistent = saved.is_empty() || material.is_empty() || saved == material
+                    || (!saved.starts_with('\0') && !material.starts_with('\0')
+                        && saved.split_whitespace().take(2).eq(material.split_whitespace().take(2)));
+                if !consistent || prior.fingerprint_sha256 != record.fingerprint_sha256 {
+                    records.insert(key, None);
+                    continue;
+                }
+                if !saved.is_empty() {
+                    continue;
+                }
+            }
+            records.insert(key, Some(record));
         }
     }
 }
 impl HostKeyStore for TrustedHostKeys {
     fn records_for_reuse(&self) -> Vec<KnownHostRecord> {
-        self.records.read().values().cloned().collect()
+        self.records.read().values().flatten().cloned().collect()
+    }
+
+    fn has_conflict(&self, h: &str, p: u16, k: &str) -> bool {
+        matches!(self.records.read().get(&normalize_known_host_key(h, p, k)), Some(None))
     }
 
     fn lookup(&self, h: &str, p: u16, k: &str) -> Option<KnownHostRecord> {
         self.records
             .read()
             .get(&normalize_known_host_key(h, p, k))
+            .and_then(Option::as_ref)
             .cloned()
     }
     fn lookup_by_host_port(&self, h: &str, p: u16) -> Vec<KnownHostRecord> {
@@ -88,13 +125,13 @@ impl HostKeyStore for TrustedHostKeys {
             .read()
             .iter()
             .filter(|((host, port, _), _)| host == &want_host && *port == p)
-            .map(|(_, record)| record.clone())
+            .filter_map(|(_, record)| record.clone())
             .collect()
     }
     fn save(&self, r: KnownHostRecord) {
         self.records.write().insert(
             normalize_known_host_key(&r.hostname, r.port, &r.key_type),
-            r.clone(),
+            Some(r.clone()),
         );
         let _ = self.saved.try_send(r);
     }

@@ -107,7 +107,17 @@ impl Handler for NetcattySshHandler {
             }
         }
 
-        let previous_fingerprint = match classify_host_key(&candidates, &key_type, &fingerprint) {
+        let classification = classify_host_key(&candidates, &key_type, &fingerprint);
+        // A text rendering of wire bytes is lossy. It can veto an otherwise
+        // matching fingerprint, but must never establish trust by itself.
+        let conflict = self.host_key_store.has_conflict(&self.hostname, self.port, &key_type)
+            || matches!(&classification, HostKeyClassification::Trusted(pin)
+                if pin.public_key_openssh.starts_with('\0')
+                    && pin.public_key_openssh != String::from_utf8_lossy(&raw_bytes));
+        let previous_fingerprint = match classification {
+            // No single previous fingerprint is authoritative. Require an
+            // explicit decision even if the system file lists this key.
+            _ if conflict => None,
             HostKeyClassification::Trusted(_) => {
                 self.pinned_key.pin_raw(raw_bytes);
                 return Ok(true);
@@ -130,7 +140,7 @@ impl Handler for NetcattySshHandler {
         let decision = match self.policy {
             HostKeyPolicy::AcceptAll => HostKeyDecision::AcceptOnce,
             HostKeyPolicy::AcceptNew => {
-                if previous_fingerprint.is_some() {
+                if conflict || previous_fingerprint.is_some() {
                     HostKeyDecision::Reject
                 } else {
                     HostKeyDecision::AcceptAndSave
@@ -144,6 +154,7 @@ impl Handler for NetcattySshHandler {
                     port: self.port,
                     key_type: key_type.clone(),
                     fingerprint_sha256: fingerprint.clone(),
+                    disputed: conflict,
                     previous_fingerprint,
                     respond: resp_tx,
                 };
@@ -477,4 +488,3 @@ pub fn directory_probe_supported(banner: &str) -> bool {
         && !single_channel_software(software)
         && detect_vendor_from_ssh_version(Some(software)).is_empty()
 }
-

@@ -392,6 +392,7 @@ pub enum TerminalPrompt {
         port: u16,
         key_type: String,
         fingerprint_sha256: String,
+        disputed: bool,
         previous_fingerprint: Option<String>,
         respond: async_channel::Sender<HostKeyDecision>,
     },
@@ -476,4 +477,3 @@ impl TerminalByteEvent {
         Self::Output { bytes, received_at: std::time::Instant::now() }
     }
 }
-

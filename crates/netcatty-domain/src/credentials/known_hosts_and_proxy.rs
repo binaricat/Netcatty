@@ -25,44 +25,40 @@ pub fn fingerprint_from_public_key(public_key: Option<&str>) -> String {
     trimmed.trim_end_matches('=').to_string()
 }
 
-/// Upsert a `KnownHost` matching by `id` first, then normalized `(hostname.trim().to_lowercase(), port, key_type)`,
-/// preserving `id`, `discovered_at`, and `converted_to_host_id` (`domain/knownHosts.ts:11-39`).
+/// Use the same selector for SSH verification and explicit trust decisions.
+pub fn normalize_known_host_key(hostname: &str, port: u16, key_type: &str) -> (String, u16, String) {
+    let trimmed = hostname.trim().trim_start_matches('[').trim_end_matches(']');
+    (trimmed.to_ascii_lowercase(), port, key_type.trim().to_ascii_lowercase())
+}
+
+/// Saving a key resolves all rows for this selector without losing their identities.
 pub fn upsert_known_host(
     known_hosts: &[crate::models::KnownHost],
     incoming: crate::models::KnownHost,
 ) -> Vec<crate::models::KnownHost> {
-    let norm = |s: &str| s.trim().to_ascii_lowercase();
-    let idx = known_hosts
-        .iter()
-        .position(|existing| existing.id == incoming.id)
-        .or_else(|| {
-            known_hosts.iter().position(|existing| {
-                norm(&existing.hostname) == norm(&incoming.hostname)
-                    && existing.port == incoming.port
-                    && existing.key_type == incoming.key_type
-            })
-        });
+    let selector = normalize_known_host_key(&incoming.hostname, incoming.port, &incoming.key_type);
     let mut out = known_hosts.to_vec();
-    match idx {
-        None => out.push(incoming),
-        Some(i) => {
-            let existing = &known_hosts[i];
-            let mut updated = incoming.clone();
-            updated.id = existing.id.clone();
-            updated.discovered_at = existing.discovered_at;
-            updated.converted_to_host_id = existing
-                .converted_to_host_id
-                .clone()
-                .or(incoming.converted_to_host_id);
-            updated.last_seen = incoming.last_seen.or(Some(incoming.discovered_at));
-            if updated.order.is_none() {
-                updated.order = existing.order;
-            }
-            for (k, v) in &existing.extras {
-                updated.extras.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            out[i] = updated;
+    let mut matched = false;
+    for row in &mut out {
+        if row.id != incoming.id
+            && normalize_known_host_key(&row.hostname, row.port, &row.key_type) != selector
+        {
+            continue;
         }
+        matched = true;
+        let mut updated = incoming.clone();
+        updated.id = row.id.clone();
+        updated.discovered_at = row.discovered_at;
+        updated.converted_to_host_id = row.converted_to_host_id.take().or(updated.converted_to_host_id);
+        updated.last_seen = incoming.last_seen.or(Some(incoming.discovered_at));
+        updated.order = updated.order.or(row.order);
+        for (k, v) in std::mem::take(&mut row.extras) {
+            updated.extras.entry(k).or_insert(v);
+        }
+        *row = updated;
+    }
+    if !matched {
+        out.push(incoming);
     }
     out
 }
@@ -372,4 +368,3 @@ pub fn remove_proxy_profile_references(
     }
     changed
 }
-

@@ -131,7 +131,8 @@ pub enum AuthPrompt {
         port: u16,
         key_type: String,
         fingerprint_sha256: String,
-        /// `Some(...)` indicates a previously saved key exists for this `(host, port, key_type)`.
+        /// Disputed history has no authoritative previous fingerprint.
+        disputed: bool,
         previous_fingerprint: Option<String>,
         respond: async_channel::Sender<HostKeyDecision>,
     },

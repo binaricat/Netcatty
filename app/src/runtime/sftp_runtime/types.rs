@@ -107,8 +107,8 @@ pub(crate) async fn forward_connection_challenges(
                 }
                 continue;
             }
-            TransportEvent::Prompt(AuthPrompt::HostKeyVerify{hostname,port,key_type,fingerprint_sha256,previous_fingerprint,respond})=>{
-                SftpRuntimeEvent::HostKey{connection,modal:crate::chrome::sftp::state::SftpModalState::HostKeyVerification{request:uuid::Uuid::new_v4(),side,host_id:host_id.clone(),hostname,port,key_type,fingerprint:fingerprint_sha256,previous_fingerprint,progress_logs:logs.iter().cloned().collect()},reply:respond}
+            TransportEvent::Prompt(AuthPrompt::HostKeyVerify{hostname,port,key_type,fingerprint_sha256,disputed,previous_fingerprint,respond})=>{
+                SftpRuntimeEvent::HostKey{connection,modal:crate::chrome::sftp::state::SftpModalState::HostKeyVerification{request:uuid::Uuid::new_v4(),side,host_id:host_id.clone(),hostname,port,key_type,fingerprint:fingerprint_sha256,disputed,previous_fingerprint,progress_logs:logs.iter().cloned().collect()},reply:respond}
             }
             TransportEvent::Prompt(AuthPrompt::FidoTouch{message,..})=>SftpRuntimeEvent::StatusBanner(message),
             TransportEvent::Prompt(prompt)=>SftpRuntimeEvent::Credentials{connection,side,host_id:host_id.clone(),prompt},
@@ -404,4 +404,3 @@ pub(super) fn recover_connection_keys(known: &HashMap<String,String>, source: &s
     }
     matched.ok_or_else(||TransportError::Io(RECONNECT_ENDPOINTS.into()))
 }
-
