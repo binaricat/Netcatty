@@ -15,7 +15,7 @@ pub(crate) struct RememberedSession {
     key: DerivedMasterKey,
     password: Zeroizing<String>,
     base: Option<SyncPayload>,
-    webdav: Option<(serde_json::Value, Zeroizing<String>)>,
+    desktop: Option<DesktopSync>,
 }
 
 impl SyncRuntime {
@@ -54,12 +54,15 @@ impl SyncRuntime {
             .filter(|_| settings.is_app_lock_configured())
             .cloned();
         let source = settings.local_ui("desktopSyncSource");
-        let webdav = settings.local_ui("desktopWebDavSource");
+        let receipts = serde_json::json!({
+            "webdav": settings.local_ui::<serde_json::Value>("desktopWebDavSource"),
+            "drafts": settings.local_ui::<serde_json::Value>("desktopSyncDrafts"),
+        });
         DesktopSync::load(
             settings.root_dir(),
             verifier.as_ref(),
             source,
-            webdav,
+            &receipts,
             hosts,
         )
     }
@@ -92,7 +95,7 @@ impl SyncRuntime {
             *self = saved;
             return Ok(None);
         }
-        let Some(handoff) = handoff else {
+        let Some(mut handoff) = handoff else {
             self.desktop_pending = false;
             return Ok(None);
         };
@@ -106,7 +109,7 @@ impl SyncRuntime {
         {
             return Err(DomainError::DecryptionFailed);
         }
-        let mut webdav = None;
+        let mut import = false;
         settings.try_update_envelope(|env| {
             if env
                 .local_ui
@@ -119,13 +122,11 @@ impl SyncRuntime {
             if !env.local_ui.contains_key("cloudProviderConnections")
                 && !env.local_ui.contains_key("desktopSyncDrafts")
             {
-                webdav = handoff
-                    .webdav_password
-                    .map(|p| (handoff.drafts["webdav"].clone(), p));
+                import = true;
             }
             env.local_ui
                 .entry("desktopSyncDrafts".into())
-                .or_insert(handoff.drafts);
+                .or_insert_with(|| handoff.drafts.clone());
             let extras = &mut env.settings.extras;
             if !extras.contains_key("syncConfig") {
                 let prefs = extras
@@ -158,7 +159,7 @@ impl SyncRuntime {
         }
         self.desktop_pending = false;
         self.state.security_state = SecurityState::Locked;
-        let Some(password) = handoff.password else {
+        let Some(password) = handoff.password.take() else {
             return Ok(None);
         };
         let Some(key) = self
@@ -174,15 +175,12 @@ impl SyncRuntime {
                 let _ = store.set_secret(SLOT, &password);
             }
         }
-        // An app lock can discard the candidate before publication. Retain
-        // only intent, never the plaintext or a lock across app-lock epochs.
-        self.desktop_webdav_pending = webdav.is_some();
         Ok(Some(RememberedSession {
             _lock: lock,
             key,
             password,
             base: None,
-            webdav,
+            desktop: import.then_some(handoff),
         }))
     }
 
@@ -235,25 +233,34 @@ impl SyncRuntime {
             None if self.state.last_synced_base.is_some() => return None,
             None => None,
         };
-        let webdav = self
-            .desktop_webdav_pending
-            .then(|| {
-                let root = self.state.checkpoints_dir.parent()?;
-                let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
-                let handoff = Self::read_desktop(&settings, &[]).ok()??;
-                if &handoff.config != config || handoff.password.as_deref() != Some(&*password) {
-                    return None;
-                }
-                Some((handoff.drafts["webdav"].clone(), handoff.webdav_password?))
-            })
-            .flatten();
+        let desktop = (|| {
+            let root = self.state.checkpoints_dir.parent()?;
+            let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
+            settings.local_ui::<serde_json::Value>("desktopSyncDrafts")?;
+            if settings.local_ui::<bool>("desktopConnectionsChecked") == Some(true)
+                || settings
+                    .local_ui::<serde_json::Value>("cloudProviderConnections")
+                    .is_some()
+            {
+                return None;
+            }
+            let handoff = Self::read_desktop(&settings, &[]).ok()??;
+            if &handoff.config != config || handoff.password.as_deref() != Some(&*password) {
+                return None;
+            }
+            Some(handoff)
+        })();
         Some(RememberedSession {
             _lock: lock,
             key,
             password,
             base,
-            webdav,
+            desktop,
         })
+    }
+
+    pub(crate) fn importing_desktop(candidate: &RememberedSession) -> bool {
+        candidate.desktop.is_some()
     }
 
     pub(crate) fn restore_session(
@@ -264,12 +271,11 @@ impl SyncRuntime {
         if !self.can_restore_session() {
             return;
         }
-        self.desktop_webdav_pending = false;
-        if let (Some((draft, password)), Some((settings, vault))) = (candidate.webdav, profile) {
+        if let (Some(handoff), Some((settings, vault))) = (candidate.desktop, profile) {
             // The shell has rechecked the lock epoch. A missing keychain must
             // not prevent unlocking the vault or require a startup prompt.
             if settings.root_dir().join("checkpoints") == self.state.checkpoints_dir {
-                let _ = cloud_connections::inherit_webdav(settings, vault, draft, password);
+                let _ = cloud_connections::desktop::inherit(settings, vault, handoff);
             }
         }
         self.state.last_synced_base = candidate.base;

@@ -177,7 +177,7 @@ impl DesktopSync {
         local: &Path,
         verifier: Option<&crate::crypto::AppLockVerifier>,
         source: Option<[u8; 32]>,
-        webdav_source: Option<[u8; 32]>,
+        receipts: &Value,
         hosts: &[String],
     ) -> Result<Option<Self>, DomainError> {
         if crate::profile_directory::profile_directory().as_deref() != Some(local) {
@@ -228,7 +228,7 @@ impl DesktopSync {
         let lock = browser::lock_record(&data.root)?;
         #[cfg(target_os = "macos")]
         let trusted = {
-            let _ = (hosts, webdav_source);
+            let _ = (hosts, receipts);
             lock["enabled"] == false
                 || (lock["enabled"] == true
                     && verifier.is_some_and(|v| json!(v) == lock["passwordVerifier"]))
@@ -269,10 +269,14 @@ impl DesktopSync {
         let drafts = drafts(&data.db);
         let webdav_password = password.as_ref().and_then(|_| {
             let raw = data.db.read(Keys::PROVIDER_WEBDAV).ok()??;
-            // macOS reads the live, attached Desktop. Imported profiles must
-            // match both first-run receipts, never just an overlapping host ID.
+            // RC3 pinned the master configuration and destination draft but
+            // did not hash the WebDAV row. Never ignore a newer receipt.
             #[cfg(any(windows, target_os = "linux"))]
-            if source.is_none() || webdav_source != Some(backup_codec::digest(raw.as_bytes())) {
+            if source.is_none() || if receipts["webdav"].is_null() {
+                !receipts["drafts"]["webdav"].is_object()
+            } else {
+                receipts["webdav"] != json!(backup_codec::digest(raw.as_bytes()))
+            } {
                 return None;
             }
             let row = serde_json::from_str(&raw).ok()?;

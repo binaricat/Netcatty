@@ -67,7 +67,7 @@ impl NetcattyShell {
                     } else { runtime.prepare_session() };
                     // An intervening app lock defers publication to prepare_session.
                     let imported = (importing && !runtime.desktop_pending)
-                        || (runtime.desktop_webdav_pending && candidate.is_some());
+                        || candidate.as_ref().is_some_and(SyncRuntime::importing_desktop);
                     (runtime, candidate, imported)
                 }))
             }) else { return };
