@@ -131,6 +131,13 @@ mod tests {
             Some(find("folder").id.as_str())
         );
         assert_eq!(find("live").status, SftpTransferStatus::Interrupted);
+        let mut view = crate::chrome::sftp::state::SftpWorkspaceState::unmounted(false);
+        view.transfers = rows.clone();
+        assert_eq!(view.active_transfers_count(), 0);
+        let mut native = find("live").clone();
+        native.id = "native-interrupted".into();
+        view.transfers.push(native);
+        assert_eq!(view.active_transfers_count(), 1);
         assert_eq!(find("packed").status, SftpTransferStatus::Cancelled);
         assert_eq!(find("failed").status, SftpTransferStatus::Failed);
         assert_eq!(find("done").status, SftpTransferStatus::Completed);

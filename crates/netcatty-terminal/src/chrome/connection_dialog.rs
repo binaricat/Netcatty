@@ -766,6 +766,9 @@ where
     // A pane can paint after the sidebar. Keep its connection card below window modals.
     .with_priority(if host_probe {
         netcatty_ui::overlay::Z_DIALOG
+    } else if restore_disconnected && can_dismiss {
+        // A restored pane is idle. Window popovers must remain usable above it.
+        netcatty_ui::overlay::Z_POPOVER - 1
     } else {
         netcatty_ui::overlay::Z_DIALOG - 1
     })
