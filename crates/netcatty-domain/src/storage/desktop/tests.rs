@@ -1,4 +1,5 @@
 use super::*;
+use super::seed_tests::SeedFixture as Fixture;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod keychain;
@@ -85,34 +86,6 @@ fn interrupted_apply_blocks_attachment_until_electron_clears_it() {
     db.commit(&[(APPLY_IN_PROGRESS, None)]).unwrap();
     drop(db);
     assert!(f.store().load_snapshot().unwrap().payload.notes.is_empty());
-}
-
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new(values: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir().join(format!("netcatty-{}", Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        let fixture = Self(root);
-        db::install_fixture(&fixture.0, values);
-        fixture
-    }
-    fn store(&self) -> FileVaultStore {
-        let root_dir = self.0.join("native");
-        let memory = Arc::new(MemorySecretStore::default());
-        let desktop = Desktop::open(self.0.clone(), &root_dir, memory.clone(), memory)
-            .unwrap()
-            .unwrap();
-        FileVaultStore {
-            desktop: Some(desktop),
-            root_dir,
-            device: None,
-        }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
 }
 
 #[cfg(feature = "desktop-fixtures")]
@@ -719,55 +692,6 @@ fn desktop_sftp_transfer_journal_is_read_from_the_active_fixture_only() {
 }
 
 #[test]
-fn managed_ssh_sources_and_host_links_round_trip_in_same_desktop_batch() {
-    let key = "netcatty_managed_sources_v1";
-    let source = json!([{"id":"selected","type":"ssh_config","filePath":"/synthetic/config",
-        "groupName":"Team/Ops","lastSyncedAt":123,"lastFileHash":"opaque","future":[4]}]);
-    let fixture = Fixture::new(&[
-        (key, &source.to_string()),
-        ("netcatty_hosts_v1", r#"[{"id":"a","label":"alpha","hostname":"alpha.invalid","group":"Team/Ops","managedSourceId":"selected"}]"#),
-    ]);
-    {
-        let store = fixture.store();
-        let mut snapshot = store.load_snapshot().unwrap();
-        assert_eq!(snapshot.payload.extras["managedSources"],source);
-        snapshot.payload.extras.get_mut("managedSources").unwrap()[0]["groupName"] = "Work/Ops".into();
-        snapshot.payload.hosts[0].group = Some("Work/Ops".into());
-        store.save_snapshot(&snapshot).unwrap();
-    }
-    let read = |name| {
-        serde_json::from_str::<Value>(&Db::open(&fixture.0).unwrap().read(name).unwrap().unwrap()).unwrap()
-    };
-    let mut expected = source;
-    expected[0]["groupName"] = "Work/Ops".into();
-    assert_eq!(read(key),expected);
-    assert_eq!(read("netcatty_hosts_v1")[0]["group"],"Work/Ops");
-    {
-        let store = fixture.store();
-        let mut snapshot = store.load_snapshot().unwrap();
-        snapshot.payload.extras.insert("managedSources".into(),json!([]));
-        snapshot.payload.hosts[0].managed_source_id = None;
-        store.save_snapshot(&snapshot).unwrap();
-    }
-    assert_eq!(read(key),json!([]));
-    assert!(read("netcatty_hosts_v1")[0].get("managedSourceId").is_none());
-}
-
-#[test]
-fn missing_desktop_managed_ssh_key_never_publishes_stale_sidecar_paths() {
-    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
-    let store = fixture.store();
-    let mut sidecar = VaultSnapshot::default();
-    sidecar.payload.extras.insert("managedSources".into(),json!([{"id":"other","filePath":"/never/open"}]));
-    fs::write(fixture.0.join("native/desktop-state.json"),serde_json::to_vec(&sidecar).unwrap()).unwrap();
-    let snapshot = store.load_snapshot().unwrap();
-    assert_eq!(snapshot.payload.extras["managedSources"],json!([]));
-    store.save_snapshot(&snapshot).unwrap();
-    drop(store);
-    assert!(Db::open(&fixture.0).unwrap().read("netcatty_managed_sources_v1").unwrap().is_none());
-}
-
-#[test]
 fn preference_only_profile_reads_original_keys_without_creating_another_vault() {
     let fixture = Fixture::new(&[
         ("netcatty_theme_v1", "dark"),
@@ -960,8 +884,7 @@ fn installed_bookmarks_round_trip_the_electron_file_only() {
 
 #[test]
 fn browser_bookmarks_exclude_site_art_and_protect_ambiguous_ids() {
-    let mut f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
-    f.0 = f.0.canonicalize().unwrap(); // The protected reader disallows symlinks, including macOS /var.
+    let f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
     let bookmarks = f.0.join("host-browser-bookmarks.json");
     let records = json!([
         {"id":"one","scope":"host","hostId":"a","title":"😀".repeat(75),"url":"https://site.test","color":"bad","icon":"北🌲京尾","iconMode":"custom","createdAt":9,"order":7},
