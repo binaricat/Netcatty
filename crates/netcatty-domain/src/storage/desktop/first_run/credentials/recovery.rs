@@ -12,13 +12,17 @@ mod tests;
 // subset of keys, or probing the same locked wallet for every row.
 pub(super) type SourceCache = OnceCell<Option<Source>>;
 
-fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String> {
+pub(super) fn read_field(root: &Path, source: &SourceCache, value: &Value) -> Option<String> {
     if value == "" {
         return Some(String::new());
     }
-    let blob = BASE64
-        .decode(value.as_str()?.strip_prefix("enc:v1:")?)
-        .ok()?;
+    let raw = value.as_str()?;
+    // Electron's encryptField returned its input when safeStorage was unavailable.
+    // Only the live profile can supply that representation, never a failed decrypt.
+    if !raw.trim_start().starts_with("enc:") {
+        return (electron_root().as_deref() == Some(root)).then(|| raw.to_owned());
+    }
+    let blob = BASE64.decode(raw.strip_prefix("enc:v1:")?).ok()?;
     #[cfg(target_os = "linux")]
     if !blob.starts_with(b"v11") || blob.len() < 19 || (blob.len() - 3) % 16 != 0 {
         return None;
@@ -333,11 +337,17 @@ pub(super) fn filter_ai(
         }) {
             return false;
         }
-        let headers = row["customHeaders"].as_object().map(|map| map.values());
+        // Unlike API keys, Electron never saved nonempty headers unencrypted.
+        let headers = row["customHeaders"].as_object();
+        if headers.into_iter().flat_map(|map| map.values()).any(|value| {
+            value != "" && !value.as_str().is_some_and(|s| s.starts_with("enc:v1:"))
+        }) {
+            return false;
+        }
         for value in row
             .get("apiKey")
             .into_iter()
-            .chain(headers.into_iter().flatten())
+            .chain(headers.into_iter().flat_map(|map| map.values()))
         {
             if read_field(root, source, value)
                 .map(Zeroizing::new)

@@ -53,6 +53,24 @@ pub(in crate::storage::desktop) fn reprotect(
     target: &dyn SecretStore,
     mut open: impl FnMut(&[u8]) -> Result<Zeroizing<String>, DomainError>,
 ) -> Result<(), DomainError> {
+    reprotect_fields(payload, current, target, |field| {
+        let raw = field.as_str().ok_or_else(incomplete)?;
+        let data = BASE64
+            .decode(raw.strip_prefix("enc:v1:").ok_or_else(incomplete)?)
+            .map_err(|_| incomplete())?;
+        if data.is_empty() {
+            return Err(incomplete());
+        }
+        open(&data).map_err(|_| unavailable())
+    })
+}
+
+pub(in crate::storage::desktop) fn reprotect_fields(
+    payload: &mut SyncPayload,
+    current: &SyncPayload,
+    target: &dyn SecretStore,
+    mut open: impl FnMut(&Value) -> Result<Zeroizing<String>, DomainError>,
+) -> Result<(), DomainError> {
     let Some(settings) = payload.raw_settings_json.as_mut() else {
         return Ok(());
     };
@@ -66,13 +84,7 @@ pub(in crate::storage::desktop) fn reprotect(
         if raw.is_empty() {
             return Ok(());
         }
-        let data = BASE64
-            .decode(raw.strip_prefix("enc:v1:").ok_or_else(incomplete)?)
-            .map_err(|_| incomplete())?;
-        if data.is_empty() {
-            return Err(incomplete());
-        }
-        let value = open(&data).map_err(|_| unavailable())?;
+        let value = open(field)?;
         if value.is_empty() || value.starts_with("enc:") {
             return Err(unavailable());
         }

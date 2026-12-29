@@ -177,6 +177,29 @@ fn electron_rsa_key_and_references_survive_first_run() {
 }
 
 #[test]
+fn local_fallback_requires_device_protection_and_never_recovers_a_placeholder() {
+    let root = electron_root().unwrap();
+    let mut doc = json!({"payload":{"hosts":[
+        {"id":"local","password":" original ","proxyConfig":{"password":"proxy"}},
+        {"id":"broken","password":"enc:v1:!"},
+        {"id":"unknown","password":"enc:v2:opaque"}
+    ]}});
+    let mut partial = false;
+    assert!(recover(&root, &mut doc.clone(), false, &mut partial).is_err());
+    recover(&root, &mut doc, true, &mut partial).unwrap();
+    assert!(partial);
+    assert_eq!(doc["payload"]["hosts"], json!([
+        {"id":"local","password":" original ","proxyConfig":{"password":"proxy"}}
+    ]));
+    let mut ai = json!({"providers":[{"id":"a","apiKey":"local"},
+        {"id":"b","customHeaders":{"X":"unsealed"}}]});
+    partial = false;
+    filter_ai(&root, &SourceCache::new(), &mut ai, &mut partial).unwrap();
+    assert!(partial);
+    assert_eq!(ai["providers"], json!([{"id":"a","apiKey":"local"}]));
+}
+
+#[test]
 fn bad_credentials_remove_owners_not_just_auth_fields() {
     let mut doc = json!({"payload": {
         "keys": [{"id":"k","label":"key","type":"RSA","source":"imported","category":"key","privateKey":"plaintext","created":1}],

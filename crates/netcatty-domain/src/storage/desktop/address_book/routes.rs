@@ -22,7 +22,7 @@ fn network_proxy(config: &Value, same_profile: bool) -> bool {
             map.keys().all(|k| match k.as_str() {
                 "type" | "host" | "port" | "username" => true,
                 "password" => {
-                    (same_profile && config[k].is_null())
+                    (same_profile && (config[k].is_null() || config[k].is_string()))
                         || config[k]
                             .as_str()
                             .is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))
@@ -53,9 +53,7 @@ fn command_proxy(config: &Value) -> bool {
                 "type" | "host" | "port" | "command" => true,
                 "username" | "identityId" => v.is_null() || v.as_str().is_some_and(str::is_empty),
                 "password" => {
-                    v.is_null()
-                        || v.as_str()
-                            .is_some_and(|s| s.is_empty() || s.starts_with("enc:v1:"))
+                    v.is_null() || v.is_string()
                 }
                 _ => super::same_profile::metadata(k, v),
             })
@@ -68,7 +66,7 @@ pub(super) fn proxy_for(config: &Value, same_profile: bool) -> bool {
         return matches!(config["type"].as_str(), Some("http" | "socks5"))
             && config.as_object().is_some_and(|map| map.iter().all(|(k,v)| match k.as_str() {
                 "type" | "host" | "port" | "username" | "identityId" => true,
-                "password" => v.is_null() || v == "" || v.as_str().is_some_and(|s| s.starts_with("enc:v1:")),
+                "password" => v.is_null() || v.is_string(),
                 "gpuiInvalidPort" | "gpuiInvalidProxyType" => super::same_profile::metadata("",v),
                 _ => super::same_profile::metadata(k,v),
             }));

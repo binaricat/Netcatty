@@ -108,8 +108,8 @@ pub(super) fn reprotect_ai(
     let target = ProfileSecrets::new(device.clone(), "ai");
     let mut payload = SyncPayload::default();
     payload.raw_settings_json = Some(json!({"ai": ai}));
-    super::super::backups::isolated::providers::reprotect(&mut payload, &SyncPayload::default(), &target, |blob| {
-        source.get().and_then(Option::as_ref).ok_or_else(invalid)?.decrypt(blob).map(Zeroizing::new)
+    super::super::backups::isolated::providers::reprotect_fields(&mut payload, &SyncPayload::default(), &target, |field| {
+        recovery::read_field(root, &source, field).map(Zeroizing::new).ok_or_else(invalid)
     })?;
     let incoming = payload.raw_settings_json.as_ref().and_then(|settings| settings.get("ai"))
         .and_then(Value::as_object).ok_or_else(invalid)?;
