@@ -333,8 +333,7 @@ fn main() {
             // The normal shell creates settings, vault data and runtime services.
             // Keep that entire continuation behind the first-run transaction gate.
             let continue_boot = move |existing: Option<MainWindow>, pass: Option<zeroize::Zeroizing<String>>, cx: &mut App| {
-                let resumed = existing.is_some();
-                let start_hidden = start_hidden && !resumed && pass.is_none();
+                let start_hidden = start_hidden && existing.is_none() && pass.is_none();
                 #[cfg(windows)]
                 if let Some(launch) = &explorer { launch.init(cx); }
                 let (main, shell) = if let Some((main, shell)) = existing {
@@ -378,7 +377,7 @@ fn main() {
                 }
                 #[cfg(windows)]
                 if let Some(launch) = explorer { launch.listen(&shell, cx); }
-                NetcattyShell::schedule_startup_landing(&shell, startup_request || resumed, cx);
+                NetcattyShell::schedule_startup_landing(&shell, startup_request, cx);
                 crate::shell::tray::install(main, shell, cx);
                 if start_hidden {
                     crate::shell::auto_launch::ensure_recoverable(cx);
@@ -395,7 +394,7 @@ fn main() {
                 }
             };
             #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
-            migration_recovery::start(continue_boot, cx);
+            migration_recovery::start(continue_boot, start_hidden, cx);
             #[cfg(not(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests"))))]
             continue_boot(None, None, cx);
         });

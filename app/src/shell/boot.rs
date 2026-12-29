@@ -10,7 +10,7 @@ impl NetcattyShell {
             ($($field:ident),* $(,)?) => {$(std::mem::swap(&mut self.$field, &mut ready.$field);)*};
         }
         retain!(
-            input_subscriptions, focus_handle, vault_list_focus, vault_nav_section,
+            startup_landing, input_subscriptions, focus_handle, vault_list_focus, vault_nav_section,
             vault_search_input, vault_dropdown, vault_modal, new_group_input, new_group_parent,
             vault_aside, host_editor_width, host_editor_scroll, parked_host_editor,
             aside_editing_host_id, aside_editing_group_path, host_form_initial, host_copy_draft,

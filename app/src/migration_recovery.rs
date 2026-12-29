@@ -63,6 +63,17 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     Ok(Prepared(Some((vault, settings))))
 }
 
+fn electron_frame(value: serde_json::Value) -> Option<serde_json::Value> {
+    if !["width", "height"].iter().all(|key| value[*key].as_f64().is_some_and(|n| n > 0.)) {
+        return None;
+    }
+    Some(serde_json::json!({
+        "width": value["width"], "height": value["height"],
+        "x": value["x"].as_f64(), "y": value["y"].as_f64(),
+        "isMaximized": value["isMaximized"] == true && value["isFullScreen"] != true,
+    }))
+}
+
 fn adopt_device_files(profile: &std::path::Path, read: impl Fn(&str) -> Option<serde_json::Value>) {
     use netcatty_transport::local_pty::validate_temp_root;
     use std::path::Path;
@@ -73,14 +84,8 @@ fn adopt_device_files(profile: &std::path::Path, read: impl Fn(&str) -> Option<s
         if !matches!(target.try_exists(), Ok(false)) { continue; }
         let Some(mut value) = read(name) else { continue };
         if name == "window-state.json" {
-            if !["width", "height"].iter().all(|key| value[*key].as_f64().is_some_and(|n| n > 0.)) {
-                continue;
-            }
-            value = serde_json::json!({
-                "width": value["width"], "height": value["height"],
-                "x": value["x"].as_f64(), "y": value["y"].as_f64(),
-                "isMaximized": value["isMaximized"] == true && value["isFullScreen"] != true,
-            });
+            let Some(frame) = electron_frame(value) else { continue };
+            value = frame;
         } else {
             let Some(path) = value["customTempDir"].as_str().map(Path::new) else { continue };
             // Don't create a new tree in place of a disconnected volume.
@@ -126,22 +131,37 @@ fn device_files_keep_native_changes_and_skip_unavailable_volumes() {
     assert_eq!(fs::read_to_string(temp).unwrap(), r#"{"customTempDir":null}"#);
 }
 
-pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, cx: &mut App) {
+pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, hidden: bool, cx: &mut App) {
     set_profile_detached(true);
-    load(Box::new(boot), None, None, None, cx);
+    load(Box::new(boot), None, None, None, hidden, cx);
 }
 
-pub(super) fn load(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+pub(super) fn load(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, hidden: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
-        let task = cx.background_executor().spawn(async { probe_profile(check) });
-        let result = if fallback.is_some() { task.await } else {
+        let (send, frame) = std::sync::mpsc::channel();
+        let task = cx.background_executor().spawn(async move { probe_profile(|| {
+            let saved = crate::main_window::saved_bounds().or_else(|| {
+                let path = netcatty_domain::profile_directory::profile_directory()?.join("window-state.json");
+                if path.try_exists().ok()? { return None; }
+                let value = electron_frame(FileVaultStore::desktop_device_file("window-state.json")?)?;
+                serde_json::from_value(value).ok()
+            });
+            let _ = send.send(saved);
+            check()
+        }) });
+        let result = if hidden || fallback.is_some() { task.await } else {
             use futures::future::{select, Either};
             let timer = cx.background_executor().timer(Duration::from_millis(450));
             match select(task, timer).await {
                 Either::Left((route, _)) => route,
                 Either::Right((_, task)) => {
-                    fallback = cx.update(|cx| replace_lock(lock.take(), cx));
+                    if let Ok(saved) = frame.try_recv() {
+                        fallback = cx.update(|cx| {
+                            if let Some(bounds) = saved { cx.set_global(bounds); }
+                            replace_lock(lock.take(), cx)
+                        });
+                    }
                     task.await
                 }
             }

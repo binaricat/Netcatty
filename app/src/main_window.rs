@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedBounds {
+pub(super) struct SavedBounds {
     width: f32,
     height: f32,
     x: Option<f32>,
@@ -20,7 +20,11 @@ fn window_profile() -> Option<std::path::PathBuf> {
     netcatty_domain::profile_directory::profile_directory()
 }
 
-fn saved_bounds() -> Option<SavedBounds> {
+// Only the probe worker may resolve the profile before the import gate opens.
+// Give the loading window the frame, never the path or a writable store.
+impl Global for SavedBounds {}
+
+pub(super) fn saved_bounds() -> Option<SavedBounds> {
     let profile = window_profile()?;
     let data = std::fs::read(profile.join("window-state.json")).ok()?;
     let saved: SavedBounds = serde_json::from_slice(&data).ok()?;
@@ -32,7 +36,11 @@ pub(super) fn options(
     background: WindowBackgroundAppearance,
     cx: &App,
 ) -> (WindowOptions, WindowBounds) {
-    let saved = saved_bounds();
+    let saved = if netcatty_domain::profile_directory::profile_detached() {
+        cx.try_global::<SavedBounds>().copied()
+    } else {
+        saved_bounds()
+    };
     let mut areas = Vec::new();
     if let Some(primary) = cx.primary_display() {
         areas.push(primary.visible_bounds());
@@ -225,9 +233,6 @@ pub(super) fn track(
     cx: &mut Context<super::NetcattyShell>,
 ) {
     use std::{cell::Cell, rc::Rc, time::Duration};
-    let Some(profile) = window_profile() else {
-        return;
-    };
     let latest = Rc::new(Cell::new(
         SavedBounds::normal(startup.get_bounds()).updated(startup),
     ));
@@ -243,6 +248,7 @@ pub(super) fn track(
             #[cfg(target_os = "linux")]
             let state = fill.snapshot(state, _exiting);
             if written.get() != Some(state) {
+                let Some(profile) = window_profile() else { return };
                 match state.save(&profile) {
                     Ok(()) => written.set(Some(state)),
                     Err(error) => eprintln!("Cannot save main window bounds: {error}"),
