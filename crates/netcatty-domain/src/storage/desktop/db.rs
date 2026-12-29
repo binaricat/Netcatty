@@ -9,6 +9,10 @@ use leveldb::{
     options::{Options, ReadOptions, WriteOptions},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" { fn GetACP() -> u32; }
+
 
 // A missing CURRENT can mean an interrupted upgrade, not a fresh install.
 pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> {
@@ -188,18 +192,34 @@ impl Db {
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
         let path = root.join("Local Storage/leveldb");
-        if path.to_str().is_none() || !path.join("CURRENT").is_file() {
+        let _name = path.to_str().ok_or_else(invalid)?;
+        #[cfg(windows)]
+        if !_name.is_ascii() && unsafe { GetACP() } != 65001 {
             return Err(invalid());
         }
+        let fresh = !installed(root, root)?;
+        if fresh {
+            fs::create_dir_all(&path).map_err(|_| invalid())?;
+        }
         let mut options = Options::new();
-        options.create_if_missing = false;
+        options.create_if_missing = fresh;
+        options.error_if_exists = fresh;
         options.paranoid_checks = true;
         let directory = same_file::Handle::from_path(&path).map_err(|_| invalid())?;
-        Ok(Self(Database::open(&path, options).map_err(|_| {
+        let db = Self(Database::open(&path, options).map_err(|_| {
             DomainError::Storage(
                 "Close the other Netcatty window and check the original profile.".into(),
             )
-        })?, directory))
+        })?, directory);
+        if fresh {
+            let mut batch = Writebatch::new();
+            batch.put(Key(b"VERSION".to_vec()), b"1");
+            batch.put(Key(META.to_vec()), &[8, 1, 16, 0]);
+            let mut options = WriteOptions::new();
+            options.sync = true;
+            db.0.write(options, &batch).map_err(|_| invalid())?;
+        }
+        Ok(db)
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
         let reader = Startup(self.0.iter(read_options()));

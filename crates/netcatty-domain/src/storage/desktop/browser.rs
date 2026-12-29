@@ -178,10 +178,8 @@ pub(super) fn standalone(
     Ok(Some(initial))
 }
 
-#[cfg(target_os = "macos")]
 static STANDALONE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
 pub(super) fn remember_source(source: &Path, local: &Path) {
     if has_bookmarks(source)
         && !local.join(SETTINGS_FILE_NAME).exists()
@@ -191,7 +189,6 @@ pub(super) fn remember_source(source: &Path, local: &Path) {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl FileVaultStore {
     pub(in crate::storage) fn seed_standalone_browser(
         &self,

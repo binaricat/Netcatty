@@ -63,8 +63,7 @@ fn secret_free_export_does_not_touch_keyring_and_roundtrips_through_leveldb() {
     assert_eq!(fs::metadata(&exported).unwrap().permissions().mode() & 0o777, 0o700);
 
     // Read back with the exact same Chromium LevelDB reader used on first run.
-    let (_src, rows) = indexed_db::local_storage(&exported).unwrap();
-    let db = Db { _source: _src, rows };
+    let db = Db::open(&exported).unwrap();
     let hosts: Vec<Value> = serde_json::from_str(&db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap();
     let notes: Vec<Value> = serde_json::from_str(&db.read("netcatty_notes_v1").unwrap().unwrap()).unwrap();
     let snippets: Vec<Value> = serde_json::from_str(&db.read("netcatty_snippets_v1").unwrap().unwrap()).unwrap();
@@ -114,8 +113,7 @@ fn export_seals_secrets_with_v11_lazily_once_and_verifies_totp() {
     .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let (_src, rows) = indexed_db::local_storage(&stage).unwrap();
-    let db = Db { _source: _src, rows };
+    let db = Db::open(&stage).unwrap();
     let raw_hosts = db.read("netcatty_hosts_v1").unwrap().unwrap();
     assert!(!raw_hosts.contains("jump-pass-秘密"));
     assert!(!raw_hosts.contains("JBSWY3DPEHPK3PXP"));

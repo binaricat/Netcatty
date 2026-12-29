@@ -132,30 +132,8 @@ impl DesktopSync {
         if crate::profile_directory::profile_directory().as_deref() != Some(local) {
             return Err(invalid());
         }
-        #[cfg(target_os = "macos")]
         let Some(data) = active(local) else {
             return Ok(None);
-        };
-        #[cfg(any(windows, target_os = "linux"))]
-        let data = {
-            let root = first_run::electron_root().ok_or_else(invalid)?;
-            if !root
-                .join("Local Storage/leveldb")
-                .try_exists()
-                .map_err(|_| invalid())?
-            {
-                return if source.is_none()
-                    && !root.join(PASSWORD).try_exists().map_err(|_| invalid())?
-                {
-                    Ok(None)
-                } else {
-                    Err(invalid())
-                };
-            }
-            Desktop {
-                db: Db::open(&root)?,
-                root,
-            }
         };
         check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
         let Some(raw) = data.db.read(Keys::MASTER_KEY_CONFIG)? else {

@@ -76,13 +76,13 @@ fn undecodable_chromium_value_is_isolated_only_for_snapshot_recovery() {
         ("netcatty_ai_external_mcp_redaction_v1", r#"{"enabled":false}"#),
     ]);
     // Corrupt only the Chromium string tag, not the LevelDB record's CRC.
-    let log = fixture.0.join("Local Storage/leveldb/000002.log");
+    let log = fs::read_dir(fixture.0.join("Local Storage/leveldb")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|s| s == "log")).unwrap();
     let mut bytes = fs::read(&log).unwrap();
     for marker in ["broken-policy", "broken-encoding", "broken-proxy"] {
         let pos = bytes.windows(marker.len()).position(|w| w == marker.as_bytes()).unwrap();
         bytes[pos - 1] = 3;
     }
-    db::write_private_file(&log, &db::fragment(&bytes[7..]));
+    test_db::write_private_file(&log, &test_db::fragment(&bytes[7..]));
     let db = fixture.db();
     assert!(FileVaultStore::standalone_preferences(&db, &fixture.0).is_err());
     let mut partial = false;
@@ -114,9 +114,8 @@ fn recovery_preserves_replay_and_valid_history_siblings() {
         ("netcatty_shell_history_v1", r#"[{}, {"id":"s","command":"ls","hostId":"h","hostLabel":"host","sessionId":"t","timestamp":1}]"#),
         ("netcatty_ai_sessions_v1", r#"[null,{"id":"chat","title":"kept","scope":{"type":"global"},"agentId":"agent","updatedAt":1,"messages":[]}]"#),
     ]);
-    let data = Desktop {
-        db: fixture.db(), root: fixture.0.clone(),
-    };
+    let secrets = Arc::new(ProfileSecrets::current("test"));
+    let data = Desktop::open(fixture.0.clone(), &fixture.0, secrets.clone(), secrets).unwrap().unwrap();
     let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
     let mut partial = false;
     data.recover_history(&mut doc, &mut partial).unwrap();

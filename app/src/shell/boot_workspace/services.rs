@@ -14,8 +14,7 @@ impl NetcattyShell {
                     #[cfg(target_os = "macos")]
                     crate::upgrade_macos::commit_healthy,
                     #[cfg(any(windows, target_os = "linux"))]
-                    || netcatty_domain::FileVaultStore::default_isolated()
-                        .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
+                    || Ok(()),
                 )
             }).await;
             if result.is_err() { crate::upgrade_failed(); }

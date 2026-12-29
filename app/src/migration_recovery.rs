@@ -59,10 +59,6 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     if crate::upgrade_pending() {
         settings.adopt_history_selections(vault.snapshot())?;
     }
-    #[cfg(target_os = "macos")]
-    if !FileVaultStore::desktop_import_incomplete(vault.root_dir()) {
-        let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
-    }
     Ok(Prepared(Some((vault, settings))))
 }
 

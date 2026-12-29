@@ -66,7 +66,6 @@ pub trait VaultStore: Send + Sync {
 /// collections are read from and written to the original Netcatty database.
 #[derive(Clone)]
 pub struct FileVaultStore {
-    #[cfg(target_os="macos")]
     desktop: Option<std::sync::Arc<desktop::Desktop>>,
     device: Option<std::sync::Arc<Device>>,
     root_dir: PathBuf,
@@ -83,7 +82,6 @@ impl FileVaultStore {
     pub fn with_dir(root_dir: PathBuf) -> Self {
         let device = Device::current().filter(|d| d.root == root_dir);
         Self {
-            #[cfg(target_os="macos")]
             desktop: desktop::active(&root_dir),
             root_dir, device
         }

@@ -5,7 +5,6 @@ use std::sync::Arc;
 impl FileVaultStore {
     pub fn with_device(root_dir: PathBuf, device: Arc<device::Device>) -> Self {
         Self {
-            #[cfg(target_os = "macos")]
             desktop: None,
             root_dir,
             device: Some(device),
@@ -23,23 +22,20 @@ impl FileVaultStore {
         Ok(json)
     }
     pub fn shares_desktop(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.desktop.is_some()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.desktop.is_some()
     }
     pub fn vault_secrets(&self, fallback: Arc<dyn SecretStore>) -> Arc<dyn SecretStore> {
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
             return data.clone();
         }
         fallback
     }
     pub(super) fn current_doc(&self) -> Result<Value, DomainError> {
+        if let Some(data) = &self.desktop {
+            if let Some(doc) = data.installed_doc(self.root_dir())? {
+                return Ok(doc);
+            }
+        }
         let (doc, _fresh) = match fs::read(self.vault_file_path()) {
             Ok(bytes) => (self.read_json(&bytes)?, false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -49,7 +45,6 @@ impl FileVaultStore {
             }
             Err(e) => return Err(DomainError::Storage(e.to_string())),
         };
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
             let mut doc = doc;
             if _fresh {
@@ -61,7 +56,6 @@ impl FileVaultStore {
         Ok(doc)
     }
     pub(super) fn write_json(&self, json: Value) -> Result<(), DomainError> {
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
             return data.save(self, json);
         }

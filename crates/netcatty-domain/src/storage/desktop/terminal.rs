@@ -247,7 +247,6 @@ pub(super) fn seed_toolbar(
 
 // Read just the selected host. Do not enumerate Electron storage or copy
 // host-specific keys to the synced settings blob during startup.
-#[cfg(target_os = "macos")]
 impl crate::FileVaultStore {
     pub fn desktop_network_device_tip_seen(root: &std::path::Path, id: &str) -> Result<bool, DomainError> {
         let Some(data) = super::active(root) else { return Ok(false) };

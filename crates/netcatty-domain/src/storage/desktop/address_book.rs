@@ -75,7 +75,6 @@ pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
 
 /// Apply only explicit corrections to the unique original, never construct a
 /// connection from the lossy display projection. Callers revalidate the graph.
-#[cfg(target_os = "macos")]
 pub(super) fn apply_repair(row: &mut Value, draft: &Host) -> bool {
     let Some(fields) = draft.extras.get("recoveryFields") else { return false };
     let mut original = Host::recovery_fields(row);

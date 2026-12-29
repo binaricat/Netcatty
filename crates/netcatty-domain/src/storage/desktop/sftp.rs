@@ -8,7 +8,6 @@ use std::path::Path;
 const MODES: &str = "netcatty_sftp_host_view_modes_v1";
 const DENSITY: &str = "netcatty_sftp_list_density_v1";
 
-#[cfg(target_os = "macos")]
 impl crate::FileVaultStore {
     /// Read-only bridge for the transfer journal. Do not store a second copy in settings.
     pub fn desktop_sftp_transfer_center(root: &Path) -> Result<Option<String>, DomainError> {
