@@ -77,12 +77,35 @@ fn patch(raw: &mut Value, old: &Value, new: &Value) {
 
 fn encode(db: &Db, key: &str, old: &Value, new: &Value) -> Result<Option<String>, DomainError> {
     if new.is_null() { return Ok((key == hosts::PROXY).then(String::new)); }
+    let next = |v: u64| v.saturating_add(1).max(chrono::Utc::now().timestamp_millis() as u64);
+    if key == "netcatty_term_font_size_v1" {
+        let raw = db.read_optional(key, || None)?.unwrap_or_default();
+        let version = raw.split('|').nth(1).and_then(|s| s.parse().ok())
+            .or_else(|| serde_json::from_str::<Value>(&raw).ok()?["version"].as_u64());
+        return Ok(Some(format!("{}|{}|gpui", new.as_f64().ok_or_else(invalid)?.round(), next(version.unwrap_or(0)))));
+    }
+    if key == "netcatty_color_v1" {
+        use crate::appearance::{parse_custom_accent_record, serialize_custom_accent_record};
+        let mut accent = parse_custom_accent_record(new);
+        accent.version = next(parse_custom_accent_record(old).version).max(accent.version);
+        return Ok(Some(serialize_custom_accent_record(&accent)));
+    }
     if let Some(text) = new.as_str() { return Ok(Some(text.to_owned())); }
     if !new.is_object() { return Ok(Some(new.to_string())); }
     let mut raw = db.read_optional(key, || None)?.and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .filter(Value::is_object).unwrap_or_else(|| json!({}));
     if key == "netcatty_custom_key_bindings_v1" && raw["bindings"].is_object() {
         patch(&mut raw["bindings"], old, new);
+        for (version, origin) in [("version", "origin"), ("__netcattySyncVersion", "__netcattySyncOrigin")] {
+            if let Some(v) = raw[version].as_u64() {
+                raw[version] = next(v).into();
+                raw[origin] = "gpui".into();
+            }
+        }
+    } else if key == "netcatty_window_opacity_v1" {
+        raw["opacity"] = new["opacity"].clone();
+        raw["preferredOpacity"] = new["preferredOpacity"].clone();
+        raw["version"] = next(raw["version"].as_u64().unwrap_or(0)).into();
     } else {
         patch(&mut raw, old, new);
     }
@@ -112,15 +135,61 @@ impl FileVaultStore {
         for (key, field) in [("netcatty_sftp_default_download_dir_v1", "downloadDir"), ("netcatty_sftp_transfer_concurrency_v1", "transferConcurrency")] {
             edit(key, &old["sftpExtras"][field], &new["sftpExtras"][field])?;
         }
+        let ttl = |s: &Value| match s["sftpExtras"]["idleTtl"].as_str() {
+            Some("Never") => json!(0),
+            Some("1 minute") => json!(60_000),
+            Some("5 minutes") => json!(300_000),
+            Some("15 minutes") => json!(900_000),
+            Some("30 minutes") => json!(1_800_000),
+            _ => Value::Null,
+        };
+        edit("netcatty_ssh_transport_idle_ttl_ms_v1", &ttl(&old), &ttl(&new))?;
+        let opener = |path: &str| match path {
+            "builtin-editor" => json!({"openerType":"builtin-editor"}),
+            _ if Path::new(path).is_absolute() => json!({"openerType":"system-app", "systemApp":{
+                "path":path,"name":Path::new(path).file_name().and_then(|v| v.to_str()).unwrap_or(path)
+            }}),
+            _ => Value::Null,
+        };
+        let default_opener = |s: &Value| match s["sftpExtras"]["defaultOpener"].as_str() {
+            Some("Built-in Editor") => opener("builtin-editor"),
+            Some("System Application") => opener(s["sftpExtras"]["defaultAppPath"].as_str().unwrap_or_default()),
+            _ => Value::Null,
+        };
+        edit("netcatty_sftp_default_opener_v1", &default_opener(&old), &default_opener(&new))?;
+        let associations = |s: &Value| Value::Object(s["fileAssociations"].as_array().into_iter().flatten()
+            .filter_map(|row| Some((row["extension"].as_str()?.to_owned(), opener(row["opener"].as_str()?))))
+            .collect());
+        edit("netcatty_sftp_file_associations_v1", &associations(&old), &associations(&new))?;
         for key in ["netcatty_pf_prefer_form_mode_v1", "netcatty_pf_view_mode_v1", "netcatty_vault_snippets_view_mode_v1", "netcatty_compose_bar_height_v1", "netcatty_compose_bar_pinned_snippets_v1", "netcatty_snippet_var_values_v1"] {
             edit(key, &old[key], &new[key])?;
         }
         let opacity = |s: &Value| json!({"opacity":s["windowOpacity"],"preferredOpacity":s["preferredWindowOpacity"]});
         edit("netcatty_window_opacity_v1", &opacity(&old), &opacity(&new))?;
-        for key in before.local_ui.keys().chain(after.local_ui.keys()) {
-            if key.starts_with("netcatty_") {
-                edit(key, before.local_ui.get(key).unwrap_or(&Value::Null), after.local_ui.get(key).unwrap_or(&Value::Null))?;
+        for (field, marker) in [("autoCloseOnExit", "netcatty_term_auto_close_exit_migrated_v1"), ("shiftEnterNewlineText", "netcatty_term_shift_enter_newline_migrated_v1")] {
+            if old["terminalSettings"][field] != new["terminalSettings"][field] {
+                edit(marker, &Value::Null, &Value::Bool(true))?;
             }
+        }
+        for key in before.local_ui.keys().chain(after.local_ui.keys()) {
+            let a = before.local_ui.get(key).unwrap_or(&Value::Null);
+            let b = after.local_ui.get(key).unwrap_or(&Value::Null);
+            if key == "netcatty_terminal_encoding_by_host_v1" {
+                for name in [a,b].into_iter().filter_map(Value::as_object).flat_map(|map| map.keys()) {
+                    if name.starts_with(crate::terminal_encoding::ENCODING_KEY_PREFIX) {
+                        edit(name, &a[name], &b[name])?;
+                    }
+                }
+            } else if key == "netcatty_ai_external_mcp_http" {
+                for (field, name) in [("port", "netcatty_ai_external_mcp_http_port_v1"), ("listenAddress", "netcatty_ai_external_mcp_http_listen_address_v1"), ("clientHost", "netcatty_ai_external_mcp_http_client_host_v1")] {
+                    edit(name, &a[field], &b[field])?;
+                }
+            } else if key.starts_with("netcatty_") {
+                edit(key, a, b)?;
+            }
+        }
+        if !ttl(&old).is_null() && ttl(&new).is_null() {
+            updates.insert("netcatty_sftp_transfer_pool_idle_ttl_ms_v1".into(), None);
         }
         updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
         data.db.commit(&updates.iter().map(|(k,v)| (k.as_str(),v.clone())).collect::<Vec<_>>())?;
