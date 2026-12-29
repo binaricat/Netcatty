@@ -207,6 +207,11 @@ impl NetcattyShell {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("NetcattyShell")
+            .when(netcatty_domain::profile_directory::profile_detached(), |root| {
+                root.capture_any_mouse_down(cx.listener(|s, _, _, _| s.cancel_startup_landing()))
+                    .capture_key_down(cx.listener(|s, _, _, _| s.cancel_startup_landing()))
+                    .on_scroll(cx.listener(|s, _, _, _| s.cancel_startup_landing()))
+            })
             .on_modifiers_changed(cx.listener(|_, _: &ModifiersChangedEvent, _, cx| cx.notify()))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 let k = &event.keystroke;

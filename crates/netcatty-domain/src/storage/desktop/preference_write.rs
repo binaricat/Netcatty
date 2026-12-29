@@ -171,6 +171,12 @@ impl FileVaultStore {
                 if let Ok(Value::Object(fields)) = serde_json::from_str(&raw) {
                     present.extend(fields.keys().map(|name| format!("terminalSettings/{name}")));
                 }
+            } else if field == "sftpGlobalBookmarks" {
+                // Nonempty bookmarks export as non-defaults. A malformed list
+                // filtered down to zero entries must not become a cloud clear.
+                if matches!(serde_json::from_str(&raw), Ok(Value::Array(rows)) if rows.is_empty()) {
+                    present.insert(field.into());
+                }
             } else {
                 present.insert(field.into());
             }
@@ -236,6 +242,12 @@ impl Desktop {
             edit(key, &old[field], &new[field])?;
         }
         for &(key, field) in SYSTEM {
+            // Changing the close action makes the current icon choice independent.
+            if field == "showTrayIcon" && old["systemPrefs"]["closeToTray"] != new["systemPrefs"]["closeToTray"]
+                && new["systemPrefs"][field].is_boolean() {
+                edit(key, &Value::Null, &new["systemPrefs"][field])?;
+                continue;
+            }
             edit(key, &old["systemPrefs"][field], &new["systemPrefs"][field])?;
         }
         for &(key, field) in AI_SETTINGS {
@@ -300,7 +312,7 @@ impl Desktop {
                 ] {
                     edit(name, &a[field], &b[field])?;
                 }
-            } else if key.starts_with("netcatty_") || (cfg!(unix) && key == chat::CLIENT_PROFILE) {
+            } else if key.starts_with("netcatty_") || key == preferences::LOG_APPLICATION || (cfg!(unix) && key == chat::CLIENT_PROFILE) {
                 edit(key, a, b)?;
             }
         }

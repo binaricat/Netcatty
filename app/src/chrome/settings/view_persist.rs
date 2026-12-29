@@ -259,7 +259,7 @@ impl SettingsWindowView {
             "url": sanitized_proxy_url,
             "bypass": proxy_bypass,
         });
-        let system_extras = json!({
+        let mut system_extras = json!({
             "autoUpdateEnabled": state.auto_update_enabled,
             "autoLaunchEnabled": state.auto_launch_enabled,
             "restorePreviousSession": state.restore_previous_session,
@@ -462,6 +462,13 @@ impl SettingsWindowView {
 
             // System, Plugins, Sync, Appearance extras
             s.extras.insert("networkProxy".to_string(), proxy_cfg);
+            // A disabled shortcut can display the suggested chord without registering
+            // it on the next launch when another setting is saved.
+            if system_extras["globalHotkeyEnabled"] == false
+                && s.extras.get("systemPrefs").is_none_or(|p| p.get("globalHotkey").is_none())
+            {
+                system_extras.as_object_mut().unwrap().remove("globalHotkey");
+            }
             for (name,controls) in [
                 ("systemPrefs",system_extras),("pluginPrefs",plugin_extras),
                 ("appearancePrefs",appearance_extras)

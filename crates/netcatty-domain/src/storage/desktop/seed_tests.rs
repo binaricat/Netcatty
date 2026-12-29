@@ -458,7 +458,7 @@ fn release_and_snippet_preferences_keep_valid_siblings_and_reject_untrusted_asse
         let f = SeedFixture::new(values);
         let db = f.db();
         let mut initial = crate::models::SettingsDiskEnvelope::default();
-        preferences::seed_announcements(&db, &mut initial).unwrap();
+        preferences::seed_local_ui(&db, &mut initial).unwrap();
         preferences::seed(&db, &mut initial.settings).unwrap();
         display::seed(&db, &mut initial).unwrap();
         initial

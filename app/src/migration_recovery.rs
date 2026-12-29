@@ -51,14 +51,14 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     Ok(Prepared(Some((vault, settings))))
 }
 
-pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, cx: &mut App) {
+pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, hidden: bool, cx: &mut App) {
     set_profile_detached(true);
-    load(Box::new(boot), None, None, None, cx);
+    load(Box::new(boot), None, None, None, hidden, cx);
 }
 
 type Recheck = Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>;
 
-pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, hidden: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
         let (pass, recheck) = authorized.unzip();
@@ -67,7 +67,12 @@ pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>,
                 let _ = cx.update(|cx| previous.update(cx, |_, window, _| window.remove_window()));
             }
         }
+        let (send, frame) = std::sync::mpsc::channel();
         let task = cx.background_executor().spawn(async move {
+            // Only pass geometry to the detached shell, never the profile path or store.
+            if !hidden {
+                let _ = send.send(probe_profile(crate::main_window::saved_bounds));
+            }
             // Stay detached until CURRENT's descriptor is back. The ordinary
             // startup check then verifies the lock and reads the database anew.
             #[cfg(target_os = "linux")]
@@ -77,13 +82,18 @@ pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>,
             #[cfg(target_os = "macos")]
             probe_profile(check)
         });
-        let result = if fallback.is_some() { task.await } else {
+        let result = if hidden || fallback.is_some() { task.await } else {
             use futures::future::{select, Either};
             let timer = cx.background_executor().timer(Duration::from_millis(450));
             match select(task, timer).await {
                 Either::Left((route, _)) => route,
                 Either::Right((_, task)) => {
-                    fallback = cx.update(|cx| replace_lock(lock.take(), cx));
+                    if let Ok(saved) = frame.try_recv() {
+                        fallback = cx.update(|cx| {
+                            if let Some(bounds) = saved { cx.set_global(bounds); }
+                            replace_lock(lock.take(), cx)
+                        });
+                    }
                     task.await
                 }
             }

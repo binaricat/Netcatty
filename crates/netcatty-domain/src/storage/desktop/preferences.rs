@@ -96,14 +96,20 @@ pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Do
     seed_system(db, settings)
 }
 
-// These localStorage values belong to this device. Keep them outside the
-// synced vault payload and never update Chromium's settings on native edits.
-pub(super) fn seed_announcements(
+pub(super) const LOG_APPLICATION: &str = "netcatty.sessionLogApplication";
+
+// These localStorage values belong to this device, outside the synced vault.
+pub(super) fn seed_local_ui(
     db: &dyn Reader,
     initial: &mut crate::models::SettingsDiskEnvelope,
 ) -> Result<(), DomainError> {
     use crate::release_check::{announcement_record, cached_announcement, numeric_version};
     let local = &mut initial.local_ui;
+    if let Some(app) = db.json::<Value>(LOG_APPLICATION)? {
+        if app["path"].as_str().is_some_and(|p| Path::new(p).is_absolute() && !p.contains('\0')) {
+            local.insert(LOG_APPLICATION.into(), app);
+        }
+    }
     let dismissed = "netcatty_update_dismissed_version_v1";
     if let Some(version) = db.read(dismissed)?.filter(|v| numeric_version(v) == Some(v.as_str())) {
         local.insert(dismissed.into(), version.into());
@@ -184,11 +190,16 @@ fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Domain
     {
         prefs.insert("sessionLogsDir".into(), Value::String(path));
     }
-    if let Some(chord) = db
-        .read("netcatty_toggle_window_hotkey_v1")?
-        .filter(|v| !v.trim().is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
-    {
-        prefs.insert("globalHotkey".into(), Value::String(chord));
+    if let Some(close) = prefs.get("closeToTray").cloned() {
+        prefs.entry("showTrayIcon").or_insert(close);
+    }
+    if let Some(chord) = db.read("netcatty_toggle_window_hotkey_v1")? {
+        // Missing means use the default shortcut. An empty chord unregisters it.
+        if chord.is_empty() {
+            prefs.insert("globalHotkeyEnabled".into(), false.into());
+        } else if !chord.trim().is_empty() && chord.len() <= 128 && !chord.chars().any(char::is_control) {
+            prefs.insert("globalHotkey".into(), Value::String(chord));
+        }
     }
     if !prefs.is_empty() {
         settings

@@ -116,7 +116,7 @@ impl Import {
                 if let Some(boot) = view.boot.take() {
                     let fallback = view.fallback.take();
                     cx.defer(move |cx| {
-                        crate::migration_recovery::load(boot, Some((pass, Box::new(recheck))), Some(previous), fallback, cx);
+                        crate::migration_recovery::load(boot, Some((pass, Box::new(recheck))), Some(previous), fallback, false, cx);
                     });
                 }
             });
