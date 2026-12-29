@@ -43,7 +43,14 @@ fn history(db: &Db, id: &str) -> Option<(Host, Vec<Identity>, Vec<Value>)> {
         return None;
     }
     crate::models::sync::legacy_rows::host(&mut row);
-    row.as_object_mut()?.remove("password");
+    // An explicit host password prevents inheriting the group's identity.
+    if row
+        .as_object_mut()?
+        .remove("password")
+        .is_some_and(|v| !v.is_null())
+    {
+        row["gpuiHostPassword"] = json!(true);
+    }
     let host: Host = serde_json::from_value(row).ok()?;
     let mut groups = Vec::new();
     if let Some(group) = host.group.as_deref() {
@@ -90,4 +97,34 @@ fn history(db: &Db, id: &str) -> Option<(Host, Vec<Identity>, Vec<Value>)> {
         identities.push(serde_json::from_value(row).ok()?);
     }
     Some((host, identities, rows))
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn history_resolves_an_ancestor_login_and_legacy_port() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    db::install_fixture(
+        &root,
+        &[
+            (
+                "netcatty_hosts_v1",
+                r#"[{"id":"lab","hostname":"lab.invalid","username":"","port":"3395","label":"Lab","group":"A/B","protocol":"rdp"}]"#,
+            ),
+            (
+                "netcatty_group_configs_v1",
+                r#"[{"path":"A","rdpConfig":{"username":"tester"}}]"#,
+            ),
+            ("netcatty_remote_desktop_shared_folders_v1", r#"{"lab":[]}"#),
+        ],
+    );
+    let db = Db::open(&root).unwrap();
+    let (host, _, _) = history(&db, "lab").unwrap();
+    assert_eq!(host.port, Some(3395));
+    assert_eq!(host.rdp_config.unwrap().username.as_deref(), Some("tester"));
+    assert!(history(&db, "other").is_none());
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
 }
