@@ -6370,7 +6370,6 @@ name = "netcatty-settings-core"
 version = "2.0.1-rc.3"
 dependencies = [
  "netcatty-domain",
- "serde_json",
 ]
 
 [[package]]

@@ -7,4 +7,3 @@ publish.workspace = true
 
 [dependencies]
 netcatty-domain.workspace = true
-serde_json.workspace = true

@@ -825,15 +825,16 @@ fn backup_history_lists_without_unlocking_and_rejects_links_and_unknown_encoding
 #[test]
 fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arrays() {
     let fixture = Fixture::new(&[
+        ("netcatty_term_font_size_v1", "17|19|fixture"),
         ("netcatty_hosts_v1", r#"[{"id":"h","label":"shared","hostname":"example.invalid","lastConnectedAt":83,"password":"original"}]"#),
         ("netcatty_known_hosts_v1", r#"[{"id":"trust","hostname":"host.invalid","port":2222,"keyType":"ssh-ed25519","publicKey":"fixture","discoveredAt":20}]"#),
         ("netcatty_port_forwarding_v1", r#"[{"id":"forward","label":"test","type":"local","localPort":7000,"bindAddress":"127.0.0.1","createdAt":1}]"#),
     ]);
-    let local = fixture.0.join("native");
+    let local = fixture.0.canonicalize().unwrap();
     let keychain = Arc::new(CountStore(AtomicUsize::new(0)));
-    let desktop = Desktop::open(fixture.0.clone(), &local, keychain.clone(), keychain).unwrap();
+    let desktop = Desktop::open(local.clone(), &local, keychain.clone(), keychain).unwrap();
+    let dir = local.join("vault-backups");
     let store = FileVaultStore { desktop, root_dir: local, device: None };
-    let dir = fixture.0.join("vault-backups");
     fs::create_dir(&dir).unwrap();
     let path = dir.join("vault-backup-test.json");
     let key = generate_backup_key();
@@ -844,11 +845,13 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     };
     store.edit_snapshot(|doc| {
         doc.completion_history_cleared = true;
-        doc.completion_seeded_hosts.push("local".into());
+        doc.completion_seeded_hosts.push("local-shell".into());
         doc.payload.ai_sessions = Some(vec![json!({"id":"preserved"})]);
         Ok(())
     }).unwrap();
-    let kept = restore(json!({"settings":{"terminalFontSize":22}}));
+    let kept = restore(json!({"settings":{"terminalFontSize":23}}));
+    let db = &store.desktop.as_ref().unwrap().db;
+    assert!(db.read("netcatty_term_font_size_v1").unwrap().unwrap().starts_with("23|"));
     assert_eq!(kept.payload.known_hosts.len(), 1);
     assert_eq!(kept.payload.port_forwarding_rules.len(), 1);
     assert_eq!(kept.payload.ai_sessions.unwrap().len(), 1);
@@ -856,13 +859,17 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     let cleared = restore(json!({"hosts":[{"id":"h","label":"restored","hostname":"example.invalid"}],
         "knownHosts":[],"portForwardingRules":[],"aiSessions":[]}));
     assert_eq!(cleared.payload.hosts[0].last_connected_at, Some(83));
-    let saved = store.load_snapshot().unwrap();
+    let saved = store.load_snapshot_with_chats().unwrap();
     assert!(saved.payload.known_hosts.is_empty());
     assert!(saved.payload.port_forwarding_rules.is_empty());
     assert!(saved.payload.ai_sessions.unwrap().is_empty());
     assert!(saved.completion_history_cleared);
-    assert_eq!(saved.completion_seeded_hosts, ["local"]);
+    assert_eq!(saved.completion_seeded_hosts, ["local-shell"]);
     assert!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().is_none());
+    drop(store);
+    let mut reopened = crate::models::AppSettings::default();
+    preferences::seed(&Db::open(&fixture.0).unwrap(), &mut reopened).unwrap();
+    assert_eq!(reopened.terminal_font_size, 23.);
 }
 
 #[test]

@@ -1,6 +1,6 @@
-//! Portable field selection and legacy value conversion, independent of profile storage.
-use netcatty_domain::models::AppSettings;
-use netcatty_domain::models::terminal_input::{
+//! Portable fields shared by the sync, restore and desktop storage paths.
+use crate::models::AppSettings;
+use crate::models::terminal_input::{
     DEFAULT_SHIFT_ENTER_TEXT, normalize_multiline_paste_confirm_min_lines,
 };
 use serde_json::{Map, Value};
@@ -200,7 +200,7 @@ fn native_key(wire: &str) -> &str {
     }
 }
 
-/// Resolve compatibility pairs inside one payload, before merging local defaults.
+/// Normalize supplied values without filling in missing fields.
 pub fn normalize_preference_wire(json: &mut Value) {
     // Ignore malformed remote values instead of overriding this device's choice.
     if let Some(fields) = json.as_object_mut() {

@@ -1,28 +1,17 @@
-//! Import appearance and device preferences only when creating the native settings file.
-//! Electron may store revisioned values, which must not be rewritten as scalars.
+//! Read appearance and device preferences from the active profile.
 use super::*;
 use super::seed::Reader;
 use crate::appearance::{parse_custom_accent_record, serialize_custom_accent_record, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::models::AppSettings;
 
 fn font_size(raw: &str) -> Option<f32> {
-    let raw = raw.trim();
-    let size = if raw.starts_with('{') {
-        let parsed: Value = serde_json::from_str(raw).ok()?;
-        parsed["fontSize"].as_f64()? as f32
-    } else {
-        let mut fields = raw.split('|');
-        let number = fields.next()?.parse::<f32>().ok()?;
-        if let Some(version) = fields.next() {
-            if !version.parse::<f64>().ok()?.is_finite()
-                || fields.next()?.is_empty()
-                || fields.next().is_some()
-            {
-                return None;
-            }
-        }
-        number
-    };
+    let mut fields = raw.trim().split('|');
+    let size = fields.next()?.parse::<f32>().ok()?;
+    if !fields.next()?.parse::<f64>().ok()?.is_finite()
+        || fields.next()?.is_empty() || fields.next().is_some()
+    {
+        return None;
+    }
     size.is_finite()
         .then(|| size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE))
 }
@@ -258,10 +247,10 @@ fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Domain
 }
 
 #[test]
-fn accepts_legacy_and_revisioned_font_sizes() {
-    assert_eq!(font_size("14"), Some(14.0));
+fn reads_revisioned_font_sizes() {
+    assert_eq!(font_size("14"), None);
     assert_eq!(font_size("15|888|origin"), Some(15.0));
-    assert_eq!(font_size(r#"{"fontSize":17.7,"version":4}"#), Some(18.0));
+    assert_eq!(font_size(r#"{"fontSize":17.7,"version":4}"#), None);
     assert_eq!(font_size("22|invalid"), None);
     assert_eq!(font_size("NaN"), None);
 }

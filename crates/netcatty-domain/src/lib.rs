@@ -18,6 +18,7 @@ pub mod locale;
 pub mod appearance;
 pub mod credentials;
 pub mod browser_bookmarks;
+pub mod cloud_preferences;
 pub mod convergent_sync;
 pub mod crypto;
 pub mod error;

@@ -1,7 +1,6 @@
 use netcatty_domain::models::{KeywordHighlightRule, default_keyword_highlight_rules};
 
 pub mod backup_retention;
-pub mod cloud_preferences;
 
 /// Official 7 built-in keyword highlight rules (`domain/models/terminal.ts:282-317`).
 pub fn official_default_keyword_highlight_rules() -> Vec<KeywordHighlightRule> {

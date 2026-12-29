@@ -504,6 +504,7 @@ impl Desktop {
             }
         }
         if installed {
+            let preferences = self.incoming_preferences(&mut doc["payload"]["settings"])?;
             for &(name, field) in LOCAL_METADATA {
                 updates.push((name, doc.get(field).map(Value::to_string)));
             }
@@ -519,6 +520,7 @@ impl Desktop {
                 let mut seeded = Vec::new();
                 let undo = self.stage_history(&mut doc, &mut updates, &mut seeded)?;
                 let mut updates: Vec<(&str, _)> = updates;
+                updates.extend(preferences.iter().map(|(key, value)| (key.as_str(), value.clone())));
                 updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
                 let result = match chats {
                     Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), |snapshot| {

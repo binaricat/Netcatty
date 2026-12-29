@@ -2,7 +2,7 @@
 //! profile reconciles that record even if the app quit immediately after the vault write.
 use super::*;
 use netcatty_domain::{models::SyncPayload, storage::FileVaultStore};
-use netcatty_settings_core::cloud_preferences::{apply_changes, normalize_preference_wire, put, read_fields, Fields, TERMINAL};
+use netcatty_domain::cloud_preferences::{apply_changes, normalize_preference_wire, put, read_fields, Fields, TERMINAL};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
@@ -122,7 +122,7 @@ pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<()
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     if restored {
-        netcatty_settings_core::cloud_preferences::reset_restore_baseline(&mut prior);
+        netcatty_domain::cloud_preferences::reset_restore_baseline(&mut prior);
     }
     if !restored && prior == next {
         return Ok(());

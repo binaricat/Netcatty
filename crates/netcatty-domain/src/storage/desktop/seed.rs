@@ -290,31 +290,11 @@ impl Desktop {
 impl FileVaultStore {
     /// Read a count only. Never prune backups as a side effect of opening the profile.
     pub fn desktop_backup_retention(&self) -> Result<Option<usize>, DomainError> {
-        if let Some(data) = &self.desktop {
-            return Self::read_retention(&data.db);
-        }
-        // Read only the device-local count, without loading credentials or
-        // reopening the Electron database after detaching.
-        #[derive(serde::Deserialize)]
-        struct Local {
-            #[serde(rename = "localUi", default)]
-            ui: std::collections::BTreeMap<String, Value>,
-        }
-        let count = |ui: &std::collections::BTreeMap<String, Value>| {
-            ui.get(RETENTION)?
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-        };
-        match fs::read(self.root_dir().join(SETTINGS_FILE_NAME)) {
-            Ok(raw) => Ok(serde_json::from_slice::<Local>(&raw)
-                .ok()
-                .and_then(|s| count(&s.ui))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(INITIAL_SETTINGS
-                .get()
-                .filter(|(root, _)| root == self.root_dir())
-                .and_then(|(_, initial)| count(&initial.local_ui))),
-            Err(_) => Err(invalid()),
-        }
+        Self::read_retention(&self.desktop.as_ref().ok_or_else(invalid)?.db)
+    }
+
+    pub fn set_desktop_backup_retention(&self, count: usize) -> Result<(), DomainError> {
+        self.desktop.as_ref().ok_or_else(invalid)?.db.commit(&[(RETENTION, Some(count.to_string()))])
     }
 
     #[cfg(all(test, any(windows, target_os = "linux")))]

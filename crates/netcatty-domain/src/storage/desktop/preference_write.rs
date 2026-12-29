@@ -118,11 +118,40 @@ impl FileVaultStore {
 
     pub fn save_desktop_preferences(root: &Path, before: &SettingsDiskEnvelope, after: &SettingsDiskEnvelope) -> Result<bool, DomainError> {
         let Some(data) = active(root).filter(|d| d.root == root) else { return Ok(false) };
+        let mut updates = data.preference_edits(before, after)?;
+        let sync = |env: &SettingsDiskEnvelope| env.settings.extras.get("syncPrefs").cloned().unwrap_or_default();
+        sync_handoff::DesktopSync(data.clone()).edit_prefs(&sync(before), &sync(after), &mut updates)?;
+        updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
+        data.db.commit(&updates.iter().map(|(k,v)| (k.as_str(),v.clone())).collect::<Vec<_>>())?;
+        Ok(true)
+    }
+}
+
+impl Desktop {
+    pub(super) fn incoming_preferences(&self, wire: &mut Value) -> Result<BTreeMap<String, Option<String>>, DomainError> {
+        use crate::cloud_preferences::{apply_changes, normalize_preference_wire, read_fields};
+        normalize_preference_wire(wire);
+        let fields = read_fields(wire, false);
+        if fields.is_empty() { return Ok(BTreeMap::new()); }
+        let mut before = SettingsDiskEnvelope::default();
+        FileVaultStore::seed_from_db(self, &mut before)?;
+        let mut after = before.clone();
+        after.settings = apply_changes(&before.settings, &BTreeMap::new(), &fields).map_err(|_| invalid())?;
+        let mut updates = self.preference_edits(&before, &after)?;
+        if !updates.is_empty() {
+            let key = "netcatty_settings_revision_v1";
+            let revision = self.db.read(key)?.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            updates.insert(key.into(), Some(revision.saturating_add(1).to_string()));
+        }
+        Ok(updates)
+    }
+
+    fn preference_edits(&self, before: &SettingsDiskEnvelope, after: &SettingsDiskEnvelope) -> Result<BTreeMap<String, Option<String>>, DomainError> {
         let old = serde_json::to_value(&before.settings).map_err(|_| invalid())?;
         let new = serde_json::to_value(&after.settings).map_err(|_| invalid())?;
         let mut updates = BTreeMap::new();
         let mut edit = |key: &str, a: &Value, b: &Value| -> Result<(), DomainError> {
-            if a != b { updates.insert(key.to_owned(), encode(&data.db, key, a, b)?); }
+            if a != b { updates.insert(key.to_owned(), encode(&self.db, key, a, b)?); }
             Ok(())
         };
         for &(key, field) in electron::PREFERENCES.iter().chain(SETTINGS) {
@@ -212,9 +241,6 @@ impl FileVaultStore {
         if !ttl(&old).is_null() && ttl(&new).is_null() {
             updates.insert("netcatty_sftp_transfer_pool_idle_ttl_ms_v1".into(), None);
         }
-        sync_handoff::DesktopSync(data.clone()).edit_prefs(&old["syncPrefs"], &new["syncPrefs"], &mut updates)?;
-        updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
-        data.db.commit(&updates.iter().map(|(k,v)| (k.as_str(),v.clone())).collect::<Vec<_>>())?;
-        Ok(true)
+        Ok(updates)
     }
 }

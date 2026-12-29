@@ -366,13 +366,11 @@ impl VaultRuntime {
     }
 
     pub fn local_backup_retention(&self) -> usize {
-        let saved = match fs::read_to_string(self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE)) {
-            Ok(raw) => raw.trim().parse::<usize>().ok(),
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.store.desktop_backup_retention().ok().flatten()
-            }
-            Err(_) => None,
+        let saved = if self.store.shares_desktop() {
+            self.store.desktop_backup_retention().ok().flatten()
+        } else {
+            fs::read_to_string(self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE)).ok()
+                .and_then(|raw| raw.trim().parse::<usize>().ok())
         };
         saved.unwrap_or(DEFAULT_LOCAL_BACKUP_RETENTION)
             .clamp(MIN_LOCAL_BACKUP_RETENTION, MAX_LOCAL_BACKUP_RETENTION)
@@ -383,9 +381,13 @@ impl VaultRuntime {
         if self.store.list_backups()?.len() > count {
             self.store.check_backup_key(self.existing_backup_key()?.as_ref())?;
         }
-        let path = self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE);
-        fs::write(&path, count.to_string())
-            .map_err(|err| DomainError::Storage(format!("save backup retention: {err}")))?;
+        if self.store.shares_desktop() {
+            self.store.set_desktop_backup_retention(count)?;
+        } else {
+            let path = self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE);
+            fs::write(&path, count.to_string())
+                .map_err(|err| DomainError::Storage(format!("save backup retention: {err}")))?;
+        }
         self.store.prune_backups(count)?;
         Ok(count)
     }
@@ -442,7 +444,7 @@ impl VaultRuntime {
                         *quick = crate::runtime::settings_runtime::chat_preferences::quick_messages(quick);
                     }
                 }
-                netcatty_settings_core::cloud_preferences::prepare_local_restore(
+                netcatty_domain::cloud_preferences::prepare_local_restore(
                     latest.payload.raw_settings_json.as_ref(), wire,
                 );
                 snapshot.payload.settings = wire.as_ref()
