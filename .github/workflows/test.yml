@@ -59,8 +59,15 @@ jobs:
             !target/debug/build/netcatty-*
           key: ${{ steps.deps.outputs.key }}
           restore-keys: check-linux-x64-1.100.1-
-      - run: bash scripts/packaging/linux-deps.sh
-      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Prepare Linux checks and Rust in parallel
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal &
+          toolchain=$!
+          # Library tests and cargo check do not link or package the desktop app.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config nasm libudev-dev libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev
+          wait "$toolchain"
       - name: Test native libraries
         env:
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
