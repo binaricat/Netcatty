@@ -40,6 +40,7 @@ pub struct SettingsRuntime {
     root_dir: PathBuf,
     envelope: SettingsDiskEnvelope,
     view_baseline: AppSettings,
+    desktop_baseline: Option<Box<SettingsDiskEnvelope>>,
     crypto: WebCryptoCompatibleCrypto,
     session_base: parking_lot::Mutex<Option<Box<session_patch::Published>>>,
 }
@@ -68,7 +69,8 @@ impl SettingsRuntime {
 
     pub fn open_in_dir(root_dir: PathBuf) -> Result<Self, DomainError> {
         let settings_path = root_dir.join(SETTINGS_FILE_NAME);
-        let existing = settings_path.exists();
+        let shared = netcatty_domain::FileVaultStore::desktop_profile_attached(&root_dir);
+        let existing = !shared && settings_path.exists();
         let mut envelope = if existing {
             let raw = fs::read(&settings_path).map_err(|e| {
                 DomainError::Storage(format!("read {}: {e}", settings_path.display()))
@@ -167,6 +169,7 @@ impl SettingsRuntime {
         Ok(Self {
             root_dir,
             view_baseline: envelope.settings.clone(),
+            desktop_baseline: shared.then(|| Box::new(envelope.clone())),
             envelope,
             crypto: WebCryptoCompatibleCrypto,
             session_base: Default::default(),
@@ -513,6 +516,11 @@ impl SettingsRuntime {
             desktop_lock::save(&path,&self.envelope)?;
             json["appLockVerifier"]=serde_json::Value::Null;
             json["settings"]["appLockEnabled"]=false.into();
+        }
+        if let Some(before) = self.desktop_baseline.as_deref() {
+            if netcatty_domain::FileVaultStore::save_desktop_preferences(&self.root_dir, before, &self.envelope)? {
+                return Ok(());
+            }
         }
         netcatty_domain::storage::electron::pack_settings(&mut json)?;
         let bytes = serde_json::to_vec_pretty(&json)

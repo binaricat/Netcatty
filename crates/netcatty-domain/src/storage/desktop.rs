@@ -23,6 +23,8 @@ pub(super) mod sync_handoff;
 mod fields;
 mod indexed_db;
 mod history;
+mod replay;
+mod preference_write;
 mod preferences;
 mod seed;
 mod records;
@@ -312,7 +314,8 @@ impl Desktop {
                 doc[*field] = serde_json::from_str(&raw).map_err(|_| invalid())?;
             }
         }
-        self.recover_history_without_indexed_db(&mut doc, &mut false)?;
+        self.read_history(&mut doc)?;
+        browser::seed(&self.root, &mut doc);
         self.attach(&mut doc)?;
         Ok(Some(doc))
     }
@@ -329,7 +332,7 @@ impl Desktop {
             *doc = store.read_json(&fs::read(path).map_err(|_| invalid())?)?;
             return Ok(());
         }
-        if { self.recover_history_without_indexed_db(doc, &mut false)?; true } {
+        if self.read_history(doc)? {
             // Persist only native history before attaching any shared records.
             // The atomic rename is also the import marker; no second database
             // commit or contact with the original storage is required.
@@ -516,7 +519,13 @@ impl Desktop {
             for &(name, field) in LOCAL_METADATA {
                 updates.push((name, doc.get(field).map(Value::to_string)));
             }
-            self.db.commit(&updates)?;
+            let undo = self.stage_history(&mut doc, &mut updates)?;
+            if let Err(error) = self.db.commit(&updates) {
+                if !undo.is_empty() {
+                    FileVaultStore::save_desktop_replays(&self.root, &undo)?;
+                }
+                return Err(error);
+            }
         } else {
             let bytes = store.native_bytes(doc)?;
             let pending = store.root_dir().join("desktop-state.pending");
@@ -624,6 +633,8 @@ impl FileVaultStore {
         initial: &mut crate::models::SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         if let Some(data) = active(root) {
+            initial.revision = data.db.read("netcatty_settings_revision_v1")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+            if let Some(count) = Self::read_retention(data.as_ref())? { initial.local_ui.insert(RETENTION.into(), count.into()); }
             return Self::seed_from_db(data.as_ref(), initial);
         }
         if let Some((local, seed)) = INITIAL_SETTINGS.get().filter(|(path, _)| path == root) {
