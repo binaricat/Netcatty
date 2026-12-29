@@ -25,7 +25,7 @@ pub(super) fn selected_key_passphrase(
     }
     if value.is_none() && key.source == netcatty_domain::models::KeySource::Reference {
         if let Some(path) = key.file_path.as_deref().filter(|s| !s.trim().is_empty()) {
-            value = vault.remembered_file_passphrase(path, &vault.payload().keys)
+            value = vault.load_default_key_passphrase(path)
                 .map_err(|e| e.to_string())?;
         }
     }

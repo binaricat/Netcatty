@@ -95,7 +95,9 @@ impl OAuthLoopbackServer {
             shutdown_tx: Some(shutdown_tx),
         });
 
-        let active_ref = self.active.clone();
+        // The listener must not keep its own shutdown sender alive after
+        // the settings window drops the last server owner.
+        let active_ref = std::sync::Arc::downgrade(&self.active);
         let task_session_id = session_id.clone();
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -108,9 +110,12 @@ impl OAuthLoopbackServer {
                     break;
                 };
                 let mut buf = vec![0u8; 8192];
-                let n = match stream.read(&mut buf).await {
-                    Ok(n) if n > 0 => n,
-                    _ => continue,
+                let n = tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    read = stream.read(&mut buf) => match read {
+                        Ok(n) if n > 0 => n,
+                        _ => continue,
+                    },
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let target = req
@@ -118,8 +123,10 @@ impl OAuthLoopbackServer {
                     .next()
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("/");
-                let (status, body, finished) =
-                    Self::handle_request_target(&active_ref, &task_session_id, target);
+                let (status, body, finished) = {
+                    let Some(active) = active_ref.upgrade() else { break };
+                    Self::handle_request_target(&active, &task_session_id, target)
+                };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

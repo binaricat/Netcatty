@@ -429,12 +429,20 @@ fn plan_with_defaults(config: &SshConnectConfig, discover: impl FnOnce() -> Vec<
             }
         }
         SshAuthMethod::Key | SshAuthMethod::Certificate => {
+            // Give an opted-in agent a chance before prompting for the file passphrase.
+            let agent_first = cfg!(target_os = "macos") && config.use_ssh_agent
+                && config.auth_method == SshAuthMethod::Key
+                && config.keys.iter().any(|key| key.private_key_path.is_some())
+                && config.add_keys_to_agent == Some(true) && config.use_keychain == Some(true);
+            if agent_first {
+                steps.push(AuthStep::SshAgent);
+            }
             for (idx,key) in config.keys.iter().enumerate() {
                 if key.private_key_pem.is_some() || key.private_key_path.is_some() {
                     steps.push(AuthStep::ConfiguredKey(idx));
                 }
             }
-            if config.use_ssh_agent {
+            if config.use_ssh_agent && !agent_first {
                 steps.push(AuthStep::SshAgent);
             }
         }

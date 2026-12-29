@@ -1,7 +1,5 @@
 use super::*;
 use gpui_kit::test::TestWindowExt;
-#[cfg(target_os = "macos")]
-mod mac_vault_choice_tests;
 pub(super) mod zmodem;
 
 pub(super) const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };

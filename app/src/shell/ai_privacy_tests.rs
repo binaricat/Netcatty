@@ -144,7 +144,7 @@ pub(super) fn ran_in_privacy_child() -> bool {
 }
 
 #[::core::prelude::v1::test]
-fn ai_privacy_legacy_and_shared_echo_follow_disk_policy() {
+fn ai_privacy_echo_follows_each_profiles_shared_policy() {
     use netcatty_transport::external_mcp_loopback::shared;
     if ran_in_privacy_child() { return; }
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -152,12 +152,9 @@ fn ai_privacy_legacy_and_shared_echo_follow_disk_policy() {
     let b = tempfile::tempdir().unwrap();
     let policy = |pattern: &str| json!({"enabled":true,"redactPrivateIps":false,"cidrs":[],"patterns":[pattern]});
     let open = |dir: &tempfile::TempDir| SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
-    for dir in [&a, &b] {
-        open(dir).update_local_ui("netcatty_ai_external_mcp_redaction_v1", |v: &mut Value| {
-            *v = json!(policy("fixture-blue").to_string());
-        }).unwrap();
+    for (dir, pattern) in [(&a, "fixture-blue"), (&b, "fixture-green")] {
+        open(dir).update_local_ui("netcatty_ai_privacy_v1", |v: &mut Value| *v = policy(pattern)).unwrap();
     }
-    write_externally(b.path(), policy("fixture-green"));
     open(&a).publish_ai_privacy().unwrap();
     let addr = rt.block_on(shared().start()).unwrap();
     let stream = std::net::TcpStream::connect(addr).unwrap();
@@ -178,7 +175,7 @@ fn ai_privacy_legacy_and_shared_echo_follow_disk_policy() {
 }
 
 #[::core::prelude::v1::test]
-fn external_mcp_reopens_legacy_then_prefers_shared_even_when_invalid() {
+fn external_mcp_ignores_retired_policy_and_rejects_invalid_shared_policy() {
     use netcatty_transport::external_mcp_loopback::shared;
     if ran_in_privacy_child() { return; }
     let dir = tempfile::tempdir().unwrap();
@@ -188,7 +185,8 @@ fn external_mcp_reopens_legacy_then_prefers_shared_even_when_invalid() {
     let old = json!({"enabled":true,"redactPrivateIps":false,"cidrs":["10.2.0.0/16"],"patterns":["fixture-blue"]});
     open().update_local_ui(legacy, |v: &mut Value| *v = Value::String(old.to_string())).unwrap();
     open().publish_ai_privacy().unwrap();
-    assert_eq!(serde_json::to_value(shared().privacy()).unwrap(), old);
+    assert_eq!(serde_json::to_value(shared().privacy()).unwrap(),
+        json!(netcatty_domain::ai_privacy::AiPrivacyConfig::default()));
     let new = json!({"enabled":true,"redactPrivateIps":true,"cidrs":[],"patterns":["fixture-green"]});
     open().update_local_ui(key, |v: &mut Value| *v = new.clone()).unwrap();
     open().publish_ai_privacy().unwrap();

@@ -672,7 +672,7 @@ mod tests {
             steering: Vec::new(),
         }];
         prepare(&mut req, &mut rounds, 0, None, false).unwrap();
-        let encoded = responses::body(&req, &cfg, &[], false).to_string();
+        let encoded = responses::body(&req, &cfg, &[], false, None).to_string();
         assert!(!encoded.contains("wrong"));
         assert!(!encoded.contains("synthetic_only"));
         assert!(encoded.contains("passive"));

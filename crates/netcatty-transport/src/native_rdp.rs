@@ -470,6 +470,7 @@ async fn run(
     }
     .build();
     let mut buttons = 0;
+    let mut pointer_hidden = false;
     let mut clipboard_initialized = false;
     let mut uploads: Option<clipboard::LocalFiles> = None;
     let mut downloads = clipboard::Downloads::default();
@@ -664,6 +665,13 @@ async fn run(
                 ActiveStageOutput::GraphicsUpdate(rect) => {
                     changed = Some(changed.map_or_else(|| rect.clone(), |old| old.union(&rect)))
                 }
+                ActiveStageOutput::PointerHidden | ActiveStageOutput::PointerDefault => {
+                    let hidden = matches!(output, ActiveStageOutput::PointerHidden);
+                    if pointer_hidden != hidden {
+                        pointer_hidden = hidden;
+                        let _ = events.send(RemoteDesktopEvent::RdpPointerHidden(hidden)).await;
+                    }
+                }
                 ActiveStageOutput::Terminate(_) => return Ok(None),
                 ActiveStageOutput::ServerRedirection(pdu) => return Ok(Some(pdu)),
                 ActiveStageOutput::DeactivateAll => {
@@ -693,6 +701,7 @@ async fn run(
                         {
                             changed = None;
                             image = desktop_image(desktop_size)?;
+                            pointer_hidden = false;
                             stage.set_fastpath_processor(
                                 ironrdp_session::fast_path::ProcessorBuilder {
                                     io_channel_id: seq.io_channel_id(),

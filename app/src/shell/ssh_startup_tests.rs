@@ -695,7 +695,7 @@ fn ssh_editor_input_compatibility_splits_real_channel_data_until_reconnect() {
     let session = ui.update(|w, cx| shell.update(cx, |s, cx| {
         let vault = s.vault_runtime.as_mut().unwrap();
         vault.upsert_host(host.clone()).unwrap();
-        assert_eq!(vault.find_domain_host(&host.id).unwrap().ssh_input_compatibility, Some(true));
+        assert_eq!(vault.find_domain_host(&host.id).unwrap().ssh_input_compatibility, None);
         s.insert_host_in_group(crate::runtime::vault_runtime::domain_host_to_ui(&host), "");
         s.handle_vault_action(VaultAction::ActivateHost(host.id.clone()), w, cx);
         let sid = s.workspace_controller.focused_session_id(&s.active_tab_id, cx).unwrap();

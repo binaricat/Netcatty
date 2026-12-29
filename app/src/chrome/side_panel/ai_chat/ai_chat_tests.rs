@@ -540,7 +540,7 @@ mod tests {
         let mut settings = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
         settings
             .update_settings(|s| {
-                s.ai.command_blocklist = vec![r"\bcustom_danger\b".into()];
+                s.ai.command_blocklist = Some(vec![r"\bcustom_danger\b".into()]);
             })
             .unwrap();
 

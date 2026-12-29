@@ -55,7 +55,8 @@ fn release_order(full: &str) -> io::Result<([u32; 3], u16)> {
     Ok((version(core)?, rc.into()))
 }
 
-pub(crate) fn newer(candidate: &Path, installed: &Path) -> io::Result<bool> {
+#[cfg(test)]
+fn newer(candidate: &Path, installed: &Path) -> io::Result<bool> {
     Ok(release_order(&bundle_version(candidate)?)? > release_order(&bundle_version(installed)?)?)
 }
 

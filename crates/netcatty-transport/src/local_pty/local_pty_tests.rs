@@ -4,6 +4,46 @@ use super::*;
 mod tests {
     use super::*;
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn reader_spawn_failure_reaps_child_and_releases_writer() {
+        use std::{fs, thread, time::{Duration, Instant}};
+
+        // Isolate process-wide FD and thread counts from parallel PTY tests.
+        const PROBE: &str = "NETCATTY_PTY_READER_FAILURE_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(PROBE, "1")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let counts = || (
+            fs::read_dir("/proc/self/task").unwrap().count(),
+            fs::read_dir("/proc/self/fd").unwrap().count(),
+            fs::read_to_string("/proc/thread-self/children").unwrap(),
+        );
+        let before = counts();
+        // Request a stack larger than the userspace address space only for the reader.
+        let result = LocalPtyTransport::launch(
+            LocalPtyConfig {
+                program: Some("/bin/sleep".into()),
+                args: vec!["30".into()],
+                ..Default::default()
+            },
+            true,
+            thread::Builder::new().stack_size(1 << 60),
+        );
+        assert!(matches!(result, Err(TransportError::Io(msg)) if msg.contains("PTY reader thread")));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while counts() != before && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(counts(), before);
+    }
+
     #[cfg(unix)]
     async fn pty_output(pty: &LocalPtyTransport) -> String {
         let events = pty.events();
@@ -318,6 +358,16 @@ mod tests {
         })
         .expect("spawn local pty");
 
+        #[cfg(windows)]
+        {
+            let probe = transport.exec_one_shot(r#"
+                $ErrorActionPreference = 'Stop'
+                Add-Type -Name Probe -Namespace Win32 -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'
+                [Console]::Write([Win32.Probe]::GetConsoleWindow().ToInt64())
+            "#).await.unwrap();
+            assert_eq!(probe.stdout, "0");
+        }
+
         let out = transport
             .exec_one_shot_with_options(
                 #[cfg(not(windows))]
@@ -505,4 +555,3 @@ mod tests {
         assert!(real.join("keep.txt").exists());
     }
 }
-

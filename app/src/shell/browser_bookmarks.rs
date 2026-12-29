@@ -8,7 +8,7 @@ use netcatty_domain::browser_bookmarks::{icons, limited};
 mod sites;
 mod site_editor;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-mod recovery;
+mod import;
 
 mod icon_image;
 use icon_image::read_bookmark_image;
@@ -164,7 +164,7 @@ impl NetcattyShell {
             UiInputRegistry::set_value(BROWSER_BM_TITLE_KEY, "", window, cx);
             UiInputRegistry::set_value(BROWSER_BM_URL_KEY, "", window, cx);
         }
-        state.bookmarks = self
+        let mut visible: Vec<_> = self
             .vault_runtime
             .as_ref()
             .and_then(|v| v.payload().browser_bookmarks.as_deref())
@@ -173,6 +173,13 @@ impl NetcattyShell {
             .filter(|b| {
                 b.scope == BrowserBookmarkScope::AllHosts || (owner.is_some() && b.host_id == owner)
             })
+            .collect();
+        // Electron sorts the combined host and shared tiles, not the stored records.
+        visible.sort_by(|a, b| {
+            a.order.cmp(&b.order)
+                .then_with(|| netcatty_domain::collation::compare(&a.title, &b.title))
+        });
+        state.bookmarks = visible.into_iter()
             .map(|bookmark| sites::tile(bookmark, state.site_icon(&bookmark.url)))
             .collect();
     }
@@ -677,6 +684,38 @@ mod tests {
             read_bookmark_image(&broken),
             Err("terminal.browser.iconError.file-size")
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn browser_bookmarks_follow_saved_order_then_title_across_scopes() {
+        let profile = tempfile::tempdir().unwrap();
+        let store = netcatty_domain::FileVaultStore::with_dir(profile.path().into());
+        let mut snapshot = netcatty_domain::VaultSnapshot::default();
+        let bookmark = |title, shared, order| {
+            let mut row = netcatty_domain::browser_bookmarks::new_browser_bookmark(
+                "first", shared, title, "https://example.test/", 1,
+            )
+            .unwrap();
+            row.order = order;
+            row
+        };
+        snapshot.payload.browser_bookmarks = Some(vec![
+            bookmark("Bravo", false, 8),
+            bookmark("Zulu", true, 1),
+            bookmark("alpha", true, 8),
+        ]);
+        store.initialize_if_absent(snapshot).unwrap();
+        let (app, shell, mut ui) = window(profile.path());
+        app.background_executor.allow_parking();
+        open_host(&shell, &mut ui, "first");
+        ui.read(|cx| {
+            let rows = &shell.read(cx).side_panel_state.browser.bookmarks;
+            assert_eq!(
+                rows.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
+                ["Zulu", "alpha", "Bravo"]
+            );
+        });
+        app.quit();
     }
 
     #[::core::prelude::v1::test]

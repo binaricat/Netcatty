@@ -291,6 +291,8 @@ fn authenticated_cursor(stdout: &[u8]) -> bool {
 
 async fn probe(path: &Path, cursor: bool, search: &std::ffi::OsStr) -> Option<String> {
     let mut process = tokio::process::Command::new(path);
+    #[cfg(windows)]
+    process.creation_flags(0x08000000); // CREATE_NO_WINDOW
     process.env("PATH", search);
     let wait = if cursor {
         process

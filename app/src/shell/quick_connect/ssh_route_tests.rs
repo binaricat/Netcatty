@@ -278,13 +278,16 @@ fn saved_ssh_agent_directives_select_login_and_forwarding_independently() {
         shell.update(cx, |s, _| {
             let vault = s.vault_runtime.as_mut().unwrap();
             let mut data = vault.payload().clone();
-            data.hosts = ["target", "hop", "forward"].map(host).to_vec();
+            data.hosts = ["target", "hop", "forward", "opt-in"].map(host).to_vec();
             for row in &mut data.hosts {
                 row.auth_policy_version = Some(1);
                 row.auth_method = Some(HostAuthMethod::Auto);
                 row.use_ssh_agent = None;
+                row.add_keys_to_agent = Some("YES".into());
+                row.use_keychain = Some(true);
                 row.identity_agent = Some("/tmp/fixture agent".into());
             }
+            data.hosts[3].use_ssh_agent = Some(true);
             data.hosts[0].host_chain =
                 Some(serde_json::from_value(json!({"hostIds":["hop"]})).unwrap());
             data.hosts[1].identity_agent = Some(" 'NoNe' ".into());
@@ -296,6 +299,9 @@ fn saved_ssh_agent_directives_select_login_and_forwarding_independently() {
 
             let target = ssh(s, "target").unwrap();
             assert!(target.use_ssh_agent);
+            assert_eq!((target.add_keys_to_agent, target.use_keychain), (None, None));
+            let explicit = ssh(s, "opt-in").unwrap();
+            assert_eq!((explicit.add_keys_to_agent, explicit.use_keychain), (Some(true), Some(true)));
             assert_eq!(target.identity_agent.as_deref(), Some("/tmp/fixture agent"));
             let hop = &target.jump_chain[0];
             assert!(!hop.use_ssh_agent && hop.agent_forwarding);

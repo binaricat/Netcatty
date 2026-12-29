@@ -541,7 +541,7 @@ async fn webdav_rejected_write_keeps_bases_and_requires_manual_sync() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn partial_import_never_publishes_even_a_forced_webdav_upload() {
+async fn unrelated_files_do_not_pause_webdav_uploads() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
     let key = rt.unlock_master_key("fixture").unwrap();
@@ -551,15 +551,9 @@ async fn partial_import_never_publishes_even_a_forced_webdav_upload() {
     let (_, create) = provider.pull_for_write().await.unwrap();
     let mut local = SyncPayload::default();
     local.hosts.push(host("survivor"));
-    for marker in [".electron-partial", ".electron-repair"] {
-        let path = dir.path().join(marker);
-        fs::write(&path, []).unwrap();
-        assert!(rt.push_payload(provider.clone(), &local, &key, None, create.as_ref(), true).await.is_err());
-        assert_eq!(*puts.lock(), 0);
-        assert!(stored.lock().is_none());
-        fs::remove_file(path).unwrap();
-    }
-    rt.push_payload(provider, &local, &key, None, create.as_ref(), true).await.unwrap();
+    fs::write(dir.path().join(".electron-partial"), []).unwrap();
+    fs::write(dir.path().join(".electron-repair"), []).unwrap();
+    rt.push_payload(provider, &local, &key, None, create.as_ref(), false).await.unwrap();
     assert_eq!(*puts.lock(), 1);
     assert!(stored.lock().is_some());
 }
@@ -960,10 +954,7 @@ async fn rejected_write(restart: Option<&str>) {
     assert_eq!(reopened.encrypted_base, Some(encrypted_base));
     assert_eq!(reopened.encrypted_replica_store, Some(encrypted_replicas));
     assert!(reopened.matches_provider_base("webdav", &prior, &reopened_key).unwrap());
-    // Decoding the global base fills the missing legacy SSH default.
-    let mut expected = prior;
-    expected.hosts[0].fill_legacy_ssh_input_compatibility();
-    assert_eq!(reopened.state.last_synced_base, Some(expected));
+    assert_eq!(reopened.state.last_synced_base, Some(prior));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2515,8 +2506,10 @@ fn local_reset_rolls_back_when_remembered_password_cannot_be_removed() {
     let mut rt = SyncRuntime::new(checkpoints.clone());
     let key = rt.unlock_master_key("fixture").unwrap();
     rt.state.local_version = 19;
-    rt.state.last_synced_base = Some(vault.cloud_payload().unwrap());
-    rt.unlock_sync_base(&key).unwrap();
+    let payload = vault.cloud_payload().unwrap();
+    rt.encrypted_base = Some(SyncRuntime::encrypt_base(&payload, &key).unwrap());
+    rt.state.last_synced_base = Some(payload);
+    rt.persist_state().unwrap();
     let base = rt.encrypted_base.clone();
     struct Denied;
     impl SecretStore for Denied {

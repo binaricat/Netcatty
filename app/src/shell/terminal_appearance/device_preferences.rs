@@ -71,7 +71,6 @@ impl NetcattyShell {
         if cx.has_global::<HostEncodingPreference>() {
             return;
         }
-        #[cfg(target_os = "macos")]
         let root = runtime.root_dir().to_owned();
         let stored = Rc::new(RefCell::new(
             runtime.local_ui::<Encodings>(ENCODINGS).unwrap_or_default(),
@@ -83,12 +82,9 @@ impl NetcattyShell {
                 if let Some(value) = lookup.borrow().get(key) {
                     return Some(value.clone());
                 }
-                #[cfg(target_os = "macos")]
-                return netcatty_domain::FileVaultStore::desktop_terminal_encoding(&root, key)
+                netcatty_domain::FileVaultStore::desktop_terminal_encoding(&root, key)
                     .ok()
-                    .flatten();
-                #[cfg(not(target_os = "macos"))]
-                None
+                    .flatten()
             }),
             blocked: |cx| {
                 let msg = netcatty_ui::i18n::Messages::current(cx);

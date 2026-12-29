@@ -108,6 +108,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vnc_close_releases_writer_while_server_stops_reading() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let config = VncConfig {
+            hostname: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            view_only: false,
+            ..Default::default()
+        };
+        let server = async {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            peer.write_all(b"RFB 003.008\n\x01\x01\0\0\0\0").await.unwrap();
+            peer.read_exact(&mut [0; 14]).await.unwrap(); // version, security, shared
+            let mut init = [0; 24];
+            init[..8].copy_from_slice(&[0, 4, 0, 4, 32, 24, 0, 1]);
+            peer.write_all(&init).await.unwrap();
+            peer.read_exact(&mut [0; 22]).await.unwrap(); // pixel format + encoding header
+            let count = peer.read_u16().await.unwrap();
+            peer.read_exact(&mut vec![0; 4 * usize::from(count) + 10]).await.unwrap();
+            peer
+        };
+        let (mut peer, session) = tokio::join!(server, VncSession::connect(config));
+        let session = session.unwrap();
+        // Windows may buffer even a very large single write. Fill the socket
+        // with separate packets until the writer stops draining its input.
+        let payload = "x".repeat(32 * 1024);
+        session.send_clipboard(payload.clone()).await.unwrap();
+        assert_eq!(peer.read_u8().await.unwrap(), 6);
+        for _ in 0..512 {
+            if tokio::time::timeout(Duration::from_millis(250), session.send_clipboard(payload.clone()))
+                .await.is_err() { break; }
+        }
+        assert_eq!(session.cmd_tx.capacity(), 0, "peer did not stall the writer");
+        session.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), session.cmd_tx.closed())
+            .await.expect("VNC writer retained the connection after close");
+    }
+
+    #[tokio::test]
     async fn vnc_loopback_handshake_sends_tight_plus_7_and_decodes_tight_fill_frame() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;

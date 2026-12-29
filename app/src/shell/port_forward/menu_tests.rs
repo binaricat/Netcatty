@@ -244,6 +244,14 @@ fn port_forward_menu_dynamic_filter_and_fixed_edit_type_in_list() {
     ui.run_until_parked();
     ui.update(|w, cx| w.render_frame(cx));
     assert!(ui.debug_bounds("pf-row-pf0").is_none());
+    click(&mut ui, "pf-row-pf2");
+    click(&mut ui, "pf-aside-cancel");
+    ui.update(|_, cx| {
+        let reopened = shell.read(cx).vault_runtime.as_ref().unwrap().reopen().unwrap();
+        let rules = &reopened.payload().port_forwarding_rules;
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|rule| rule.order.is_none()));
+    });
     let position = ui.debug_bounds("pf-row-pf2").unwrap().center();
     ui.simulate_mouse_down(position, MouseButton::Right, Default::default());
     ui.simulate_mouse_up(position, MouseButton::Right, Default::default());

@@ -18,6 +18,23 @@ pub(crate) use cloud_key_rotation::RotationError;
 mod history;
 pub(crate) use history::{HistoryFailure, HistoryEvent};
 
+/// A device that cannot read a row must leave that row at its destination,
+/// including its position. CRDT diffs treat moving a row as a full upsert.
+pub(crate) fn retain_unread_hosts<T: Clone>(
+    rows: &mut Vec<T>,
+    destination: &[T],
+    unread: &std::collections::HashSet<String>,
+    id: impl Fn(&T) -> &str,
+) {
+    if unread.is_empty() { return; }
+    rows.retain(|row| !unread.contains(id(row)));
+    for (index, row) in destination.iter().enumerate() {
+        if unread.contains(id(row)) {
+            rows.insert(index.min(rows.len()), row.clone());
+        }
+    }
+}
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -130,13 +147,14 @@ struct PersistedSyncRuntimeState {
     #[serde(default)]
     revision:u64,
     schema_version: u32,
+    #[serde(default)]
     device_id: String,
+    #[serde(default)]
     device_name: String,
+    #[serde(default)]
     local_version: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_content_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_synced_base: Option<SyncPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encrypted_base: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,6 +208,7 @@ static SHARED_SYNC_RUNTIMES: OnceLock<SyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex
 /// Orchestrates zero-knowledge cloud sync, safety guards, durable sync metadata, and encrypted local backups.
 pub struct SyncRuntime {
     pub(crate) desktop_pending: bool,
+    checkpoint_unreadable: bool,
     awaiting_download: Option<reset::Recovery>,
     pub(crate) plugin_host: super::cloud_connections::plugin::Host,
     pub(crate) schedule: Schedule,

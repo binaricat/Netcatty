@@ -248,6 +248,7 @@ impl NetcattyShell {
                 crate::chrome::sftp::pane::render_sidebar_browser(
                     tokens,
                     &self.sftp_state,
+                    width,
                     self.remote_editor_label(),
                     listing.allow_terminal_paths,
                     |shell: &mut Self, action, w, cx| {

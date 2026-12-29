@@ -1386,11 +1386,16 @@ fn panel_preset_mounts_background_tools_without_switching_focus() {
 fn per_tab_system_manager_state_is_retained_across_tab_switches_and_pruned() {
     use super::state::{SidePanelState, SystemManagerTab};
     let mut state = SidePanelState::default();
+    let saved = serde_json::json!({"order": ["processes", "overview"]});
+    state.system.tab_layout = saved.clone();
     state.switch_active_tab("tab-a");
     state.system.active_tab = SystemManagerTab::Processes;
     state.system.filter_query = "nginx".into();
 
     state.switch_active_tab("tab-b");
+    assert_eq!(state.system.tab_layout, saved);
+    let updated = serde_json::json!({"order": [], "placement": {"ports": "collapse"}});
+    state.apply(super::state::SidePanelAction::SystemSetTabLayout(updated.clone()));
     assert_eq!(state.system.active_tab, SystemManagerTab::Overview);
     assert!(state.system.filter_query.is_empty());
     state.system.active_tab = SystemManagerTab::Docker;
@@ -1398,6 +1403,7 @@ fn per_tab_system_manager_state_is_retained_across_tab_switches_and_pruned() {
 
     // Switching back to tab-a restores its exact SystemManager subtab & search.
     state.switch_active_tab("tab-a");
+    assert_eq!(state.system.tab_layout, updated);
     assert_eq!(state.system.active_tab, SystemManagerTab::Processes);
     assert_eq!(state.system.filter_query, "nginx");
 

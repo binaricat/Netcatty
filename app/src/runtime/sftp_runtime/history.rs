@@ -1,5 +1,4 @@
 mod clipboard;
-#[cfg(any(test,target_os = "macos"))]
 mod desktop;
 mod retire;
 
@@ -46,10 +45,23 @@ impl TransferHistory {
     }
 
     fn load(&self, restore: bool) -> Result<Vec<PersistedTransferTask>, TransportError> {
-        let raw = match std::fs::read_to_string(&self.0) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+        Ok(self.read_journal(restore)?.0)
+    }
+
+    fn read_journal(&self, restore: bool) -> Result<(Vec<PersistedTransferTask>, Option<serde_json::Value>), TransportError> {
+        use netcatty_domain::FileVaultStore;
+        let root = self.0.parent().unwrap();
+        let shared = FileVaultStore::desktop_profile_attached(root);
+        let raw = if shared {
+            FileVaultStore::desktop_sftp_transfer_center(root)
+                .map_err(|e| TransportError::Io(e.to_string()))?
+                .unwrap_or_else(|| serialize_sftp_transfer_center(&[]))
+        } else {
+            match std::fs::read_to_string(&self.0) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), None)),
+                Err(e) => return Err(e.into()),
+            }
         };
         let header: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| TransportError::Io(e.to_string()))?;
@@ -61,7 +73,13 @@ impl TransferHistory {
                 "Unrecognized file-transfer history".into(),
             ));
         }
-        Ok(deserialize_sftp_transfer_center(Some(&raw), restore, None).tasks)
+        let mut tasks = deserialize_sftp_transfer_center(Some(&raw), restore, None).tasks;
+        if shared {
+            let cold = FileVaultStore::desktop_cold_transfers(root, tasks.iter().map(|t| t.id.as_str()))
+                .map_err(|e| TransportError::Io(e.to_string()))?;
+            desktop::display_only(&mut tasks, &cold);
+        }
+        Ok((tasks, shared.then_some(header)))
     }
 
     fn update(
@@ -88,7 +106,7 @@ impl TransferHistory {
             .truncate(false)
             .open(self.0.with_extension("lock"))?;
         lock.lock()?;
-        let mut tasks = self.load(false)?;
+        let (mut tasks, shared) = self.read_journal(false)?;
         let images = clipboard::tracked(&tasks);
         edit(&mut tasks)?;
         use crate::chrome::sftp::transfer_center::{compact_idle_sftp_directories, retain_sftp_transfer_journal};
@@ -110,10 +128,16 @@ impl TransferHistory {
         if !idle.is_empty() {
             compact_idle_sftp_directories(&mut tasks, &idle);
         }
-        crate::runtime::settings_runtime::write_atomic(
-            &self.0,
-            serialize_sftp_transfer_center(&tasks).as_bytes(),
-        )
+        if let Some(original) = shared {
+            netcatty_domain::FileVaultStore::save_desktop_sftp_transfer_center(
+                self.0.parent().unwrap(), desktop::encode(original, &tasks),
+            )
+        } else {
+            crate::runtime::settings_runtime::write_atomic(
+                &self.0,
+                serialize_sftp_transfer_center(&tasks).as_bytes(),
+            )
+        }
         .map_err(|e| TransportError::Io(e.to_string()))?;
         self.release_images(images, &tasks);
         Ok(())
@@ -372,8 +396,6 @@ impl TransferHistory {
     }
 
     pub fn items(&self) -> Result<Vec<SftpTransferItem>, TransportError> {
-        #[cfg(target_os = "macos")]
-        self.import_desktop()?;
         use crate::chrome::sftp::transfer_center::sanitize_sftp_transfer_task;
         let mut saved = self.load(false)?;
         for task in saved.iter_mut().filter(|task|task.save_as_receipt.is_some()) {

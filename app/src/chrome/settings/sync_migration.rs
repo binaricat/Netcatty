@@ -236,7 +236,7 @@ impl SettingsWindowView {
                         prepared = Some(
                             rt.prepare_migration(
                                 &providers,
-                                &vault.cloud_payload()?,
+                                &vault.cloud_payload_with_chats(chats)?,
                                 &password,
                                 &key,
                             )

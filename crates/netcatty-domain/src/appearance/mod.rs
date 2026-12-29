@@ -54,7 +54,7 @@ pub use terminal_appearance::{
     get_follow_app_theme_pick_expected_settled_id, get_terminal_theme_for_ui_theme,
     has_host_font_family_override, has_host_font_size_override, has_host_font_weight_override,
     has_host_theme_override, has_session_font_size_override, hsl_to_hex,
-    is_deprecated_primary_font_id, is_follow_app_terminal_theme_id,
+    is_follow_app_terminal_theme_id,
     is_follow_app_theme_pick_settled, is_same_resolved_terminal_font, is_saved_vault_host,
     is_ui_match_terminal_theme_id, merge_terminal_host_snapshot, merge_terminal_host_update,
     parse_hsl_token, resolve_follow_app_terminal_theme_id, resolve_followed_terminal_theme_id,

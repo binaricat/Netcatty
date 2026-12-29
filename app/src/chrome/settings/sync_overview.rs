@@ -372,7 +372,7 @@ impl SettingsWindowView {
                 })?;
             let config = p.config(&creds)
                 .map_err(netcatty_domain::DomainError::Validation)?;
-            Ok::<_, netcatty_domain::DomainError>((creds, config, vault.cloud_payload()?))
+            Ok::<_, netcatty_domain::DomainError>((creds, config, vault.cloud_payload_with_chats(self.state.sync_chat_history)?))
         })();
         let (mut creds, config, payload) = match prepare {
             Ok(v) => v,

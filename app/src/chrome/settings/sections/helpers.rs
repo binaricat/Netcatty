@@ -320,7 +320,7 @@ pub(in crate::chrome::settings) fn render_settings_select(
 ) -> impl IntoElement {
     let layout = match (layout, id) {
         (_, "sync-webdav-auth") => SelectLayout::FullWidth,
-        (SelectLayout::Auto(width), "term-workspace-focus" | "term-autocomplete-scope" | "term-password-assist" | "term-local-shell" | "term-right-click" | "term-middle-click" | "term-dynamic-tab-title"
+        (SelectLayout::Auto(width), "sys-app-lock-timeout" | "term-workspace-focus" | "term-autocomplete-scope" | "term-password-assist" | "term-local-shell" | "term-right-click" | "term-middle-click" | "term-dynamic-tab-title"
             | "term-disconnected-notice" | "term-tab-double-click" | "term-osc-notifications"
             | "term-osc52-clipboard" | "term-link-modifier" | "term-host-info-bar-title-mode" | "term-default-proxy-profile") =>
             SelectLayout::Fixed { width, disabled: false },

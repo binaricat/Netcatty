@@ -1,8 +1,24 @@
 use super::*;
 
 impl NetcattyShell {
+    pub(super) fn keep_loading_tab(&self, window: &Window, cx: &App) -> bool {
+        // A slow profile opens an empty Hosts view first. Its default tab is
+        // not a selection, but navigation and edits made while waiting win.
+        self.active_tab_id != VAULT_TAB_ID
+            || self.previous_active_tab.is_some()
+            || self.vault_nav_section != VaultNavSection::Hosts
+            || self.vault_aside.is_some()
+            || self.vault_modal.is_some()
+            || self.vault_dropdown.is_some()
+            || self.quick_connect.open
+            || self.quick_switcher_open
+            || self.vault_search_input.focus_handle(cx).is_focused(window)
+            || !self.vault_search_input.read(cx).value().is_empty()
+    }
+
     pub(crate) fn attach_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = window.focused(cx);
+        let keep_selection = self.keep_loading_tab(window, cx);
         let mut ready = Self::new(self.appearance.clone(), window, cx);
         // Keep the original input entities, including selections, IME composition and
         // subscriptions. Rebuilding from strings would also reset password edits.
@@ -24,9 +40,11 @@ impl NetcattyShell {
             quick_connect, quick_connect_ports, quick_connect_endpoint_input,
             quick_connect_domain_input, quick_connect_username_input, quick_connect_password_input,
         );
-        ready.set_active_tab_id(self.active_tab_id.clone());
+        if keep_selection {
+            ready.set_active_tab_id(self.active_tab_id.clone());
+        }
         *self = ready;
-        if !self.app_locked {
+        if !self.app_locked && (keep_selection || self.active_tab_id == VAULT_TAB_ID) {
             if let Some(focus) = focus { window.focus(&focus, cx); }
         }
         cx.notify();
@@ -148,13 +166,25 @@ impl NetcattyShell {
             cx.set_global(netcatty_terminal::backend::TerminalComposePreference { open, save });
         }
         let mut subscriptions = vec![Self::watch_terminal_shortcuts(window, cx)];
+        // A tab switch can unmount the focused pane without focusing a new control.
+        // GPUI then dispatches to the window root, outside NetcattyShell's capture path.
+        subscriptions.push(cx.on_focus_lost(window, |shell, window, cx| {
+            let tab = shell.active_tab_id.as_str();
+            let page = matches!(tab, VAULT_TAB_ID | SFTP_TAB_ID)
+                || tab.starts_with(EDITOR_TAB_ID_PREFIX)
+                || shell.log_replays.get(tab).is_some();
+            if page && !shell.app_locked
+                && window.focus_lost_restore_target(cx).as_ref() == Some(&shell.focus_handle)
+            {
+                shell.focus_handle.focus(window, cx);
+            }
+        }));
         subscriptions.push(cx.on_app_quit(|shell, cx| {
             shell.flush_sidebar_note_draft(cx);
             if shell.window_role == ShellWindowRole::Primary {
                 global_hotkey::cleanup(cx);
                 netcatty_transport::external_mcp_loopback::shared().stop();
             }
-            if let Some(vault)=&shell.vault_runtime {crate::runtime::vault_runtime::chat_mirror::flush(vault.root_dir());}
             shell.persist_session_tabs(cx);
             shell.is_quitting = true;
             #[cfg(target_os = "macos")]

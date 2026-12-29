@@ -331,7 +331,7 @@ where
 
     // 3. Body content (`TerminalHostKeyVerification` / `TerminalAuthDialog` / `TerminalConnectionProgress`)
     let focus_pane = on_action.clone();
-    let mut card = div()
+    let frame = div()
         .id("terminal-connection-dialog")
         .debug_selector(|| "terminal-connection-dialog".into())
         .w(px(540.0).min(viewport_width * 0.88))
@@ -344,9 +344,16 @@ where
         .shadow_xl()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(header)
-        .child(stepper);
+        .gap(px(12.0));
+    // Constrain the reconnect card to its pane, not the window. Only the
+    // details scroll; the actions stay visible even with logs expanded.
+    let (mut card, reconnect_frame) = if can_dismiss {
+        let details = div().id("connection-details").flex().flex_col().gap(px(12.)).flex_shrink_0();
+        (details, Some(frame.max_h(relative(1.0))))
+    } else {
+        (frame, None)
+    };
+    card = card.child(header).child(stepper);
 
     match prompt {
         Some(TerminalPrompt::HostKeyVerify {
@@ -648,6 +655,15 @@ where
                     .child(div().min_w_0().flex_1().child(SharedString::from(msg)))
             };
 
+            card = card.child(status_row);
+            if show_logs {
+                card = card.child(render_connection_log_list(logs, error, colors));
+            }
+            if let Some(frame) = reconnect_frame {
+                card = frame.child(
+                    div().id("connection-scroll").min_h_0().overflow_y_scroll().child(card),
+                );
+            }
             card = card
                 .on_key_down(move |ev, window, cx| {
                     if !is_connecting
@@ -659,12 +675,7 @@ where
                         cx.stop_propagation();
                         on_enter(TerminalChromeAction::Reconnect, window, cx);
                     }
-                })
-                .child(status_row);
-
-            if show_logs {
-                card = card.child(render_connection_log_list(logs, error, colors));
-            }
+                });
 
             if !is_connecting && (host_probe || status != SessionStatus::Connected) {
                 let mut actions_right = div()
@@ -730,7 +741,7 @@ where
                 } else {
                     footer = footer.child(div());
                 }
-                card = card.child(footer.child(actions_right));
+                card = card.child(footer.flex_shrink_0().child(actions_right));
             }
         }
     }
@@ -766,6 +777,9 @@ where
     // A pane can paint after the sidebar. Keep its connection card below window modals.
     .with_priority(if host_probe {
         netcatty_ui::overlay::Z_DIALOG
+    } else if restore_disconnected && can_dismiss {
+        // A restored pane is idle. Window popovers must remain usable above it.
+        netcatty_ui::overlay::Z_POPOVER - 1
     } else {
         netcatty_ui::overlay::Z_DIALOG - 1
     })

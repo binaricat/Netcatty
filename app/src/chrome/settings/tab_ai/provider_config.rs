@@ -81,7 +81,29 @@ pub struct ProviderConfig {
     pub advanced_params: Option<ProviderAdvancedParams>,
 }
 
+// Compare origins, not URL strings: adding a path or spelling :443 explicitly
+// must not turn a built-in service into a custom TLS destination.
+pub(super) fn custom_tls_base(id: AiProviderId, base: &str) -> bool {
+    let Ok(url) = url::Url::parse(base.trim()) else { return false; };
+    id != AiProviderId::OpencodeGo && url.scheme() == "https"
+        && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none()
+        && url.host_str().is_some_and(|host| !host.ends_with('.') && host != "ollama.com")
+        && !AiProviderId::ALL.iter().any(|&preset| {
+            url::Url::parse(provider_preset(preset).default_base_url)
+                .is_ok_and(|default| default.origin() == url.origin())
+        })
+}
+
 impl ProviderConfig {
+    pub(crate) fn tls_exception_base(&self) -> Option<String> {
+        let base = self.base_url.as_deref()?;
+        if !self.skip_tls_verify || !custom_tls_base(self.provider_id, base) { return None; }
+        Some(if self.provider_id == AiProviderId::Ollama {
+            normalize_ollama_sdk_base_url(base)
+        } else { base.to_owned() })
+    }
+
     pub fn sponsor_key(&self) -> &str {
         self.sponsor_id.as_deref().unwrap_or(self.provider_id.as_str())
     }
@@ -457,4 +479,3 @@ pub fn toggle_provider_enabled_mutually_exclusive(
 // Model Metadata, Suggestions & Discovery (`modelMetadata.ts`, `ModelSelector.tsx`,
 // `modelDiscoveryHeaders.ts`, `providerConnectionProbe.ts`)
 // ============================================================================
-

@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::json;
+const EXIT_MIGRATED: &str = "netcatty_term_auto_close_exit_migrated_v1";
+const SHIFT_MIGRATED: &str = "netcatty_term_shift_enter_newline_migrated_v1";
 
 fn imported(value: Value, migrated: bool) -> TerminalSettings {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -53,12 +55,12 @@ fn adopts_desktop_terminal_settings_and_supported_extensions() {
 }
 
 #[test]
-fn respects_both_materialized_default_migrations_without_writing_electron() {
+fn explicit_terminal_settings_ignore_absent_or_present_markers() {
     for previous in ["\\n", "\n"] {
         let data = json!({"autoCloseOnExit":true,"shiftEnterNewlineText":previous});
         let prefs = imported(data.clone(), false);
-        assert!(!prefs.auto_close_on_exit);
-        assert_eq!(prefs.shift_enter_newline_text, r"\e\r");
+        assert!(prefs.auto_close_on_exit);
+        assert_eq!(prefs.shift_enter_newline_text, previous);
         let prefs = imported(data, true);
         assert!(prefs.auto_close_on_exit);
         assert_eq!(prefs.shift_enter_newline_text, previous);

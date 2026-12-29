@@ -53,7 +53,7 @@ class HandoffTests(unittest.TestCase):
             helper.write_bytes(b'___launch___')
             with self.assertRaisesRegex(ValueError, 'launch marker'):
                 check(app, ['arm64'], native=True)
-            helper.write_bytes(b'No signed compatibility rescue ZIP; keep both profiles')
+            helper.write_bytes(b'Missing signed application rollback ZIP')
             with patch('subprocess.run') as run:
                 check(app, ['arm64'], native=True)
                 self.assertEqual([call.args[0][0] for call in run.call_args_list], ['lipo', 'codesign'])
