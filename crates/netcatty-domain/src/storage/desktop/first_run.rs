@@ -163,15 +163,26 @@ impl FileVaultStore {
         self.import_checked(root, initial, confirm_start, None, retry)
     }
 
-    pub fn locked_import_required(&self) -> Result<bool, DomainError> {
+    fn needs_initial_import(&self) -> Result<bool, DomainError> {
         for name in [SETTINGS_FILE_NAME, health::RECEIPT] {
             if self.root_dir.join(name).try_exists().map_err(|_| invalid())? {
                 return Ok(false);
             }
         }
-        if self.vault_file_path().try_exists().map_err(|_| invalid())? {
-            return Ok(false);
+        Ok(!self.vault_file_path().try_exists().map_err(|_| invalid())?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn wait_for_desktop_manifest(&self) -> Result<(), DomainError> {
+        if self.needs_initial_import()? {
+            let root = electron_root().ok_or_else(invalid)?;
+            indexed_db::wait_for_manifest(&root).await.map_err(|_| invalid())?;
         }
+        Ok(())
+    }
+
+    pub fn locked_import_required(&self) -> Result<bool, DomainError> {
+        if !self.needs_initial_import()? { return Ok(false); }
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         if record["enabled"] == false { return Ok(false); }

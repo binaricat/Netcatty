@@ -36,6 +36,25 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     result
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_selected_manifest_resumes_a_pending_first_launch() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let temp = Temp::new();
+    let db = temp.0.join("Local Storage/leveldb");
+    fs::create_dir_all(&db).unwrap();
+    fs::write(db.join("CURRENT"), b"MANIFEST-000007\n").unwrap();
+    let mut pending = Box::pin(wait_for_manifest(&temp.0));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::write(db.join("MANIFEST-000006"), b"unrelated").unwrap();
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::rename(db.join("MANIFEST-000006"), db.join("MANIFEST-000007")).unwrap();
+    assert_eq!(pending.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(fs::read(db.join("CURRENT")).unwrap(), b"MANIFEST-000007\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_linked_source_and_truncated_descriptors() {

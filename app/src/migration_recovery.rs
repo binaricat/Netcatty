@@ -70,7 +70,13 @@ pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizin
 pub(super) fn load(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
-        let task = cx.background_executor().spawn(async { probe_profile(check) });
+        let task = cx.background_executor().spawn(async {
+            // Stay detached until CURRENT's descriptor is back. The ordinary
+            // startup check then verifies the lock and reads the database anew.
+            #[cfg(target_os = "linux")]
+            probe_profile(FileVaultStore::default_isolated)?.wait_for_desktop_manifest().await?;
+            probe_profile(check)
+        });
         let result = if fallback.is_some() { task.await } else {
             use futures::future::{select, Either};
             let timer = cx.background_executor().timer(Duration::from_millis(450));

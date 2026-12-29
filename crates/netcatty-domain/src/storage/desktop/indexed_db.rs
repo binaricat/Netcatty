@@ -245,6 +245,33 @@ pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
     local_storage_until(root, None)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let db = root.join("Local Storage/leveldb");
+    let current = db.join("CURRENT");
+    if !current.try_exists().map_err(|_| ())? { return Ok(()); }
+    let missing = || -> Result<bool> {
+        let mut bytes = Vec::new();
+        open(&current)?.take(129).read_to_end(&mut bytes).map_err(|_| ())?;
+        ensure(bytes.len() <= 128)?;
+        let path = db.join(level::manifest_name(&bytes)?);
+        Ok(matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+    };
+    if !missing()? { return Ok(()); }
+    // No database lock while the backup is being restored. Recheck after
+    // subscribing to cover a rename between the initial read and add_watch.
+    let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(|_| ())?;
+    let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::DONT_FOLLOW;
+    inotify::add_watch(&fd, &db, flags).map_err(|_| ())?;
+    let events = async_io::Async::new(fd).map_err(|_| ())?;
+    while missing()? {
+        events.read_with(|fd| rustix::io::read(fd, &mut [0u8; 4096]).map_err(Into::into))
+            .await.map_err(|_| ())?;
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os="linux",windows,test))]
 pub(super) fn local_storage_until(root: &Path, deadline: Option<std::time::Instant>) -> Result<(Source, Rows)> {
     let mut source = Source::database_until(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", deadline)?;
