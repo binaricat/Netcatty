@@ -411,6 +411,8 @@ pub fn build_settings_window_options(
     cx: &App,
 ) -> WindowOptions {
     WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
         window_bounds: Some(WindowBounds::centered(
             None,
             size(px(SETTINGS_WINDOW_WIDTH), px(SETTINGS_WINDOW_HEIGHT)),

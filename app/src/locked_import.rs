@@ -22,6 +22,8 @@ struct Import {
 
 pub(super) fn show(boot: Boot, fallback: Option<crate::MainWindow>, cx: &mut App) {
     let options = WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(920.), px(640.)),

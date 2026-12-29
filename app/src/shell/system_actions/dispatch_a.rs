@@ -178,6 +178,8 @@ impl NetcattyShell {
         let owner = cx.entity();
         cx.defer(move |cx| {
             let options = WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some("netcatty".into()),
                 window_bounds: Some(WindowBounds::Windowed(frame)),
                 display_id,
                 titlebar: Some(TitlebarOptions {

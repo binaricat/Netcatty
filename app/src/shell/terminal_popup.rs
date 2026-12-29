@@ -516,6 +516,8 @@ impl NetcattyShell {
             title.trim().to_owned()
         };
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("netcatty".into()),
             window_bounds: Some(WindowBounds::centered(
                 None,
                 size(px(DEFAULT_POPUP_WIDTH), px(DEFAULT_POPUP_HEIGHT)),
