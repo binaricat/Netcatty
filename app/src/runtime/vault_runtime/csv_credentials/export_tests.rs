@@ -107,7 +107,7 @@ fn selected_key_wins_over_ambiguous_cache_and_round_trips() {
         target
             .reopen()
             .unwrap()
-            .remembered_file_passphrase(path, &[])
+            .load_default_key_passphrase(path)
             .unwrap()
             .as_deref(),
         Some("=own + 独立")
@@ -295,7 +295,6 @@ fn ssh_prompt_purges_then_remembers_all_file_aliases_without_stale_csv_values() 
     assert_eq!(updated.len(), 2);
     let saved = vault.reopen().unwrap();
     assert!(saved.payload().keys.iter().all(|k| k.save_passphrase == Some(false)));
-    assert_eq!(saved.remembered_file_passphrase(alias, &saved.payload().keys).unwrap(), None);
     assert_eq!(saved.load_default_key_passphrase(alias).unwrap(), None);
     assert_eq!(saved.load_secret(&cache).unwrap().as_deref(), Some("old"));
     for field in ["key:ref:passphrase", "key:alias:passphrase"] {
@@ -314,7 +313,7 @@ fn ssh_prompt_purges_then_remembers_all_file_aliases_without_stale_csv_values() 
         assert_eq!(key.save_passphrase, Some(true));
         assert_eq!(saved.key_passphrase_for_edit(key).unwrap(), "corrected-synthetic");
     }
-    assert_eq!(saved.remembered_file_passphrase(path, &saved.payload().keys).unwrap().as_deref(), Some("corrected-synthetic"));
+    assert_eq!(saved.load_default_key_passphrase(path).unwrap().as_deref(), Some("corrected-synthetic"));
     assert_eq!(saved.load_default_key_passphrase("C:/Fixture/other").unwrap().as_deref(), Some("keep"));
     assert_eq!(decoded(&export(&saved))[0].1, "corrected-synthetic");
     assert!(!std::fs::read_to_string(dir.path().join("vault.json")).unwrap().contains("corrected-synthetic"));
@@ -394,10 +393,10 @@ fn ssh_prompt_default_file_works_without_a_vault_key_record() {
     }).unwrap();
     assert!(updated.is_empty());
     assert_eq!(vault.load_secret(&cache).unwrap().as_deref(), Some("stale"));
-    assert_eq!(vault.remembered_file_passphrase(path, &[]).unwrap().as_deref(), Some("replacement"));
+    assert_eq!(vault.load_default_key_passphrase(path).unwrap().as_deref(), Some("replacement"));
     vault.apply_ssh_passphrase_outcome(Purge {
         key_id: None, key_path: Some(path.into()),
     }).unwrap();
-    assert_eq!(vault.remembered_file_passphrase(path, &[]).unwrap(), None);
+    assert_eq!(vault.load_default_key_passphrase(path).unwrap(), None);
     assert!(vault.payload().keys.is_empty());
 }

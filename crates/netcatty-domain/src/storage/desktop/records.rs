@@ -326,7 +326,13 @@ impl FileVaultStore {
             else { complete.insert(host.id); }
         }
         let Some(raw) = data.db.read("netcatty_hosts_v1")? else { return Ok((unread, false)) };
+        drop(view);
         let Ok(rows) = serde_json::from_str::<Vec<Value>>(&raw) else { return Ok((unread, true)) };
+        // On Linux the reader shares one noninteractive keyring lookup across the batch.
+        #[cfg(target_os = "linux")]
+        let mut readable = data.fields.inline_reader();
+        #[cfg(not(target_os = "linux"))]
+        let readable = |s: &str| data.fields.open_without_prompt(s).is_ok_and(|v| !v.is_empty());
         let mut ambiguous = false;
         let mut seen = HashSet::new();
         for mut row in rows {
@@ -334,7 +340,7 @@ impl FileVaultStore {
             if !seen.insert(id.clone()) { ambiguous = true; unread.insert(id); continue; }
             if !complete.contains(&id) || address_book::same_profile::repair_options(&mut row, false)
                 || HOST.iter().any(|(parent, key, _, _)| row.pointer(parent).and_then(|v| v[*key].as_str())
-                    .is_some_and(|s| !s.is_empty() && data.fields.open_without_prompt(s).is_err())) {
+                    .is_some_and(|s| !s.is_empty() && !readable(s))) {
                 unread.insert(id);
             }
         }

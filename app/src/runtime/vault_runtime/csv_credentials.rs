@@ -105,7 +105,6 @@ impl VaultRuntime {
         &self,
         normal: &str,
         keys: &[SshKey],
-        verify_import: bool,
     ) -> Result<BTreeSet<String>, DomainError> {
         let mut values = BTreeSet::new();
         for key in keys.iter().filter(|k| {
@@ -114,9 +113,6 @@ impl VaultRuntime {
                     .as_deref()
                     .is_some_and(|p| path_key(p) == normal)
         }) {
-            if !verify_import && key.save_passphrase == Some(false) {
-                continue;
-            }
             if let Some(p) = key.passphrase.as_ref() {
                 if netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(p)) {
                     return Err(DomainError::SecretStore(
@@ -131,34 +127,17 @@ impl VaultRuntime {
                 values.insert(p);
             }
         }
-        if verify_import {
-            // The exact alias may agree with the CSV while a second saved alias
-            // conflicts. Saving would remove both, so first verify every value.
-            for (alias, saved) in self.load_passphrase_file()?.entries {
-                if path_key(&alias) == normal {
-                    values.insert(saved);
-                }
+        // Saving removes aliases, so check even those the lookup would not select.
+        for (alias, saved) in self.load_passphrase_file()?.entries {
+            if path_key(&alias) == normal {
+                values.insert(saved);
             }
-            if values.iter().any(|v| v.is_empty() ||
-                netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(v))) {
-                return Err(DomainError::SecretStore("Unreadable key passphrase".into()));
-            }
-        } else if let Some(saved) = self.load_default_key_passphrase(normal)? {
-            values.insert(saved);
+        }
+        if values.iter().any(|v| v.is_empty() ||
+            netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(v))) {
+            return Err(DomainError::SecretStore("Unreadable key passphrase".into()));
         }
         Ok(values)
-    }
-    pub(crate) fn remembered_file_passphrase(
-        &self,
-        path: &str,
-        keys: &[SshKey],
-    ) -> Result<Option<String>, DomainError> {
-        let mut values = self.file_passphrases(&path_key(path), keys, false)?;
-        Ok(if values.len() == 1 {
-            values.pop_first()
-        } else {
-            None
-        })
     }
     pub(super) fn remember_csv_passphrases(
         &mut self,
@@ -175,7 +154,7 @@ impl VaultRuntime {
             requested.entry(path_key(path)).or_default().insert(p);
         }
         for (normal, values) in requested {
-            let existing = match self.file_passphrases(&normal, &keys, true) {
+            let existing = match self.file_passphrases(&normal, &keys) {
                 Ok(values) => values,
                 Err(_) => {
                     warnings.push(format!(
@@ -221,7 +200,7 @@ mod tests {
         );
         assert_eq!(
             reopened
-                .remembered_file_passphrase("~/.ssh/fixture-import-key", &[])
+                .load_default_key_passphrase("~/.ssh/fixture-import-key")
                 .unwrap()
                 .as_deref(),
             Some("fixture-key-passphrase")
@@ -242,7 +221,7 @@ mod tests {
         assert!(result.warnings.iter().any(|s| s.contains("Conflicting")));
         assert_eq!(
             vault
-                .remembered_file_passphrase("~/.ssh/fixture-import-key", &[])
+                .load_default_key_passphrase("~/.ssh/fixture-import-key")
                 .unwrap()
                 .as_deref(),
             Some("fixture-key-passphrase")
@@ -252,7 +231,7 @@ mod tests {
         assert!(result.warnings.iter().any(|s| s.contains("Conflicting")));
         assert_eq!(
             vault
-                .remembered_file_passphrase("/fixture/other", &[])
+                .load_default_key_passphrase("/fixture/other")
                 .unwrap(),
             None
         );

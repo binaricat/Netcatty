@@ -270,7 +270,10 @@ impl VaultRuntime {
         // must never enter the read/rollback transaction, even when locked.
         let previous = self.find_domain_host(&host.id).filter(|_| self.store.shares_desktop());
         if let Some(old) = previous {
-            let changed_route = old.hostname != host.hostname || old.host_chain != host.host_chain
+            if old.protocol.is_none() && host.protocol.as_ref().is_some_and(|p| p.as_str() == "ssh") {
+                host.protocol = None;
+            }
+            let changed_route = old.hostname != host.hostname || old.group != host.group || old.host_chain != host.host_chain
                 || old.proxy_profile_id != host.proxy_profile_id || old.direct_proxy != host.direct_proxy
                 || old.proxy_config != host.proxy_config;
             let redirect = changed_route || old.username != host.username || old.protocol != host.protocol
