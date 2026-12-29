@@ -393,13 +393,15 @@ impl SyncRuntime {
             self.set_master_key_config(new_config)?;
         }
         self.unlock_sync_base(&key)?;
-        if configured && self.pending_desktop_replica.is_none() && self.encrypted_replica_store.is_none() {
-            self.pending_desktop_replica = self.previous_desktop(&[], None).and_then(|d| d.replica);
-        }
-        if self.pending_desktop_replica.is_some() {
+        if configured && self.encrypted_replica_store.is_none() {
+            let mut refreshed = self.previous_desktop(&[], None).and_then(|d| d.replica);
             let _lock = self.state_lock()?;
             self.assert_saved_config(self.state.master_key_config.as_ref())?;
-            self.restore_desktop_replica(&key)?;
+            if self.pending_desktop_replica.is_none() && refreshed.is_some() {
+                self.pending_desktop_replica = refreshed.take();
+                self.persist_state_locked()?;
+            }
+            self.restore_desktop_replica(&key, refreshed)?;
         }
         self.restore_pending_webdav_timestamp(password);
         self.bump_security_generation();

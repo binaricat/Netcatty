@@ -160,6 +160,7 @@ impl SyncRuntime {
             if automatic.is_some() { return Ok(()); }
             return Err(DomainError::SyncBlocked("Review one provider in Sync settings after restoring history.".into()));
         }
+        self.refresh_pending_replica(&key)?;
         let replica = self.replica_status(&key)?.0;
         let connections = if automatic.is_some() {
             cloud_connections::automatic(settings, replica)
@@ -475,6 +476,7 @@ impl SyncRuntime {
         let (key, password) = self
             .unlocked_credentials()
             .ok_or_else(|| DomainError::SyncBlocked("Unlock sync first.".into()))?;
+        self.refresh_pending_replica(&key)?;
         if self.replica_paused || self.gist_restore_pending {
             return Ok(CloudInspection::Paused);
         }

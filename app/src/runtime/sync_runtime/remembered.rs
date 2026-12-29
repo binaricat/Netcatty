@@ -228,12 +228,10 @@ impl SyncRuntime {
         let root = self.state.checkpoints_dir.parent()?;
         let settings = SettingsRuntime::open_in_dir(root.into()).ok()?;
         settings.local_ui::<serde_json::Value>("desktopSyncDrafts")?;
-        if settings.local_ui::<bool>("desktopConnectionsChecked") == Some(true) {
-            return None;
-        }
         let credentials = password.is_some()
+            && settings.local_ui::<bool>("desktopConnectionsChecked") != Some(true)
             && settings.local_ui::<serde_json::Value>("cloudProviderConnections").is_none();
-        if !credentials && (self.encrypted_replica_store.is_some() || self.pending_desktop_replica.is_some()) {
+        if !credentials && self.encrypted_replica_store.is_some() {
             return None;
         }
         let mut handoff = Self::read_desktop(&settings, hosts, credentials).ok()??;
@@ -295,6 +293,7 @@ impl SyncRuntime {
         if !self.can_restore_session() {
             return;
         }
+        let mut refreshed = None;
         if let (Some(mut handoff), Some((settings, vault))) = (candidate.desktop, profile) {
             // The shell has rechecked the lock epoch. A missing keychain must
             // not prevent unlocking the vault or require a startup prompt.
@@ -306,9 +305,13 @@ impl SyncRuntime {
                 && self.encrypted_base.is_none()
             {
                 // RC3 saved the verifier but not the encrypted desktop copies.
-                if self.encrypted_replica_store.is_none() && self.pending_desktop_replica.is_none() && handoff.replica.is_some() {
-                    self.pending_desktop_replica = handoff.replica.take();
-                    if self.persist_state_locked().is_err() { return; }
+                if self.encrypted_replica_store.is_none() && handoff.replica.is_some() {
+                    if self.pending_desktop_replica.is_some() {
+                        refreshed = handoff.replica.take();
+                    } else {
+                        self.pending_desktop_replica = handoff.replica.take();
+                        if self.persist_state_locked().is_err() { return; }
+                    }
                 }
                 if handoff.password.is_some() {
                     let _ = self.restore_desktop_profile(settings, vault, &handoff);
@@ -317,7 +320,7 @@ impl SyncRuntime {
         }
         // The pending ciphertext itself fences legacy sync on failure.
         // replica_status surfaces the error without locking unrelated settings.
-        let _ = self.restore_desktop_replica(&candidate.key);
+        let _ = self.restore_desktop_replica(&candidate.key, refreshed);
         self.state.last_synced_base = candidate.base;
         self.restore_pending_webdav_timestamp(&candidate.password);
         self.bump_security_generation();
@@ -325,10 +328,29 @@ impl SyncRuntime {
         self.unlocked = Some((candidate.key, candidate.password));
     }
 
-    pub(super) fn restore_desktop_replica(&mut self, key: &DerivedMasterKey) -> Result<(), DomainError> {
+    // Called on an ordinary scheduled inspection or manual sync, never in a
+    // retry loop. A repaired source must still pass the original profile checks.
+    pub(super) fn refresh_pending_replica(&mut self, key: &DerivedMasterKey) -> Result<(), DomainError> {
+        if self.pending_desktop_replica.is_none() { return Ok(()); }
+        let _lock = self.state_lock()?;
+        self.validate_key(key)?;
+        let refreshed = self.previous_desktop(&[], None).and_then(|d| d.replica);
+        self.restore_desktop_replica(key, refreshed)
+    }
+
+    pub(super) fn restore_desktop_replica(
+        &mut self, key: &DerivedMasterKey, refreshed: Option<(bool, Vec<String>)>,
+    ) -> Result<(), DomainError> {
         let Some((enabled, copies)) = &self.pending_desktop_replica else { return Ok(()); };
-        self.encrypted_replica_store = Some(convergent::desktop_replica(copies, key)?);
-        let paused = std::mem::replace(&mut self.replica_paused, !enabled);
+        let (active, current) = match &refreshed {
+            Some((active, current)) => (*active && *enabled, current),
+            None => (*enabled, copies),
+        };
+        // A correct master password unlocks the local profile even while the
+        // original encrypted copies remain pending and block publication.
+        let Ok(store) = convergent::desktop_replica(current, copies, key) else { return Ok(()); };
+        self.encrypted_replica_store = Some(store);
+        let paused = std::mem::replace(&mut self.replica_paused, !active);
         let pending = self.pending_desktop_replica.take();
         if let Err(error) = self.persist_state_locked() {
             self.pending_desktop_replica = pending;

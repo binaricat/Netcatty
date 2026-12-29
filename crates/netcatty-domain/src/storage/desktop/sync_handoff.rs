@@ -350,15 +350,14 @@ impl DesktopSync {
             let local = data.db.read(key).map_err(|_| ()).and_then(|raw| {
                 raw.map(|s| serde_json::from_str::<String>(&s).map_err(|_| ())).transpose()
             });
-            let copies = match (local, indexed_db::sync_blob(&data.root, key)) {
-                (Ok(local), Ok(idb)) => local.into_iter().chain(idb).collect::<Vec<_>>(),
-                _ => Vec::new(),
-            };
-            let copies = if copies.iter().all(|s| BASE64.decode(s).is_ok_and(|bytes| bytes.len() >= 28)) {
-                copies
-            } else {
-                Vec::new()
-            };
+            // Omit only confirmed absences. An empty ciphertext records an
+            // unreadable slot without discarding its independently usable peer
+            // or persisting arbitrary malformed input in the native profile.
+            let copies = [local, indexed_db::sync_blob(&data.root, key)]
+                .into_iter()
+                .filter_map(Result::transpose)
+                .map(|copy| copy.ok().filter(|s| BASE64.decode(s).is_ok_and(|b| b.len() >= 28)).unwrap_or_default())
+                .collect();
             replica = Some((mode["enabled"] == true, copies));
         }
         if password.is_some() {

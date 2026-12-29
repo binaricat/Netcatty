@@ -33,7 +33,7 @@ struct Observation {
     state: Option<ConvergentSyncStateV2>,
 }
 
-pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Result<Vec<u8>, DomainError> {
+pub(super) fn desktop_replica(copies: &[String], saved: &[String], key: &DerivedMasterKey) -> Result<Vec<u8>, DomainError> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -42,8 +42,7 @@ pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Resu
         updated_at: i64,
         state: ConvergentSyncStateV2,
     }
-    // Electron mirrors the encrypted IDB row in localStorage. Prefer IDB on ties.
-    let latest = copies.iter().map(|encoded| {
+    let decode = |encoded: &String| {
         let blob = STANDARD.decode(encoded).ok()?;
         let (iv, ciphertext) = blob.split_at_checked(12)?;
         let raw = zeroize::Zeroizing::new(WebCryptoCompatibleCrypto::decrypt_raw(ciphertext, &key.raw_key, iv.try_into().ok()?).ok()?);
@@ -51,8 +50,25 @@ pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Resu
         if replica.schema_version != 2 { return None; }
         netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(&replica.state).ok()?;
         Some(replica)
-    }).collect::<Option<Vec<_>>>().ok_or(DomainError::DecryptionFailed)?
-        .into_iter().max_by_key(|r| r.updated_at).ok_or(DomainError::DecryptionFailed)?;
+    };
+    // Require a complete current read before publication. A repaired mirror
+    // must not roll back a newer authenticated copy saved on first launch.
+    if copies.len() < saved.len() && saved.iter().any(|s| decode(s).is_none()) {
+        return Err(DomainError::DecryptionFailed);
+    }
+    let mut latest = None;
+    for encoded in copies {
+        let row = decode(encoded).ok_or(DomainError::DecryptionFailed)?;
+        if latest.as_ref().is_none_or(|old: &Replica| row.updated_at >= old.updated_at) {
+            latest = Some(row);
+        }
+    }
+    let mut latest = latest.ok_or(DomainError::DecryptionFailed)?;
+    for encoded in saved.iter().filter(|s| !copies.contains(s)) {
+        if let Some(row) = decode(encoded).filter(|row| row.updated_at > latest.updated_at) {
+            latest = row;
+        }
+    }
     let records = Records { replica: Some(latest.state), ..Default::default() };
     WebCryptoCompatibleCrypto::encrypt_gzip_blob(&shared_baselines::encode(&records)?, &key.raw_key)
 }
@@ -70,9 +86,12 @@ fn desktop_replica_cannot_fall_back_to_a_stale_mirror() {
     let mut blob = iv.to_vec();
     blob.extend(WebCryptoCompatibleCrypto::encrypt_raw_with_iv(plain, &key.raw_key, &iv).unwrap());
     let mirror = STANDARD.encode(&blob);
-    assert!(desktop_replica(std::slice::from_ref(&mirror), &key).is_ok());
+    assert!(desktop_replica(std::slice::from_ref(&mirror), &[], &key).is_ok());
     blob[12] ^= 1;
-    assert!(desktop_replica(&[mirror, STANDARD.encode(blob)], &key).is_err());
+    let pending = [mirror.clone(), STANDARD.encode(blob)];
+    assert!(desktop_replica(&pending, &[], &key).is_err());
+    assert!(desktop_replica(std::slice::from_ref(&mirror), &pending, &key).is_err());
+    assert!(desktop_replica(&[mirror.clone(), mirror], &pending, &key).is_ok());
 }
 
 pub(crate) struct Prepared {
