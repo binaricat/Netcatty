@@ -319,6 +319,11 @@ impl ChatSessionStore {
                 )
                 .payload;
             }
+            if let Some(rows) = &mut local.ai_sessions {
+                netcatty_domain::sync::restore_local_chat_bindings(
+                    current.payload.ai_sessions.as_deref().unwrap_or_default(), rows,
+                );
+            }
             if current.payload.ai_sessions != local.ai_sessions {
                 super::chat_proof::forget_all(self.0.root_dir())?;
             }
@@ -352,6 +357,34 @@ mod tests {
         json!({"id":id,"scope":{"type":"global"},"title":id,"agentId":"catty",
             "createdAt":1,"updatedAt":words.len(),"messages":words.iter().enumerate()
             .map(|(i,text)|json!({"id":text,"role":"user","content":text,"timestamp":i+1})).collect::<Vec<_>>()})
+    }
+    #[test]
+    fn cloud_opt_in_preserves_rebinding_across_restart_and_honors_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatSessionStore::new(dir.path().to_owned());
+        let mut row = chat("a", &["one"]);
+        row["scope"] = json!({"type":"terminal","targetId":"closed","hostIds":["first"]});
+        row["scopeLabel"] = "Same name".into();
+        row["scopeDangling"] = true.into();
+        store.save(row.clone(), None).unwrap();
+        for id in ["first-choice", "chosen"] {
+            store.rebind_chat("a", json!({"type":"workspace","targetId":id}), Some("Same name")).unwrap();
+        }
+        row["scope"] = json!({"type":"workspace","targetId":"peer"});
+        row["updatedAt"] = chrono::Utc::now().timestamp_millis().saturating_add(1000).into();
+        row["title"] = "Remote title".into();
+        let cloud = SyncPayload { ai_sessions: Some(vec![row]), ..Default::default() };
+        store.merge_cloud_histories(std::slice::from_ref(&cloud), false).unwrap();
+        let reopened = ChatSessionStore::new(dir.path().to_owned());
+        let saved = &reopened.read().unwrap()[0];
+        assert_eq!(saved["title"], "Remote title");
+        assert_eq!(saved["scope"]["targetId"], "chosen");
+        assert_eq!(saved["scopeOrigin"], json!({"type":"terminal","hostIds":["first"]}));
+        assert_eq!(saved["workspaceNameSnapshot"], "Same name");
+        assert!(saved.get("scopeDangling").is_none());
+        reopened.delete("a").unwrap();
+        store.merge_cloud_histories(&[SyncPayload::default(), cloud], false).unwrap();
+        assert!(store.read().unwrap().is_empty());
     }
     #[test]
     fn writes_across_windows_keep_other_data_and_do_not_revive_deleted_chats() {

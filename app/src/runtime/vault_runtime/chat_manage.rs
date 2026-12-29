@@ -167,6 +167,9 @@ impl ChatSessionStore {
             if !eligible(chat){return Ok(());}
             self.forget_chat_authority(id)?;
             applied=true;
+            if let Some(origin) = netcatty_domain::sync::ai_session_scope_origin(chat) {
+                chat["scopeOrigin"] = origin;
+            }
             let Some(row) = chat.as_object_mut() else {
                 return Err(DomainError::Storage("Invalid chat".into()));
             };
