@@ -158,22 +158,14 @@ fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
         .collect()
 }
 
-fn site_icons(root: &Path) -> Vec<SiteIcon> {
-    rows(root, ICONS)
-        .unwrap_or_default()
-        .into_iter()
-        .take(1000)
-        .filter_map(|v| serde_json::from_value::<SiteIcon>(v).ok()?.normalized())
-        .collect()
-}
-
 mod site_cache;
 
-pub(super) fn seed_icons(source: &Path, target: &Path) {
+#[cfg(target_os = "macos")]
+fn seed_icons(source: &Path, target: &Path) {
     if !matches!(unlocked(source), Ok(true)) {
         return;
     }
-    let icons = site_icons(source);
+    let icons: Vec<_> = site_cache::site_icons(source).collect();
     if icons.is_empty() || !matches!(unlocked(source), Ok(true)) {
         return;
     }
@@ -216,6 +208,7 @@ fn read_lock_record(path: &Path) -> Result<Value, DomainError> {
 
 // A JSON-only browser profile must not attach or create a Chromium database.
 // Use the ordinary initial snapshot (including the built-in snippet catalog).
+#[cfg(target_os = "macos")]
 pub(super) fn standalone(
     source: &Path,
     local: &Path,
@@ -251,6 +244,7 @@ pub(super) fn remember_source(source: &Path, local: &Path) {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl FileVaultStore {
     pub(in crate::storage) fn seed_standalone_browser(
         &self,
