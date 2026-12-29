@@ -1,12 +1,10 @@
 //! Certificate trust follows the active desktop profile, never a cloud snapshot.
 use super::*;
-#[cfg(target_os = "macos")]
 use netcatty_domain::storage::FileVaultStore;
 
 pub(super) enum Backing {
     Memory,
     File(PathBuf),
-    #[cfg(target_os = "macos")]
     Desktop {
         root: PathBuf,
         raw: Option<String>,
@@ -16,7 +14,6 @@ pub(super) enum Backing {
 
 impl KnownRemoteDesktopCertStore {
     pub(crate) fn for_profile(root: &Path) -> Self {
-        #[cfg(target_os = "macos")]
         if let Some(result) = FileVaultStore::desktop_remote_certs(root) {
             return Self::load(match result {
                 Ok(raw) => Backing::Desktop {
@@ -36,7 +33,6 @@ impl KnownRemoteDesktopCertStore {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("{}".into()),
                 Err(_) => None,
             },
-            #[cfg(target_os = "macos")]
             Backing::Desktop { raw, .. } => Some(raw.clone().unwrap_or_else(|| "{}".into())),
             Backing::Memory => Some("{}".into()),
             Backing::Unavailable => None,
@@ -66,7 +62,6 @@ impl Backing {
                 crate::runtime::settings_runtime::write_atomic(path, next.as_bytes())
                     .map_err(|e| e.to_string())
             }
-            #[cfg(target_os = "macos")]
             Self::Desktop { root, raw } => {
                 let next = merge_metadata(raw.as_deref().unwrap_or("{}"), &next)?;
                 FileVaultStore::save_desktop_remote_certs(root, raw.as_deref(), next.clone())
@@ -80,7 +75,6 @@ impl Backing {
 
 // Preserve opaque fields on surviving Electron records. Never merge old pins
 // back into the new key set after a revoke or Clear All.
-#[cfg(target_os = "macos")]
 fn merge_metadata(previous: &str, next: &str) -> Result<String, String> {
     use serde_json::{Map, Value};
     let parse = |s: &str| serde_json::from_str::<Map<String, Value>>(s).map_err(|e| e.to_string());

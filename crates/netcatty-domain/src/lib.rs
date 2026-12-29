@@ -203,29 +203,11 @@ mod tests {
     }
 
     #[test]
-    fn regression_11_auto_close_on_exit_defaults_false_and_reconciles_legacy_snapshots() {
+    fn auto_close_on_exit_defaults_false_and_preserves_explicit_true() {
         let defaults = AppSettings::default();
         assert!(!defaults.terminal_settings.auto_close_on_exit);
-        assert!(defaults.auto_close_on_exit_default_migrated);
-
-        // Legacy payload: autoCloseOnExit = true without migration flag -> rewritten to false
-        let legacy_json = r#"{
-            "terminalSettings": { "autoCloseOnExit": true },
-            "autoCloseOnExitDefaultMigrated": false
-        }"#;
-        let mut legacy: AppSettings = serde_json::from_str(legacy_json).unwrap();
-        reconcile_inbound_auto_close_on_exit(&mut legacy);
-        assert!(!legacy.terminal_settings.auto_close_on_exit);
-        assert!(legacy.auto_close_on_exit_default_migrated);
-
-        // Migrated explicit opt-in -> preserved as true
-        let migrated_json = r#"{
-            "terminalSettings": { "autoCloseOnExit": true },
-            "autoCloseOnExitDefaultMigrated": true
-        }"#;
-        let mut migrated: AppSettings = serde_json::from_str(migrated_json).unwrap();
-        reconcile_inbound_auto_close_on_exit(&mut migrated);
-        assert!(migrated.terminal_settings.auto_close_on_exit);
+        let settings: AppSettings = serde_json::from_str(r#"{"terminalSettings":{"autoCloseOnExit":true}}"#).unwrap();
+        assert!(settings.terminal_settings.auto_close_on_exit);
     }
 
     #[test]

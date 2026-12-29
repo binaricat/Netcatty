@@ -4,6 +4,10 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+pub(super) const RESELECT: [(&str, &str); 2] = [
+    ("cattyReselect", "netcatty_catty_reselect_v1"),
+    ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
+];
 
 /// Import references to known managed CLIs, never an executable path, shell
 /// arguments, environment or credentials. The native scanner must resolve
@@ -82,6 +86,11 @@ fn manual_draft(row: &Value) -> Option<(String, Value)> {
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
     let ai = &mut initial.settings.ai;
+    for (field, key) in RESELECT {
+        if db.flag(key)? == Some(true) {
+            initial.local_ui.insert(field.into(), true.into());
+        }
+    }
     if let Some(rows) = db.json::<Vec<Value>>("netcatty_ai_external_agents_v1")? {
         let mut drafts = serde_json::Map::new();
         for (key,path) in rows.iter().filter_map(manual_draft) {

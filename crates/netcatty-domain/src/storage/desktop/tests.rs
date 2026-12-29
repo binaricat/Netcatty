@@ -133,6 +133,10 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     FileVaultStore::seed_desktop_preferences(&f.0, &mut old).unwrap();
     let mut new = old.clone();
     new.settings.show_recent_hosts = false;
+    new.settings.ai.global_permission_mode = "observer".into();
+    new.settings.ai.command_blocklist = vec!["lab-denied".into()];
+    new.settings.ai.show_terminal_selection_action = false;
+    new.local_ui.insert("cattyReselect".into(), true.into());
     new.settings.default_proxy_profile_id = None;
     new.settings.terminal_settings.auto_close_on_exit = true;
     new.settings.terminal_font_size = 23.;
@@ -160,6 +164,11 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     let mut actual = SettingsDiskEnvelope::default();
     FileVaultStore::seed_desktop_preferences(&f.0, &mut actual).unwrap();
     assert!(actual.settings.terminal_settings.auto_close_on_exit);
+    assert_eq!(read("netcatty_term_auto_close_exit_migrated_v1"), None);
+    assert_eq!(actual.settings.ai.global_permission_mode, "observer");
+    assert_eq!(actual.settings.ai.command_blocklist, ["lab-denied"]);
+    assert!(!actual.settings.ai.show_terminal_selection_action);
+    assert_eq!(actual.local_ui["cattyReselect"], true);
     assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
     for path in ["native-v2", "netcatty-gpui", "desktop-overrides.json", "settings.json", "desktop-state.json"] {
         assert!(!f.0.join(path).exists(), "unexpected {path}");

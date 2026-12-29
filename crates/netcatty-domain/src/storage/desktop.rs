@@ -50,6 +50,7 @@ impl FileVaultStore {
 const ELECTRON_KEYCHAIN_ACCOUNT: &str = "netcatty Key";
 const SESSION_RESTORE: &str = "netcatty_session_restore_v1";
 const REMOTE_AUDIT: &str = "netcatty_remote_desktop_ai_audit_v1";
+const SHARED_FOLDERS: &str = "netcatty_remote_desktop_shared_folders_v1";
 const REMOTE_CERTS: &str = "netcatty_known_remote_desktop_certs_v1";
 const RETENTION: &str = "netcatty_local_vault_backup_max_count_v1";
 const REVISION: &str = "netcatty_native_revision_v1";
@@ -83,25 +84,6 @@ fn names() -> impl Iterator<Item = (&'static str, &'static str)> {
 // for the lifetime of the process, or give native saves a path back to it.
 type PreferenceSeed = OnceLock<(PathBuf, Box<SettingsDiskEnvelope>)>;
 static INITIAL_SETTINGS: PreferenceSeed = OnceLock::new();
-static UPDATE_OPT_OUT: OnceLock<PathBuf> = OnceLock::new();
-
-fn remember_update_opt_out(root: &Path, local: &Path) {
-    use std::io::Read;
-    if !matches!(browser::unlocked(root), Ok(true)) {
-        return;
-    }
-    let Ok(file) = indexed_db::open(&root.join("auto-update-pref.json")) else {
-        return;
-    };
-    let mut bytes = Vec::new();
-    if file.take(65537).read_to_end(&mut bytes).is_ok()
-        && bytes.len() <= 65536
-        && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["enabled"] == false)
-    {
-        // Do not create settings.json: the Chromium profile may arrive later.
-        let _ = UPDATE_OPT_OUT.set(local.to_owned());
-    }
-}
 
 static ACTIVE: OnceLock<(PathBuf, Arc<Desktop>)> = OnceLock::new();
 // Only a successful installed-profile connection may record this proof.
@@ -610,7 +592,6 @@ impl FileVaultStore {
         stores: impl FnOnce() -> (Arc<dyn SecretStore>, Arc<dyn SecretStore>),
     ) -> Result<bool, DomainError> {
         if root != local && !db::installed(&root, &local)? {
-            remember_update_opt_out(&root, &local);
             browser::remember_source(&root, &local);
             return Ok(false);
         }
@@ -628,12 +609,7 @@ impl FileVaultStore {
             browser::remember_source(&root, &local);
             false
         };
-        remember_update_opt_out(&root, &local);
         Ok(attached)
-    }
-
-    pub fn desktop_update_opt_out(local: &Path) -> bool {
-        UPDATE_OPT_OUT.get().is_some_and(|path| path == local)
     }
 
     /// Recompute on every attachment. A local edit does not prove that
@@ -705,11 +681,39 @@ impl FileVaultStore {
         active(root).is_some()
     }
 
-    pub fn desktop_remote_audit(root: &Path) -> Result<Option<String>, DomainError> {
-        match active(root) {
-            Some(data) => data.db.read(REMOTE_AUDIT),
-            None => Ok(None),
+    pub fn desktop_nav(root: &Path) -> Option<Result<Option<String>, DomainError>> {
+        active(root).map(|data| data.db.read("netcatty_vault_nav_config_v1"))
+    }
+
+    pub fn save_desktop_nav(root: &Path, layout: &Value) -> Result<(), DomainError> {
+        let data = active(root).ok_or_else(invalid)?;
+        data.db.commit(&[("netcatty_vault_nav_config_v1", Some(layout.to_string()))])
+    }
+
+    pub fn desktop_remote_audit(root: &Path) -> Option<Result<Option<String>, DomainError>> {
+        active(root).map(|data| data.db.read(REMOTE_AUDIT))
+    }
+
+    pub fn desktop_shared_folders(root: &Path) -> Option<Result<Option<String>, DomainError>> {
+        active(root).map(|data| data.db.read(SHARED_FOLDERS))
+    }
+
+    pub fn save_desktop_shared_folders(root: &Path, host: &str, folders: &Value) -> Result<(), DomainError> {
+        let data = active(root).ok_or_else(invalid)?;
+        let _guard = data.view.lock().map_err(|_| invalid())?;
+        let mut hosts = data.db.read(SHARED_FOLDERS)?.map(|s| serde_json::from_str::<serde_json::Map<String, Value>>(&s))
+            .transpose().map_err(|_| invalid())?.unwrap_or_default();
+        if folders.as_array().is_some_and(Vec::is_empty) {
+            hosts.remove(host);
+        } else {
+            hosts.insert(host.into(), folders.clone());
         }
+        data.db.commit(&[(SHARED_FOLDERS, (!hosts.is_empty()).then(|| Value::Object(hosts).to_string()))])
+    }
+
+    pub fn save_desktop_remote_audit(root: &Path, rows: Vec<Value>) -> Result<(), DomainError> {
+        let data = active(root).ok_or_else(invalid)?;
+        data.db.commit(&[(REMOTE_AUDIT, (!rows.is_empty()).then(|| Value::Array(rows).to_string()))])
     }
 
     /// A shared profile without pins is distinct from a native-only profile.

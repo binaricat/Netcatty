@@ -1,6 +1,5 @@
 //! Verify the installed profile before mounting its shared database.
 pub(super) mod credentials;
-pub(super) use credentials::open_backup as open_sync_password;
 #[cfg(target_os = "linux")]
 mod health;
 #[cfg(target_os = "linux")]
@@ -33,64 +32,7 @@ pub(super) fn electron_root() -> Option<PathBuf> {
     return dirs::config_dir().map(|base| base.join(ELECTRON_NAME));
 }
 
-fn inherit_update_opt_out(root: &Path, prefs: &mut SettingsDiskEnvelope) {
-    use std::io::Read;
-    let Ok(file) = indexed_db::open(&root.join("auto-update-pref.json")) else {
-        return;
-    };
-    let mut bytes = Vec::new();
-    if file.take(65537).read_to_end(&mut bytes).is_ok()
-        && bytes.len() <= 65536
-        && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["enabled"] == false)
-    {
-        let system = prefs.settings.extras.entry("systemPrefs".to_owned()).or_default();
-        if !system.is_object() {
-            *system = json!({});
-        }
-        system["autoUpdateEnabled"] = false.into();
-    }
-}
-
 impl FileVaultStore {
-    pub fn seed_update_opt_out(local: &Path, initial: &mut SettingsDiskEnvelope) {
-        if crate::profile_directory::profile_directory().as_deref() != Some(local)
-            || local.join(SETTINGS_FILE_NAME).try_exists().unwrap_or(true)
-        {
-            return;
-        }
-        if let Some(root) = electron_root().filter(|root| matches!(unlocked(root), Ok(true))) {
-            inherit_update_opt_out(&root, initial);
-        }
-    }
-
-    /// Counts only: no native store initialization, credential opening or import receipt.
-    pub fn preview_desktop_counts() -> Result<Option<[usize; 3]>, DomainError> {
-        Self::preview_counts_from(&electron_root().ok_or_else(invalid)?)
-    }
-
-    fn preview_counts_from(root: &Path) -> Result<Option<[usize; 3]>, DomainError> {
-        if !unlocked(root)? {
-            return Err(invalid());
-        }
-        if !root.join("Local Storage/leveldb").try_exists().map_err(|_| invalid())? {
-            return Ok(None);
-        }
-        let db = Db::open(root)?;
-        check_vault_apply(db.read(APPLY_IN_PROGRESS)?)?;
-        let count = |name| db.read(name).ok().flatten()
-            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-            .unwrap_or_default().iter().filter(|item| item.is_object()).count();
-        let counts = [
-            count("netcatty_hosts_v1"),
-            count("netcatty_notes_v1"),
-            count("netcatty_snippets_v1"),
-        ];
-        if !unlocked(root)? {
-            return Err(invalid());
-        }
-        Ok(Some(counts))
-    }
-
     #[cfg(target_os = "linux")]
     pub async fn wait_for_desktop_manifest() -> Result<(), DomainError> {
         let root = electron_root().ok_or_else(invalid)?;

@@ -532,32 +532,6 @@ pub fn has_cloud_sync_payload_entity_data(
     keys.iter().any(|&key| payload.cloud_entity_count(key) > 0)
 }
 
-/// True when this settings JSON object both migrated and explicitly opted into `autoCloseOnExit: true`
-/// (`domain/sync.ts:payloadOptsIntoAutoClose`).
-pub fn payload_opts_into_auto_close_json(settings: Option<&Value>) -> bool {
-    let Some(obj) = settings.and_then(Value::as_object) else {
-        return false;
-    };
-    let migrated = obj
-        .get("autoCloseOnExitDefaultMigrated")
-        .and_then(Value::as_bool)
-        == Some(true);
-    let auto_close = obj
-        .get("terminalSettings")
-        .and_then(Value::as_object)
-        .and_then(|ts| ts.get("autoCloseOnExit"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    migrated && auto_close
-}
-
-/// Typed variant of `payload_opts_into_auto_close_json`.
-pub fn payload_opts_into_auto_close(settings: Option<&AppSettings>) -> bool {
-    settings.is_some_and(|s| {
-        s.auto_close_on_exit_default_migrated && s.terminal_settings.auto_close_on_exit
-    })
-}
-
 /// Strip device-local `lastConnectedAt` telemetry before hashing/syncing (#2629).
 pub fn sanitize_hosts_for_sync(hosts: &[Host]) -> Vec<Host> {
     hosts

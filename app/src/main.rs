@@ -188,32 +188,6 @@ fn main() {
         eprintln!("Private lab build requires explicit --native-successor-lab");
         std::process::exit(2);
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    if std::env::args_os().skip(1).any(|arg| arg == "--preview-electron") {
-        if std::env::args_os().len() != 2 {
-            eprintln!("Use --preview-electron alone. No profile was opened.");
-            std::process::exit(2);
-        }
-        println!("Read only the current saved profile's Local Storage counts? [y/N]");
-        let mut answer = String::new();
-        if std::io::stdin().read_line(&mut answer).is_err() || !answer.trim().eq_ignore_ascii_case("y") {
-            println!("Cancelled. No profile was opened.");
-            return;
-        }
-        match netcatty_domain::FileVaultStore::preview_desktop_counts() {
-            Ok(Some([hosts, notes, snippets])) => {
-                println!("Local Storage: hosts: {hosts}, notes: {notes}, snippets: {snippets}. Counts do not guarantee recovery.");
-                println!("Keep both profiles. For hosts, export CSV without credentials from the previous app, then choose Import > CSV in the native vault.");
-                println!("For a listed backup, review Settings > Sync > Local Backup History. Restore can replace current data.");
-            }
-            Ok(None) => println!("No Local Storage database in the selected profile. Other profiles and backups were not scanned."),
-            Err(_) => {
-                eprintln!("Cannot safely preview. Close the previous app, check the profile lock and finish any pending restore before retrying. Keep both profiles.");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--export-electron-vault")) {
         if std::env::args_os().len() == 2 {

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use netcatty_domain::models::{
-    reconcile_inbound_auto_close_on_exit, AppSettings, KeyBinding, KeyBindingExtra,
+    AppSettings, KeyBinding, KeyBindingExtra,
     SessionRestoreSnapshot, SessionRestoreTab, SettingsDiskEnvelope, SyncConstants,
 };
 use netcatty_domain::{AppLockVerifier, DomainError, WebCryptoCompatibleCrypto};
@@ -129,10 +129,7 @@ impl SettingsRuntime {
             }
             env
         } else {
-            #[allow(unused_mut)]
             let mut initial = SettingsDiskEnvelope::default();
-            #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
-            netcatty_domain::FileVaultStore::seed_update_opt_out(&root_dir, &mut initial);
             {
                 netcatty_domain::FileVaultStore::seed_desktop_preferences(&root_dir, &mut initial)?;
                 if let Some(config) = initial.settings.extras.get_mut("externalEditor") {
@@ -141,17 +138,6 @@ impl SettingsRuntime {
             }
             initial
         };
-        if netcatty_domain::FileVaultStore::desktop_update_opt_out(&root_dir)
-            && (!existing || (envelope.settings.extras.get("systemPrefs")
-                .is_none_or(|prefs| prefs.get("autoUpdateEnabled").is_none())
-                && !envelope.local_ui.contains_key("netcatty_auto_update_enabled_v1")))
-        {
-            let prefs = envelope.settings.extras.entry("systemPrefs".to_owned())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(fields) = prefs.as_object_mut() {
-                fields.insert("autoUpdateEnabled".into(), false.into());
-            }
-        }
         if let Some(path)=netcatty_domain::FileVaultStore::desktop_lock_path(&root_dir){
             desktop_lock::load(&path,&mut envelope)?;
         }
@@ -165,7 +151,6 @@ impl SettingsRuntime {
         if let Some(sync)=netcatty_domain::storage::DesktopSync::at(&root_dir){
             envelope.settings.extras.insert("syncPrefs".into(),sync.prefs());
         }
-        reconcile_inbound_auto_close_on_exit(&mut envelope.settings);
         Ok(Self {
             root_dir,
             view_baseline: envelope.settings.clone(),

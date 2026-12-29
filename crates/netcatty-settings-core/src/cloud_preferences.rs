@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 const TOP: &[&str] = &[
     "accentMode",
-    "autoCloseOnExitDefaultMigrated",
     "customAccent",
     "customCSS",
     "customKeyBindings",
@@ -202,18 +201,11 @@ fn native_key(wire: &str) -> &str {
 }
 
 /// Resolve compatibility pairs inside one payload, before merging local defaults.
-/// A local migration marker cannot turn another device's old default into consent.
 pub fn normalize_preference_wire(json: &mut Value) {
     // Ignore malformed remote values instead of overriding this device's choice.
     if let Some(fields) = json.as_object_mut() {
         if fields.get("sftpTreeDoubleClickBehavior").is_some_and(|v| !AppSettings::valid_tree_double_click(v)) {
             fields.remove("sftpTreeDoubleClickBehavior");
-        }
-    }
-    let migrated = json.get("autoCloseOnExitDefaultMigrated") == Some(&Value::Bool(true));
-    if !migrated {
-        if let Some(fields) = json.as_object_mut() {
-            fields.remove("autoCloseOnExitDefaultMigrated");
         }
     }
     let Some(term) = json.get_mut("terminalSettings").and_then(Value::as_object_mut) else {
@@ -228,23 +220,6 @@ pub fn normalize_preference_wire(json: &mut Value) {
         if !text.is_string() {
             *text = DEFAULT_SHIFT_ENTER_TEXT.into();
         }
-    }
-    match term.get("middleClickBehavior").and_then(Value::as_str) {
-        Some(action @ ("paste" | "disabled" | "context-menu")) => {
-            let paste = action == "paste";
-            term.insert("middleClickPaste".into(), paste.into());
-        }
-        None if !term.contains_key("middleClickBehavior") => {
-            if let Some(paste) = term.get("middleClickPaste").and_then(Value::as_bool) {
-                let action = if paste { "paste" } else { "disabled" };
-                term.insert("middleClickBehavior".into(), action.into());
-            }
-        }
-        _ => {}
-    }
-    if !migrated && term.get("autoCloseOnExit") == Some(&Value::Bool(true)) {
-        term.insert("autoCloseOnExit".into(), false.into());
-        json["autoCloseOnExitDefaultMigrated"] = true.into();
     }
 }
 
@@ -422,15 +397,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_migration_uses_only_the_incoming_choice_and_preserves_siblings() {
-        for (marker, expected) in [(json!(null), false), (json!(false), false), (json!(true), true)] {
+    fn terminal_choices_and_siblings_survive_sync() {
+        for marker in [json!(null), json!(false), json!(true)] {
             let mut wire = json!({"autoCloseOnExitDefaultMigrated":marker,
                 "terminalSettings":{"autoCloseOnExit":true, "scrollback":9500,
                     "middleClickBehavior":"context-menu","middleClickPaste":true}});
             normalize_preference_wire(&mut wire);
-            assert_eq!(wire["terminalSettings"]["autoCloseOnExit"], expected);
-            assert_eq!(wire["autoCloseOnExitDefaultMigrated"], true);
-            assert_eq!(wire["terminalSettings"]["middleClickPaste"], false);
+            assert_eq!(wire["terminalSettings"]["autoCloseOnExit"], true);
+            assert_eq!(wire["autoCloseOnExitDefaultMigrated"], marker);
+            assert_eq!(wire["terminalSettings"]["middleClickPaste"], true);
             assert_eq!(wire["terminalSettings"]["scrollback"], 9500);
             let again = wire.clone();
             normalize_preference_wire(&mut wire);

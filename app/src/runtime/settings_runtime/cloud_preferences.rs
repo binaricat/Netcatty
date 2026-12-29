@@ -105,6 +105,9 @@ fn incoming(dir: &Path) -> Result<Incoming, DomainError> {
 }
 
 pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    if FileVaultStore::desktop_profile_attached(dir) {
+        return Ok(());
+    }
     // A damaged vault must not prevent opening Settings to recover from a backup.
     let Ok((restore_id, next)) = incoming(dir) else {
         return Ok(());
@@ -135,7 +138,6 @@ pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<()
     {
         super::chat_preferences::normalize_incoming(&mut env.settings, restored);
     }
-    reconcile_inbound_auto_close_on_exit(&mut env.settings);
     record_changes(&original, env)?;
     if let Some(id) = restore_id {
         env.local_ui.insert(OBSERVED_RESTORE.into(), id.into());
@@ -245,13 +247,6 @@ impl SettingsRuntime {
             } else {
                 wire.as_object_mut().unwrap().remove(absent);
             }
-        }
-        // Explicitly enabling auto-close must carry its marker even though
-        // the marker itself is the default and would otherwise be omitted.
-        if self.settings().terminal_settings.auto_close_on_exit
-            && self.settings().auto_close_on_exit_default_migrated
-        {
-            wire["autoCloseOnExitDefaultMigrated"] = true.into();
         }
         normalize_preference_wire(&mut wire);
         // Old GPUI snapshots could contain a complete native settings envelope.
@@ -489,7 +484,7 @@ mod tests {
         vault.replace_payload(legacy).unwrap();
         let mut local = SettingsRuntime::open_in_dir(dir.into()).unwrap();
         let terminal = &local.settings().terminal_settings;
-        assert!(!terminal.auto_close_on_exit);
+        assert!(terminal.auto_close_on_exit);
         assert_eq!(terminal.middle_click_action(), "disabled");
         assert_eq!(terminal.scrollback, 7812);
 
@@ -500,7 +495,7 @@ mod tests {
         let mut outgoing = SyncPayload::default();
         local.export_cloud_preferences(&mut outgoing).unwrap();
         let wire = outgoing.raw_settings_json.as_ref().unwrap();
-        assert_eq!(wire["autoCloseOnExitDefaultMigrated"], true);
+        assert!(wire.get("autoCloseOnExitDefaultMigrated").is_none());
         assert_eq!(wire["terminalSettings"]["middleClickPaste"], true);
 
         let target = tempfile::tempdir().unwrap();

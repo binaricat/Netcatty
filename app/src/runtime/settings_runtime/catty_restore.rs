@@ -27,12 +27,9 @@ fn unchanged(before: &AppSettings, after: &AppSettings, id: &str) -> bool {
 // Only the picker may clear a pending decision. A second restore now sees the
 // replacement endpoint on both sides, which does not imply user consent.
 pub(super) fn check(before: &AppSettings, env: &mut SettingsDiskEnvelope, _dir: &std::path::Path) {
-    // Shared macOS profiles read providers from the already committed desktop
+    // Shared profiles read providers from the already committed desktop
     // view. Matching two reads of that view cannot establish the old address.
-    #[cfg(target_os = "macos")]
     let shared = netcatty_domain::FileVaultStore::desktop_lock_path(_dir).is_some();
-    #[cfg(not(target_os = "macos"))]
-    let shared = false;
     let pref = |key: &str, alias: &str| {
         before
             .ai

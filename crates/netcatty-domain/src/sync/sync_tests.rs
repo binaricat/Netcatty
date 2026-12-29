@@ -506,7 +506,7 @@ mod tests {
             ])
         );
 
-        // Legacy autoCloseOnExit guard: never glue local migration marker onto legacy true
+        // The selected remote value wins independently of unrelated metadata.
         let l_mig: SyncPayload = serde_json::from_value(json!({
             "hosts": [], "keys": [], "snippets": [], "customGroups": [], "syncedAt": 0,
             "settings": {
@@ -525,7 +525,7 @@ mod tests {
         let m_ac = merge_sync_payloads(None, &l_mig, &r_leg, MergeSyncPayloadsOptions::default());
         assert_eq!(
             m_ac.payload.raw_settings_json.as_ref().unwrap()["terminalSettings"]["autoCloseOnExit"],
-            false
+            true
         );
 
         // Migrated explicit opt-in from remote IS kept

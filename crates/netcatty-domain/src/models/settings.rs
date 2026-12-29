@@ -509,8 +509,6 @@ pub struct AppSettings {
     #[serde(default)]
     pub terminal_settings: TerminalSettings,
     #[serde(default)]
-    pub auto_close_on_exit_default_migrated: bool,
-    #[serde(default)]
     pub terminal_side_panel_auto_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_side_panel_auto_open_tab: Option<String>,
@@ -629,7 +627,6 @@ impl Default for AppSettings {
             terminal_font_family: default_terminal_font(),
             terminal_font_size: default_terminal_font_size(),
             terminal_settings: TerminalSettings::default(),
-            auto_close_on_exit_default_migrated: true,
             terminal_side_panel_auto_open: false,
             terminal_side_panel_auto_open_tab: None,
             local_shell_side_panel_auto_open: false,
@@ -665,16 +662,6 @@ impl Default for AppSettings {
             extras: BTreeMap::new(),
         }
     }
-}
-
-/// Reconcile pre-migration snapshots where `autoCloseOnExit: true` was the legacy default
-/// rather than an explicit user choice (#15 #11, `domain/sync.ts:reconcileInboundAutoCloseOnExit`).
-pub fn reconcile_inbound_auto_close_on_exit(settings: &mut AppSettings) {
-    if settings.terminal_settings.auto_close_on_exit && !settings.auto_close_on_exit_default_migrated
-    {
-        settings.terminal_settings.auto_close_on_exit = false;
-    }
-    settings.auto_close_on_exit_default_migrated = true;
 }
 
 /// Local target before platform shell defaults and home expansion. Older native

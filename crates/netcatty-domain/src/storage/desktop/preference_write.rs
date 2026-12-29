@@ -80,8 +80,7 @@ fn encode(db: &Db, key: &str, old: &Value, new: &Value) -> Result<Option<String>
     let next = |v: u64| v.saturating_add(1).max(chrono::Utc::now().timestamp_millis() as u64);
     if key == "netcatty_term_font_size_v1" {
         let raw = db.read_optional(key, || None)?.unwrap_or_default();
-        let version = raw.split('|').nth(1).and_then(|s| s.parse().ok())
-            .or_else(|| serde_json::from_str::<Value>(&raw).ok()?["version"].as_u64());
+        let version = raw.split('|').nth(1).and_then(|s| s.parse().ok());
         return Ok(Some(format!("{}|{}|gpui", new.as_f64().ok_or_else(invalid)?.round(), next(version.unwrap_or(0)))));
     }
     if key == "netcatty_color_v1" {
@@ -133,6 +132,29 @@ impl FileVaultStore {
         for &(key, field) in SYSTEM {
             edit(key, &old["systemPrefs"][field], &new["systemPrefs"][field])?;
         }
+        for (key, field) in [
+            ("netcatty_ai_default_agent_v1", "defaultAgentId"),
+            ("netcatty_ai_permission_mode_v1", "globalPermissionMode"),
+            ("netcatty_ai_tool_integration_mode_v1", "toolIntegrationMode"),
+            ("netcatty_ai_show_terminal_selection_action_v1", "showTerminalSelectionAction"),
+            ("netcatty_ai_command_blocklist_v1", "commandBlocklist"),
+            ("netcatty_ai_command_timeout_v1", "commandTimeout"),
+            ("netcatty_ai_max_iterations_v1", "maxIterations"),
+            ("netcatty_ai_tool_output_max_chars_v1", "toolOutputMaxChars"),
+            ("netcatty_ai_session_message_cap_v1", "sessionMessageCap"),
+            ("netcatty_ai_auto_llm_title_v1", "autoLlmTitle"),
+            ("netcatty_ai_title_model_v1", "titleModel"),
+            ("netcatty_ai_quick_messages_v1", "quickMessages"),
+            ("netcatty_ai_response_idle_timeout_v1", "responseIdleTimeout"),
+            ("netcatty_ai_agent_provider_map_v1", "agentProviderMap"),
+            ("netcatty_ai_agent_model_map_v1", "agentModelMap"),
+            ("netcatty_ai_agent_thinking_map_v1", "agentThinkingMap"),
+        ] {
+            edit(key, &old["ai"][field], &new["ai"][field])?;
+        }
+        for (field, key) in chat::RESELECT {
+            edit(key, before.local_ui.get(field).unwrap_or(&Value::Null), after.local_ui.get(field).unwrap_or(&Value::Null))?;
+        }
         for (key, field) in [("netcatty_app_icon_variant_v1", "appIconVariant"), ("netcatty_remove_top_tabs_drag_area_v1", "removeTopTabsDragArea"), ("netcatty_auto_import_system_known_hosts_v1", "autoImportKnownHosts")] {
             edit(key, &old["appearancePrefs"][field], &new["appearancePrefs"][field])?;
         }
@@ -170,11 +192,6 @@ impl FileVaultStore {
         }
         let opacity = |s: &Value| json!({"opacity":s["windowOpacity"],"preferredOpacity":s["preferredWindowOpacity"]});
         edit("netcatty_window_opacity_v1", &opacity(&old), &opacity(&new))?;
-        for (field, marker) in [("autoCloseOnExit", "netcatty_term_auto_close_exit_migrated_v1"), ("shiftEnterNewlineText", "netcatty_term_shift_enter_newline_migrated_v1")] {
-            if old["terminalSettings"][field] != new["terminalSettings"][field] {
-                edit(marker, &Value::Null, &Value::Bool(true))?;
-            }
-        }
         for key in before.local_ui.keys().chain(after.local_ui.keys()) {
             let a = before.local_ui.get(key).unwrap_or(&Value::Null);
             let b = after.local_ui.get(key).unwrap_or(&Value::Null);
