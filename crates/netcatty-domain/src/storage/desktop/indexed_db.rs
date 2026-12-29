@@ -23,9 +23,11 @@ mod tests;
 type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
 const MAX_ROW: usize = 8 << 20;
-// A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
-// aggregate read, inflated-byte and node limits across all databases.
-const MAX_CHAT: usize = 32 << 20;
+// Electron stores all messages in one row. Two 20 MiB attachments need
+// 53.4 MiB as base64. Bound both external blobs and expanded V8 data, even
+// when Chromium compresses them to a much smaller on-disk representation.
+const MAX_CHAT: usize = 64 << 20;
+const MAX_HISTORY: usize = 128 << 20;
 pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
 
 fn ensure(valid: bool) -> Result<()> {
@@ -348,11 +350,16 @@ impl Decoder<'_> {
 struct Imported {
     migration_completed: bool,
     unreadable_ids: BTreeSet<String>,
+    excluded_chats: usize,
     report: crate::models::DesktopHistoryImport,
     chats: Option<Vec<Value>>,
     replay: BTreeMap<String, String>,
 }
 impl Imported {
+    fn incomplete(&self) -> bool {
+        self.report.skipped_chats > self.excluded_chats || self.report.skipped_replays > 0
+    }
+
     #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
         Self::read_until(root, recovery, None)
@@ -375,10 +382,14 @@ impl Imported {
             chats: chats.map(|_| Vec::new()),
             ..Default::default()
         };
+        // Only extend the history budget after validating LevelDB. Keep the
+        // cost of its files charged and never reset the budget between rows.
+        let limit = if chats.is_some() { MAX_HISTORY } else { MAX_TOTAL };
+        source.remaining += limit - MAX_TOTAL;
         let mut decoder = Decoder {
             source: &mut source,
             rows: &rows,
-            limit: MAX_TOTAL,
+            limit,
             nodes: 500_000,
         };
         let mut mirror = None;
@@ -405,6 +416,12 @@ impl Imported {
             }
             let chat = source_id == chats;
             if chat && excluded.as_ref().map_or(true, |ids| ids.contains(&id)) {
+                // Electron already quarantined these IDs. Report them without
+                // reading them or blocking unrelated uploads. A broken marker
+                // still skips every chat and leaves the import unverified.
+                if excluded.is_ok() {
+                    output.excluded_chats += 1;
+                }
                 output.report.skipped_chats += 1;
                 continue;
             }
@@ -518,7 +535,7 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
     }
     // The reader already isolates unreadable rows and their replay references.
     // As in seed(), leave them in Electron; database/lock errors above still fail.
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
+    if items.incomplete() {
         data.malformed();
     }
     Ok(())
@@ -558,7 +575,7 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
     {
         items.report.selections.clear();
     }
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
+    if items.incomplete() {
         eprintln!(
             "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
             items.report.skipped_chats, items.report.skipped_replays

@@ -316,6 +316,27 @@ fn mixed_address_book_and_invalid_history_rows_are_recoverable_but_missing_manif
             assert_eq!(fresh.import_from(&root, VaultSnapshot::default, |_| false).unwrap().unwrap().imported_hosts, 2);
             assert!(FileVaultStore::desktop_import_incomplete(fresh.root_dir()));
             assert_eq!(fs::read(&wal).unwrap(), fragment(&batch));
+            if table == "sessions" {
+                // An Electron quarantine covers exactly its own ID. A broken
+                // marker or an unrelated exclusion must not bless this row.
+                for (case, marker, incomplete) in [
+                    ("invalid", "{", true),
+                    ("other", r#"{"quarantinedIds":["y"]}"#, true),
+                    ("quarantined", r#"{"quarantinedIds":["x"]}"#, false),
+                ] {
+                    install_fixture(&root, &[
+                        ("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"a.invalid"}]"#),
+                        ("netcatty_ai_sessions_idb_recovery_v1", marker),
+                    ]);
+                    let store = FileVaultStore::with_dir(dir.join(case));
+                    store.import_from(&root, VaultSnapshot::default, |_| false).unwrap();
+                    assert_eq!(FileVaultStore::desktop_import_incomplete(store.root_dir()), incomplete);
+                    let snapshot = store.load_snapshot().unwrap();
+                    assert_eq!(snapshot.desktop_history_import.unwrap().skipped_chats, 1);
+                    assert!(snapshot.payload.ai_sessions.unwrap_or_default().is_empty());
+                }
+                write_private_file(&log, &hosts_log("a"));
+            }
         }
         fs::rename(&idb, dir.join("saved-idb")).unwrap();
         assert!(import().unwrap().is_some());

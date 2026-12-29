@@ -72,6 +72,29 @@ fn rejects_bad_lengths_and_unknown_wire_values() {
     assert!(blink::decode(&body, &mut 1024, &mut 100, MAX_ROW).is_err());
 }
 
+#[test]
+fn compressed_chat_attachments_share_one_expansion_budget() {
+    // V8 array of two 17 MiB base64 strings, each below Electron's file cap.
+    let mut wire = vec![0xff, 21, 0xfe];
+    wire.resize(15, 0);
+    wire.extend([0xff, 16, b'A', 2]);
+    for byte in [b'A', b'B'] {
+        wire.extend([b'"', 0x80, 0x80, 0xc0, 0x08]);
+        wire.resize(wire.len() + (17 << 20), byte);
+    }
+    wire.extend([b'$', 0, 2]);
+    let mut compressed = vec![0xff, 0x11, 2];
+    compressed.extend(snap::raw::Encoder::new().compress_vec(&wire).unwrap());
+    drop(wire);
+    let mut remaining = MAX_HISTORY;
+    let mut nodes = 500_000;
+    for _ in 0..3 {
+        let row = blink::decode(&compressed, &mut remaining, &mut nodes, MAX_CHAT).unwrap();
+        assert_eq!(row[1].as_str().unwrap().len(), 17 << 20);
+    }
+    assert!(blink::decode(&compressed, &mut remaining, &mut nodes, MAX_CHAT).is_err());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "Requires NETCATTY_TEST_ELECTRON. Uses a new temporary profile only."]

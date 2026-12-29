@@ -278,6 +278,13 @@ impl FileVaultStore {
         {
             return Ok(());
         }
+        // The generic merge preserves absent keys. A fully recovered history
+        // omits its report, so retire the previous warning after a repair.
+        if doc.get("desktopHistoryImport").is_none()
+            && local.get("desktopHistoryImport") == before.get("desktopHistoryImport")
+        {
+            local.as_object_mut().ok_or_else(invalid)?.remove("desktopHistoryImport");
+        }
         // A repaired source may now provide a usable host for a draft. Move
         // only presentation edits across. A local target edit must never
         // inherit credentials or routing authority from the old address.
