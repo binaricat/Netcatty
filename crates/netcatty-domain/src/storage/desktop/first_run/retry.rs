@@ -151,16 +151,16 @@ impl FileVaultStore {
         // Chromium when none of the independent consumers still need it.
         let sources_done = self.root_dir.join(".electron-metadata-v1");
         let sources_pending = !sources_done.try_exists().map_err(|_| invalid())?;
-        if !sources_pending
-            || self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?
+        if self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?
             || !root.join("Local Storage/leveldb/CURRENT").is_file()
         {
             return Ok(());
         }
         let _settings = self.settings_guard()?;
-        let settings: Value = serde_json::from_slice(&read(&self.root_dir.join(SETTINGS_FILE_NAME))?)
+        let mut settings: Value = serde_json::from_slice(&read(&self.root_dir.join(SETTINGS_FILE_NAME))?)
             .map_err(|_| invalid())?;
-        if !settings["settings"].is_object()
+        let prefs_pending = settings["localUi"].get("desktopDevicePreferencesV1").is_none();
+        if (!sources_pending && !prefs_pending) || !settings["settings"].is_object()
             || settings["settings"].get("appLockEnabled").is_some_and(|v| v != false)
             || !settings["appLockVerifier"].is_null() || !unlocked(root)?
         {
@@ -202,6 +202,31 @@ impl FileVaultStore {
             return Ok(());
         }
         if !unlocked(root)? { return Ok(()); }
+
+        if prefs_pending && snapshot.local_restore_id.is_none() {
+            let mut unpacked = settings.clone();
+            electron::unpack_settings(&mut unpacked)?;
+            let mut prefs: SettingsDiskEnvelope = serde_json::from_value(unpacked).map_err(|_| invalid())?;
+            preferences::backfill(&db, &mut prefs)?;
+            // Patch only device keys. Do not reserialize unrelated packed fields.
+            settings["localUi"] = json!(prefs.local_ui);
+            if let Some(system) = prefs.settings.extras.get("systemPrefs") {
+                settings["settings"]["systemPrefs"] = system.clone();
+            }
+            let terminal = if settings.get("localStorage").is_some() {
+                &mut settings["localStorage"]["netcatty_term_settings_v1"]
+            } else {
+                &mut settings["settings"]["terminalSettings"]
+            };
+            for key in ["hibernateReplayChunkBytes", "hibernatePreferWasmSerialize"] {
+                if let Some(value) = prefs.settings.terminal_settings.extras.get(key) {
+                    terminal[key] = value.clone();
+                }
+            }
+            if !unlocked(root)? { return Ok(()); }
+            Self::write_atomic(&self.root_dir.join(SETTINGS_FILE_NAME),
+                &serde_json::to_vec_pretty(&settings).map_err(|_| invalid())?)?;
+        }
 
         // Only the missing source table is eligible. An existing empty table
         // means the user detached it, not that this upgrade missed it.

@@ -429,6 +429,45 @@ fn explicit_port_repair_revalidates_the_original_route_and_survives_retry() {
 }
 
 #[test]
+fn existing_device_preferences_repair_once_after_metadata_completion() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    let store = FileVaultStore::with_dir(native.clone());
+    install_fixture(&root, &[
+        ("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"a.invalid","username":"alice","port":22}]"#),
+        ("netcatty_term_settings_v1", r#"{"hibernateReplayChunkBytes":8192,"hibernatePreferWasmSerialize":true}"#),
+        ("netcatty_toggle_window_hotkey_v1", ""),
+    ]);
+    let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    import().unwrap();
+    store.confirm_desktop_import().unwrap();
+    let path = native.join(SETTINGS_FILE_NAME);
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let mut old = read();
+    assert_eq!(old["localUi"]["desktopDevicePreferencesV1"], true);
+    old["localUi"].as_object_mut().unwrap().remove("desktopDevicePreferencesV1");
+    old["revision"] = json!(7);
+    old["settings"]["systemPrefs"] = json!({"globalHotkeyEnabled":true,"restorePreviousSession":false});
+    let key = "netcatty_term_settings_v1";
+    old["localStorage"][key].as_object_mut().unwrap().remove("hibernateReplayChunkBytes");
+    old["localStorage"][key]["hibernatePreferWasmSerialize"] = json!(false);
+    old["localStorage"][key]["futureSetting"] = json!(0);
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    write_private_file(&native.join(".electron-metadata-v1"), b"1");
+    assert!(import().is_none());
+    old["localUi"]["desktopDevicePreferencesV1"] = json!(true);
+    old["settings"]["systemPrefs"]["globalHotkeyEnabled"] = json!(false);
+    old["localStorage"][key]["hibernateReplayChunkBytes"] = json!(8192);
+    assert_eq!(read(), old);
+    old["localStorage"][key].as_object_mut().unwrap().remove("hibernateReplayChunkBytes");
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(import().is_none());
+    assert_eq!(read(), old);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn managed_metadata_survives_upgrade_without_granting_file_access_or_replaying_deletions() {
     for partial in [false, true] {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
