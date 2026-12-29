@@ -7,8 +7,10 @@ mod site_icons;
 
 mod tabs;
 
+const DRAWER_WIDTH: f32 = 380.0;
+
 pub(super) fn browser_tile_columns(width: f32, drawer: bool) -> u16 {
-    let drawer_width = if drawer { 380.0 } else { 0.0 };
+    let drawer_width = if drawer { DRAWER_WIDTH } else { 0.0 };
     let available = (width - drawer_width - 32.0).max(0.0);
     ((available + 4.0) / 114.0).floor().max(1.0) as u16
 }
@@ -80,6 +82,11 @@ pub fn render_host_browser_panel(
     let has_url = !state.url.trim().is_empty();
     let is_loading = active_tab.is_some_and(|t| t.loading) || state.loading;
     let connected=state.route==BrowserRouteStatus::Connected;
+    // Keep live webview bounds intact, but don't squeeze the start page into a sliver.
+    let drawer_only = state.bookmarks_open
+        && !(connected && has_url)
+        && pane_width < DRAWER_WIDTH + crate::chrome::side_panel::state::TERMINAL_SIDE_PANEL_MIN_WIDTH;
+    let show_start_page = connected && !has_url && !drawer_only;
     let messages = crate::chrome::i18n::Messages::current(cx);
     let on_bm_toggle = dispatch.clone();
     let retry_route=dispatch.clone();
@@ -98,7 +105,7 @@ pub fn render_host_browser_panel(
     let tab_strip = tabs::render(state, tokens, pane_width, dispatch.clone(), window, cx);
 
     // Virtualized Speed Dial bookmarks grid, Bookmarks drawer list, and Downloads popover
-    let speed_dial_grid = (connected && !has_url && !state.bookmarks.is_empty()).then(|| {
+    let speed_dial_grid = (show_start_page && !state.bookmarks.is_empty()).then(|| {
         bookmarks::render_speed_dial_grid(
             &state.bookmarks,
             pane_width,
@@ -299,14 +306,14 @@ pub fn render_host_browser_panel(
                         .min_h_0()
                         .min_w_0()
                         .overflow_hidden()
-                        .when(!connected,|el|el.child(div().id("hb-route-state").debug_selector(||"hb-route-state".into())
+                        .when(!connected && !drawer_only,|el|el.child(div().id("hb-route-state").debug_selector(||"hb-route-state".into())
                             .size_full().p(px(24.)).flex().flex_col().items_center().justify_center().gap(px(12.))
                             .text_center().text_size(px(12.)).text_color(muted)
                             .child(messages.text(match state.route {BrowserRouteStatus::Connecting=>"terminal.browser.connecting",BrowserRouteStatus::Unsupported=>"terminal.browser.sshOnly",_=>"terminal.browser.disconnected"}))
                             .when(state.route==BrowserRouteStatus::Disconnected,|d|d.child(NcButton::new("hb-route-retry",&ui)
                                 .size(NcButtonSize::Sm).variant(NcButtonVariant::Secondary).label(messages.text("terminal.browser.retry"))
                                 .on_click(move|_,w,cx|retry_route(SidePanelAction::BrowserToggleSocks5,w,cx))))))
-                        .when(connected && !has_url, |el| {
+                        .when(show_start_page, |el| {
                             el.p(px(16.0))
                                 .flex()
                                 .flex_col()
@@ -377,7 +384,7 @@ pub fn render_host_browser_panel(
                     el.child(
                         div()
                             .id("hb-bookmarks-drawer")
-                            .w(px(380.0))
+                            .when_else(drawer_only, |el| el.w_full(), |el| el.w(px(DRAWER_WIDTH)))
                             .max_w_full()
                             .h_full()
                             .flex_shrink_0()
