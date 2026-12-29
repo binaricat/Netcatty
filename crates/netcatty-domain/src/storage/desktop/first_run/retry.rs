@@ -166,11 +166,9 @@ impl FileVaultStore {
         {
             return Ok(());
         }
-        let mut vault: Value = serde_json::from_slice(&read(&self.vault_file_path())?)
+        let packed = read(&self.vault_file_path())?;
+        let snapshot: VaultSnapshot = serde_json::from_value(self.read_json(&packed)?)
             .map_err(|_| invalid())?;
-        let mut unpacked = vault.clone();
-        electron::unpack(&mut unpacked)?;
-        let snapshot: VaultSnapshot = serde_json::from_value(unpacked).map_err(|_| invalid())?;
         let missing_sources = sources_pending && snapshot.local_restore_id.is_none()
             && !snapshot.payload.extras.contains_key("managedSources")
             && snapshot.payload.hosts.iter().any(|h| h.managed_source_id.is_some())
@@ -223,6 +221,7 @@ impl FileVaultStore {
         if !sources.is_empty() {
             if !unlocked(root)? { return Ok(()); }
             // Patch the packed document so even encrypted bytes remain unchanged.
+            let mut vault: Value = serde_json::from_slice(&packed).map_err(|_| invalid())?;
             vault["payload"]["managedSources"] = sources.into();
             Self::write_atomic(&self.vault_file_path(), &serde_json::to_vec_pretty(&vault).map_err(|_| invalid())?)?;
         }
