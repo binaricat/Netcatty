@@ -2,7 +2,7 @@
 //! exclusive handle on LOCK, and reject links, junctions and reparse points.
 use super::*;
 mod credentials;
-pub(super) use credentials::decrypt_field;
+pub(super) use credentials::{decrypt_field, encrypt_field};
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},
@@ -13,6 +13,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     MOVEFILE_WRITE_THROUGH,
 };
+
+pub(super) fn protection_available(state: &[u8]) -> bool {
+    credentials::cipher(state).is_ok()
+}
 
 pub(super) fn check_directory(path: &Path) -> Result<(), ()> {
     let meta = fs::symlink_metadata(path).map_err(|_| ())?;
