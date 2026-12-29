@@ -171,6 +171,7 @@ mod tests {
         };
         let original = read();
         let mut snapshot = runtime.load_session_restore().unwrap();
+        assert_eq!(snapshot.workspaces["grid"].root.collect_session_ids(), ["a", "b"]);
         snapshot.saved_at_ms += 1;
         runtime.publish_session_base(snapshot).unwrap();
         assert_eq!(read(), original);
