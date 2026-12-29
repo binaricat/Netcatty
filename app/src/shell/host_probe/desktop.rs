@@ -675,7 +675,7 @@ mod tests {
                             CertProtocol::Rdp,
                             "127.0.0.1",
                             13389,
-                            "AA:BB:CC",
+                            &"ab".repeat(32),
                             None,
                             None,
                             None,
