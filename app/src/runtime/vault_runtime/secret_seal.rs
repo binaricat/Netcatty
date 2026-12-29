@@ -1,6 +1,5 @@
 //! At-rest protection for `SshKey.private_key` (`11a1-054`), `Host.totp.uri` (`11a1-053`),
-//! unreadable `enc:v1:` / sealed-marker preservation (`11a1-052`), boot quarantine for legacy
-//! biometric/WebAuthn key records (`10c-177`), and dedicated side store for `ConnectionLog`
+//! unreadable `enc:v1:` / sealed-marker preservation (`11a1-052`), and dedicated side store for `ConnectionLog`
 //! terminal replay blobs (`11a1-046`).
 
 use std::collections::HashSet;
@@ -18,7 +17,6 @@ pub(crate) const KEY_PRIVATE_KEY_MARKER: &str = "gpuiKeyPrivateKey";
 pub(crate) const HOST_TOTP_URI_MARKER: &str = "gpuiHostTotpUri";
 pub(crate) const LOG_TERMINAL_DATA_BLOB_MARKER: &str = "gpuiTerminalDataBlob";
 pub(crate) const CONNECTION_LOG_BLOBS_DIR: &str = "connection-log-blobs";
-pub(crate) const LEGACY_KEYS_FILE: &str = "legacy-keys.json";
 
 pub(crate) fn key_private_key_slot(id: &str) -> String {
     format!("key:{id}:private-key")
@@ -33,89 +31,7 @@ fn has_bool_marker(extras: &std::collections::BTreeMap<String, Value>, key: &str
 }
 
 // ---------------------------------------------------------------------------
-// 1. Legacy Biometric / Passkey / WebAuthn Key Boot Quarantine (`10c-177`)
-// ---------------------------------------------------------------------------
-
-pub(crate) fn is_legacy_unsupported_key_json(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    if let Some(source) = obj.get("source").and_then(Value::as_str) {
-        if matches!(source, "biometric" | "fido2" | "passkey") {
-            return true;
-        }
-    }
-    obj.contains_key("credentialId")
-        || obj.contains_key("rpId")
-        || obj.contains_key("userVerification")
-}
-
-/// Inspect `vault.json` before typed deserialization and quarantine any legacy
-/// unsupported biometric/fido2/passkey/WebAuthn key records into `legacy-keys.json`
-/// so boot never fails on legacy Electron key records (`10c-177`).
-pub(crate) fn quarantine_legacy_keys_on_disk(store: &FileVaultStore) -> Result<usize, DomainError> {
-    let vault_path = store.vault_file_path();
-    if !vault_path.exists() {
-        return Ok(0);
-    }
-    let Ok(bytes) = fs::read(&vault_path) else {
-        return Ok(0);
-    };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(0);
-    };
-    let has_legacy = parsed
-        .pointer("/payload/keys")
-        .and_then(Value::as_array)
-        .is_some_and(|keys| keys.iter().any(is_legacy_unsupported_key_json));
-    if !has_legacy {
-        return Ok(0);
-    }
-
-    let mut quarantined: Vec<Value> = Vec::new();
-    store.edit_snapshot_fields(|json| {
-        if let Some(keys) = json
-            .get_mut("payload")
-            .and_then(|p| p.get_mut("keys"))
-            .and_then(Value::as_array_mut)
-        {
-            let mut keep = Vec::with_capacity(keys.len());
-            for entry in keys.drain(..) {
-                if is_legacy_unsupported_key_json(&entry) {
-                    quarantined.push(entry);
-                } else {
-                    keep.push(entry);
-                }
-            }
-            *keys = keep;
-        }
-        Ok(())
-    })?;
-
-    if !quarantined.is_empty() {
-        append_legacy_keys_file(store.root_dir(), &quarantined)?;
-    }
-    Ok(quarantined.len())
-}
-
-fn append_legacy_keys_file(root_dir: &Path, incoming: &[Value]) -> Result<(), DomainError> {
-    let path = root_dir.join(LEGACY_KEYS_FILE);
-    let mut existing: Vec<Value> = fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
-        .unwrap_or_default();
-    for item in incoming {
-        if !existing.contains(item) {
-            existing.push(item.clone());
-        }
-    }
-    let bytes = serde_json::to_vec_pretty(&existing)
-        .map_err(|e| DomainError::Storage(format!("serialize legacy-keys.json: {e}")))?;
-    write_atomic_private(&path, &bytes)
-}
-
-// ---------------------------------------------------------------------------
-// 2. Connection-Log Replay Blob Side Store (`11a1-046`)
+// 1. Connection-Log Replay Blob Side Store (`11a1-046`)
 // ---------------------------------------------------------------------------
 
 pub(crate) fn log_blobs_dir(root_dir: &Path) -> PathBuf {
@@ -162,47 +78,16 @@ pub(crate) fn clear_log_replay(log: &mut ConnectionLog) {
     log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
 }
 
-/// Externalize `terminal_data` replay blobs out of `logs` into `<root_dir>/connection-log-blobs/`
-/// and prune orphaned blob files no longer referenced by any retained log (`11a1-046`).
-pub(crate) fn externalize_connection_log_blobs(
-    root_dir: &Path,
-    logs: &mut [ConnectionLog],
-) -> Result<(), DomainError> {
-    let mut keep_filenames: HashSet<String> = HashSet::new();
-    for log in logs.iter_mut() {
-        if let Some(data) = log.terminal_data.take() {
-            write_log_blob(root_dir, &log.id, &data)?;
-            log.extras
-                .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-            if let Some(name) = log_blob_path(root_dir, &log.id)
-                .file_name()
-                .and_then(|s| s.to_str())
-            {
-                keep_filenames.insert(name.to_string());
-            }
-        } else {
-            log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
-        }
-    }
-    prune_orphan_log_blobs(root_dir, &keep_filenames);
-    Ok(())
-}
-
-/// Write only in-memory `terminal_data` blobs and project to their on-disk marker
-/// shape WITHOUT pruning. Native marker-only rows already own their sidecar; the
-/// shared Electron adapter retains its prior hydrate-then-project behavior.
+/// Native marker-only rows already own their sidecar. Prune only after commit.
 pub(crate) fn write_connection_log_blobs_and_project(
     root_dir: &Path,
     logs: &mut [ConnectionLog],
-    preserve_markers: bool,
 ) -> Result<(), DomainError> {
     for log in logs.iter_mut() {
         if let Some(data) = log.terminal_data.take() {
             write_log_blob(root_dir, &log.id, &data)?;
             log.extras
                 .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        } else if !preserve_markers {
-            log.extras.remove(LOG_TERMINAL_DATA_BLOB_MARKER);
         }
     }
     Ok(())
@@ -224,32 +109,6 @@ pub(crate) fn prune_committed_connection_log_blobs(store: &FileVaultStore) {
     });
 }
 
-/// Finalize merged on-disk `connection_logs` after 3-way merge: write any remaining
-/// inline `terminal_data` blobs and prune only blobs unreferenced by any retained marker.
-pub(crate) fn finalize_connection_log_blobs(
-    root_dir: &Path,
-    logs: &mut [ConnectionLog],
-) -> Result<(), DomainError> {
-    let mut keep_filenames: HashSet<String> = HashSet::new();
-    for log in logs.iter_mut() {
-        if let Some(data) = log.terminal_data.take() {
-            write_log_blob(root_dir, &log.id, &data)?;
-            log.extras
-                .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        }
-        if has_bool_marker(&log.extras, LOG_TERMINAL_DATA_BLOB_MARKER) {
-            if let Some(name) = log_blob_path(root_dir, &log.id)
-                .file_name()
-                .and_then(|s| s.to_str())
-            {
-                keep_filenames.insert(name.to_string());
-            }
-        }
-    }
-    prune_orphan_log_blobs(root_dir, &keep_filenames);
-    Ok(())
-}
-
 /// Strip `terminal_data` in-place to the on-disk shape (without touching disk files),
 /// used to compare `before` / `local` / `latest` cleanly during 3-way merges.
 pub(crate) fn project_connection_logs_for_disk(logs: &mut [ConnectionLog]) {
@@ -257,17 +116,6 @@ pub(crate) fn project_connection_logs_for_disk(logs: &mut [ConnectionLog]) {
         if log.terminal_data.take().is_some() {
             log.extras
                 .insert(LOG_TERMINAL_DATA_BLOB_MARKER.into(), Value::Bool(true));
-        }
-    }
-}
-
-/// Hydrate `terminal_data` from `<root_dir>/connection-log-blobs/` into memory.
-/// Missing or corrupt blob files recover gracefully as `None` without failing vault load.
-pub(crate) fn hydrate_connection_log_blobs(root_dir: &Path, logs: &mut [ConnectionLog]) {
-    for log in logs.iter_mut() {
-        if log.terminal_data.is_none() && has_bool_marker(&log.extras, LOG_TERMINAL_DATA_BLOB_MARKER)
-        {
-            log.terminal_data = read_log_blob(root_dir, &log.id);
         }
     }
 }
@@ -286,7 +134,7 @@ fn prune_orphan_log_blobs(root_dir: &Path, keep_filenames: &HashSet<String>) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. SSH Key `private_key` & Host `totp.uri` At-Rest Sealing (`11a1-052/053/054`)
+// 2. SSH Key `private_key` & Host `totp.uri` At-Rest Sealing (`11a1-052/053/054`)
 // ---------------------------------------------------------------------------
 
 /// Strip plaintext `SshKey.private_key` and `Host.totp.uri` into their on-disk
@@ -440,4 +288,3 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
 #[cfg(test)]
 #[path = "secret_seal_tests.rs"]
 mod tests;
-

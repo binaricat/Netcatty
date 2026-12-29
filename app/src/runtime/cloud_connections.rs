@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod cleanup;
+pub(super) mod desktop;
 pub(crate) mod plugin;
 pub(crate) use cleanup::publish_plugin;
 
@@ -22,34 +23,17 @@ pub struct Connection {
 }
 
 pub fn list(settings: &SettingsRuntime) -> BTreeMap<String, Connection> {
-    settings.local_ui(KEY).unwrap_or_default()
-}
-
-/// Imported auto-sync preferences don't authorize a first transfer. Independent
-/// providers can continue, but a replica must never run with a partial roster.
-pub(crate) fn automatic(settings: &SettingsRuntime, replica: bool) -> BTreeMap<String, Connection> {
-    let mut connections = list(settings);
-    if settings.local_ui::<serde_json::Value>("desktopSyncDrafts").is_some() {
-        let total = connections.len();
-        connections.retain(|_, c| c.last_sync_ms.is_some() && c.last_version.is_some());
-        if replica && connections.len() != total { connections.clear(); }
+    let mut rows: BTreeMap<String, Connection> = settings.local_ui(KEY).unwrap_or_default();
+    if let Some(sync)=netcatty_domain::storage::DesktopSync::at(settings.root_dir()) {
+        rows.retain(|id,_|netcatty_domain::models::is_plugin_cloud_provider_id(id));
+        for (id,credential_slot,row) in sync.connections(){
+            let name=match id {"github"=>"GitHub Gist","google"=>"Google Drive","onedrive"=>"OneDrive","webdav"=>"WebDAV",_=>"S3 Compatible"};
+            rows.insert(id.into(),Connection{name:name.into(),credential_slot,
+                account:row["account"]["email"].as_str().or_else(||row["account"]["name"].as_str()).map(str::to_owned),
+                last_version:row["lastSyncVersion"].as_u64(),last_sync_ms:row["lastSync"].as_u64()});
+        }
     }
-    connections
-}
-
-#[test]
-fn desktop_sync_waits_only_for_unverified_independent_connections() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
-    settings.update_local_ui::<BTreeMap<String, Connection>>(KEY, |rows| {
-        rows.insert("webdav".into(), Connection::default());
-        rows.insert("s3".into(), Connection { last_sync_ms: Some(42), last_version: Some(7), ..Default::default() });
-    }).unwrap();
-    assert_eq!(automatic(&settings, false).len(), 2);
-    settings.update_local_ui::<serde_json::Value>("desktopSyncDrafts", |v| *v = serde_json::json!({"webdav":{}})).unwrap();
-    assert_eq!(automatic(&settings, false).into_keys().collect::<Vec<_>>(), ["s3"]);
-    assert!(automatic(&settings, true).is_empty());
-    assert_eq!(list(&settings).len(), 2);
+    rows
 }
 
 #[cfg(test)]
@@ -71,6 +55,10 @@ pub(crate) fn save_connection<T: Serialize>(
         let snapshot = list(settings).remove(id);
         let expected = expected_slot.or_else(|| snapshot.as_ref().map(|c| c.credential_slot.as_str()));
         return cleanup::publish(settings, vault, id, expected, Some((credentials, state)));
+    }
+    if let Some(sync)=netcatty_domain::storage::DesktopSync::at(settings.root_dir()) {
+        let creds=serde_json::to_value(credentials).and_then(serde_json::from_value).map_err(|_|DomainError::DecryptionFailed)?;
+        return sync.save_connection(id,expected_slot,Some(desktop::row(id,&creds,&state,expected_slot.is_some())?));
     }
     let slot = format!("{id}/{}", uuid::Uuid::new_v4());
     vault.store_cloud_credentials(&slot, credentials)?;
@@ -112,6 +100,9 @@ pub fn disconnect(
     let expected = snapshot.as_ref().map(|c| c.credential_slot.as_str());
     if netcatty_domain::models::is_plugin_cloud_provider_id(id) {
         return publish_plugin(settings, vault, id, expected, None);
+    }
+    if let Some(sync)=netcatty_domain::storage::DesktopSync::at(settings.root_dir()) {
+        return sync.save_connection(id,expected,None);
     }
     cleanup::remove_builtin(settings, vault, id, expected)
 }

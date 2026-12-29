@@ -66,7 +66,7 @@ pub(super) fn section(owner: WindowId, draft: &HostAsideInteractiveState, ui: &U
         .child(NcInput::new(&input, ui).right_padding(px(64.)).aria_label(password))
         .child(div().absolute().top_0().right(px(8.)).h_full().flex().items_center().gap(px(2.))
             .when(show_clear, |actions| actions.child(action("serial-password-clear", clear, IconName::X, 14., ui)
-                .tooltip(move |w, cx| Tooltip::new(clear).build(w, cx))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(clear).build(w, cx))
                 .on_click(move |_, window, cx| {
                     UiInputRegistry::set_value(PASSWORD, "", window, cx);
                     HostAsideInteractiveState::update(owner, cx, |draft| {

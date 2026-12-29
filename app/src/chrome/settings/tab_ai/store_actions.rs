@@ -18,7 +18,7 @@ pub struct ProviderEditorSession {
     pub openai_api: OpenAiApiFormat,
     pub icon_id: String,
     pub icon_data_url: String,
-    pub skip_tls_verify: bool,
+    pub tls_base: Option<String>,
     pub model_context_windows: BTreeMap<String, u64>,
     pub reasoning_effort: String,
     pub header_rows: Vec<HeaderRow>,
@@ -456,7 +456,7 @@ pub(super) fn open_provider_config_editor(
         ),
         icon_id: provider.icon_id.clone().unwrap_or_default(),
         icon_data_url: provider.icon_data_url.clone().unwrap_or_default(),
-        skip_tls_verify: provider.skip_tls_verify,
+        tls_base: provider.tls_exception_base().map(|_| base_url_init.trim().to_owned()),
         model_context_windows: provider.model_context_windows.clone(),
         reasoning_effort: ap.reasoning_effort.unwrap_or_default(),
         header_rows: Vec::new(),
@@ -647,6 +647,8 @@ pub(super) fn trigger_model_discovery_fetch(input_owner: gpui_kit::WindowId,
         if resolved_base.is_empty() {
             return None;
         }
+        let skip_tls = ed.tls_base.as_deref() == Some(raw_base_url.trim())
+            && custom_tls_base(ed.preset_id, &resolved_base);
         let rows = read_header_rows_from_inputs(input_owner, &ed.header_rows, &*cx);
         let custom_headers = parse_provider_header_rows(&rows).ok()?;
         let headers_valid = !ed.headers_loading && !ed.headers_load_error;
@@ -669,7 +671,7 @@ pub(super) fn trigger_model_discovery_fetch(input_owner: gpui_kit::WindowId,
                 None
             },
             resolved_style,
-            ed.skip_tls_verify,
+            skip_tls,
         );
         ed.discovery.sync_discovery_key(dkey);
         if ed.is_decrypting || ed.key_unread || !headers_valid { return None; }
@@ -688,7 +690,7 @@ pub(super) fn trigger_model_discovery_fetch(input_owner: gpui_kit::WindowId,
             url,
             req_headers,
             resolved_style,
-            ed.skip_tls_verify,
+            skip_tls,
         ))
     });
 

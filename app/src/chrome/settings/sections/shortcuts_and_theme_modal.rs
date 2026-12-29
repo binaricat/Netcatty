@@ -103,7 +103,7 @@ fn shortcut_action(id: String, label: &'static str, button: NcButton) -> impl In
     div()
         .id(SharedString::from(id))
         .flex_shrink_0()
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .child(button)
 }
 

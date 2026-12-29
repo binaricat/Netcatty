@@ -38,7 +38,7 @@ pub(super) fn navigation(
             .cursor_pointer()
             .hover(move |s| s.bg(hover).text_color(fg))
             .focus_visible(move |s| s.bg(hover))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)),
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx)),
         label,
         action,
         dispatch,

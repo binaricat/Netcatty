@@ -21,7 +21,7 @@ impl SyncRuntime {
     ) -> Result<Vec<VerifiedProvider>, DomainError> {
         use netcatty_domain::convergent_sync::state::merge_convergent_sync_states;
         self.validate_key(key)?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let mut records = Records::default();
         let mut copies = Vec::new();
         let mut canonical = None;
@@ -52,7 +52,7 @@ impl SyncRuntime {
             &records,
             CloudSyncStrategy::PreferCloud,
         )?;
-        if !legacy::same_cloud_content(&self.migration_local(&vault.cloud_payload()?)?, &local) {
+        if !legacy::same_cloud_content(&self.migration_local(&vault.cloud_payload_with_chats(self.include_chat_history)?)?, &local) {
             return Err(blocked(
                 "Local data changed during recovery. Review the vault again.",
             ));

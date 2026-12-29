@@ -95,7 +95,7 @@ impl RenderOnce for Toggle {
                     })
                     .focus_visible(|s| s.bg(tokens.accent))
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(label).build(w, cx)
                     })
                     .child(Icon::new(IconName::Download).size(px(14.))),
                 label,
@@ -173,7 +173,7 @@ fn file_actions(
                 .aria_label(t.text("terminal.browser.more"))
                 .hover(move |s| s.bg(hover).text_color(active))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(t.text("terminal.browser.more"))
+                    netcatty_ui::controls::text_tooltip(t.text("terminal.browser.more"))
                         .build(w, cx)
                 })
                 .child(Icon::new(IconName::Ellipsis).size(px(13.)))
@@ -296,7 +296,7 @@ fn download_icon_button(
             .rounded(px(6.))
             .cursor_pointer()
             .child(Icon::new(icon).size(px(if cmd == "open-folder" { 14. } else { 13. })))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)),
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx)),
         label,
         SidePanelAction::BrowserDownloadCommand(cmd, id.to_owned()),
         dispatch,
@@ -358,7 +358,7 @@ fn render_download_row(
                 .id("filename")
                 .truncate()
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(filename.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(filename.clone()).build(w, cx)
                 })
                 .text_size(px(12.))
                 .line_height(px(16.))

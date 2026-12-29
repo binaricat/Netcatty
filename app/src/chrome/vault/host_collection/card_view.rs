@@ -287,12 +287,17 @@ pub(super) fn render_grouped_host_cards<V: 'static>(
         }
     }
     viewport.rows(Section::Hosts,rows.len(),3,height,0.,|i,cx|match &rows[i]{
-        Row::Header(name,count)=>div().w_full().h_full().flex().items_center().gap(px(8.)).border_b_1().border_color(tokens.border.alpha(0.40)).text_color(tokens.muted_foreground)
-            .child(Icon::new(IconName::FolderTree).size(px(14.))).child(name.clone()).child(format!("({count})")).into_any_element(),
+        // Leave the grid gap below the divider inside the existing virtual row.
+        Row::Header(name,count)=>div().w_full().h_full()
+            .when(grid, |header| header.h(px(height(i) - 12.)).pt(px(4.)))
+            .flex().items_center().gap(px(8.)).border_b_1().border_color(tokens.border.alpha(0.40)).text_color(tokens.muted_foreground)
+            .child(Icon::new(IconName::FolderTree).size(px(14.)))
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .child(div().flex_shrink_0().child(format!("({count})")))
+            .into_any_element(),
         Row::Hosts(items)=>{
             let cards=items.iter().map(|host|viewport.card(view_mode,"grouped",&host.id,render_vault_host_card(tokens,viewport,host,host_meta.get(&host.id).copied().unwrap_or_default(),view_mode,multi_select_mode,checkbox_focus,selected_host_ids,on_action.clone(),window,cx))).collect::<Vec<_>>();
             if grid{netcatty_ui::vault::grid_row(cards,cols,messages.is_rtl()).into_any_element()}else{div().w_full().children(cards).into_any_element()}
         }
     },cx)
 }
-

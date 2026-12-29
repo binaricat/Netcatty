@@ -88,7 +88,7 @@ async fn telemetry_direct_connect_probe_targets_only_loopback_and_stops_on_drop(
 async fn telemetry_vnc_fence_negotiates_matches_and_rejects_oversized_frames() {
     assert!(build_vnc_set_encodings(None, None).contains(&-312));
     let fence = Fence::default();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(1);
     assert!(fence.request().is_none());
     let counters = Arc::new(Mutex::new(Counters::default()));
     fence.0.lock().counter = Some(counters.clone());

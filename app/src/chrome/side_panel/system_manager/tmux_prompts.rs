@@ -1,6 +1,5 @@
 use super::super::state::TmuxPrompt;
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
 use netcatty_ui::prelude::{NcButton, NcButtonVariant, NcCodeEditor, NcDialog};
 
 pub(super) fn prompt_button(
@@ -33,7 +32,7 @@ pub(super) fn prompt_button(
         .items_center()
         .justify_center()
         .text_color(muted)
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .when(busy, |el| el.opacity(0.4))
         .when(!busy, |el| {
             el.cursor_pointer()

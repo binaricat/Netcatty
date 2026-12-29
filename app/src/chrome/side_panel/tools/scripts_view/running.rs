@@ -72,13 +72,7 @@ fn render_run_row(
     } else {
         messages.text("scripts.running.unnamed").to_owned()
     };
-    let status_key = match run.status {
-        ScriptRunStatus::Running => "scripts.running.status.running",
-        ScriptRunStatus::Paused => "scripts.running.status.paused",
-        ScriptRunStatus::Completed => "scripts.running.status.completed",
-        ScriptRunStatus::Stopped => "scripts.running.status.failed",
-    };
-    let mut meta_parts = vec![messages.text(status_key).to_owned()];
+    let mut meta_parts = vec![messages.text(run.status.status_key()).to_owned()];
     if run.operations > 0 || is_active {
         meta_parts.push(messages.format(
             "scripts.running.operationsCount",
@@ -134,7 +128,8 @@ fn render_run_row(
 
     let status_icon = match run.status {
         ScriptRunStatus::Completed => Icon::new(IconName::Check).size(px(14.0)).text_color(emerald),
-        ScriptRunStatus::Stopped => Icon::new(IconName::X).size(px(14.0)).text_color(rose),
+        ScriptRunStatus::Stopped => Icon::new(IconName::Square).size(px(14.0)).text_color(muted),
+        ScriptRunStatus::Failed => Icon::new(IconName::X).size(px(14.0)).text_color(rose),
         ScriptRunStatus::Running | ScriptRunStatus::Paused => {
             Icon::new(IconName::LoaderCircle)
                 .size(px(14.0))
@@ -152,7 +147,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-logs-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(view_logs_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(view_logs_label).build(w, cx)
                 })
                 .child(
                     div()
@@ -185,7 +180,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-pause-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(pause_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(pause_label).build(w, cx)
                 })
                 .child(
                     div()
@@ -217,7 +212,7 @@ fn render_run_row(
             div()
                 .id(SharedString::from(format!("sp-script-stop-tip-{}", run.id)))
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(stop_label).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(stop_label).build(w, cx)
                 })
                 .child(
                     div()
@@ -321,7 +316,7 @@ pub(super) fn render_running_tab(
         let rank = |status: ScriptRunStatus| match status {
             ScriptRunStatus::Running => 0u8,
             ScriptRunStatus::Paused => 1u8,
-            ScriptRunStatus::Completed | ScriptRunStatus::Stopped => 2u8,
+            ScriptRunStatus::Completed | ScriptRunStatus::Stopped | ScriptRunStatus::Failed => 2u8,
         };
         rank(a.status)
             .cmp(&rank(b.status))

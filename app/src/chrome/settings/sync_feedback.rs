@@ -35,8 +35,12 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
         return m.text("profile.partialImport").into();
     }
+    if message == "storage error: Cannot safely read or update the Netcatty desktop profile." {
+        return m.text("cloudSync.localProfileError").into();
+    }
     // Locally generated messages may have already gone through i18n.
     for key in [
+        "cloudSync.localProfileError",
         "cloudSync.conflict.decryptFailed",
         "cloudSync.revisionHistory.decryptFailed",
         "cloudSync.revisionHistory.revisionNotFound",
@@ -74,7 +78,10 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         Some(403) => "cloudSync.task.forbidden",
         Some(404) => "cloudSync.task.missing",
         Some(429) => "cloudSync.task.rateLimit",
+        Some(507) => "cloudSync.task.quota",
         Some(500..=599) => "cloudSync.task.service",
+        _ if has(&["onedrive session expired"]) => "cloudSync.task.sessionExpired",
+        _ if has(&["onedrive token refresh failed"]) => "cloudSync.task.refreshFailed",
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",
         _ if message.contains(SAVE_FAILED) => "cloudSync.provider.saveFailed",
         _ if message.contains(FAILED) => "cloudSync.provider.pluginFailed",
@@ -150,7 +157,10 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         {
             "cloudSync.task.network"
         }
-        _ => "cloudSync.sync.failed",
+        _ if has(&["protocol error:", "error decoding response body"]) => {
+            "cloudSync.task.invalidResponse"
+        }
+        _ => "cloudSync.task.unknown",
     };
     match code {
         Some(code) => format!("{} (HTTP {code})", m.text(key)),

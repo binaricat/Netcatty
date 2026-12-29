@@ -288,8 +288,9 @@ impl RenderOnce for VaultLiveCodeEditor {
             .child(
                 canvas(
                     move |_, _, cx| {
-                        state.update(cx, |editor, _| {
+                        state.update(cx, |editor, cx| {
                             editor.set_editor_style(InputEditorStyle {
+                                highlight_styles: gpui_kit::component::Theme::global(cx).highlight_theme.clone(),
                                 foreground: t.foreground,
                                 muted_foreground: t.muted_foreground,
                                 background: t.background,

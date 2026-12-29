@@ -4,6 +4,60 @@ use super::*;
 pub(crate) mod tests {
     use super::*;
     pub(crate) use super::manual::tests::{drive_write_server, read_only_snapshots};
+
+    #[test]
+    fn unread_host_is_not_a_deletion_in_either_sync_format() {
+        use netcatty_domain::convergent_sync::{legacy::diff_legacy, types::ConvergentMutation};
+        let host = |id: &str| Host {
+            id: id.into(), hostname: format!("{id}.invalid"), label: id.into(), ..Default::default()
+        };
+        let base = SyncPayload {
+            hosts: vec![host("unread"), host("edited"), host("removed")], ..Default::default()
+        };
+        let mut outgoing = SyncPayload { hosts: vec![host("edited")], ..Default::default() };
+        outgoing.hosts[0].label = "new label".into();
+        let unread = std::collections::HashSet::from(["unread".to_owned()]);
+        retain_unread_hosts(&mut outgoing.hosts, &base.hosts, &unread, |h| &h.id);
+        assert_eq!(outgoing.hosts[0], base.hosts[0]);
+        assert_eq!(outgoing.hosts[1].label, "new label");
+        let published = with_sync_reliability_meta(&outgoing, Some(&base), None, 42);
+        let deletions = published.sync_meta.unwrap().deletions;
+        assert_eq!(deletions.len(), 1);
+        assert_eq!(deletions[0].id, "removed");
+        let edits = diff_legacy(&serde_json::to_value(base).unwrap(), &serde_json::to_value(outgoing).unwrap()).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityUpsert { entity_id, .. } if entity_id == "edited")));
+        assert!(edits.iter().any(|e| matches!(e, ConvergentMutation::EntityDelete { entity_id, .. } if entity_id == "removed")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unreadable_checkpoint_keeps_desktop_authentication_but_blocks_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+        let _vault = netcatty_domain::storage::FileVaultStore::desktop_fixture(&root, root.clone(), true).unwrap();
+        let path = root.join("checkpoints");
+        let mut first = SyncRuntime::new(path.clone());
+        first.remembered = Some(Arc::new(first.desktop().unwrap()));
+        first.unlock_master_key("fixture").unwrap();
+        first.set_device_name("Lab Mac").unwrap();
+        drop(first);
+        let file = SyncRuntime::state_file_path(&path);
+        fs::write(&file, b"{damaged").unwrap();
+        let mut reopened = SyncRuntime::new(path);
+        assert!(!reopened.desktop_pending);
+        assert_eq!(reopened.state.device_name, "Lab Mac");
+        reopened.remembered = Some(Arc::new(reopened.desktop().unwrap()));
+        assert!(reopened.prepare_session().is_some());
+        assert!(reopened.unlock_master_key("wrong").is_err());
+        let key = reopened.unlock_master_key("fixture").unwrap();
+        assert!(reopened.validate_key(&key).is_err());
+        assert!(reopened.publication_guard().is_err());
+        assert!(reopened.persist_state().is_err());
+        assert_eq!(fs::read(file).unwrap(), b"{damaged");
+    }
+
     #[tokio::test]
     async fn b5_paused_rotation_must_not_export_restored_data() {
         if let Some(root) = std::env::var_os("NETCATTY_B5_RESTORE_CHILD") {
@@ -72,14 +126,15 @@ pub(crate) mod tests {
         reopened.unlock_master_key("fixture original").unwrap();
     }
     #[test]
-    fn master_key_survives_restart_rejects_wrong_password_and_protects_legacy_base() {
+    fn master_key_survives_restart_rejects_wrong_password_and_protects_base() {
         let dir=std::env::temp_dir().join(format!("netcatty-sync-master-{}",uuid::Uuid::new_v4()));
         let mut runtime=SyncRuntime::new(dir.clone());
-        let mut legacy=SyncPayload::default();
-        legacy.custom_groups.push("private-sync-marker".into());
-        runtime.state.last_synced_base=Some(legacy.clone());
-        runtime.persist_state().unwrap();
+        let mut base=SyncPayload::default();
+        base.custom_groups.push("private-sync-marker".into());
         let first=runtime.unlock_master_key("unique fixture password").unwrap();
+        runtime.encrypted_base=Some(SyncRuntime::encrypt_base(&base,&first).unwrap());
+        runtime.state.last_synced_base=Some(base.clone());
+        runtime.persist_state().unwrap();
         let path=SyncRuntime::state_file_path(&dir);
         let raw=fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("private-sync-marker"));
@@ -95,7 +150,7 @@ pub(crate) mod tests {
         let second=runtime.unlock_master_key("unique fixture password").unwrap();
         assert_eq!(first.salt,second.salt);
         assert_eq!(&*first.raw_key,&*second.raw_key);
-        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&legacy));
+        assert_eq!(runtime.state.last_synced_base.as_ref(),Some(&base));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -111,7 +166,8 @@ pub(crate) mod tests {
     /// `SyncRuntime` end-to-end through the real `GithubGistSyncProvider` over loopback.
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn rotate_connected_backup_over_http_and_resume_a_pending_update() {
-        let dir=std::env::temp_dir().join(format!("nct-rotate-cloud-{}",Uuid::new_v4()));
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("checkpoints");
         let (endpoint,stored)=spawn_mock_gist_server().await;
         let provider=SyncRuntime::build_provider(&SyncProviderConfig::GithubGist{
             token:"fixture".into(),gist_id:Some("gist-mock-1".into()),filename:None,api_base:Some(endpoint),
@@ -122,10 +178,17 @@ pub(crate) mod tests {
         cloud.custom_groups.push("cloud-only".into());
         let mut local=cloud.clone();
         local.custom_groups.push("local-only".into());
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","messages":[]})]);
+        let mut source = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
+        cloud.ai_sessions = Some(vec![serde_json::json!({"id":"remote","messages":[]})]);
+        rt.include_chat_history = true;
+        source.replace_payload(cloud.clone()).unwrap();
         rt.push_payload(provider.clone(),&cloud,&old,None,None,true).await.unwrap();
+        source.replace_payload(local.clone()).unwrap();
         let (_,errors)=rt.rotate_connected_keys("fixture original","fixture rotated",vec![provider.clone()],Some(&local)).await.unwrap();
         assert!(errors.is_empty(),"{errors:?}");
         let remote=SyncRuntime::remote_snapshot(provider.as_ref(),"fixture rotated").await.unwrap().unwrap();
+        assert_eq!(remote.ai_sessions.as_ref().unwrap().len(), 2);
         assert!(cloud.custom_groups.iter().chain(&local.custom_groups).all(|group|remote.custom_groups.contains(group)));
         assert!(SyncRuntime::remote_snapshot(provider.as_ref(),"fixture original").await.is_err());
         let original=transport_to_domain_synced(&provider.pull().await.unwrap().unwrap());
@@ -350,6 +413,49 @@ pub(crate) mod tests {
         (format!("http://{addr}"), stored_ret)
     }
 
+    #[tokio::test]
+    async fn chat_publication_distinguishes_unseen_deleted_and_stale_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+        let pass = "fixture";
+        let key = rt.unlock_master_key(pass).unwrap();
+        let (url, stored) = spawn_mock_gist_server().await;
+        let provider = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+            token: "fixture".into(), gist_id: Some("gist-mock-1".into()), filename: None, api_base: Some(url),
+        }).unwrap();
+        let mut remote = SyncPayload::default();
+        remote.ai_sessions = Some(vec![serde_json::json!({"id":"remote","updatedAt":11,"messages":[]})]);
+        let mut local = SyncPayload::default();
+        local.custom_groups.push("local edit".into());
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","updatedAt":23,"messages":[]})]);
+        vault.replace_payload(local).unwrap();
+        let before = vault.cloud_payload().unwrap();
+        rt.include_chat_history = false;
+        rt.push_payload(provider.clone(), &before, &key, Some(&remote), None, true).await.unwrap();
+        let saved = stored.lock().clone();
+        rt.include_chat_history = true;
+        let mut newer = before.clone();
+        newer.ai_sessions.as_mut().unwrap()[0]["title"] = "edited during fetch".into();
+        vault.replace_payload(newer).unwrap();
+        let result = rt.push_payload(provider.clone(), &before, &key, Some(&remote), None, true).await;
+        assert!(matches!(result, Err(DomainError::SyncBlocked(_))));
+        assert_eq!(*stored.lock(), saved);
+        let latest = vault.cloud_payload().unwrap();
+        rt.push_payload(provider.clone(), &latest, &key, Some(&remote), None, true).await.unwrap();
+        let joined = SyncRuntime::remote_snapshot(provider.as_ref(), pass).await.unwrap().unwrap();
+        assert_eq!(joined.ai_sessions.as_ref().unwrap().len(), 2);
+        assert!(joined.ai_sessions.as_ref().unwrap().iter().any(|row| row["id"] == "remote"));
+        vault.replace_payload(joined.clone()).unwrap();
+        crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(dir.path().into())
+            .remove_chats(&["remote".into()]).unwrap();
+        let deleted = vault.cloud_payload().unwrap();
+        rt.push_payload(provider.clone(), &deleted, &key, Some(&joined), None, true).await.unwrap();
+        let cloud = SyncRuntime::remote_snapshot(provider.as_ref(), pass).await.unwrap().unwrap();
+        assert_eq!(cloud.ai_sessions, deleted.ai_sessions);
+        assert!(cloud.sync_meta.unwrap().deletions.iter().any(|d| d.id == "remote"));
+    }
+
     #[test]
     fn sync_runtime_durable_state_v1_header_safety_enc_guard_and_checkpoint_pull() {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -357,7 +463,8 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let cp_dir = std::env::temp_dir().join(format!("netcatty-sync-cp-{}", Uuid::new_v4()));
+        let profile = tempfile::tempdir().unwrap();
+        let cp_dir = profile.path().join("checkpoints");
         let mut sync_rt = SyncRuntime::new(cp_dir.clone());
         let initial_device_id = sync_rt.state().device_id.clone();
         let crypto = WebCryptoCompatibleCrypto;
@@ -513,6 +620,8 @@ pub(crate) mod tests {
             assert_eq!(pulled.merged_payload.known_hosts[0].id, "kh-device-b");
             let restored_cp = other_rt.restore_checkpoint(&pulled.checkpoint, &key).unwrap();
             assert_eq!(restored_cp.hosts.len(), 2);
+            let mut vault = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
+            vault.replace_payload(payload.clone()).unwrap();
             sync_rt.include_chat_history=true;
             sync_rt.push_payload(provider.clone(),&payload,&key,None,None,true).await.unwrap();
             let file:SyncedFile=serde_json::from_str(stored_raw.lock().as_deref().unwrap()).unwrap();
@@ -530,13 +639,21 @@ pub(crate) mod tests {
             assert_eq!(on.merged_payload.ai_sessions,cloud.ai_sessions);
             let same_device=other_rt.pull_and_merge(reader.clone(),&payload,"sync-secret",&key).await.unwrap().unwrap();
             assert_eq!(same_device.merged_payload.ai_sessions.as_ref().unwrap()[0]["messages"][0]["attachments"][0]["base64Data"],"cHJpdmF0ZQ==");
-            sync_rt.include_chat_history=false;
             let mut local_only=payload.clone();
             local_only.hosts[0].label="Renamed".into();
-            local_only.ai_sessions=Some(vec![serde_json::json!({"id":"never-upload","messages":[]})]);
             let mut cloud_with_deletion=cloud.clone();
             let remote_deletion=netcatty_domain::models::SyncDeletionRecord{entity_type:netcatty_domain::models::CloudSyncPayloadEntityKey::AiSessions,id:"deleted-on-cloud".into(),deleted_at:123,device_id:None};
             cloud_with_deletion.sync_meta.as_mut().unwrap().deletions.push(remote_deletion.clone());
+            sync_rt.push_payload(provider.clone(), &local_only, &key, Some(&cloud_with_deletion), None, true).await.unwrap();
+            let wire: SyncedFile = serde_json::from_str(stored_raw.lock().as_deref().unwrap()).unwrap();
+            let published = crypto.decrypt_sync_payload(&wire, "sync-secret").unwrap();
+            assert!(published.sync_meta.as_ref().unwrap().deletions.contains(&remote_deletion));
+            let mut stale = payload.clone();
+            stale.ai_sessions.as_mut().unwrap()[0]["id"] = serde_json::json!("deleted-on-cloud");
+            let joined = merge_sync_payloads(None, &stale, &published, Default::default()).payload;
+            assert_eq!(joined.ai_sessions, published.ai_sessions);
+            sync_rt.include_chat_history = false;
+            local_only.ai_sessions=Some(vec![serde_json::json!({"id":"never-upload","messages":[]})]);
             local_only.sync_meta=cloud.sync_meta.clone();
             local_only.sync_meta.as_mut().unwrap().deletions.push(netcatty_domain::models::SyncDeletionRecord{id:"private-local-deletion".into(),..remote_deletion.clone()});
             sync_rt.push_payload(provider.clone(),&local_only,&key,Some(&cloud_with_deletion),None,true).await.unwrap();
@@ -562,8 +679,6 @@ pub(crate) mod tests {
         assert_eq!(restored.hosts.len(), 1);
         assert_eq!(restored.ai_sessions,payload.ai_sessions);
         assert!(!fs::read_to_string(&backup_file).unwrap().contains("cHJpdmF0ZQ=="));
-
-        let _ = fs::remove_dir_all(&cp_dir);
     }
 
     #[test]

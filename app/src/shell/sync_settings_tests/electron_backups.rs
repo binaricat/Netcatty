@@ -7,7 +7,7 @@ use crate::shell::ui_test_support::{OfflineHome, scroll_click, test_app, window_
 fn electron_backup_history_through_settings() {
     let profile = tempfile::tempdir().unwrap();
     let local = tempfile::tempdir().unwrap();
-    let root = profile.path();
+    let root = &profile.path().canonicalize().unwrap();
     std::fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     desktop_tests::run(root, "seed-backup", 1);
     let vault = desktop_tests::open(root, local.path());
@@ -26,7 +26,7 @@ fn electron_backup_history_through_settings() {
     click(&mut ui, "sync-backups-toggle");
     wait_for_control(&mut ui, "sync-backup-row-0");
     assert!(ui.debug_bounds("sync-restore-0").is_none());
-    assert!(ui.debug_bounds("sync-backups-clear").is_none());
+    assert!(ui.debug_bounds("sync-backups-clear").is_some());
     ui.simulate_keystrokes("escape");
     wait_until_missing(&mut ui, "sync-backups-dialog");
     click(&mut ui, "sync-setup-start");
@@ -69,14 +69,13 @@ fn electron_backup_history_through_settings() {
     scroll_click(&mut ui, "sync-backups-clear");
     wait_for_control(&mut ui, "sync-clear-backups-confirm");
     click(&mut ui, "sync-clear-backups-confirm");
-    wait_until_missing(&mut ui, "sync-backup-row-1");
-    wait_for_control(&mut ui, "sync-backup-row-0");
+    wait_until_missing(&mut ui, "sync-backup-row-0");
     assert!(ui.debug_bounds("sync-backups-clear").is_none());
     assert_eq!(
         std::fs::read_dir(root.join("vault-backups"))
             .unwrap()
             .count(),
-        1
+        0
     );
     app.quit();
 }

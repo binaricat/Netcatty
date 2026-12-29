@@ -32,7 +32,6 @@ helper="$NETCATTY_SIGNED_FIXTURE/Contents/Frameworks/Squirrel.framework/Versions
 # The rescue baseline travels inside the signed GPUI bundle, exactly matching
 # the verified official arch-specific Electron ZIP. Never use network at first run.
 cmp "$root/reference.zip" "$NETCATTY_SIGNED_FIXTURE/Contents/Resources/rollback.zip"
-export NETCATTY_LEGACY_ROLLBACK_ZIP="$root/reference.zip"
 # Exercise the real old signed Squirrel path with useUpdateBundleName=true,
 # exactly as LaunchServices does for a default-named Electron installation.
 # Do NOT launch either application or create a production GUI update job.
@@ -60,12 +59,6 @@ test -x "$installed/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
 python3 scripts/check-macos-handoff.py "$NETCATTY_OLD_FIXTURE" "$installed"
 cmp "$root/reference.zip" "$installed/Contents/Resources/rollback.zip"
 echo "Official ShipIt preserved default Netcatty.app, original launch entry and exact offline rescue"
-# Run the helper independently. Inside Netcatty.app it would correctly
-# detect an active ShipIt process and refuse to exchange the bundles.
-export NC_EXTERNAL_HELPER="$root/standalone-recovery"
-cp -p "$helper" "$NC_EXTERNAL_HELPER"
-codesign --verify --strict "$NC_EXTERNAL_HELPER"
-cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue recheck_live_source_and_recover_latest_pair legacy_post_replacement_health_and_failure --test-threads=1
-# Test manual replacement and subsequent updates with the build offered for
-# download. The private ZIP-only lab has a single signed fixture.
-NETCATTY_SIGNED_FIXTURE="${native_app:-$NETCATTY_SIGNED_FIXTURE}" cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored finder_replacement_preserves_profiles_and_allows_future_updates native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1
+codesign --verify --strict "$helper"
+cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery
+cargo +1.100.1 test --locked --release -p netcatty-macos-recovery --bin macos_recovery -- --ignored --exact macos_recovery::signed_application_exchange

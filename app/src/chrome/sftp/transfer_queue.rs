@@ -132,7 +132,7 @@ pub(super) fn render_transfer_queue<V: 'static>(
                     .aria_orientation(Orientation::Horizontal)
                     .aria_label(messages.text("sftp.transfers.dragToResize"))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
+                        netcatty_ui::controls::text_tooltip(
                             messages.text("sftp.transfers.dragToResize"),
                         ).build(window, cx)
                     })
@@ -607,7 +607,7 @@ pub(super) fn tx_ctrl_btn_tone<V: 'static>(
             BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.))
         ]))
         .tooltip_show_delay(ROW_TOOLTIP_DELAY)
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx))
+        .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(text).build(window, cx))
         .w(px(24.0))
         .h(px(24.0))
         .flex_shrink_0()

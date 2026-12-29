@@ -87,9 +87,9 @@ fn assert_hosts_visible_without_credentials(root: &Path, local: &Path, count: us
 
 fn exercise(count: usize) {
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
-    let local = state.path();
+    let path = profile.path().canonicalize().unwrap();
+    let root = path.as_path();
+    let local = root;
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed", count);
     let folder = root.join("Local Storage/leveldb");
@@ -167,14 +167,6 @@ fn exercise(count: usize) {
         payload = crypto.decrypt_cloud_payload(&file, "test-cloud").unwrap();
     }
     if count == 1 {
-        let pending = local.join("desktop-state.pending");
-        fs::create_dir(&pending).unwrap();
-        assert!(vault.replace_payload(payload.clone()).is_err());
-        fs::remove_dir(&pending).unwrap();
-        assert_eq!(
-            vault.load_secret("key:k:passphrase").unwrap().as_deref(),
-            Some("test-passphrase")
-        );
         let mut removed = payload.clone();
         removed.keys.clear();
         vault.replace_payload(removed).unwrap();
@@ -198,28 +190,12 @@ fn exercise(count: usize) {
     }
     drop(vault);
     let after = bytes(&folder);
-    let native = bytes(local);
-    let raw = fs::read_to_string(local.join("desktop-state.json")).unwrap();
-    assert!(
-        !raw.contains("example.invalid")
-            && !raw.contains("private-key")
-            && !raw.contains(uri)
-            && !raw.contains("修改的密码")
-    );
-    let pending = local.join("desktop-state.pending");
-    if count == 1 {
-        fs::write(&pending, "incomplete").unwrap();
-    } else {
-        fs::rename(local.join("desktop-state.json"), &pending).unwrap();
-    }
+    assert!(!local.join("desktop-state.json").exists());
+    assert!(!local.join("desktop-state.pending").exists());
     let reopened = open(root, local);
     assert_eq!(reopened.payload().keys[0].private_key, "changed-private-key");
     assert_eq!(reopened.payload().hosts[0].totp.as_ref().unwrap().uri, uri);
-    assert!(!pending.exists());
-    assert_eq!(
-        fs::read_to_string(local.join("desktop-state.json")).unwrap(),
-        raw
-    );
+    assert_eq!(reopened.payload().hosts[0].ssh_input_compatibility, None);
     assert_eq!(
         reopened.load_secret("key:k:passphrase").unwrap().as_deref(),
         Some("updated-test-passphrase")
@@ -238,7 +214,7 @@ fn exercise(count: usize) {
         Some("back-from-electron")
     );
     compare_native(baseline);
-    eprintln!("desktop count={count} open={elapsed:?} reload={reload:?} rename={rename:?} sync_projection={sync:?} leveldb={before}->{after} native={native}");
+    eprintln!("desktop count={count} open={elapsed:?} reload={reload:?} rename={rename:?} sync_projection={sync:?} leveldb={before}->{after}");
 }
 #[test]
 #[ignore = "requires the real Electron test runtime with its fake Keychain"]
@@ -376,6 +352,9 @@ fn exchange_cloud_files(input: SyncPayload) {
         let doc = crypto.decrypt_cloud_document(file, password).unwrap();
         assert_eq!(doc["settings"], expected[index]["settings"]);
         assert_eq!(doc["hosts"][0]["label"], "other device");
+        assert_eq!(doc["hosts"][0]["sshInputCompatibility"], false);
+        assert_eq!(doc["hosts"][0]["fontFamily"], "pingfang-sc");
+        assert_eq!(doc["hosts"][0]["singleChannelSsh"], false);
         assert_eq!(
             doc["settings"]["ai"]["providers"][0]["apiKey"],
             "fixture-rotated"
@@ -392,9 +371,9 @@ fn shared_ai_keys_and_both_sync_algorithms() {
     use crate::runtime::{settings_runtime::SettingsRuntime, web_search};
     use serde_json::json;
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
-    let local = state.path();
+    let path = profile.path().canonicalize().unwrap();
+    let root = path.as_path();
+    let local = root;
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-ai", 1);
     let mut vault = open(root, local);
@@ -423,6 +402,10 @@ fn shared_ai_keys_and_both_sync_algorithms() {
             s.ai.providers[0]["apiKey"] = json!(key);
             s.ai.providers[0]["customHeaders"]["X-Auth"] = json!(header);
             s.ai.active_model_id = Some("updated-model".into());
+            s.ai.global_permission_mode = "auto".into();
+            s.ai.command_blocklist = Some(vec![]);
+            s.ai.tool_integration_mode = "mcp".into();
+            s.ai.command_timeout = 74;
         })
         .unwrap();
     let config = web_search::config(prefs.settings());
@@ -465,13 +448,18 @@ fn shared_ai_keys_and_both_sync_algorithms() {
     );
     assert_eq!(info["webSearchConfig"]["apiKey"], "fixture-new-search");
     for file in ["settings.json", "desktop-state.json"] {
-        let raw = fs::read_to_string(local.join(file)).unwrap();
-        assert!(!raw.contains("fixture-") && !raw.contains("enc:v1:"));
+        assert!(!local.join(file).exists());
     }
     drop(vault);
     run(root, "check-ai", 1);
     let mut returned = open(root, local);
     let payload = returned.cloud_payload().unwrap();
+    let ai = &payload.raw_settings_json.as_ref().unwrap()["ai"];
+    assert_eq!(ai["commandTimeout"], 74);
+    for key in ["globalPermissionMode", "commandBlocklist", "toolIntegrationMode"] {
+        assert!(ai.get(key).is_none(), "exported {key}");
+    }
+    assert_eq!(SettingsRuntime::open_in_dir(local.into()).unwrap().settings().ai.global_permission_mode, "auto");
     assert_eq!(
         payload.raw_settings_json.as_ref().unwrap()["ai"]["providers"][0]["apiKey"],
         "fixture-from-electron"
@@ -498,18 +486,18 @@ fn shared_ai_keys_and_both_sync_algorithms() {
 
 #[test]
 #[ignore = "requires disposable Electron with its fake Keychain"]
-fn desktop_system_preferences_are_seeded_once_from_electron() {
+fn desktop_system_preferences_round_trip_with_electron() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     use netcatty_domain::session_log::live::LogFormat;
     let profile = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let root = profile.path();
+    let canonical = profile.path().canonicalize().unwrap();
+    let root = canonical.as_path();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-system", 0);
     {
-        let vault = open(root, state.path());
+        let vault = open(root, root);
         use crate::chrome::remote_desktop_pane::AuditLogStore;
-        let audit_path = state.path().join("remote_desktop_audit_log.json");
+        let audit_path = root.join("remote_desktop_audit_log.json");
         let mut audit = AuditLogStore::from_disk(audit_path.clone());
         let rows = audit.list(Some("lab"));
         assert_eq!(rows.len(), 2);
@@ -523,16 +511,18 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         audit.clear(None);
         assert!(AuditLogStore::from_disk(audit_path).list(None).is_empty());
         let backups = vault.local_backups_dir();
-        assert!(backups.starts_with(state.path()) || backups.starts_with(root));
-        fs::create_dir_all(&backups).unwrap();
-        for index in 0..33 {
-            fs::write(backups.join(format!("backup-fixture-{index}.json")), "{}").unwrap();
+        assert_eq!(backups, root.join("vault-backups"));
+        let source = vault.create_local_backup("before_restore").unwrap().unwrap();
+        let mut item: serde_json::Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        for index in 0..32 {
+            item["id"] = uuid::Uuid::new_v4().to_string().into();
+            fs::write(backups.join(format!("vault-backup-fixture-{index}.json")), item.to_string()).unwrap();
         }
         assert_eq!(vault.local_backup_retention(), 31);
         assert_eq!(vault.list_local_backups().unwrap().len(), 33);
         assert_eq!(vault.set_local_backup_retention(41).unwrap(), 41);
         assert_eq!(vault.local_backup_retention(), 41);
-        let load = || SettingsRuntime::open_in_dir(state.path().into()).unwrap();
+        let load = || SettingsRuntime::open_in_dir(root.into()).unwrap();
         let mut initial = load();
         assert!(!initial.automatic_updates());
         assert!(initial.dismissed_release("1.8.4"));
@@ -549,7 +539,7 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         let mut portable = SyncPayload::default();
         initial.export_cloud_preferences(&mut portable).unwrap();
         let raw = portable.raw_settings_json.unwrap().to_string();
-        for forbidden in [vars, "本机测试", "autoUpdateEnabled", "netcatty_update_", "file:///fixture-only"] {
+        for forbidden in [vars, "本机测试", "autoUpdateEnabled", "netcatty_update_", "file:///fixture-only", "externalMcpEnabled", "netcatty_ai_external_mcp_"] {
             assert!(!raw.contains(forbidden), "device preference leaked: {forbidden}");
         }
         assert!(initial.ssh_debug_enabled());
@@ -583,7 +573,9 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert_eq!(ai.default_agent_id(), "discovered_codex");
         assert_eq!(initial.local_ui::<serde_json::Value>("electronAgentPathDrafts").unwrap(), serde_json::json!({"claude":"/fixture/claude"}));
         let agents = ai.extras["externalAgents"].as_array().unwrap();
-        assert_eq!(agents.len(), 1);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[1]["command"], "");
+        assert_eq!(agents[1]["available"], false);
         assert_eq!(agents[0]["codexRuntime"], "app-server");
         assert_eq!(agents[0]["command"], "codex");
         assert_eq!(agents[0]["allowNativeUserQuestions"], true);
@@ -591,7 +583,7 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert!(agents[0].get("env").is_none());
         assert_eq!(ai.global_permission_mode, "observer");
         assert_eq!(ai.tool_integration_mode, "skills");
-        assert_eq!(ai.command_blocklist, ["fixture-only"]);
+        assert_eq!(ai.command_blocklist.as_ref().unwrap(), &["fixture-only"]);
         assert_eq!(ai.command_timeout, 43);
         assert_eq!(ai.max_iterations, 17);
         assert_eq!(ai.session_message_cap(), 376);
@@ -623,11 +615,11 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         let mcp = initial.external_mcp_config();
         assert_eq!(mcp.idle_timeout_ms, 21 * 60_000);
         assert_eq!(mcp.mode, netcatty_transport::external_mcp_loopback::ExternalMcpMode::Persistent);
-        assert!(!settings.external_mcp_enabled);
+        assert!(settings.external_mcp_enabled);
         let http = initial.http_preferences();
         assert_eq!(http.port, 29402);
-        assert!(!http.enabled && !http.allow_custom_bind);
-        assert!(http.address().unwrap().ip().is_loopback());
+        assert!(!http.enabled && http.allow_custom_bind);
+        assert!(http.address().unwrap().ip().is_unspecified());
         assert!(initial.saved_ai_privacy().unwrap().unwrap().redact_private_ips);
         let nav = initial.local_ui::<serde_json::Value>("netcatty_vault_nav_config_v1").unwrap();
         assert_eq!(nav["order"][0], "notes");
@@ -655,7 +647,26 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert_eq!(prefs["showTrayIcon"], true);
         assert_eq!(prefs["globalHotkeyEnabled"], false);
         assert_eq!(prefs["globalHotkey"], "⌃ + F8");
+        let mut next = http.clone();
+        next.enabled = true;
+        next.allow_custom_bind = false;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(initial.client_profile(), None);
+        initial.enable_client_profile(id, rt.handle()).unwrap();
+        assert_eq!(load().client_profile(), Some(id));
+        load().start_external_mcp(rt.handle()).unwrap();
+        let socket = std::path::PathBuf::from(format!("/tmp/netcatty-mcp-{}/{id}", unsafe { libc::geteuid() }));
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        netcatty_transport::external_mcp_loopback::shared().stop();
+        fs::remove_file(socket.with_extension("lock")).unwrap();
+        let mut portable = SyncPayload::default();
+        load().export_cloud_preferences(&mut portable).unwrap();
+        assert!(!portable.raw_settings_json.unwrap().to_string().contains(&id.to_string()));
+        initial.apply_mcp_http(&http, &next, rt.handle()).unwrap();
+        assert_eq!(load().http_preferences(), next);
         initial.update_settings(|s| {
+            s.external_mcp_enabled = false;
             s.window_opacity = 0.79;
             s.extras.get_mut("systemPrefs").unwrap()["autoUpdateEnabled"] = true.into();
             s.extras.get_mut(vars).unwrap()["deploy"]["env"] = "new local".into();
@@ -727,13 +738,13 @@ fn desktop_certificate_pins_round_trip_and_respect_revocation() {
 
 #[test]
 #[ignore = "requires disposable Electron with mock keychain"]
-fn desktop_session_only_profile_seeds_once_and_respects_clear_and_disable() {
+fn desktop_session_only_profile_shares_changes_and_respects_clear_and_disable() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
-    run(root, "seed-session", 0);
-    for mode in ["import", "disabled", "existing"] {
+    for mode in ["existing", "disabled"] {
+        run(root, "seed-session", 0);
         let local = tempfile::tempdir().unwrap();
         let settings = || SettingsRuntime::open_in_dir(local.path().into()).unwrap();
         if mode == "existing" {
@@ -746,12 +757,14 @@ fn desktop_session_only_profile_seeds_once_and_respects_clear_and_disable() {
             }).unwrap();
         }
         let first = settings().load_session_restore().unwrap();
-        if mode == "import" {
+        if mode == "existing" {
             assert_eq!(first.tabs.len(), 5);
             assert_eq!(first.active_tab_id.as_deref(), Some("grid"));
             assert_eq!(first.workspaces["grid"].focused_session_id, "b");
             assert_eq!(first, settings().load_session_restore().unwrap());
-            settings().clear_session_restore().unwrap();
+            settings().save_session_restore(Some("vault"), &[]).unwrap();
+            assert!(settings().load_session_restore().unwrap().tabs.is_empty());
+            assert!(FileVaultStore::desktop_session_restore(local.path()).unwrap().is_none());
         } else {
             assert!(first.tabs.is_empty());
             settings().update_settings(|s| {
@@ -765,15 +778,15 @@ fn desktop_session_only_profile_seeds_once_and_respects_clear_and_disable() {
 
 #[test]
 #[ignore = "requires disposable Electron with mock keychain"]
-fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
+fn desktop_preferences_only_edits_use_the_shared_profile() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     let profile = tempfile::tempdir().unwrap();
-    let local = tempfile::tempdir().unwrap();
+    let local = &profile;
     let unrelated = tempfile::tempdir().unwrap();
     fs::write(profile.path().join("fixture-only"), "Netcatty").unwrap();
     run(profile.path(), "seed-preferences-only", 0);
-    FileVaultStore::desktop_preferences_fixture(profile.path(), local.path()).unwrap();
-    assert!(!FileVaultStore::desktop_profile_attached(local.path()));
+    let store = FileVaultStore::desktop_fixture(profile.path(), profile.path().into(), true).unwrap();
+    assert!(FileVaultStore::desktop_profile_attached(local.path()));
     let mut other = netcatty_domain::SettingsDiskEnvelope::default();
     other.settings.ui_language = "fr".into();
     FileVaultStore::seed_desktop_preferences(unrelated.path(), &mut other).unwrap();
@@ -786,7 +799,22 @@ fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
     assert_eq!(settings.settings().terminal_font_size, 19.);
     assert_eq!(settings.panel_position().unwrap().as_deref(), Some("bottom"));
     assert_eq!(settings.panel_preset().unwrap().unwrap().focused_pane_id, "b");
-    let vault = VaultRuntime::open_in_dir(local.path().into(), true).unwrap();
+    let mut vault = VaultRuntime::open_with_store(store, Arc::new(MemorySecretStore::default())).unwrap();
+    assert_eq!(settings.settings().ai.providers.len(), 1);
+    assert_eq!(settings.settings().default_proxy_profile_id.as_deref(), Some("proxy-one"));
+    vault.set_default_proxy_profile_id(settings.settings().default_proxy_profile_id.clone()).unwrap();
+    assert_eq!(open().settings().theme, "dark");
+    assert_eq!(open().settings().terminal_font_size, 19.);
+    assert_eq!(open().settings().ai.providers.len(), 1);
+    let mut exported = SyncPayload::default();
+    open().export_cloud_preferences(&mut exported).unwrap();
+    let wire = exported.raw_settings_json.unwrap();
+    assert_eq!(wire["customTerminalThemes"], serde_json::json!([]));
+    assert_eq!(wire["customCSS"], "");
+    assert_eq!(wire["terminalSettings"]["rendererType"], "auto");
+    assert_eq!(wire["terminalSettings"]["scrollback"], 10000);
+    assert!(wire["terminalSettings"].get("cursorBlink").is_none());
+    assert!(wire.get("customKeyBindings").is_none());
     assert_eq!(vault.local_backup_retention(), 32);
     settings.set_panel_position("right").unwrap();
     settings.save_panel_preset(None).unwrap();
@@ -799,6 +827,7 @@ fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
     vault.set_local_backup_retention(41).unwrap();
     assert_eq!(vault.local_backup_retention(), 41);
     assert!(!local.path().join("desktop-state.json").exists());
+    drop(vault);
     run(profile.path(), "check-preferences-only", 0);
 }
 
@@ -806,11 +835,23 @@ fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
 #[ignore = "Requires NETCATTY_TEST_ELECTRON and NETCATTY_TEST_ELECTRON_SOURCE"]
 fn electron_backup_history_restores_secrets_and_preserves_source() {
     let profile = tempfile::tempdir().unwrap();
-    let local = tempfile::tempdir().unwrap();
-    let root = profile.path();
+    // The IndexedDB lock rejects symlink ancestors, including macOS /var.
+    let root = &profile.path().canonicalize().unwrap();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-backup", 1);
-    let mut vault = open(root, local.path());
+    let mut vault = open(root, root);
+    let settings = || crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.clone()).unwrap();
+    settings().update_settings(|s| {
+        s.ai.global_permission_mode = "observer".into();
+        s.ai.command_blocklist = Some(vec!["local-rule".into()]);
+        s.ai.tool_integration_mode = "disabled".into();
+    }).unwrap();
+    let initial = settings().settings().clone();
+    assert_eq!(initial.ai.global_permission_mode, "observer");
+    assert!(vault.payload().known_hosts.is_empty());
+    let mut exported = SyncPayload::default();
+    settings().export_cloud_preferences(&mut exported).unwrap();
+    assert!(exported.raw_settings_json.as_ref().is_none_or(|s| s["ai"].get("providers").is_none()));
     let entries = vault.store.backup_history().unwrap();
     assert_eq!(entries.len(), 1);
     let source = &entries[0];
@@ -833,46 +874,58 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert!(vault.restore_local_backup(&bad).is_err());
     fs::remove_file(bad).unwrap();
     check(&vault, "demo-口令-1", "test-passphrase");
-    assert!(vault.store.list_backups().unwrap().is_empty());
+    assert_eq!(vault.store.list_backups().unwrap(), entries);
     vault.restore_local_backup(&source.path).unwrap();
     check(&vault, "fixture-restored", "restored-phrase");
+    assert_eq!(settings().client_profile(), None);
+    assert_eq!(settings().settings().ai.global_permission_mode, "observer");
+    assert_eq!(settings().settings().ai.command_blocklist, Some(vec!["local-rule".into()]));
+    assert_eq!(settings().settings().ai.tool_integration_mode, "disabled");
+    assert!(!settings().settings().external_mcp_enabled);
+    assert!(!settings().http_preferences().enabled);
+    assert!(!settings().http_preferences().allow_custom_bind);
+    assert!(!crate::runtime::cloud_connections::list(&settings()).contains_key("webdav"));
+    assert_eq!(vault.payload().known_hosts.len(), 1);
+    assert_eq!(settings().settings().terminal_font_size, 22.);
+    assert_eq!(settings().settings().theme, "light");
+    assert_eq!(settings().settings().default_proxy_profile_id.as_deref(), Some("restored-proxy"));
+    assert_eq!(settings().settings().ai.providers[0]["id"], "restored");
+    assert_eq!(vault.payload().browser_bookmarks.as_ref().unwrap()[0].id, "page");
     assert_eq!(vault.payload().notes[0].content, "🐈");
     let protective = &vault.store.list_backups().unwrap()[0].path;
     let protected = fs::read(protective).unwrap();
     assert!(!String::from_utf8_lossy(&protected).contains("demo-口令-1"));
-    let backup_key = vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().unwrap();
+    assert!(vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().is_none());
+    assert_eq!(protective.parent(), source.path.parent());
     drop(vault);
+    run(root, "check-protective-backup", 0);
     run(root, "snapshot-before-denial", 0);
 
-    // Drop cached desktop keys. Losing Electron access and losing the native
-    // backup key are separate failures, neither of which may consume a backup.
+    // Drop cached desktop keys. Denying access must not consume a backup.
     for _ in 0..2 {
-        assert_hosts_visible_without_credentials(root, local.path(), 1);
+        assert_hosts_visible_without_credentials(root, root, 1);
     }
     run(root, "check-after-denial", 0);
-    let mut vault = open(root, local.path());
-    assert!(vault.restore_local_backup(protective).is_err());
-    assert!(vault.load_secret(LOCAL_BACKUP_KEY_SECRET).unwrap().is_none());
-    assert_eq!(vault.store.list_backups().unwrap().len(), 1);
+    let mut vault = open(root, root);
+    assert_eq!(vault.store.list_backups().unwrap().len(), 2);
     assert_eq!(fs::read(protective).unwrap(), protected);
     assert_eq!(fs::read(&source.path).unwrap(), original);
     check(&vault, "fixture-restored", "restored-phrase");
-    drop(vault);
-    run(root, "check-after-denial", 0);
-    let mut vault = open(root, local.path());
-    vault.store_secret(LOCAL_BACKUP_KEY_SECRET, &backup_key).unwrap();
-    vault.restore_local_backup(&source.path).unwrap();
-    drop(vault);
-    let mut vault = open(root, local.path());
-    vault.store_secret(LOCAL_BACKUP_KEY_SECRET, &backup_key).unwrap();
-    assert_eq!(fs::read(protective).unwrap(), protected);
     vault.restore_local_backup(protective).unwrap();
     check(&vault, "demo-口令-1", "test-passphrase");
     assert!(vault.payload().notes.is_empty());
+    drop(vault);
+    let mut vault = open(root, root);
+    assert!(vault.payload().known_hosts.is_empty());
+    assert_eq!(settings().settings().theme, initial.theme);
+    assert_eq!(settings().settings().terminal_font_size, initial.terminal_font_size);
+    assert!(settings().settings().default_proxy_profile_id.is_none());
+    assert!(settings().settings().ai.providers.is_empty());
+    assert!(vault.payload().browser_bookmarks.as_ref().unwrap().is_empty());
     vault.restore_local_backup(&source.path).unwrap();
     vault.clear_local_backups().unwrap();
-    assert_eq!(vault.store.backup_history().unwrap().len(), 1);
-    assert_eq!(fs::read(&source.path).unwrap(), original);
+    assert!(vault.store.backup_history().unwrap().is_empty());
+    assert!(!source.path.exists() && !protective.exists());
     drop(vault);
     run(root, "check-restored-backup", 0);
 }

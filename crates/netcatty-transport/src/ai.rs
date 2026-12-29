@@ -92,7 +92,16 @@ use self::{
     policy_and_decoder::*, service_core::*, service_trait_and_rounds::*, service_turn::*, stream_and_mcp::*,
 };
 
+/// Additional sidebar sampling controls. Never inherited by title or compaction calls.
+#[derive(Clone, Copy, Default)]
+pub struct ChatSampling {
+    pub top_p: Option<f64>,
+    pub frequency_penalty: Option<f64>,
+    pub presence_penalty: Option<f64>,
+}
+
 pub struct CattyAiService {
+    pub sampling: ChatSampling,
     client: Client,
     mcp_servers: RwLock<HashMap<String, McpServerConfig>>,
     tool_executor: RwLock<Option<ToolExecutorFn>>,

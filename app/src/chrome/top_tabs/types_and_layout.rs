@@ -43,10 +43,12 @@ pub(super) struct SessionEndpointTooltip {
 }
 
 impl Render for SessionEndpointTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.tokens;
         div()
             .debug_selector(|| "session-tab-endpoint-tooltip".into())
+            .max_w((window.viewport_size().width - px(16.)).clamp(px(1.), px(384.)))
+            .whitespace_normal()
             .rounded(px(6.)).border_1().border_color(t.border.alpha(0.60))
             .bg(t.popover.alpha(0.95)).text_color(t.foreground)
             .shadow(t.popover_shadow()).px(px(10.)).py(px(6.))

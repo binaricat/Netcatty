@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {execFileSync,spawn,spawnSync} from 'node:child_process'
+import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import fs from 'node:fs'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -89,8 +89,6 @@ export async function exercise({pass,wrong,source,native,readNative,verify}) {
     assert(svc.identityId===rows.netcatty_identities_v1[0].id && svc.proxyProfileId===rows.netcatty_proxy_profiles_v1[0].id)
     readNative(stage)
     verify()
-    assert.equal(spawnSync('/tmp/lab/gpui',['--export-electron-vault'],{timeout:30000}).status,1)
-    assert(!fs.existsSync('Netcatty-Electron-Export'))
-    console.log(stage,'locked, wrong password rejected, three hosts and references intact; CLI refused')
+    console.log(stage,'locked, wrong password rejected, three hosts and references intact')
   }
 }

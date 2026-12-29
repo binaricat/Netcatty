@@ -46,7 +46,7 @@ impl ChatSessionStore {
         owner: &str,
         workspace: &str,
     ) -> Result<(), DomainError> {
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             if let Some(chat) = vault.payload.ai_sessions.iter_mut().flatten().find(|row| {
                 row["id"] == id
                     && row["scope"]["type"] == "terminal"
@@ -67,7 +67,7 @@ impl ChatSessionStore {
         target: &str,
     ) -> Result<Option<i64>, DomainError> {
         let mut time = None;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let Some(chat) = vault
                 .payload
                 .ai_sessions
@@ -97,7 +97,7 @@ impl ChatSessionStore {
         let ids: HashSet<_> = ids.iter().map(String::as_str).collect();
         for id in &ids { self.cancel_opening_title(id); }
         let time = chrono::Utc::now().timestamp_millis();
-        self.edit_chats(|vault| {
+        let remove = |vault: &mut super::VaultSnapshot| {
             let mut removed = Vec::new();
             let Some(rows) = vault.payload.ai_sessions.as_mut() else {
                 return Ok(());
@@ -142,7 +142,12 @@ impl ChatSessionStore {
                     device_id: meta.device_id.clone(),
                 }));
             Ok(())
-        })?;
+        };
+        if ids.len() == 1 {
+            self.0.edit_chat(ids.iter().next().unwrap(), None, remove)?;
+        } else {
+            self.edit_chats(remove)?;
+        }
         crate::shell::ai_context::jobs::delete_chats(self.0.root_dir(), ids.iter().copied());
         netcatty_transport::ai::ToolOutputProfile::delete_chats(self.0.root_dir(), ids);
         Ok(())
@@ -157,7 +162,7 @@ impl ChatSessionStore {
     }
     pub(crate) fn rebind_if(&self,id:&str,scope:Value,name:Option<&str>,eligible: impl FnOnce(&Value)->bool)->Result<bool,DomainError>{
         let mut applied=false;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let chat = vault
                 .payload
                 .ai_sessions
@@ -167,6 +172,9 @@ impl ChatSessionStore {
             if !eligible(chat){return Ok(());}
             self.forget_chat_authority(id)?;
             applied=true;
+            if let Some(origin) = netcatty_domain::sync::ai_session_scope_origin(chat) {
+                chat["scopeOrigin"] = origin;
+            }
             let Some(row) = chat.as_object_mut() else {
                 return Err(DomainError::Storage("Invalid chat".into()));
             };
@@ -203,7 +211,7 @@ impl ChatSessionStore {
         title: &str,
     ) -> Result<TitleChange, DomainError> {
         let mut result = TitleChange::Missing;
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let Some(chat) = vault.payload.ai_sessions.as_mut()
                 .and_then(|rows| rows.iter_mut().find(|r| r["id"] == id))
             else { return Ok(()); };

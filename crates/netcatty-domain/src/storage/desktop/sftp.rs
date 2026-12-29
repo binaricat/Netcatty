@@ -7,15 +7,26 @@ use std::path::Path;
 
 const MODES: &str = "netcatty_sftp_host_view_modes_v1";
 const DENSITY: &str = "netcatty_sftp_list_density_v1";
+const TRANSFERS: &str = "netcatty_sftp_transfer_center_v1";
 
-#[cfg(target_os = "macos")]
 impl crate::FileVaultStore {
-    /// Read-only bridge for the transfer journal. Do not store a second copy in settings.
+    pub fn save_desktop_sftp_transfer_center(root: &Path, raw: String) -> Result<(), DomainError> {
+        super::active(root).ok_or_else(super::invalid)?.db.commit(&[(TRANSFERS, Some(raw))])
+    }
+
     pub fn desktop_sftp_transfer_center(root: &Path) -> Result<Option<String>, DomainError> {
         match super::active(root) {
-            Some(data) => data.db.read("netcatty_sftp_transfer_center_v1"),
+            Some(data) => data.db.read(TRANSFERS),
             None => Ok(None),
         }
+    }
+
+    /// A persisted task is not an authorization to resume it. Share the cold
+    /// ID set across windows, but never store it in the Chromium profile.
+    pub fn desktop_cold_transfers<'a>(root: &Path, ids: impl Iterator<Item = &'a str>)
+        -> Result<std::sync::Arc<std::collections::HashSet<String>>, DomainError> {
+        let data = super::active(root).ok_or_else(super::invalid)?;
+        Ok(data.cold_transfers.get_or_init(|| ids.map(str::to_owned).collect::<std::collections::HashSet<_>>().into()).clone())
     }
 }
 
@@ -167,13 +178,8 @@ pub(super) fn seed(db: &dyn Reader, envelope: &mut SettingsDiskEnvelope) -> Resu
     {
         extras.insert("transferConcurrency".into(), (n as u8).into());
     }
-    let millis = |key| -> Result<_, DomainError> {
-        Ok(db.read(key)?.and_then(|s| s.trim().parse::<u64>().ok()))
-    };
-    let ttl = match millis("netcatty_ssh_transport_idle_ttl_ms_v1")? {
-        Some(v) => Some(v),
-        None => millis("netcatty_sftp_transfer_pool_idle_ttl_ms_v1")?,
-    };
+    let ttl = db.read("netcatty_ssh_transport_idle_ttl_ms_v1")?
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let preset = match ttl {
         Some(0) => Some("Never"),
         Some(60_000) => Some("1 minute"),

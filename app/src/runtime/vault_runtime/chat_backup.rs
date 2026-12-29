@@ -67,10 +67,10 @@ impl ChatSessionStore {
     }
 
     pub(crate) fn export_backup(&self, path: &Path, only: Option<&str>) -> Result<(), DomainError> {
-        let mut rows = self.read()?;
-        if let Some(id) = only {
-            rows.retain(|row| row["id"] == id);
-        }
+        let rows = match only {
+            Some(id) => self.read_one(id)?.into_iter().collect(),
+            None => self.read()?,
+        };
         let raw = serde_json::to_vec(&rows).map_err(|e| DomainError::Storage(e.to_string()))?;
         crate::runtime::settings_runtime::write_atomic(path, &raw)
     }
@@ -244,7 +244,7 @@ impl ChatSessionStore {
             // A running reply may have flushed between the first backup and planning.
             super::chat_mirror::before_replacement(self.0.root_dir(), &plan.previous)?;
         }
-        self.0.edit_snapshot_if_changed(|vault| {
+        self.0.edit_chats_if_changed(|vault| {
             if vault.payload.ai_sessions.as_deref().unwrap_or_default() != plan.previous {
                 return Err(DomainError::Import(
                     "Chat history changed. Retry the import.".into(),
@@ -266,9 +266,6 @@ impl ChatSessionStore {
             vault.payload.ai_sessions = Some(plan.merged);
             Ok(true)
         })?;
-        if !plan.changed.is_empty() {
-            super::chat_mirror::schedule(self.0.root_dir());
-        }
         Ok(plan.counts.changed())
     }
 }

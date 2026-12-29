@@ -90,10 +90,32 @@ pub fn default_keyword_highlight_rules() -> Vec<KeywordHighlightRule> {
 #[derive(Debug, Clone)]
 pub struct CompiledHighlightRule {
     pub regexes: Vec<Regex>,
+    lookarounds: Vec<&'static (Regex, fancy_regex::Regex)>,
     pub color: gpui_kit::Hsla,
 }
 
 pub fn compile_highlight_rules(rules: &[KeywordHighlightRule]) -> Vec<CompiledHighlightRule> {
+    use netcatty_settings_core::keyword_patterns::*;
+    // Only shipped expressions may use backtracking on the paint thread. Match
+    // the exact pattern, since users can edit a preset without changing its id.
+    // A cheap necessary condition skips the VM on unrelated rows.
+    static LOOKAROUNDS: std::sync::LazyLock<[(Regex, fancy_regex::Regex); 4]> =
+        std::sync::LazyLock::new(|| {
+            [
+                (r"(?i)://|www\.", URL_PATTERN),
+                (r"\d\.\d", IPV4_PATTERN),
+                (r"::|(?:[[:xdigit:]]{1,4}:){2}", IPV6_PATTERN),
+                (r"/", UNIX_PATH_PATTERN),
+            ]
+            .map(|(candidate, pattern)| {
+                let regex = fancy_regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .expect("valid built-in terminal pattern");
+                (Regex::new(candidate).unwrap(), regex)
+            })
+        });
+
     rules
         .iter()
         .filter(|r| r.enabled)
@@ -106,16 +128,19 @@ pub fn compile_highlight_rules(rules: &[KeywordHighlightRule]) -> Vec<CompiledHi
             }
             let mut color = parse_hex_hsla(raw)?;
             color.a = 1.;
-            let regexes: Vec<Regex> = r
-                .patterns
-                .iter()
-                .filter(|pat| !pat.is_empty())
-                .filter_map(|pat| regex::RegexBuilder::new(pat).case_insensitive(true).build().ok())
-                .collect();
-            if regexes.is_empty() {
+            let mut regexes = Vec::new();
+            let mut lookarounds = Vec::new();
+            for pat in r.patterns.iter().filter(|pat| !pat.is_empty()) {
+                if let Ok(re) = regex::RegexBuilder::new(pat).case_insensitive(true).build() {
+                    regexes.push(re);
+                } else if let Some(re) = LOOKAROUNDS.iter().find(|(_, re)| re.as_str() == pat) {
+                    lookarounds.push(re);
+                }
+            }
+            if regexes.is_empty() && lookarounds.is_empty() {
                 None
             } else {
-                Some(CompiledHighlightRule { regexes, color })
+                Some(CompiledHighlightRule { regexes, lookarounds, color })
             }
         })
         .collect()
@@ -146,6 +171,14 @@ pub fn match_keyword_highlights_on_row(
     for (priority, rule) in compiled.iter().enumerate() {
         for re in &rule.regexes {
             for m in re.find_iter(row_text).filter(|m| !m.is_empty()).take(256) {
+                matches.push((m.start(), priority, std::cmp::Reverse(m.end())));
+            }
+        }
+        for (candidate, re) in &rule.lookarounds {
+            if !candidate.is_match(row_text) {
+                continue;
+            }
+            for m in re.find_iter(row_text).map_while(Result::ok).take(256) {
                 matches.push((m.start(), priority, std::cmp::Reverse(m.end())));
             }
         }

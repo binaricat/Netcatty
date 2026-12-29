@@ -1,6 +1,6 @@
 # Implementation principle
 
-禁止过度防御。按实际需求和具体风险选择最简单的实现。不要为假设场景叠加检查、限制正常操作或无限重试。保留必要的数据保护和安全检查，旧版升级应直接加载原资料。加载失败按软件缺陷处理，禁止用重试按钮或要求用户重试来代替修复。
+禁止过度防御。按实际需求和具体风险选择最简单的实现。不要为假设场景叠加检查、限制正常操作或无限重试。保留必要的数据保护和安全检查，数据读写遵循下方 Data & Storage。加载失败按软件缺陷处理，禁止用重试按钮或要求用户重试来代替修复。
 
 # Agents Overview
 
@@ -150,6 +150,8 @@ smoke coverage. Packaged-resource changes must also pass `npm run pack:dir`.
 4) **UI changes**: Consume hook outputs/handlers; do not bypass state hooks for persistence or domain logic.
 
 ## Data & Storage
+- macOS、Windows 和 Linux 直接读写同一份原始数据。新增、修改、删除和清空都作用于原始记录。原格式就是当前格式，应用版本号只用于测试对照。
+- 除非用户明确指定要兼容哪些数据，否则不得引入或保留针对旧版本的数据兼容或迁移逻辑。禁止按版本分流、探测旧库、首次或后台搬运、转换回填、迁移标记、影子库、覆盖层和双写。
 - Persisted keys: see `storageKeys.ts`. Use `localStorageAdapter` for all reads/writes.
 - Seed data: `config/defaultData.ts`; terminal themes: `config/terminalThemes.ts`.
 - **Temporary files**: All temporary files (e.g., SFTP downloaded files for external editing) must be written to Netcatty's dedicated temp directory via `tempDirBridge.getTempFilePath(fileName)`. Do not write directly to `os.tmpdir()`. This ensures proper cleanup and user visibility in Settings > System.
@@ -164,7 +166,6 @@ smoke coverage. Packaged-resource changes must also pass `npm run pack:dir`.
 
 ## Testing & Safety
 - Favor unit tests for domain helpers (e.g., `workspace.ts`, `host.ts`) and hook-level tests for application state.
-- When changing storage keys or schema, provide migration or backward-compat handling.
 - Keep components dumb: if a prop list grows large, consider deriving a smaller view model in the hook.
 
 ## Coding Conventions

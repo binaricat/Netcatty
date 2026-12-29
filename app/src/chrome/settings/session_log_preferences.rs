@@ -9,7 +9,7 @@ use crate::runtime::settings_runtime::session_logs::SessionLogChange;
 use crate::theme::MONO_FONT_FAMILY;
 use crate::ui_bridge::to_ui_tokens;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{tooltip::Tooltip, Icon};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netcatty_domain::session_log::live::{clear_inactive_logs, ClearLogCounts, LogFormat};
@@ -198,7 +198,7 @@ pub(super) fn render(view: &SettingsWindowView, cx: &mut Context<SettingsWindowV
             el.child(
                 div()
                     .id("session-log-open-folder-tooltip")
-                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(label).build(window, cx))
                     .child(
                         NcButton::new("session-log-open-folder", &ui)
                             .icon(IconName::FolderOpen)

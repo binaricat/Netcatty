@@ -3,7 +3,7 @@
 //! Mirrors Electron `electron/bridges/httpNetworkProxyBridge.cjs` & `domain/httpNetworkProxy.ts`:
 //! - `System`: use OS / environment proxy settings (reqwest default).
 //! - `Direct`: call `.no_proxy()` to bypass inherited `HTTP_PROXY`/`HTTPS_PROXY` env vars.
-//! - `Custom`: route through `reqwest::Proxy::all(url)` with `reqwest::NoProxy::from_string(bypass)`.
+//! - `Custom`: honor Chromium's `<local>` alongside ordinary no-proxy entries.
 
 use std::sync::LazyLock;
 
@@ -74,14 +74,31 @@ pub fn apply_http_network_proxy_config(
         HttpNetworkProxyMode::Custom => {
             let trimmed_url = config.url.trim();
             if trimmed_url.is_empty() {
-                return Ok(builder.no_proxy());
+                // Electron keeps an unfinished custom URL in the form but uses system routing.
+                return Ok(builder);
             }
             let mut proxy = reqwest::Proxy::all(trimmed_url).map_err(|e| {
                 TransportError::Connect(format!("Invalid HTTP network proxy URL '{trimmed_url}': {e}"))
             })?;
-            let bypass = config.bypass.trim();
-            if !bypass.is_empty() {
-                proxy = proxy.no_proxy(reqwest::NoProxy::from_string(bypass));
+            let bypass = config.bypass.trim().replace(';', ",");
+            if bypass.split(',').any(|part| part.trim().eq_ignore_ascii_case("<local>")) {
+                // reqwest's custom callback doesn't apply NoProxy. Use its own
+                // underlying matcher for the remaining domains, IPs and CIDRs.
+                // Proxy::all accepts scheme-less addresses and Unicode hosts,
+                // whereas the matcher expects an absolute ASCII URI.
+                let address = reqwest::Url::parse(trimmed_url).ok().filter(|u| u.has_host())
+                    .map(Ok).unwrap_or_else(|| reqwest::Url::parse(&format!("http://{trimmed_url}")))
+                    .map_err(|e| TransportError::Connect(e.to_string()))?;
+                let matcher = hyper_util::client::proxy::matcher::Matcher::builder()
+                    .all(address.as_str()).no(&bypass).build();
+                proxy = reqwest::Proxy::custom(move |url| {
+                    if url.domain().is_some_and(|host| !host.contains('.')) {
+                        return None;
+                    }
+                    matcher.intercept(&url.as_str().parse().ok()?).map(|_| address.clone())
+                });
+            } else if !bypass.is_empty() {
+                proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&bypass));
             }
             Ok(builder.no_proxy().proxy(proxy))
         }
@@ -171,6 +188,34 @@ mod tests {
         assert_eq!(direct_body, "direct-target");
         assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
         assert_eq!(direct_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_custom_keeps_inherited_proxy_and_local_bypasses_single_label_hosts() {
+        let (proxy, _) = spawn_simple_http_server("proxy", Arc::default()).await;
+        let (origin, _) = spawn_simple_http_server("origin", Arc::default()).await;
+        let url = format!("http://127.0.0.1:{proxy}");
+        let bare = format!("127.0.0.1:{proxy}/");
+        let mixed = "<local>;example.org,127.0.0.0/8";
+        for (mode, address, bypass, host, expected) in [
+            ("custom", "", "<local>", "intranet", "proxy"),
+            ("direct", "", "", "intranet", "origin"),
+            ("custom", url.as_str(), mixed, "intranet", "origin"),
+            ("custom", url.as_str(), mixed, "example.org", "origin"),
+            ("custom", url.as_str(), mixed, "127.0.0.1", "origin"),
+            ("custom", url.as_str(), mixed, "lab.invalid", "proxy"),
+            ("custom", bare.as_str(), mixed, "lab.invalid", "proxy"),
+            ("custom", url.as_str(), "example.org", "intranet", "proxy"),
+        ] {
+            let builder = reqwest::Client::builder()
+                .resolve(host, ([127, 0, 0, 1], origin).into())
+                .proxy(reqwest::Proxy::all(&url).unwrap());
+            let cfg = HttpNetworkProxyConfig::from_wire(mode, address, bypass);
+            let client = apply_http_network_proxy_config(builder, &cfg).unwrap().build().unwrap();
+            let body = client.get(format!("http://{host}:{origin}/ping"))
+                .send().await.unwrap().text().await.unwrap();
+            assert_eq!(body, expected, "{host} {cfg:?}");
+        }
     }
 
     #[tokio::test]

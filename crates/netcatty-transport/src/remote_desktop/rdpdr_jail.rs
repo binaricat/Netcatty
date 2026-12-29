@@ -168,6 +168,8 @@ pub fn resolve_jailed_path(canonical_root: &Path, raw_path: Option<&str>) -> Res
 #[derive(Clone, Copy)]
 enum OpenMode {
     Read,
+    #[cfg(windows)]
+    WriteAttributes,
     Write,
     ReadWrite,
     Create,

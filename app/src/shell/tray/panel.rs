@@ -53,7 +53,7 @@ impl Panel {
             .child(div().min_w_0().flex_1().truncate().child(label.clone()))
             .child(div().text_size(px(12.)).text_color(muted).child(status))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
             });
         let close = self
             .button(
@@ -105,14 +105,17 @@ impl Panel {
             port,
             key_type,
             fingerprint,
+            disputed,
             previous_fingerprint,
             ..
         } = modal
         else {
             return None;
         };
-        let changed = previous_fingerprint.is_some();
-        let title = m.text(if changed {
+        let changed = *disputed || previous_fingerprint.is_some();
+        let title = m.text(if *disputed {
+            "terminal.hostKey.disputedTitle"
+        } else if changed {
             "terminal.hostKey.changedTitle"
         } else {
             "terminal.hostKey.unknownTitle"
@@ -271,7 +274,7 @@ impl Panel {
             .text_color(t.muted_foreground)
             .hover(move |d| d.bg(hover))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
             })
             .child(Icon::new(icon).size(px(14.)))
     }

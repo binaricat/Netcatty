@@ -76,6 +76,7 @@ pub struct RemoteDesktopSnapshot {
     pub render_image: Option<Arc<DesktopSurface>>,
     pub clipboard_files: Vec<netcatty_transport::types::RemoteClipboardFile>,
     pub(crate) cursor: Option<Arc<DesktopCursor>>,
+    pub(crate) rdp_pointer_hidden: bool,
     pub monitors: Vec<netcatty_transport::types::DesktopMonitor>,
     pub last_clipboard: Option<String>,
     pub last_error: Option<String>,
@@ -101,6 +102,7 @@ struct ActiveRemoteDesktop {
     input: input::InputQueue,
     clipboard_files: Vec<netcatty_transport::types::RemoteClipboardFile>,
     cursor: Option<Arc<DesktopCursor>>,
+    rdp_pointer_hidden: bool,
     monitors: Vec<netcatty_transport::types::DesktopMonitor>,
     network: Option<(netcatty_transport::types::DesktopNetworkStats, f32)>,
     last_network_sample: std::time::Instant,
@@ -138,6 +140,7 @@ impl ActiveRemoteDesktop {
             input,
             clipboard_files: Vec::new(),
     cursor: None,
+    rdp_pointer_hidden: false,
     monitors: Vec::new(),
             network: None,
             last_network_sample: std::time::Instant::now(),
@@ -177,6 +180,7 @@ impl ActiveRemoteDesktop {
             render_image: self.render_image.clone(),
             clipboard_files: self.clipboard_files.clone(),
     cursor: self.cursor.clone(),
+    rdp_pointer_hidden: self.rdp_pointer_hidden,
     monitors: self.monitors.clone(),
             last_clipboard: self.last_clipboard.clone(),
             last_error: self.last_error.clone(),
@@ -294,6 +298,7 @@ impl LiveRemoteDesktopController {
             stopping_recording: false,
             clipboard_files: Vec::new(),
     cursor: None,
+    rdp_pointer_hidden: false,
     monitors: Vec::new(),
             stage: "Opening connection".into(),
             connection_log:vec!["Opening connection".into()],
@@ -488,6 +493,7 @@ impl LiveRemoteDesktopController {
                             state.status = map_transport_status(st);
                         }
                         Update::Event(RemoteDesktopEvent::Cursor(_)) => state.cursor = cursor,
+                        Update::Event(RemoteDesktopEvent::RdpPointerHidden(hidden)) => state.rdp_pointer_hidden = hidden,
                         Update::Event(RemoteDesktopEvent::NetworkStats(stats)) => {
                             let elapsed = state.last_network_sample.elapsed().as_secs_f32();
                             let fps = if elapsed < 0.05 {0.} else {state.paints as f32 / elapsed};
@@ -521,6 +527,7 @@ impl LiveRemoteDesktopController {
                         }
                         Update::Event(RemoteDesktopEvent::Resized { width, height }) => {
                             state.render_image = None;
+                            state.rdp_pointer_hidden = false;
                             state.width = width;
                             state.height = height;
                         }

@@ -158,7 +158,10 @@ impl SyncRuntime {
             }
         }
         let mut merged = payload.cloned();
-        let baseline = self.state.last_synced_base.as_ref();
+        let mut baseline = self.state.last_synced_base.clone();
+        if let (true, Some(base), Some(original)) = (self.include_chat_history, &mut baseline, payload) {
+            Self::restrict_chat_base(base, original, &[]);
+        }
         for (_, file) in &originals {
             if let Some(local) = merged.take() {
                 let remote =
@@ -177,7 +180,7 @@ impl SyncRuntime {
                         })?;
                 merged = Some(
                     merge_sync_payloads(
-                        baseline,
+                        baseline.as_ref(),
                         &local,
                         &remote,
                         MergeSyncPayloadsOptions::default(),
@@ -202,7 +205,7 @@ impl SyncRuntime {
             let outcome = async {
                 let expected = self.pending_key_updates.get(&id).map(|p| p.replacement.clone());
                 self.finish_remote_key_update(provider.as_ref()).await?;
-                if let Some(local) = &merged {
+                if let (Some(original), Some(local)) = (payload, &merged) {
                     let (wire, condition) = provider.pull_for_write().await
                         .map_err(|e| DomainError::Storage(e.to_string()))?;
                     let file = wire.as_ref().map(transport_to_domain_synced);
@@ -210,7 +213,7 @@ impl SyncRuntime {
                         return Err(DomainError::SyncBlocked("WebDAV backup changed after key rotation. Review again.".into()));
                     }
                     let remote = file.as_ref().map(|f| self.crypto.decrypt_cloud_payload(f, new)).transpose()?;
-                    self.push_payload(provider, local, &key, remote.as_ref(), condition.as_ref(), true)
+                    self.push_reviewed_payload(provider, original, local, &key, remote.as_ref(), condition.as_ref(), true, None, false)
                         .await?;
                 }
                 Ok::<_, DomainError>(())

@@ -122,7 +122,7 @@ pub(super) fn mini_icon_btn<V: 'static>(
             el.role(Role::Button)
                 .aria_label(messages.text(label))
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
+                    netcatty_ui::controls::text_tooltip(hint).build(window, cx)
                 })
         })
         .debug_selector(move||id.into())

@@ -104,7 +104,6 @@ impl NetcattyShell {
         if rt.local_ui::<bool>(&key) == Some(true) {
             return Ok(false);
         }
-        #[cfg(target_os = "macos")]
         if netcatty_domain::FileVaultStore::desktop_network_device_tip_seen(rt.root_dir(), id)? {
             return Ok(false);
         }

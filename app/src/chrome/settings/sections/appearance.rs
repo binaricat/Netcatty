@@ -133,7 +133,7 @@ pub(super) fn render_appearance_tab(
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                            .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(name).build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_builtin(id,cx);
                             }))
@@ -226,7 +226,7 @@ pub(super) fn render_appearance_tab(
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                                .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(name).build(window, cx))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.state.custom_accent_error = None;
                                     UiInputRegistry::set_value(
@@ -502,7 +502,7 @@ pub(super) fn render_appearance_tab(
                             .debug_selector(move || format!("app-icon-variant-{}", variant.id))
                             .group("icon-choice").focusable().tab_index(0).role(Role::Button).aria_label(label).relative().size(px(44.)).flex_none()
                             .cursor_pointer().opacity(if selected { 1. } else { 0.9 })
-                            .hover(|el| el.opacity(1.)).tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                            .hover(|el| el.opacity(1.)).tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(label).build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !crate::app_icon::select(variant, cx) { return; }
                                 this.state.app_icon_variant = variant.id;

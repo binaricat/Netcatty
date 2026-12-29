@@ -54,6 +54,7 @@ async fn key(state: &mut SftpWorkspaceState, id: Uuid) -> async_channel::Receive
             port: 22,
             key_type: "ssh-ed25519".into(),
             fingerprint_sha256: "synthetic".into(),
+            disputed: false,
             previous_fingerprint: None,
             respond,
         },

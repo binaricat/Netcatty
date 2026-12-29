@@ -1,4 +1,4 @@
-//! Keep storage out of the shell until the old lock and import journal are known.
+//! Keep storage out of the shell until the installed profile is authorized.
 use crate::runtime::{settings_runtime::SettingsRuntime, vault_runtime::VaultRuntime};
 use gpui_kit::*;
 use netcatty_domain::{FileVaultStore, profile_directory::{probe_profile, set_profile_detached}};
@@ -16,26 +16,28 @@ enum Route {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn check() -> Result<Route, netcatty_domain::DomainError> {
-    let store = FileVaultStore::default_isolated()?;
-    if store.locked_import_required()? { return Ok(Route::Locked); }
-    // Keep explicit auto-start choices when upgrading this device's own profile.
-    VaultRuntime::import_desktop_snapshot(|_| true)?;
-    crate::upgrade_startup::begin(|| Ok(()), || {
-        store.desktop_import_pending().map_err(|e| e.to_string())
-    }).map_err(netcatty_domain::DomainError::Storage)?;
+fn check(authorized: Option<Recheck>) -> Result<Route, netcatty_domain::DomainError> {
+    if authorized.is_none() && FileVaultStore::desktop_password_required()? {
+        return Ok(Route::Locked);
+    }
+    FileVaultStore::connect_installed_desktop()?;
+    // The Chromium writer may have held the database while the lock changed.
+    if let Some(recheck) = authorized {
+        recheck()?;
+    } else if FileVaultStore::desktop_password_required()? {
+        return Ok(Route::Locked);
+    }
     open_profile().map(Route::Ready)
 }
 
 #[cfg(target_os = "macos")]
 fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
     use crate::upgrade_macos::{self, LaunchFailure};
-    upgrade_macos::recover_before_open()?;
-    crate::upgrade_startup::begin(|| Ok(()), upgrade_macos::is_pending)
-        .map_err(|_| LaunchFailure::Update)?;
+    if upgrade_macos::check_application()? {
+        crate::upgrade_startup::begin();
+    }
     open_profile().map(Route::Ready).map_err(|error| match error {
         _ if crate::upgrade_pending() => LaunchFailure::Update,
-        netcatty_domain::DomainError::MissingDesktopProfile => LaunchFailure::MissingProfile,
         netcatty_domain::DomainError::InterruptedVaultApply => LaunchFailure::InterruptedRestore,
         _ => LaunchFailure::Storage,
     })
@@ -43,41 +45,55 @@ fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
 
 fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     #[cfg(target_os = "macos")]
-    {
-        FileVaultStore::connect_installed_desktop(|| false)?;
-        if crate::upgrade_pending() {
-            let native = crate::upgrade_macos::native_successor()
-                .map_err(netcatty_domain::DomainError::Storage)?;
-            FileVaultStore::validate_desktop_upgrade(native)?;
-        }
-    }
-    let mut settings = SettingsRuntime::open_default()?;
-    let mut vault = VaultRuntime::open_default()?;
-    if crate::upgrade_pending() {
-        settings.adopt_history_selections(vault.snapshot())?;
-    }
-    if !FileVaultStore::desktop_import_incomplete(vault.root_dir()) {
-        let _ = vault.ensure_app_version_backup(env!("CARGO_PKG_VERSION"));
-    }
+    FileVaultStore::connect_installed_desktop()?;
+    let settings = SettingsRuntime::open_default()?;
+    let vault = VaultRuntime::open_default()?;
     Ok(Prepared(Some((vault, settings))))
 }
 
-pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, cx: &mut App) {
+pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizing<String>>, &mut App) + 'static, hidden: bool, cx: &mut App) {
     set_profile_detached(true);
-    load(Box::new(boot), None, None, None, cx);
+    load(Box::new(boot), None, None, None, hidden, cx);
 }
 
-pub(super) fn load(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+type Recheck = Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>;
+
+pub(super) fn load(boot: Boot, authorized: Option<(Zeroizing<String>, Recheck)>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, hidden: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
-        let task = cx.background_executor().spawn(async { probe_profile(check) });
-        let result = if fallback.is_some() { task.await } else {
+        let (pass, recheck) = authorized.unzip();
+        if fallback.is_some() && recheck.is_some() {
+            if let Some(previous) = lock.take() {
+                let _ = cx.update(|cx| previous.update(cx, |_, window, _| window.remove_window()));
+            }
+        }
+        let (send, frame) = std::sync::mpsc::channel();
+        let task = cx.background_executor().spawn(async move {
+            // Only pass geometry to the detached shell, never the profile path or store.
+            if !hidden {
+                let _ = send.send(probe_profile(crate::main_window::saved_bounds));
+            }
+            // Stay detached until CURRENT's descriptor is back. The ordinary
+            // startup check then verifies the lock and reads the database anew.
+            #[cfg(target_os = "linux")]
+            FileVaultStore::wait_for_desktop_manifest().await?;
+            #[cfg(any(windows, target_os = "linux"))]
+            return probe_profile(|| check(recheck));
+            #[cfg(target_os = "macos")]
+            probe_profile(check)
+        });
+        let result = if hidden || fallback.is_some() { task.await } else {
             use futures::future::{select, Either};
             let timer = cx.background_executor().timer(Duration::from_millis(450));
             match select(task, timer).await {
                 Either::Left((route, _)) => route,
                 Either::Right((_, task)) => {
-                    fallback = cx.update(|cx| replace_lock(lock.take(), cx));
+                    if let Ok(saved) = frame.try_recv() {
+                        fallback = cx.update(|cx| {
+                            if let Some(bounds) = saved { cx.set_global(bounds); }
+                            replace_lock(lock.take(), cx)
+                        });
+                    }
                     task.await
                 }
             }
@@ -117,7 +133,7 @@ fn replace_lock(lock: Option<AnyWindowHandle>, cx: &mut App) -> Option<crate::Ma
 
 #[cfg(all(test, target_os = "macos"))]
 #[::core::prelude::v1::test]
-fn first_launch_reads_electron_hosts_and_reopens_after_completed_update() {
+fn first_launch_reads_original_hosts_without_consuming_update_markers() {
     use base64::Engine;
     use std::{env, fs, process::Command};
 
@@ -159,9 +175,26 @@ fn first_launch_reads_electron_hosts_and_reopens_after_completed_update() {
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "{}", String::from_utf8_lossy(&output.stderr));
     };
+    use std::os::unix::fs::MetadataExt;
+    let root = base.join("netcatty");
+    let original = root.metadata().unwrap().ino();
     launch();
     let state = base.join(".netcatty-upgrade");
-    fs::create_dir_all(state.join("healthy")).unwrap();
+    assert!(!state.exists());
+    assert!(!base.join(".netcatty-signed-build").exists());
+    fs::create_dir_all(state.join("prepared/netcatty")).unwrap();
+    fs::create_dir_all(state.join("prepared/netcatty-gpui")).unwrap();
+    for phase in ["prepared", "pending", "failed", "committing", "healthy"] {
+        if phase != "prepared" {
+            fs::rename(state.join("prepared"), state.join(phase)).unwrap();
+        }
+        launch();
+        assert_eq!(root.metadata().unwrap().ino(), original);
+        assert!(!base.join("netcatty-gpui").exists());
+        if phase != "prepared" {
+            fs::rename(state.join(phase), state.join("prepared")).unwrap();
+        }
+    }
     fs::write(state.join("handoff"), "previous installation").unwrap();
     fs::write(state.join(".netcatty-signed-build"), "previous receipt").unwrap();
     launch();
@@ -176,9 +209,8 @@ fn upgrade_reads_preferences_without_an_existing_vault() {
     const CHILD: &str = "NETCATTY_TEST_SETTINGS_HOME";
     if let Some(home) = env::var_os(CHILD) {
         assert_eq!(dirs::data_dir().unwrap(), std::path::PathBuf::from(home).join("Library/Application Support"));
-        crate::upgrade_startup::begin(|| Ok(()), || Ok(true)).unwrap();
         let Prepared(Some((vault, settings))) = open_profile().unwrap() else { panic!("missing profile") };
-        assert!(!vault.shares_desktop());
+        assert!(vault.shares_desktop());
         assert_eq!(settings.settings().theme, "dark");
         assert_eq!(settings.settings().ui_language, "ar");
         return;

@@ -552,7 +552,7 @@ pub(super) fn render(
         .when(view.cjk_picker.scanning, |el| el.opacity(0.5))
         .when(!view.cjk_picker.scanning, |el| el.cursor_pointer())
         .tooltip(move |w, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(m.text("settings.terminal.font.cjk.refresh"))
+            netcatty_ui::controls::text_tooltip(m.text("settings.terminal.font.cjk.refresh"))
                 .build(w, cx)
         })
         .when(!view.cjk_picker.scanning, |el| {

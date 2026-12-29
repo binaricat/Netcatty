@@ -1,6 +1,9 @@
 [env]
 # aws-lc-sys uses bundled objects only on Windows x64 without NASM.
 AWS_LC_SYS_PREBUILT_NASM = { value = "1", force = false }
+# leveldb-sys 2.0.9 enables Clang's -Wthread-safety even under GCC.
+CXX_x86_64_unknown_linux_gnu = { value = "clang++", force = false }
+CXX_aarch64_unknown_linux_gnu = { value = "clang++", force = false }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -259,12 +259,7 @@ impl SettingsWindowView {
             "url": sanitized_proxy_url,
             "bypass": proxy_bypass,
         });
-        let lock_timeout_minutes = state.app_lock_timeout_minutes;
-        let lock_timeout = app_lock_timeout_label(lock_timeout_minutes).to_string();
-        let system_unlock_enabled = state.app_lock_enabled && state.system_unlock_enabled;
-        let system_unlock_auto_prompt_enabled =
-            system_unlock_enabled && state.system_unlock_auto_prompt_enabled;
-        let system_extras = json!({
+        let mut system_extras = json!({
             "autoUpdateEnabled": state.auto_update_enabled,
             "autoLaunchEnabled": state.auto_launch_enabled,
             "restorePreviousSession": state.restore_previous_session,
@@ -467,20 +462,13 @@ impl SettingsWindowView {
 
             // System, Plugins, Sync, Appearance extras
             s.extras.insert("networkProxy".to_string(), proxy_cfg);
-            s.extras.insert(
-                "appLockTimeoutMinutes".to_string(),
-                json!(lock_timeout_minutes),
-            );
-            s.extras
-                .insert("appLockTimeout".to_string(), Value::String(lock_timeout));
-            s.extras.insert(
-                "systemUnlockEnabled".to_string(),
-                Value::Bool(system_unlock_enabled),
-            );
-            s.extras.insert(
-                "systemUnlockAutoPromptEnabled".to_string(),
-                Value::Bool(system_unlock_auto_prompt_enabled),
-            );
+            // A disabled shortcut can display the suggested chord without registering
+            // it on the next launch when another setting is saved.
+            if system_extras["globalHotkeyEnabled"] == false
+                && s.extras.get("systemPrefs").is_none_or(|p| p.get("globalHotkey").is_none())
+            {
+                system_extras.as_object_mut().unwrap().remove("globalHotkey");
+            }
             for (name,controls) in [
                 ("systemPrefs",system_extras),("pluginPrefs",plugin_extras),
                 ("appearancePrefs",appearance_extras)
@@ -700,7 +688,7 @@ impl SettingsWindowView {
             return;
         };
 
-        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload()).transpose() {
+        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload_with_chats(self.state.sync_chat_history)).transpose() {
             Ok(payload) => payload.unwrap_or_default(),
             Err(error) => {
                 self.state.sync_last_status = crate::chrome::settings::sync_feedback::failure(&error.to_string(), crate::chrome::i18n::Messages::current(cx));
@@ -856,7 +844,7 @@ impl SettingsWindowView {
             return;
         };
 
-        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload()).transpose() {
+        let local_payload = match self.vault_runtime.as_ref().map(|v| v.cloud_payload_with_chats(self.state.sync_chat_history)).transpose() {
             Ok(payload) => payload.unwrap_or_default(),
             Err(error) => {
                 self.state.sync_last_status = crate::chrome::settings::sync_feedback::failure(&error.to_string(), crate::chrome::i18n::Messages::current(cx));

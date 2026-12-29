@@ -128,7 +128,7 @@ pub(super) fn render(
                                         .justify_center()
                                         .text_color(muted)
                                         .tooltip(move |w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(clear)
+                                            netcatty_ui::controls::text_tooltip(clear)
                                                 .build(w, cx)
                                         })
                                         .on_click(|_, w, cx| {

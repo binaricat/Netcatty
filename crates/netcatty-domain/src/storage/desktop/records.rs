@@ -28,6 +28,10 @@ fn is_slot(key: &str) -> bool {
 }
 impl Desktop {
     pub(super) fn repaired_host(&self, draft: &crate::models::Host) -> Result<Option<crate::models::Host>, DomainError> {
+        let view = self.view.lock().map_err(|_| invalid())?;
+        let Some(source) = view["hosts"].as_array().into_iter().flatten().find(|r| r["id"] == draft.id && r["gpuiUnverifiedHost"] == true) else { return Ok(None) };
+        if source["proxyProfileId"].as_str() != draft.proxy_profile_id.as_deref()
+            || source["hostChain"] != json!(draft.host_chain) { return Ok(None); }
         let verified = self.verify_repair(draft)?;
         *self.pending_repair.lock().map_err(|_| invalid())? = verified.as_ref().map(|v| v.2.clone());
         Ok(verified.map(|(host, _, _)| host))
@@ -38,9 +42,6 @@ impl Desktop {
     pub(super) fn verify_repair(&self, draft: &crate::models::Host)
         -> Result<Option<(crate::models::Host, Slots, String)>, DomainError>
     {
-        let Some((key, source)) = self.recovery.iter().find(|(_, row)| row["id"] == draft.id) else { return Ok(None) };
-        if source["proxyProfileId"].as_str() != draft.proxy_profile_id.as_deref()
-            || source["hostChain"] != json!(draft.host_chain) { return Ok(None); }
         let mut graph = json!({});
         let reader = self.db.startup()?;
         let mut malformed = false;
@@ -56,7 +57,6 @@ impl Desktop {
         let Some(row) = rows.next() else { return Ok(None) };
         if rows.next().is_some() || row["group"].as_str() != draft.group.as_deref() { return Ok(None); }
         let original = format!("{:x}", Sha256::digest(row.to_string().as_bytes()));
-        if &original != key { return Ok(None); }
         let mut candidate = draft.clone();
         let mut fields = crate::models::Host::recovery_fields(row);
         if let Some(port) = draft.port.filter(|&p| p > 0 && fields.get("port").is_some()) {
@@ -82,10 +82,10 @@ impl Desktop {
     }
 
     fn change_slot(&self, key: &str, value: Option<String>) -> Result<(), DomainError> {
-        // Local repairs may use but never replace an original credential.
+        let view = self.view.lock().map_err(|_| invalid())?;
         let mut slots = self.slots.lock().map_err(|_| invalid())?;
-        if self.recovery.iter().any(|(_, row)| row["id"].as_str().is_some_and(|id|
-            HOST.iter().any(|(_, _, _, kind)| slot_name(kind, id) == key))) {
+        if view["unverifiedRows"].as_object().into_iter().flat_map(|m| m.keys()).any(|id|
+            HOST.iter().any(|(_, _, _, kind)| slot_name(kind, id) == key)) {
             // Bulk sync also clears absent slots. Permit only genuine no-ops.
             return if slots.get(key) == value.as_ref() { Ok(()) } else { Err(invalid()) };
         }
@@ -106,10 +106,7 @@ impl Desktop {
     }
 }
 impl Desktop {
-    // The Electron map stores individual safeStorage ciphertexts keyed by
-    // filename. The native runtime expects a protected map under one slot.
-    // Bridge the two so an SSH file's remembered passphrase survives both
-    // entering and leaving a shared desktop profile.
+    // The runtime slot addresses the original map of safeStorage fields by filename.
     fn decode_file_passphrases(&self, raw: &str) -> Result<DefaultKeyPassphraseFile, DomainError> {
         let encoded: BTreeMap<String, String> = serde_json::from_str(raw).map_err(|_| invalid())?;
         let mut file = DefaultKeyPassphraseFile::default();
@@ -120,50 +117,19 @@ impl Desktop {
         Ok(file)
     }
 
-    fn merge_legacy_file_passphrases(
-        file: &mut DefaultKeyPassphraseFile, legacy: Option<&str>,
-    ) -> Result<(), DomainError> {
-        if let Some(raw) = legacy {
-            let old: DefaultKeyPassphraseFile = serde_json::from_str(raw).map_err(|_| invalid())?;
-            let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned());
-            for (path, text) in old.entries {
-                if path.trim().is_empty() { return Err(invalid()); }
-                // Older GPUI previews stored this map in native credentials.
-                // Never silently replace a conflicting remembered password.
-                if let Some(current) = file.load(&path, home.as_deref()) {
-                    if current != text {
-                        return Err(DomainError::SecretStore(
-                            "Saved SSH file passphrases differ between desktop and native storage. Reconcile them before retrying.".into(),
-                        ));
-                    }
-                } else {
-                    file.entries.insert(path, text);
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn shared_file_passphrases(&self) -> Result<Option<String>, DomainError> {
         let _guard = self.view.lock().map_err(|_| invalid())?;
-        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
-        let raw = self.db.read(FILE_PASSPHRASES_STORAGE)?;
-        if raw.is_none() && legacy.is_none() { return Ok(None); }
-        let mut file = raw.as_deref().map(|raw| self.decode_file_passphrases(raw))
-            .transpose()?.unwrap_or_default();
-        Self::merge_legacy_file_passphrases(&mut file, legacy.as_deref())?;
+        let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? else { return Ok(None) };
+        let file = self.decode_file_passphrases(&raw)?;
         serde_json::to_string(&file).map(Some).map_err(|_| invalid())
     }
 
     fn save_shared_file_passphrases(&self, file: DefaultKeyPassphraseFile) -> Result<(), DomainError> {
         let _guard = self.view.lock().map_err(|_| invalid())?;
-        // A corrupt/unreadable or conflicting prior record is not permission
-        // to overwrite it. Retain the exact encrypted source for rollback.
-        let previous = self.db.read(FILE_PASSPHRASES_STORAGE)?;
-        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
-        let mut existing = previous.as_deref().map(|raw| self.decode_file_passphrases(raw))
-            .transpose()?.unwrap_or_default();
-        Self::merge_legacy_file_passphrases(&mut existing, legacy.as_deref())?;
+        // Never overwrite an unreadable record, even on clear.
+        if let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? {
+            self.decode_file_passphrases(&raw)?;
+        }
         // Finish encrypting and validating the entire map before touching the DB.
         let mut encoded = BTreeMap::new();
         for (path, value) in file.entries {
@@ -171,16 +137,7 @@ impl Desktop {
             encoded.insert(path, self.fields.seal(&value)?);
         }
         let raw = serde_json::to_string(&encoded).map_err(|_| invalid())?;
-        self.db.commit(&[(FILE_PASSPHRASES_STORAGE, Some(raw))])?;
-        // Remove the legacy copy only after the compatible ciphertext is durable.
-        // If that removal fails, restore the previous Electron representation.
-        if legacy.is_some() {
-            if let Err(error) = self.other.delete_secret(FILE_PASSPHRASES_SLOT) {
-                self.db.commit(&[(FILE_PASSPHRASES_STORAGE, previous)])?;
-                return Err(error);
-            }
-        }
-        Ok(())
+        self.db.commit(&[(FILE_PASSPHRASES_STORAGE, Some(raw))])
     }
 }
 impl CredentialFields for Fields {
@@ -273,68 +230,127 @@ pub(super) fn duplicates(field: &str, rows: &[Value]) -> HashSet<String> {
         .filter(|id| !seen.insert(*id)).map(str::to_owned).collect()
 }
 
-// A local overlay is never a Host deserialization source. Only copy display
-// fields onto a fresh projection; in particular, never accept credential slots.
-const EDITABLE: [&str; 9] = ["label", "hostname", "username", "tags", "notes", "group",
-    "pinned", "order", "port"];
-
-pub(super) fn edited_draft(source: &Value, edits: &Value) -> Value {
-    let mut draft = source.clone();
-    for key in EDITABLE {
-        let Some(value) = edits.get(key) else { continue };
-        if matches!(key, "notes" | "group" | "order" | "pinned" | "port") && value.is_null() {
-            draft.as_object_mut().unwrap().remove(key);
-            continue;
-        }
-        let valid = match key {
-            "order" => value.is_i64(),
-            "pinned" => value.is_boolean(),
-            "port" => value.as_u64().is_some_and(|p| p <= u16::MAX as u64),
-            "tags" => value.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
-            _ => value.is_string(),
-        };
-        if valid { draft[key] = value.clone(); }
-    }
-    draft
-}
-
-pub(super) fn draft_changes(source: &Value, row: &Value) -> Result<Value, DomainError> {
-    let mut edits = json!({});
-    for key in EDITABLE {
-        if row.get(key) != source.get(key) { edits[key] = row[key].clone(); }
-    }
-    if edited_draft(source, &edits) != *row { return Err(invalid()); }
-    Ok(edits)
-}
-
-// Reconstruct only the requested correction. The caller compares the entire
-// proposed host, including credential markers, with a fresh graph validation.
-pub(super) fn repair_candidate(source: &Value, row: &Value, edits: &Value) -> Result<Value, DomainError> {
-    let mut draft = edited_draft(source, edits);
-    for key in ["label", "hostname", "tags", "notes"] {
-        if let Some(value) = row.get(key) { draft[key] = value.clone(); }
-        else { draft.as_object_mut().ok_or_else(invalid)?.remove(key); }
-    }
-    if edits["approved"].is_null() && row["port"].is_u64() {
-        draft["port"] = row["port"].clone();
-    }
-    Ok(draft)
-}
-
 impl Desktop {
-    pub(super) fn replace_repaired_slots(&self, slots: &mut Slots, recovered: Slots) {
-        for (_, source) in &self.recovery {
-            if let Some(id) = source["id"].as_str() {
-                for &(_, _, _, kind) in HOST { slots.remove(&slot_name(kind, id)); }
+    // A projection is not a serializable replacement for its source. Keep its
+    // original position, including when the UI needed a synthetic id.
+    pub(super) fn merge_hosts(&self, original: &Value, current: &Value, positions: &mut Value,
+        new: &mut Value, saved: &Slots, restoring: bool) -> Result<Slots, DomainError> {
+        let mut recovered = Slots::new();
+        let mut raw = original.clone();
+        let mut indexed = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        for before in current["hosts"].as_array().ok_or_else(invalid)? {
+            let id = identity("hosts", before).ok_or_else(invalid)?;
+            if let Some(i) = positions[id].as_u64() {
+                indexed.insert(i as usize, id);
+                previous.insert(id, before);
             }
         }
-        slots.extend(recovered);
+        let mut edits = BTreeMap::new();
+        let mut ordinary = Vec::new();
+        for row in new.as_array_mut().ok_or_else(invalid)?.drain(..) {
+            let id = identity("hosts", &row).ok_or_else(invalid)?;
+            if previous.contains_key(id) {
+                if edits.insert(id.to_owned(), row).is_some() { return Err(invalid()); }
+            } else {
+                if row.get("gpuiUnverifiedHost").is_some() { return Err(invalid()); }
+                ordinary.push(row);
+            }
+        }
+        *new = Value::Array(ordinary);
+        let mut retained = Vec::new();
+        let mut removed = 0;
+        for (&index, &id) in &indexed {
+            let before = previous[id];
+            let mut source = raw.get_mut(index).ok_or_else(invalid)?.take();
+            let Some(row) = edits.remove(id) else {
+                if restoring { return Err(invalid()); }
+                removed += 1;
+                continue;
+            };
+            let unresolved = row["gpuiUnverifiedHost"] == true;
+            let mut allowed = before.clone();
+            for key in ["label", "tags", "notes", "order", "pinned"] {
+                if let Some(v) = row.get(key) { allowed[key] = v.clone(); }
+                else { allowed.as_object_mut().unwrap().remove(key); }
+            }
+            if unresolved {
+                if allowed != row { return Err(invalid()); }
+            } else {
+                if restoring || source["id"] != id { return Err(invalid()); }
+                let candidate = serde_json::from_value(row.clone()).map_err(|_| invalid())?;
+                let (verified, slots, fingerprint) = self.verify_repair(&candidate)?.ok_or_else(invalid)?;
+                if self.pending_repair.lock().map_err(|_| invalid())?.take() != Some(fingerprint)
+                    || serde_json::to_value(verified).map_err(|_| invalid())? != row { return Err(invalid()); }
+                allowed["hostname"] = row["hostname"].clone();
+                allowed["port"] = row["port"].clone();
+                source["label"] = row["label"].clone();
+                recovered.extend(slots);
+            }
+            apply_diff(&mut source, before, &allowed);
+            retained.push((index - removed, id, unresolved, source));
+        }
+        let mut index = 0;
+        raw.as_array_mut().ok_or_else(invalid)?.retain(|_| {
+            let keep = !indexed.contains_key(&index);
+            index += 1;
+            keep
+        });
+        pack(&self.fields, "hosts", new, saved)?;
+        preserve(&raw, &current["hosts"], "hosts", new)?;
+        *positions = json!({});
+        let output = new.as_array_mut().unwrap();
+        for (index, id, unresolved, source) in retained {
+            let index = index.min(output.len());
+            if unresolved { positions[id] = index.into(); }
+            output.insert(index, source);
+        }
+        Ok(recovered)
+    }
+}
+
+impl FileVaultStore {
+    /// Report current losses, including both UI and original IDs. A duplicate
+    /// or absent ID cannot be reconciled by a remote per-ID merge.
+    pub fn desktop_unread_hosts(root: &Path) -> Result<(HashSet<String>, bool), DomainError> {
+        let Some(data) = active(root) else { return Ok(Default::default()) };
+        let view = data.view.lock().map_err(|_| invalid())?;
+        let mut unread = HashSet::new();
+        let mut complete = HashSet::new();
+        let payload: SyncPayload = serde_json::from_value(json!({
+            "hosts":view["hosts"], "groupConfigs":view["groupConfigs"], "proxyProfiles":view["proxyProfiles"],
+            "keys":[], "snippets":[], "customGroups":[]
+        })).map_err(|_| invalid())?;
+        for host in payload.hosts {
+            if host.desktop_execution_error().is_some() { unread.insert(host.id); }
+            else { complete.insert(host.id); }
+        }
+        let Some(raw) = data.db.read("netcatty_hosts_v1")? else { return Ok((unread, false)) };
+        drop(view);
+        let Ok(rows) = serde_json::from_str::<Vec<Value>>(&raw) else { return Ok((unread, true)) };
+        // On Linux the reader shares one noninteractive keyring lookup across the batch.
+        #[cfg(target_os = "linux")]
+        let mut readable = data.fields.inline_reader();
+        #[cfg(not(target_os = "linux"))]
+        let readable = |s: &str| data.fields.open_without_prompt(s).is_ok_and(|v| !v.is_empty());
+        let mut ambiguous = false;
+        let mut seen = HashSet::new();
+        for mut row in rows {
+            let Some(id) = identity("hosts", &row).map(str::to_owned) else { ambiguous = true; continue };
+            if !seen.insert(id.clone()) { ambiguous = true; unread.insert(id); continue; }
+            if !complete.contains(&id) || address_book::same_profile::repair_options(&mut row, false)
+                || HOST.iter().any(|(parent, key, _, _)| row.pointer(parent).and_then(|v| v[*key].as_str())
+                    .is_some_and(|s| !s.is_empty() && !readable(s))) {
+                unread.insert(id);
+            }
+        }
+        Ok((unread, ambiguous))
     }
 }
 
 // Only selected records may populate runtime slots. Keep the original LevelDB
 // values as the authoritative copy of everything outside this projection.
-pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> Result<bool, DomainError> {
+pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> Result<(bool, bool), DomainError> {
     let original: Vec<_> = names().filter_map(|(_, field)| {
         Some((field, view.get(field)?.as_array().map(Vec::len)))
     }).collect();
@@ -406,7 +422,8 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
                         row = serde_json::to_value(&model.known_hosts[0]).map_err(|_| invalid())?;
                     }
                     if model.known_hosts.iter().any(|pin| pin.hostname.trim().is_empty() || pin.port == 0
-                        || pin.key_type.trim().is_empty() || pin.public_key.trim().is_empty()) {
+                        || pin.key_type.trim().is_empty() || (pin.public_key.trim().is_empty()
+                            && pin.fingerprint.as_deref().is_none_or(|fp| fp.trim().is_empty()))) {
                         continue;
                     }
                 }
@@ -415,13 +432,8 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
         }
         *value = Value::Array(accepted);
     }
-    if let Some(pins) = view.get_mut("knownHosts").and_then(Value::as_array_mut) {
-        let selector = |pin: &Value| (pin["hostname"].as_str().unwrap().trim().to_lowercase(),
-            pin["port"].as_u64().unwrap(), pin["keyType"].as_str().unwrap().to_owned());
-        let mut seen = HashSet::new();
-        let conflicts: HashSet<_> = pins.iter().map(selector).filter(|k| !seen.insert(k.clone())).collect();
-        pins.retain(|pin| !conflicts.contains(&selector(pin)));
-    }
+    // Known-host rows are local history. The SSH store resolves trust using
+    // the same normalized selectors as lookup, independently of record IDs.
     let keys = view["keys"].as_array().into_iter().flatten()
         .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect::<HashSet<_>>();
     let known_key = |id: &Value| id.is_null() || id == "" || id.as_str().is_some_and(|s| keys.contains(s));
@@ -477,9 +489,19 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
     view["groupConfigs"] = serde_json::to_value(checked.group_configs).map_err(|_| invalid())?;
     view["proxyProfiles"] = serde_json::to_value(checked.proxy_profiles).map_err(|_| invalid())?;
     view["portForwardingRules"] = serde_json::to_value(checked.port_forwarding_rules).map_err(|_| invalid())?;
-    Ok(repaired || missing_proxy || report.skipped_hosts > 0 || report.skipped_group_configs > 0
-        || report.skipped_proxies > 0 || skipped > 0
-        || original.into_iter().any(|(field, count)| count != view[field].as_array().map(Vec::len)))
+    let mut host_loss = report.skipped_hosts > 0;
+    let mut other_loss = repaired || missing_proxy || report.skipped_group_configs > 0
+        || report.skipped_proxies > 0 || skipped > 0;
+    for (field, count) in original {
+        if count != view[field].as_array().map(Vec::len) {
+            if field == "hosts" && count.is_some() {
+                host_loss = true;
+            } else {
+                other_loss = true;
+            }
+        }
+    }
+    Ok((host_loss, other_loss))
 }
 
 // Materialize referenced values only for the encrypted protective snapshot.
@@ -624,6 +646,15 @@ pub(super) fn preserve(old: &Value, visible: &Value, field: &str, new: &mut Valu
             // Compare like with like: old ciphertext, never slot markers or
             // decrypted inline values, against the newly packed record.
             let mut model = (*before).clone();
+            if field == "portForwardingRules" && model["hostId"] != output[index]["hostId"] {
+                // A missing target masks saved automatic actions in the editor.
+                // Compare with the raw flags when assigning a different target.
+                for key in ["autoStart", "autoReconnect"] {
+                    if let Some(value) = source.get(key) {
+                        model[key] = value.clone();
+                    }
+                }
+            }
             for &(parent, name, marker, kind) in slots(field) {
                 if let Some(map) = model.pointer_mut(parent).and_then(Value::as_object_mut) {
                     if kind != "passphrase" { map.remove(marker); }

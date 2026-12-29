@@ -92,7 +92,7 @@ impl VaultRuntime {
         incoming.hosts=result.hosts.iter().cloned().map(sanitize_host).collect();
         let mut changes=Vec::new();
         let before=self.snapshot.payload.clone();
-        let saved=self.stage_host_payload_secrets(&mut incoming,&mut changes).and_then(|()| {
+        let saved=self.stage_host_payload_secrets(&mut incoming,&mut changes,false).and_then(|()| {
             for group in &result.groups {
                 if !group.is_empty() && !self.snapshot.payload.custom_groups.contains(group) {
                     self.snapshot.payload.custom_groups.push(group.clone());
@@ -177,7 +177,7 @@ impl VaultRuntime {
         let mut changes = Vec::new();
         let before = self.snapshot.payload.clone();
         let saved = self
-            .stage_host_payload_secrets(&mut incoming, &mut changes)
+            .stage_host_payload_secrets(&mut incoming, &mut changes, false)
             .and_then(|()| {
                 for group in &result.groups {
                     if !group.is_empty() && !self.snapshot.payload.custom_groups.contains(group) {
@@ -305,7 +305,7 @@ impl VaultRuntime {
         &self, label: &str, change: Option<(&str, &str)>,
     ) -> Result<Option<PathBuf>, DomainError> {
         let _host_lock = self.store.shares_desktop().then(|| self.host_credential_lock()).transpose()?;
-        let key = self.local_backup_key()?;
+        let key = (!self.store.shares_desktop()).then(|| self.local_backup_key()).transpose()?;
         let versions = netcatty_domain::models::BackupVersions {
             sync_data_version: crate::runtime::sync_runtime::SyncRuntime::persisted_local_version(
                 &self.root_dir().join("checkpoints"),
@@ -313,7 +313,7 @@ impl VaultRuntime {
             source_app_version: change.map(|(from, _)| from.to_owned()),
             target_app_version: change.map(|(_, to)| to.to_owned()),
         };
-        self.store.create_backup_with_settings(label, self.local_backup_retention(), &key, versions,
+        self.store.create_backup_with_settings(label, self.local_backup_retention(), key.as_ref(), versions,
             |payload| self.collect_backup_settings(payload, false))
     }
 
@@ -329,6 +329,7 @@ impl VaultRuntime {
     }
 
     fn existing_backup_key(&self) -> Result<Option<netcatty_domain::storage::BackupKey>, DomainError> {
+        if self.store.shares_desktop() { return Ok(None); }
         self.secrets.get_secret(LOCAL_BACKUP_KEY_SECRET).map_err(Self::backup_key_unavailable)?
             .map(|encoded| netcatty_domain::storage::decode_backup_key(&encoded)
                 .ok_or_else(|| DomainError::Storage("The local backup key is damaged.".into())))
@@ -348,8 +349,7 @@ impl VaultRuntime {
     }
 
     pub fn local_backup_encryption_available(&self) -> bool {
-        // Previewing history is read-only. An absent key can be valid for a legacy
-        // plaintext backup. Only an explicit write/restore may provision a key.
+        if self.store.shares_desktop() { return self.secrets.protection_available(false) != Some(false); }
         self.existing_backup_key().is_ok()
     }
 
@@ -366,13 +366,11 @@ impl VaultRuntime {
     }
 
     pub fn local_backup_retention(&self) -> usize {
-        let saved = match fs::read_to_string(self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE)) {
-            Ok(raw) => raw.trim().parse::<usize>().ok(),
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.store.desktop_backup_retention().ok().flatten()
-            }
-            Err(_) => None,
+        let saved = if self.store.shares_desktop() {
+            self.store.desktop_backup_retention().ok().flatten()
+        } else {
+            fs::read_to_string(self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE)).ok()
+                .and_then(|raw| raw.trim().parse::<usize>().ok())
         };
         saved.unwrap_or(DEFAULT_LOCAL_BACKUP_RETENTION)
             .clamp(MIN_LOCAL_BACKUP_RETENTION, MAX_LOCAL_BACKUP_RETENTION)
@@ -383,9 +381,13 @@ impl VaultRuntime {
         if self.store.list_backups()?.len() > count {
             self.store.check_backup_key(self.existing_backup_key()?.as_ref())?;
         }
-        let path = self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE);
-        fs::write(&path, count.to_string())
-            .map_err(|err| DomainError::Storage(format!("save backup retention: {err}")))?;
+        if self.store.shares_desktop() {
+            self.store.set_desktop_backup_retention(count)?;
+        } else {
+            let path = self.root_dir().join(LOCAL_BACKUP_RETENTION_FILE);
+            fs::write(&path, count.to_string())
+                .map_err(|err| DomainError::Storage(format!("save backup retention: {err}")))?;
+        }
         self.store.prune_backups(count)?;
         Ok(count)
     }
@@ -399,14 +401,7 @@ impl VaultRuntime {
     pub(crate) fn restore_selected_backup(&mut self, path: &Path, expected: Option<[u8; 32]>) -> Result<(), DomainError> {
         let _host_lock = self.store.shares_desktop().then(|| self.host_credential_lock()).transpose()?;
         let from_electron = self.store.is_desktop_backup(path);
-        // Electron decoding may provision a provider field key. Refuse a lost
-        // rollback slot before that step, without creating one on source denial.
-        let source_key = if from_electron {
-            self.store.check_backup_key(self.existing_backup_key()?.as_ref())?;
-            None
-        } else {
-            self.existing_backup_key()?
-        };
+        let source_key = self.existing_backup_key()?;
         let versions = netcatty_domain::models::BackupVersions {
             sync_data_version: crate::runtime::sync_runtime::SyncRuntime::persisted_local_version(
                 &self.root_dir().join("checkpoints"),
@@ -417,13 +412,12 @@ impl VaultRuntime {
             || self.local_backup_key(), self.local_backup_retention(), versions,
             |payload| self.collect_backup_settings(payload, true), |latest, snapshot| {
             if from_electron {
-                #[cfg(target_os = "macos")]
                 self.protect_provider_preferences(&mut snapshot.payload)?;
                 for group in &mut snapshot.payload.group_configs {
                     group.sanitize_for_vault();
                 }
                 for host in &mut snapshot.payload.hosts {
-                    host.apply_local_host_defaults();
+                    host.sanitize_icon_appearance();
                 }
             }
             {
@@ -436,13 +430,7 @@ impl VaultRuntime {
                     |id| self.cloud_credentials::<String>(&format!("ai-search/{id}"))
                         .map(|value| value.is_some_and(|key| !key.trim().is_empty())),
                 )?;
-                #[cfg(any(windows, target_os = "linux"))]
-                if from_electron {
-                    if let Some(quick) = wire.as_mut().and_then(|v| v.pointer_mut("/ai/quickMessages")).filter(|v| v.is_array()) {
-                        *quick = crate::runtime::settings_runtime::chat_preferences::quick_messages(quick);
-                    }
-                }
-                netcatty_settings_core::cloud_preferences::prepare_local_restore(
+                netcatty_domain::cloud_preferences::prepare_local_restore(
                     latest.payload.raw_settings_json.as_ref(), wire,
                 );
                 snapshot.payload.settings = wire.as_ref()

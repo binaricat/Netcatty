@@ -257,6 +257,7 @@ impl Default for SettingsState {
             sync_convergent_enabled: false,
             sync_chat_history:false,
             sync_chat_loading:false,
+            sync_chat_error: None,
             sync_prefs_dirty_keys: std::collections::BTreeSet::new(),
             sync_local_version: 0,
             sync_local_updated_at_ms: None,

@@ -763,6 +763,12 @@ impl NetcattyShell {
                 };
                 let agent = netcatty_domain::ssh_auth::agent_selection(&host, &login);
                 c.use_ssh_agent = agent.enabled;
+                // Auto can consult an agent implicitly. Only an explicit login opt-in
+                // carried these directives to Electron's agent preparation.
+                if agent.enabled && host.use_ssh_agent == Some(true) {
+                    c.add_keys_to_agent = host.effective_add_keys_to_agent().map(|v| v.eq_ignore_ascii_case("yes"));
+                    c.use_keychain = host.effective_use_keychain();
+                }
                 c.identities_only = agent.restricted;
                 c.agent_public_keys = agent.public_keys;
                 c.identity_agent = agent.identity_agent;
@@ -832,7 +838,7 @@ impl NetcattyShell {
                                 vault.load_secret(&format!("key:{}:passphrase", k.id)).ok().flatten()
                                     .or_else(|| {
                                         let path = k.file_path.as_deref().filter(|_| k.source == netcatty_domain::models::KeySource::Reference)?;
-                                        vault.remembered_file_passphrase(path, &vault.payload().keys).ok().flatten()
+                                        vault.load_default_key_passphrase(path).ok().flatten()
                                     })
                             }).filter(|p| !p.is_empty() && !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(p)))
                         },
@@ -842,7 +848,7 @@ impl NetcattyShell {
                 // Even a missing explicit key must not unlock an unrelated file on this device.
                 let use_paths = login.method != HostAuthMethod::Password && login.key_id.is_none();
                 for path in host.identity_file_paths.iter().flatten().filter(|_| use_paths) {
-                    let passphrase = self.vault_runtime.as_ref().and_then(|vault| vault.remembered_file_passphrase(path,&vault.payload().keys).ok().flatten());
+                    let passphrase = self.vault_runtime.as_ref().and_then(|vault| vault.load_default_key_passphrase(path).ok().flatten());
                     let path = PathBuf::from(path);
                     if !c
                         .keys

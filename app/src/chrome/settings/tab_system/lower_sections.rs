@@ -742,7 +742,7 @@ pub(super) fn attach_system_tab_lower_sections(
                                     this.start_shortcut_recording("toggle-window", super::super::ShortcutRecordingTarget::Primary, window, cx);
                                 })))
                             .child(div().id("sys-reset-global-tip")
-                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(
+                                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(
                                     messages.text("settings.globalHotkey.reset")
                                 ).build(w, cx))
                                 .child(NcButton::new("sys-reset-global", &ui)

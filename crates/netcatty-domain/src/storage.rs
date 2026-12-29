@@ -7,9 +7,11 @@ mod backup_transaction;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
 mod desktop;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
-pub use desktop::sync_handoff::DesktopSync;
+pub use desktop::history::ChatHistory;
+#[cfg(any(target_os="macos",target_os="linux",windows))]
+pub use desktop::sync_handoff::{DesktopSync, Login as DesktopLogin};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub use desktop::browser::BookmarkRecovery;
+pub use desktop::browser::BookmarkImport;
 #[cfg(any(target_os = "linux", windows))]
 pub use desktop::address_book::DesktopImport;
 #[cfg(test)]
@@ -66,7 +68,6 @@ pub trait VaultStore: Send + Sync {
 /// collections are read from and written to the original Netcatty database.
 #[derive(Clone)]
 pub struct FileVaultStore {
-    #[cfg(target_os="macos")]
     desktop: Option<std::sync::Arc<desktop::Desktop>>,
     device: Option<std::sync::Arc<Device>>,
     root_dir: PathBuf,
@@ -83,7 +84,6 @@ impl FileVaultStore {
     pub fn with_dir(root_dir: PathBuf) -> Self {
         let device = Device::current().filter(|d| d.root == root_dir);
         Self {
-            #[cfg(target_os="macos")]
             desktop: desktop::active(&root_dir),
             root_dir, device
         }
@@ -94,7 +94,6 @@ impl FileVaultStore {
     }
 
     pub fn vault_file_path(&self) -> PathBuf {
-        if self.shares_desktop(){return self.root_dir.join("desktop-state.json")}
         self.root_dir.join(VAULT_FILE_NAME)
     }
 
@@ -103,8 +102,6 @@ impl FileVaultStore {
         if self.shares_desktop() || self.vault_file_path().exists() {
             return self.load_snapshot();
         }
-        #[cfg(target_os="macos")]
-        let initial = self.seed_standalone_browser(initial)?;
         self.write_snapshot(&initial)?;
         Ok(initial)
     }
@@ -145,32 +142,6 @@ impl FileVaultStore {
         Ok(result)
     }
 
-    /// Recover one malformed collection from a local chat backup. Check the latest
-    /// file under its writer lock, validate all other collections and retain their
-    /// original JSON fields. A broken vault as a whole needs its own recovery.
-    pub fn recover_chat_history(
-        &self,
-        chats: Vec<serde_json::Value>,
-        before_commit: impl FnOnce() -> Result<(), DomainError>,
-    ) -> Result<Option<VaultSnapshot>, DomainError> {
-        let _lock = self.write_lock()?;
-        let mut json = self.current_doc()?;
-        if json.get("payload").is_some_and(|v| !v.is_object()) || !json.is_object() {
-            return Ok(None);
-        }
-        if json["payload"]["aiSessions"].is_array() {
-            // A second process may have restored or deliberately cleared the collection.
-            return serde_json::from_value(json)
-                .map(Some)
-                .map_err(|e| DomainError::Storage(e.to_string()));
-        }
-        json["payload"]["aiSessions"] = serde_json::Value::Array(chats);
-        let validated: VaultSnapshot = serde_json::from_value(json.clone())
-            .map_err(|e| DomainError::Storage(e.to_string()))?;
-        before_commit()?;
-        self.write_json(json)?;
-        Ok(Some(validated))
-    }
     fn lock_file(&self)->Result<File,DomainError> {
         fs::create_dir_all(&self.root_dir).map_err(|e|DomainError::Storage(e.to_string()))?;
         let file=File::options().create(true).truncate(false).write(true).read(true).open(self.root_dir.join("vault.lock"))
@@ -246,10 +217,16 @@ impl VaultStore for FileVaultStore {
     fn create_versioned_backup(
         &self, label: &str, retention: usize, key: &BackupKey, versions: BackupVersions,
     ) -> Result<Option<PathBuf>, DomainError> {
-        self.create_backup_with_settings(label, retention, key, versions, |_| Ok(()))
+        self.create_backup_with_settings(label, retention, Some(key), versions, |_| Ok(()))
     }
 
     fn list_backups(&self) -> Result<Vec<VaultBackupInfo>, DomainError> {
+        let shared = self.desktop.as_ref();
+        if let Some(data) = shared {
+            let mut list = Vec::new();
+            data.add_backups(&mut list);
+            return Ok(list);
+        }
         let backups_dir = self.backups_dir();
         if !backups_dir.exists() {
             return Ok(Vec::new());
@@ -312,6 +289,10 @@ impl VaultStore for FileVaultStore {
     }
 
     fn read_backup(&self, path: &Path, key: &BackupKey) -> Result<VaultSnapshot, DomainError> {
+        if let Some(data) = &self.desktop {
+            if !self.is_desktop_backup(path) { return Err(DomainError::Storage("Unknown backup".into())); }
+            return Ok(VaultSnapshot { payload: data.read_backup_payload(path, None)?, ..Default::default() });
+        }
         let raw = backup_codec::read(path)?;
         let mut snapshot = decode_backup(&raw, path, Some(key))?;
         crate::models::repair_duplicate_note_ids(&mut snapshot.payload.notes);
@@ -339,6 +320,11 @@ impl VaultStore for FileVaultStore {
         if !backups_dir.exists() {
             return Ok(0);
         }
+        let shared = self.desktop.as_ref();
+        if !backups_dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || shared.is_some_and(|data| data.backup_directory().is_none()) {
+            return Err(DomainError::Storage("Invalid local backup directory".into()));
+        }
         let mut deleted = 0;
         let mut failed = 0;
         for entry in fs::read_dir(&backups_dir).map_err(|e| {
@@ -346,8 +332,14 @@ impl VaultStore for FileVaultStore {
         })? {
             let entry = entry.map_err(|e| DomainError::Storage(e.to_string()))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_backup = name.starts_with(BACKUP_FILE_PREFIX) && name.ends_with(".json");
-            let is_interrupted = name.starts_with(BACKUP_TEMP_PREFIX) && name.contains(".tmp.");
+            let (is_backup, is_interrupted) = if self.shares_desktop() {
+                (name.starts_with("vault-backup-") && name.ends_with(".json"),
+                 (name.starts_with("vault-backup-") && name.contains(".json.tmp-")) ||
+                 (name.starts_with(".vault-backup-") && name.contains(".json.tmp.")))
+            } else {
+                (name.starts_with(BACKUP_FILE_PREFIX) && name.ends_with(".json"),
+                 name.starts_with(BACKUP_TEMP_PREFIX) && name.contains(".tmp."))
+            };
             if !(is_backup || is_interrupted) {
                 continue;
             }

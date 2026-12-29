@@ -20,32 +20,13 @@ fn open(root: &Path) -> (FileVaultStore, ProfileSecrets) {
 
 fn restore(root: &Path) -> Result<VaultSnapshot, DomainError> {
     let (store, secrets) = open(root);
-    let history = History {
-        root: root.join("electron"),
-    };
-    let mut rows = vec![];
-    history.add_backups(&mut rows);
-    let [row] = rows.as_slice() else {
-        panic!("expected one original")
-    };
     store.restore_from(
         || Ok(crate::storage::decode_backup_key(&secrets.get_secret(SLOT)?.unwrap()).unwrap()),
         None,
         Default::default(),
         |_| Ok(()),
         |_, _| Ok(()),
-        |current| {
-            history.read_with(
-                &store,
-                &row.path,
-                Some(row.file_digest),
-                current,
-                |_, token| {
-                    assert_eq!(token, b"token");
-                    Ok(Zeroizing::new(fixture().to_string()))
-                },
-            )
-        },
+        |_| serde_json::from_value(fixture()).map_err(|_| invalid()),
     )
 }
 
@@ -114,12 +95,6 @@ fn restore_publish_failure_and_process_kill_allow_retry() {
         let id = Uuid::new_v4();
         let root = dir(id);
         fs::create_dir(&root).unwrap();
-        let original = root.join("electron/vault-backups");
-        fs::create_dir_all(&original).unwrap();
-        let envelope = json!({"id":"one","createdAt":1,"reason":"before_restore",
-            "payloadEncoding":"safeStorage-v1","payloadData":BASE64.encode(b"token")});
-        fs::write(original.join("vault-backup-one.json"), envelope.to_string()).unwrap();
-        let source = tree(&original);
         let native = root.join("native");
         fs::create_dir(&native).unwrap();
         fs::write(native.join("storage-key-id"), Uuid::new_v4().to_string()).unwrap();
@@ -138,7 +113,6 @@ fn restore_publish_failure_and_process_kill_allow_retry() {
             interrupt(&root, vault, false);
         }
         let (cold, keys) = open(&root);
-        assert_eq!(tree(&original), source);
         assert_eq!(tree(&native.join("credentials")), slots);
         assert_eq!(keys.get_secret(SLOT).unwrap().unwrap(), BASE64.encode(key));
         assert_eq!(fs::read(cold.vault_file_path()).unwrap(), before);
@@ -190,7 +164,6 @@ fn restore_publish_failure_and_process_kill_allow_retry() {
         );
         restore(&root).unwrap();
         assert_eq!(cold.list_backups().unwrap(), again);
-        assert_eq!(tree(&original), source);
         assert_eq!(tree(&native.join("credentials")), slots);
         fs::remove_dir_all(root).unwrap();
     }

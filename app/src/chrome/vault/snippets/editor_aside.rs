@@ -264,7 +264,7 @@ pub(super) fn render_snippet_editor_aside<V: 'static>(input_owner: gpui_kit::Win
                             div()
                                 .id("snippets-aside-run-now-tip")
                                 .tooltip(move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(run_hint).build(w, cx)
+                                    netcatty_ui::controls::text_tooltip(run_hint).build(w, cx)
                                 })
                                 .child(
                                     NcButton::new("snippets-aside-run-now", ui)
@@ -290,7 +290,7 @@ pub(super) fn render_snippet_editor_aside<V: 'static>(input_owner: gpui_kit::Win
                             div()
                                 .id("snippets-aside-open-editor-tip")
                                 .tooltip(move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(open_editor_hint).build(w, cx)
+                                    netcatty_ui::controls::text_tooltip(open_editor_hint).build(w, cx)
                                 })
                                 .child(
                                     NcButton::new("snippets-aside-open-editor", ui)
@@ -462,7 +462,7 @@ pub(super) fn render_shortkey_card<V: 'static>(
         let weak = cx.weak_entity();
         let on_clear = on_action.clone();
         card = card.header_action(div().id("vault-snippet-clear-shortkey-hint")
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(clear).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(clear).build(w, cx))
             .child(NcButton::new("vault-snippet-clear-shortkey", ui)
                 .variant(NcButtonVariant::Ghost)
                 .size(NcButtonSize::IconXs)

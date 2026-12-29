@@ -420,12 +420,13 @@ fn forward_sparse_order_survives_unrelated_save_and_quick_append() {
         vault.save_quick_forward(added).unwrap();
         let mut reopened = vault.reopen().unwrap();
         let ranks = |v: &VaultRuntime| v.payload().port_forwarding_rules.iter()
-            .map(|r| r.order.unwrap()).collect::<Vec<_>>();
-        assert_eq!(ranks(&reopened), [1000, 2000, 9000, 10000]);
+            .map(|r| r.order).collect::<Vec<_>>();
+        assert_eq!(ranks(&reopened), [None, Some(1000), Some(9000), Some(10000)]);
         let mut pages = reopened.to_ui_subpages();
-        assert_eq!(pages.port_forwarding.rules[3].id, "quick");
+        assert_eq!(pages.port_forwarding.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+                   ["pf1", "pf0", "pf2", "quick"]);
         pages.port_forwarding.rules.swap(1, 2);
         reopened.sync_from_ui_subpages(&pages).unwrap();
-        assert_eq!(ranks(&reopened.reopen().unwrap()), [1000, 2000, 3000, 4000]);
+        assert_eq!(ranks(&reopened.reopen().unwrap()), [1000, 2000, 3000, 4000].map(Some));
     }));
 }

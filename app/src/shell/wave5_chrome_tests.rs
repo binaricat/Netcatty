@@ -145,11 +145,12 @@ fn workspace_focus_corners_follow_nested_split_edges() {
 fn history_rows_use_flat_36_and_46_pixel_density() {
     let root = tempfile::tempdir().unwrap();
     let mut vault = VaultRuntime::open_in_dir(root.path().into(), true).unwrap();
+    let long = "LongToken".repeat(28);
     vault
         .update_shell_history(false, |rows, _| {
             for (id, command, host) in [
                 ("h-plain", "echo plain", ""),
-                ("h-host", "echo labeled", "alpha.example"),
+                ("h-host", long.as_str(), "alpha.example"),
                 ("h-next", "echo next", "beta.example"),
             ] {
                 rows.push(ShellHistoryEntry {
@@ -193,6 +194,16 @@ fn history_rows_use_flat_36_and_46_pixel_density() {
     assert_eq!(next.size.height, px(46.), "next {next:?}");
     assert!((labeled.top() - (plain.top() + px(36.))).abs() < px(1.));
     assert!((next.top() - (labeled.top() + px(46.))).abs() < px(1.));
+    let row = ui.debug_bounds("sp-history-select-1").unwrap();
+    ui.simulate_mouse_move(row.center(), None, Modifiers::default());
+    for _ in 0..12 {
+        ui.cx.background_executor.advance_clock(std::time::Duration::from_millis(60));
+        ui.run_until_parked();
+        frame(&mut ui);
+        if ui.debug_bounds("history-command-tooltip").is_some() { break; }
+    }
+    let tip = ui.debug_bounds("history-command-tooltip").unwrap();
+    assert!(tip.size.width <= px(384.) && tip.size.height > labeled.size.height, "{tip:?}");
 }
 
 #[::core::prelude::v1::test]

@@ -9,10 +9,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 #[cfg(target_os = "macos")]
-#[path = "../../upgrade_macos.rs"]
-mod transaction;
-
-#[cfg(target_os = "macos")]
 mod cloud_timer;
 
 pub(super) fn register() {
@@ -284,7 +280,6 @@ fn signed_loopback_update_chain() {
                 ui.update(|w, cx| w.render_frame(cx));
             } else {
                 assert_eq!(fs::read(&authorized).unwrap(), b"once");
-                relaunch(automatic);
                 fs::remove_file(authorized).unwrap();
             }
             fs::remove_file(prepared).unwrap();
@@ -366,72 +361,4 @@ async fn serve() -> (String, app_update::Loopback, tokio::task::JoinHandle<()>) 
     let verified = verify(&info, &bytes, &signature).unwrap();
     let asset = release::select_update_asset(&verified, "macos", arch).unwrap();
     (raw, app_update::Loopback(addr, asset, verified), server)
-}
-
-#[cfg(target_os = "macos")]
-fn relaunch(healthy: bool) {
-    let home = tempfile::tempdir().unwrap();
-    let base = home.path().join("Library/Application Support");
-    for name in ["netcatty", "netcatty-gpui"] {
-        for prefix in ["", ".netcatty-upgrade/prepared"] {
-            let dir = base.join(prefix).join(name);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("data"), name).unwrap();
-        }
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .env_clear()
-        .env("HOME", home.path())
-        .env("TMPDIR", home.path().parent().unwrap())
-        .current_dir(home.path())
-        .env("NC_CHAIN_CHILD", if healthy { "commit" } else { "fail" })
-        .args([
-            "--exact",
-            "shell::release_check_settings_tests::chain::isolated_chain_child",
-            "--ignored",
-        ])
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(if healthy { 0 } else { 13 }));
-    let mut replaced = false;
-    transaction::after_exit(&base, || {
-        replaced = true;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(replaced, !healthy);
-    for name in ["netcatty", "netcatty-gpui"] {
-        assert_eq!(
-            fs::read_to_string(base.join(name).join("data")).unwrap(),
-            if healthy { "after commit" } else { name }
-        );
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[::core::prelude::v1::test]
-#[ignore = "child of signed_loopback_update_chain"]
-fn isolated_chain_child() {
-    let Ok(mode) = std::env::var("NC_CHAIN_CHILD") else {
-        return;
-    };
-    let home = std::env::current_dir().unwrap();
-    assert_eq!(
-        home.parent().unwrap(),
-        std::env::temp_dir().canonicalize().unwrap()
-    );
-    let base = home.join("Library/Application Support");
-    assert_eq!(dirs::data_dir().unwrap().canonicalize().unwrap(), base);
-    transaction::recover_before_open().unwrap();
-    assert!(transaction::is_pending().unwrap());
-    for name in ["netcatty", "netcatty-gpui"] {
-        fs::write(base.join(name).join("data"), "uncommitted").unwrap();
-    }
-    if mode == "fail" {
-        std::process::exit(13);
-    }
-    transaction::commit_healthy().unwrap();
-    for name in ["netcatty", "netcatty-gpui"] {
-        fs::write(base.join(name).join("data"), "after commit").unwrap();
-    }
 }

@@ -118,10 +118,11 @@ fn quick_snippets_follow_vault_clicks_preferences_and_actual_terminal() {
     pages.snippets.items.clear();
     vault.sync_from_ui_subpages(&pages).unwrap();
     let mut state = vault.to_ui_subpages();
+    let long = "x".repeat(4096);
     for (id, name, code) in [
         ("a", "Alpha", &cmd[..]),
         ("b", "Bravo", "pwd"),
-        ("c", "Charlie", "ls"),
+        ("c", "Charlie", long.as_str()),
         ("d", "Delta", "date"),
         ("e", "Echo", "whoami"),
     ] {
@@ -168,6 +169,27 @@ fn quick_snippets_follow_vault_clicks_preferences_and_actual_terminal() {
             .extras[PINS],
         serde_json::json!(["a", "b", "c", "d"])
     );
+    let chip = ui.debug_bounds("quick-snippet-c").unwrap().center();
+    ui.simulate_mouse_move(chip, None, Modifiers::default());
+    for _ in 0..12 {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(60));
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+        if ui.debug_bounds("pinned-preview").is_some() { break; }
+    }
+    let preview = ui.debug_bounds("pinned-preview").unwrap();
+    let hint = ui.debug_bounds("pinned-click-hint").unwrap();
+    assert!(hint.top() >= preview.bottom() && hint.bottom() <= ui.update(|w, _| w.viewport_size().height));
+    assert!(ui.debug_bounds("pinned-command").unwrap().bottom() > preview.bottom());
+    ui.simulate_mouse_move(preview.center(), None, Modifiers::default());
+    ui.simulate_event(ScrollEvent {
+        position: preview.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+        ..Default::default()
+    });
+    ui.update(|w, cx| w.render_frame(cx));
+    assert!(ui.debug_bounds("pinned-command").unwrap().bottom() <= preview.bottom() + px(1.));
+    assert_eq!(ui.debug_bounds("pinned-click-hint"), Some(hint));
     click(&mut ui, "compose-command-input");
     ui.simulate_input("draft");
     gesture(&mut ui, "quick-snippet-b", MouseButton::Right, false);

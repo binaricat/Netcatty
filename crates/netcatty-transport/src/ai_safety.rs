@@ -2,7 +2,7 @@
 //! `infrastructure/ai/cattyAgent/safety.ts` + `lib/commandBlocklist.json`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use parking_lot::RwLock;
 use regex::{Regex, RegexBuilder};
@@ -198,25 +198,21 @@ static COMPILED_GROUPS: LazyLock<CompiledGroups> = LazyLock::new(|| {
     }
 });
 
-static USER_PATTERN_CACHE: LazyLock<RwLock<HashMap<String, Option<Regex>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+type UserPatterns = HashMap<String, OnceLock<Option<Regex>>>;
+static USER_PATTERN_CACHE: LazyLock<RwLock<Arc<UserPatterns>>> = LazyLock::new(Default::default);
 
-fn get_compiled_user_pattern(pattern: &str) -> Option<Regex> {
-    if let Some(cached) = USER_PATTERN_CACHE.read().get(pattern) {
-        return cached.clone();
+// Keep only the current configuration. Concurrent checks finish against their own
+// snapshot without holding a lock while compiling or matching a user pattern.
+fn user_patterns(enabled: &HashSet<&str>) -> Arc<UserPatterns> {
+    let custom = enabled.difference(&COMPILED_GROUPS.default_set);
+    let cached = USER_PATTERN_CACHE.read().clone();
+    if cached.len() == custom.clone().count() && custom.clone().all(|p| cached.contains_key(*p)) {
+        return cached;
     }
-    let compiled = if !is_safe_regex(pattern) {
-        None
-    } else {
-        RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .ok()
-    };
-    USER_PATTERN_CACHE
-        .write()
-        .insert(pattern.to_string(), compiled.clone());
-    compiled
+    let next: Arc<UserPatterns> =
+        Arc::new(custom.map(|p| (p.to_string(), OnceLock::new())).collect());
+    *USER_PATTERN_CACHE.write() = next.clone();
+    next
 }
 
 fn select_default_groups(shell_kind: Option<&str>) -> Vec<&'static [CompiledPattern]> {
@@ -235,17 +231,24 @@ fn check_command_against_groups(
     groups: &[&[CompiledPattern]],
 ) -> CommandSafetyResult {
     let enabled: HashSet<&str> = blocklist.iter().map(String::as_str).collect();
-    let default_set = &COMPILED_GROUPS.default_set;
+    let patterns = user_patterns(&enabled);
 
     // Non-default entries are user patterns and apply across every shell.
     for pattern in blocklist {
-        if default_set.contains(pattern.as_str()) {
+        let Some(entry) = patterns.get(pattern) else {
             continue;
-        }
-        if let Some(re) = get_compiled_user_pattern(pattern) {
-            if re.is_match(command) {
-                return CommandSafetyResult::blocked(pattern.clone());
+        };
+        let compiled = entry.get_or_init(|| {
+            if !is_safe_regex(pattern) {
+                return None;
             }
+            RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .ok()
+        });
+        if compiled.as_ref().is_some_and(|re| re.is_match(command)) {
+            return CommandSafetyResult::blocked(pattern.clone());
         }
     }
 
@@ -302,6 +305,40 @@ pub fn check_command_safety_common_only(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_rules_releases_valid_and_invalid_patterns() {
+        // Other tests may be checking unrelated patterns concurrently.
+        let retained = || {
+            USER_PATTERN_CACHE
+                .read()
+                .keys()
+                .filter(|p| p.starts_with("bad-") || p.starts_with("^deny-"))
+                .count()
+        };
+        for rotate in [false, true] {
+            for i in 0..1000 {
+                let n = if rotate { i } else { 0 };
+                let rules = [format!("bad-{n}["), format!("^deny-{n}$")];
+                let result =
+                    check_command_safety(&format!("DENY-{n}"), Some(&rules), Some("posix"));
+                assert_eq!(result.matched_pattern, Some(rules[1].clone()));
+            }
+            assert!(retained() <= 2);
+            assert!(!check_command_safety("DENY-0", Some(&[]), None).blocked);
+            assert_eq!(retained(), 0);
+        }
+    }
+
+    #[test]
+    fn changing_rule_order_changes_the_first_match() {
+        let mut rules = ["^deploy".to_string(), "deploy now".to_string()];
+        for _ in 0..2 {
+            let result = check_command_safety_common_only("DEPLOY NOW", Some(&rules));
+            assert_eq!(result.matched_pattern.as_ref(), Some(&rules[0]));
+            rules.reverse();
+        }
+    }
 
     #[test]
     fn default_blocklist_has_21_patterns_across_four_groups() {

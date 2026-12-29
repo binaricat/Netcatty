@@ -32,8 +32,19 @@ impl VaultRuntime {
         let native = !self.store.shares_desktop();
         let mut prune_logs = false;
         self.store.edit_snapshot(|latest| {
+            let replace_chats = !native && import_chats && proposed.payload.ai_sessions.is_some();
+            if replace_chats {
+                self.store.attach_chats(&mut latest.payload)?;
+            }
             validate(latest)?;
-            let chats = if import_chats {
+            let chats = if replace_chats {
+                if latest.payload.ai_sessions != proposed.payload.ai_sessions {
+                    super::chat_proof::forget_all(self.store.root_dir())?;
+                }
+                latest.payload.ai_sessions = None;
+                latest.payload.sync_meta = None;
+                proposed.payload.ai_sessions.clone()
+            } else if native && import_chats {
                 if proposed.payload.ai_sessions.is_some() || previous.payload.ai_sessions.is_some() {
                     super::chat_proof::forget_all(self.store.root_dir())?;
                 }
@@ -48,24 +59,28 @@ impl VaultRuntime {
             // ChatSessionStore has its own message-level merge and deletion rules.
             let mut before = VaultSnapshot::clone(&previous);
             before.payload.ai_sessions = None;
+            if !native {
+                before.payload.sync_meta = None;
+            }
             // The shared desktop adapter decrypts privateKey and totp.uri on
             // read and encrypts them inline on write. Electron cannot resolve
             // native keychain markers. Merge all three snapshots in the same form.
             if native {
                 super::secret_seal::project_secrets_for_disk(&mut before);
+                super::secret_seal::project_connection_logs_for_disk(&mut before.connection_logs);
             }
-            super::secret_seal::project_connection_logs_for_disk(&mut before.connection_logs);
 
             let mut local = VaultSnapshot::clone(proposed);
             local.payload.ai_sessions = None;
+            if !native {
+                local.payload.sync_meta = None;
+            }
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, &mut local)?;
+                super::secret_seal::write_connection_log_blobs_and_project(
+                    self.root_dir(), &mut local.connection_logs,
+                )?;
             }
-            super::secret_seal::write_connection_log_blobs_and_project(
-                self.root_dir(),
-                &mut local.connection_logs,
-                native,
-            )?;
             prune_logs = local.connection_logs != before.connection_logs;
 
             if *latest == before {
@@ -86,17 +101,14 @@ impl VaultRuntime {
                 netcatty_domain::host_tree::prune_jump_references(&mut latest.payload,&removed);
             }
             latest.payload.ai_sessions = chats;
+            if replace_chats {
+                latest.payload.sync_meta.clone_from(&proposed.payload.sync_meta);
+            }
             update_merged(latest);
             if native {
                 super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;
-            }
-            if native {
                 prune_logs |= latest.connection_logs.iter().any(|log| log.terminal_data.is_some());
                 super::secret_seal::write_connection_log_blobs_and_project(
-                    self.root_dir(), &mut latest.connection_logs, true,
-                )?;
-            } else {
-                super::secret_seal::finalize_connection_log_blobs(
                     self.root_dir(), &mut latest.connection_logs,
                 )?;
             }
@@ -106,7 +118,6 @@ impl VaultRuntime {
         // write from this same view must not delete unseen rows from other windows.
         let hosts_changed=previous.payload.hosts!=proposed.payload.hosts
             || previous.payload.extras.get("managedSources")!=proposed.payload.extras.get("managedSources");
-        let chats_changed=import_chats && previous.payload.ai_sessions!=proposed.payload.ai_sessions;
         previous.clone_from(proposed);
         // Taking a mutable reference would copy the whole vault even when
         // every recording is already stored separately.
@@ -117,7 +128,6 @@ impl VaultRuntime {
         if native && prune_logs {
             super::secret_seal::prune_committed_connection_log_blobs(&self.store);
         }
-        if chats_changed {super::chat_mirror::schedule(self.root_dir());}
         if hosts_changed {
             self.flush_managed_changes();
         }

@@ -164,6 +164,7 @@ impl ScriptRunner {
             logs: Mutex::new(VecDeque::new()),
             notifications: Mutex::new(Vec::new()),
             error: Mutex::new(None),
+            stopped: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             started: AtomicBool::new(false),
             settled: AtomicBool::new(false),
@@ -356,4 +357,3 @@ pub(super) fn prompt_wait_error(error: TransportError, operation: usize) -> Tran
         other => other,
     }
 }
-

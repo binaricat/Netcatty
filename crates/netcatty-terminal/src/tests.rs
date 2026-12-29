@@ -1040,6 +1040,7 @@ fn auth_prompt_submit_and_dismiss_deliver_password_passphrase_and_kbi() {
         port: 22,
         key_type: "ssh-ed25519".into(),
         fingerprint_sha256: "SHA256:abc".into(),
+        disputed: false,
         previous_fingerprint: None,
         respond: tx,
     });
@@ -1120,6 +1121,7 @@ fn connection_dialog_stepper_segments_match_official_stages() {
         port: 22,
         key_type: "ssh-ed25519".into(),
         fingerprint_sha256: "SHA256:test".into(),
+        disputed: false,
         previous_fingerprint: None,
         respond: tx,
     };

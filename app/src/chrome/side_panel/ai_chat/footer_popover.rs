@@ -434,7 +434,7 @@ pub(super) fn render_footer_popover(
                 pop=pop.child(div().id("ai-model-source-presets").debug_selector(||"ai-model-source-presets".into())
                     .border_t_1().border_color(t.border.alpha(0.40)).px(px(10.)).py(px(4.))
                     .text_size(px(10.)).text_color(t.muted_foreground.alpha(0.45))
-                    .tooltip(move|w,cx|gpui_kit::component::tooltip::Tooltip::new(source).build(w,cx))
+                    .tooltip(move|w,cx|netcatty_ui::controls::text_tooltip(source).build(w,cx))
                     .child(div().min_w_0().truncate().child(source)));
             }
 
@@ -644,7 +644,7 @@ pub(super) fn render_footer_popover(
                     .when(agent==AiAgentKind::Catty,|menu| menu.child(popover_action_row("ai-attach-note",IconName::BookOpen,labels.text("ai.chat.menuMentionNote"),has_mentionable_notes,&t,move |w,cx|note_picker::open(&key,&notes_rt,w,cx))))
                     .when(agent!=AiAgentKind::Catty,|menu|menu.child(div().id("ai-note-unavailable").px(px(12.)).py(px(6.))
                         .opacity(0.4).text_size(px(12.)).flex().items_center().gap(px(8.))
-                        .tooltip(move |w,cx|gpui_kit::component::tooltip::Tooltip::new(labels.text("ai.chat.mentionNoteUnavailable")).build(w,cx))
+                        .tooltip(move |w,cx|netcatty_ui::controls::text_tooltip(labels.text("ai.chat.mentionNoteUnavailable")).build(w,cx))
                         .child(Icon::new(IconName::BookOpen).size(px(13.))).child(labels.text("ai.chat.menuMentionNote"))))
                             .child(popover_action_row(
                                 "sp-ai-att-mention",
@@ -781,7 +781,7 @@ fn render_model_list_entry(
                 .child(
                     div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(t.foreground.alpha(0.88))
                         .id(("model-title", idx))
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(hint.clone()).build(w, cx))
                         .child(name),
                 )
                 .when(supports_vision, |d| {
@@ -789,7 +789,7 @@ fn render_model_list_entry(
                         div().id(("vision", idx))
                             .debug_selector(move || format!("ai-model-vision-{id_prefix}-{idx}"))
                             .flex_shrink_0().text_color(t.muted_foreground.alpha(0.45))
-                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(labels.text("ai.vision.modelSupportsVision")).build(w, cx))
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(labels.text("ai.vision.modelSupportsVision")).build(w, cx))
                             .child(Icon::new(IconName::Eye).size(px(10.))),
                     )
                 });

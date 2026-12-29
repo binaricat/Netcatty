@@ -57,7 +57,7 @@ fn history_holds_only_replay_markers_and_opened_replay_survives_deletion() {
 }
 
 #[test]
-fn replay_blob_side_store_recovers_from_corrupt_or_missing_blob_and_reads_legacy_inline() {
+fn replay_blob_side_store_recovers_from_corrupt_or_missing_blob() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
     let row: ConnectionLog = serde_json::from_value(serde_json::json!({
@@ -171,33 +171,46 @@ fn history_replay_edits_and_deletions_use_latest_rows_across_windows() {
 
 
 #[test]
-fn native_inline_replays_migrate_once_and_remain_readable_if_side_store_fails() {
+fn native_inline_replays_open_without_conversion_or_extra_files() {
     let dir = tempfile::tempdir().unwrap();
     let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
     let row: ConnectionLog = serde_json::from_value(serde_json::json!({
-        "id":"legacy", "hostId":"h", "hostLabel":"H", "hostname":"example.invalid",
+        "id":"inline", "hostId":"h", "hostLabel":"H", "hostname":"example.invalid",
         "username":"u", "protocol":"ssh", "startTime":10, "localUsername":"local",
-        "localHostname":"mac", "saved":true, "terminalData":"legacy replay"
+        "localHostname":"mac", "saved":true, "terminalData":"inline replay"
     })).unwrap();
-    // Direct store write models a migrated/legacy native snapshot, not the new API.
+    // Opening existing inline data must leave its original representation intact.
     vault.store.edit_snapshot(|snapshot| {
         snapshot.connection_logs.push(row);
         Ok(())
     }).unwrap();
     let side_dir = dir.path().join(secret_seal::CONNECTION_LOG_BLOBS_DIR);
-    if side_dir.is_dir() {
-        fs::remove_dir(&side_dir).unwrap();
+    assert!(!side_dir.exists());
+    let before_metadata = fs::read(dir.path().join("vault.json")).unwrap();
+    for blocked_side_store in [false, true] {
+        if blocked_side_store {
+            fs::write(&side_dir, b"not a directory").unwrap();
+        }
+        let before_files = fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        let reopened = vault.reopen().unwrap();
+        let reopened = reopened.reopen().unwrap();
+        assert_eq!(reopened.snapshot.connection_logs.len(), 1);
+        assert_eq!(reopened.snapshot.connection_logs[0].terminal_data.as_deref(), Some("inline replay"));
+        assert!(!secret_seal::has_log_blob(&reopened.snapshot.connection_logs[0]));
+        assert_eq!(reopened.load_connection_log_terminal_data("inline").as_deref(), Some("inline replay"));
+        assert_eq!(fs::read(dir.path().join("vault.json")).unwrap(), before_metadata);
+        let after_files = fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(after_files, before_files, "opening must not create or move files");
+        if blocked_side_store {
+            assert_eq!(fs::read(&side_dir).unwrap(), b"not a directory");
+        } else {
+            assert!(!side_dir.exists());
+        }
     }
-    fs::write(&side_dir, b"not a directory").unwrap();
-    let fallback = vault.reopen().unwrap();
-    assert_eq!(fallback.load_connection_log_terminal_data("legacy").as_deref(), Some("legacy replay"));
-    assert!(fallback.snapshot.connection_logs[0].terminal_data.is_some());
-    fs::remove_file(&side_dir).unwrap();
-    let migrated = fallback.reopen().unwrap();
-    assert!(migrated.snapshot.connection_logs[0].terminal_data.is_none());
-    assert!(secret_seal::has_log_blob(&migrated.snapshot.connection_logs[0]));
-    assert_eq!(migrated.load_connection_log_terminal_data("legacy").as_deref(), Some("legacy replay"));
-    assert_eq!(fs::read(secret_seal::log_blob_path(dir.path(), "legacy")).unwrap(), b"legacy replay");
 }
 
 #[test]

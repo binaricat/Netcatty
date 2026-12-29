@@ -140,13 +140,11 @@ pub(crate) fn initialize() -> io::Result<()> {
     if marker != config.isolation_token.as_bytes() {
         return Err(refuse("Missing matching isolated profile marker"));
     }
-    for profile in ["netcatty", "netcatty-gpui", ".netcatty-upgrade"] {
-        let path = base.join(profile);
-        match path.symlink_metadata() {
-            Ok(meta) if meta.is_dir() && meta.uid() == uid && path.canonicalize()? == path => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            _ => return Err(refuse("Unsafe laboratory profile path")),
-        }
+    let path = base.join("netcatty");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && meta.uid() == uid && path.canonicalize()? == path => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        _ => return Err(refuse("Unsafe laboratory profile path")),
     }
     let app = root.join("Netcatty.app");
     if std::env::current_exe()?.canonicalize()? != app.join(crate::upgrade_macos::install::MAIN) {

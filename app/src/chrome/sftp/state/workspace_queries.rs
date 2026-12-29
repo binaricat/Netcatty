@@ -842,7 +842,7 @@ impl SftpWorkspaceState {
     pub fn active_transfers_count(&self) -> usize {
         self.transfers
             .iter()
-            .filter(|t| t.details.peer_window.is_none() && t.details.parent_id.is_none() && t.status.is_in_flight())
+            .filter(|t| t.blocks_window_close())
             .count()
     }
 

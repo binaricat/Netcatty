@@ -4,8 +4,17 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+pub(super) const CLIENT_PROFILE: &str = "external_mcp_stdio_profile";
+pub(super) const MCP_ENABLED: &str = "netcatty_ai_external_mcp_enabled_v1";
+pub(super) const HTTP_ENABLED: &str = "netcatty_ai_external_mcp_http_enabled_v1";
+pub(super) const HTTP_CUSTOM: &str = "netcatty_ai_external_mcp_http_allow_custom_bind_v1";
+pub(super) const AGENTS: &str = "netcatty_ai_external_agents_v1";
+pub(super) const RESELECT: [(&str, &str); 2] = [
+    ("cattyReselect", "netcatty_catty_reselect_v1"),
+    ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
+];
 
-/// Import references to known managed CLIs, never an executable path, shell
+/// Expose references to known managed CLIs, never an executable path, shell
 /// arguments, environment or credentials. The native scanner must resolve
 /// the program on this device before the composer can use it.
 fn managed_agent(row: &Value) -> Option<Value> {
@@ -23,7 +32,7 @@ fn managed_agent(row: &Value) -> Option<Value> {
             | "codebuddy"
             | "mimo"
     ) || row["sdkBackend"] != key
-        || row["commandSource"] != "auto"
+        || !(row["commandSource"] == "auto" || manual_path(row).is_some())
         || row["apiKey"].as_str().is_some_and(|s| !s.is_empty())
         || (key == "cursor" && row["cursorAuthMode"] != "cli-login")
     {
@@ -43,7 +52,8 @@ fn managed_agent(row: &Value) -> Option<Value> {
     }
     let mut result = serde_json::json!({
         "id":id, "name":row["name"].as_str().unwrap_or(key),
-        "sdkBackend":key, "command":key, "commandSource":"auto",
+        "sdkBackend":key, "command":if row["commandSource"] == "manual" { "" } else { key },
+        "commandSource":row["commandSource"],
         "available":false, "enabled":row["enabled"].as_bool()?,
     });
     for (field, allowed) in [
@@ -65,7 +75,7 @@ fn managed_agent(row: &Value) -> Option<Value> {
 
 // These paths are local input drafts only. Never insert them as executable
 // commands or supply them to discovery, even when Electron marked them enabled.
-fn manual_draft(row: &Value) -> Option<(String, Value)> {
+fn manual_path(row: &Value) -> Option<&str> {
     if row["commandSource"] != "manual" || row["sdkBackend"] == "cursor" {
         return None;
     }
@@ -74,28 +84,35 @@ fn manual_draft(row: &Value) -> Option<(String, Value)> {
         || !std::path::Path::new(path).is_absolute() {
         return None;
     }
-    let mut candidate = row.clone();
-    candidate["commandSource"] = "auto".into();
-    let validated = managed_agent(&candidate)?;
-    Some((validated["sdkBackend"].as_str()?.to_owned(), path.into()))
+    Some(path)
 }
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    #[cfg(unix)]
+    if let Some(id) = db.read(CLIENT_PROFILE)? {
+        initial.local_ui.insert(CLIENT_PROFILE.into(), id.into());
+    }
     let ai = &mut initial.settings.ai;
-    if let Some(rows) = db.json::<Vec<Value>>("netcatty_ai_external_agents_v1")? {
+    for (field, key) in RESELECT {
+        if db.flag(key)? == Some(true) {
+            initial.local_ui.insert(field.into(), true.into());
+        }
+    }
+    if let Some(rows) = db.json::<Vec<Value>>(AGENTS)? {
         let mut drafts = serde_json::Map::new();
-        for (key,path) in rows.iter().filter_map(manual_draft) {
-            drafts.entry(key).or_insert(path);
+        let mut seen = std::collections::HashSet::new();
+        let mut agents = Vec::new();
+        for row in &rows {
+            let Some(agent) = managed_agent(row) else { continue };
+            if !seen.insert(agent["id"].clone()) { continue; }
+            if let Some(path) = manual_path(row) {
+                drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
+            }
+            agents.push(agent);
         }
         if !drafts.is_empty() {
             initial.local_ui.insert("electronAgentPathDrafts".into(),Value::Object(drafts));
         }
-        let mut seen = std::collections::HashSet::new();
-        let agents: Vec<_> = rows
-            .iter()
-            .filter_map(managed_agent)
-            .filter(|row| seen.insert(row["id"].clone()))
-            .collect();
         if !agents.is_empty() {
             ai.extras
                 .insert("externalAgents".into(), Value::Array(agents));
@@ -124,16 +141,16 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     }
     if let Some(raw) = db.read("netcatty_ai_command_blocklist_v1")? {
         if let Ok(rules) = serde_json::from_str::<Vec<String>>(&raw) {
-            ai.command_blocklist = rules;
+            ai.command_blocklist = Some(rules);
         } else if db.recovering() {
             // Do not grant automatic execution against a truncated deny list.
             db.malformed();
             ai.global_permission_mode = "observer".into();
             if let Ok(rules) = serde_json::from_str::<Vec<Value>>(&raw) {
-                ai.command_blocklist = rules.into_iter().filter_map(|rule| match rule {
+                ai.command_blocklist = Some(rules.into_iter().filter_map(|rule| match rule {
                     Value::String(s) => Some(s),
                     _ => None,
-                }).collect();
+                }).collect());
             }
         }
     }
@@ -159,17 +176,12 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     }
     // Keep the original privacy payload even on a parse failure. A corrupt
     // policy must be reported before sending, never treated as an absent one.
-    for key in [
-        "netcatty_ai_privacy_v1",
-        "netcatty_ai_external_mcp_redaction_v1",
-    ] {
-        if let Some(raw) = db.read(key)? {
-            initial.local_ui.insert(key.into(), Value::String(raw));
-            break;
-        }
+    let key = "netcatty_ai_privacy_v1";
+    if let Some(raw) = db.read(key)? {
+        initial.local_ui.insert(key.into(), Value::String(raw));
     }
-    // Preserve device preferences without activating the service, exporting
-    // grants or authorizing a non-loopback bind on this installation.
+    // These grants belong to the mounted device, not to portable AI settings.
+    initial.settings.external_mcp_enabled = db.flag(MCP_ENABLED)?.unwrap_or(false);
     for key in [
         "netcatty_ai_external_mcp_idle_timeout_minutes_v1",
         "netcatty_ai_session_idle_timeout_minutes_v1",
@@ -203,16 +215,20 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
             initial.local_ui.insert(key.into(), value.into());
         }
     }
-    // Preserve valid address drafts but require a fresh local opt-in before
-    // listening or binding beyond loopback on the destination machine.
-    let port = db.read("netcatty_ai_external_mcp_http_port_v1")?
-        .and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p >= 1024);
+    let enabled = db.flag(HTTP_ENABLED)?;
+    let custom = db.flag(HTTP_CUSTOM)?;
+    let raw_port = db.read("netcatty_ai_external_mcp_http_port_v1")?;
+    let port = raw_port.as_deref().and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p >= 1024);
     let listen = db.read("netcatty_ai_external_mcp_http_listen_address_v1")?
         .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::literal(s).is_some());
     let client = db.read("netcatty_ai_external_mcp_http_client_host_v1")?
         .map(|s| s.trim().to_owned()).filter(|s| crate::external_mcp_http::client_literal(s).is_some());
-    if port.is_some() || listen.is_some() || client.is_some() {
-        let mut http = serde_json::json!({"enabled":false,"allowCustomBind":false});
+    if enabled.is_some() || custom.is_some() || port.is_some() || listen.is_some() || client.is_some() {
+        let invalid_bind = custom == Some(true) && listen.is_none();
+        let mut http = serde_json::json!({
+            "enabled": enabled == Some(true) && !invalid_bind && (raw_port.is_none() || port.is_some()),
+            "allowCustomBind": custom == Some(true) && !invalid_bind,
+        });
         if let Some(port) = port { http["port"] = port.into(); }
         if let Some(addr) = listen { http["listenAddress"] = addr.into(); }
         if let Some(host) = client { http["clientHost"] = host.into(); }

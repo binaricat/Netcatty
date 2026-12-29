@@ -50,7 +50,7 @@ pub(super) fn jump_menu(
                 .when(open, |el| el.text_color(t.foreground).bg(t.muted))
                 .when(!open, |el| {
                     el.tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(labels.text("ai.chat.jumpNav"))
+                        netcatty_ui::controls::text_tooltip(labels.text("ai.chat.jumpNav"))
                             .build(w, cx)
                     })
                 })

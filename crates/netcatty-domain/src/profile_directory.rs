@@ -32,22 +32,21 @@ pub fn profile_directory() -> Option<PathBuf> {
     if profile_detached() { return None; }
     static PROFILE: OnceLock<Option<PathBuf>> = OnceLock::new();
     PROFILE
-        .get_or_init(|| dirs::data_dir().map(|base| base.join("netcatty-gpui")))
+        .get_or_init(|| dirs::config_dir().map(|base| base.join("netcatty")))
         .clone()
 }
 
-// A portable data root remains self-contained even if it is empty. Sharing
-// the root itself would let the native backup rotation erase Electron chats.
+// The launcher chooses the profile even on a new, empty portable drive.
 #[cfg(any(windows, test))]
 pub(crate) fn windows_directories(
     portable: Option<PathBuf>,
     roaming: Option<PathBuf>,
 ) -> Option<(PathBuf, PathBuf)> {
     if let Some(data) = portable {
-        return Some((data.join("netcatty-gpui"), data));
+        return Some((data.clone(), data));
     }
     let base = roaming?;
-    Some((base.join("netcatty-gpui"), base.join("netcatty")))
+    Some((base.join("netcatty"), base.join("netcatty")))
 }
 
 #[cfg(windows)]
@@ -99,21 +98,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn portable_history_and_backup_writers_are_separate_from_the_source() {
+    fn portable_and_installed_clients_resolve_the_original_directory() {
         let data = PathBuf::from("USB 空间/data");
         let base = PathBuf::from("AppData/Roaming");
         for roaming in [None, Some(base.clone())] {
             let (native, source) = windows_directories(Some(data.clone()), roaming).unwrap();
             assert_eq!(source, data);
-            assert_eq!(native, data.join("netcatty-gpui"));
-            assert_ne!(
-                source.join("ai-sessions-backup"),
-                native.join("ai-sessions-backup")
-            );
+            assert_eq!(native, data);
         }
         assert_eq!(
             windows_directories(None, Some(base.clone())),
-            Some((base.join("netcatty-gpui"), base.join("netcatty")))
+            Some((base.join("netcatty"), base.join("netcatty")))
         );
         assert_eq!(windows_directories(None, None), None);
     }

@@ -1,16 +1,14 @@
 use super::gpui;
-use super::transaction;
 use crate::runtime::{
     cloud_connections::{self, Connection, SyncProviderCredentials},
     settings_runtime::SettingsRuntime,
 };
 use crate::shell::{sync_settings_tests::LoopbackTimer, ui_test_support::offline_window};
-use crate::upgrade_startup::{begin_or_exit, commit_or_exit, pending};
+use crate::upgrade_startup::{begin, commit_or_exit, pending};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
     process::{Command, exit},
     time::{Duration, Instant},
 };
@@ -31,16 +29,9 @@ fn mac_upgrade_webdav_timer() {
             .unwrap();
         let home = tmp.path().canonicalize().unwrap();
         let base = home.join("Library/Application Support");
-        let state = base.join(".netcatty-upgrade");
-        for name in ["netcatty", "netcatty-gpui"] {
-            for (dir, label) in [
-                (base.join(name), "original"),
-                (state.join("prepared").join(name), "candidate"),
-            ] {
-                fs::create_dir_all(&dir).unwrap();
-                fs::write(dir.join("origin"), label).unwrap();
-            }
-        }
+        let state = home.join("probe");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir_all(base.join("netcatty")).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let ssh = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -63,7 +54,7 @@ fn mac_upgrade_webdav_timer() {
                 std::thread::current().name().unwrap(),
                 "--nocapture",
             ]);
-        for attempt in 0..if code == 0 { 1 } else { 3 } {
+        {
             let mut child = cmd.spawn().unwrap();
             let start = Instant::now();
             let mut gets = 0;
@@ -113,8 +104,7 @@ fn mac_upgrade_webdav_timer() {
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         if let Some(status) = status {
-                            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-                            assert_eq!(status.code(), Some(if attempt == 0 { code } else { 21 }));
+                            assert_eq!(status.code(), Some(code));
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(5));
@@ -129,16 +119,7 @@ fn mac_upgrade_webdav_timer() {
             }
             assert_eq!(gets, usize::from(code == 0));
             assert_eq!((attempts, posts), (gets, gets));
-            eprintln!("{case} attempt={attempt} SSH TCP={attempts} MCP tools/list={posts}");
-            if attempt > 0 {
-                for name in ["netcatty", "netcatty-gpui"] {
-                    assert_eq!(
-                        fs::read(base.join(name).join("origin")).unwrap(),
-                        b"original"
-                    );
-                }
-            }
-            eprintln!("{case} attempt={attempt} pid={} GET={gets}", child.id());
+            eprintln!("{case} SSH TCP={attempts} MCP tools/list={posts} GET={gets}");
         }
     }
 }
@@ -154,15 +135,10 @@ fn run_child(case: &str) {
     );
     let base = home.join("Library/Application Support");
     assert_eq!(dirs::data_dir().unwrap(), base);
-    let state = base.join(".netcatty-upgrade");
-    begin_or_exit(
-        || transaction::recover_before_open().map_err(|reason| format!("{reason:?}")),
-        transaction::is_pending,
-        || exit(21),
-    );
-    assert!(pending() && state.join("pending").is_dir());
+    begin();
+    assert!(pending());
     netcatty_transport::init_tls_crypto_provider();
-    let root = base.join("netcatty-gpui");
+    let root = base.join("netcatty");
     let port = env::var("NC_DAV_PORT").unwrap().parse::<u16>().unwrap();
     let mut peer = SettingsRuntime::open_in_dir(root.clone()).unwrap();
     let url = format!("http://127.0.0.1:{port}/{}/mcp", std::process::id());
@@ -210,9 +186,8 @@ fn run_child(case: &str) {
         exit(22);
     }
     if case == "failure" {
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(
-            std::panic::catch_unwind(|| commit_or_exit(transaction::commit_healthy, || panic!(
+            std::panic::catch_unwind(|| commit_or_exit(|| Err("closed channel".into()), || panic!(
                 "commit refused"
             )))
             .is_err()
@@ -223,7 +198,7 @@ fn run_child(case: &str) {
         assert!(!netcatty_transport::external_mcp_loopback::shared().is_running());
         exit(23);
     }
-    commit_or_exit(transaction::commit_healthy, || panic!("commit"));
+    commit_or_exit(|| fs::create_dir("probe/healthy").map_err(|e| e.to_string()), || panic!("commit"));
     let handle = ui.update(|_, cx| {
         shell.update(cx, |s, cx| {
             s.start_saved_forwards(cx);

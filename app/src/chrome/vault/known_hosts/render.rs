@@ -84,6 +84,7 @@ pub fn render_known_hosts_view<V: 'static>(input_owner: gpui_kit::WindowId,
     tokens: &NetcattyTokens,
     state: &KnownHostsState,
     viewport_width: f32,
+    grid_cols: u16,
     on_action: impl Fn(&mut V, KnownHostsAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
@@ -91,14 +92,6 @@ pub fn render_known_hosts_view<V: 'static>(input_owner: gpui_kit::WindowId,
     let fg = ui.foreground;
     let muted = ui.muted_foreground;
     let list_hover_bg = ui.secondary.alpha(0.60);
-    // Electron `KnownHostsManager.tsx:762`: `grid-cols-2 sm:grid-cols-3 xl:grid-cols-4`.
-    let grid_cols: u16 = if viewport_width >= 1280.0 {
-        4
-    } else if viewport_width >= 640.0 {
-        3
-    } else {
-        2
-    };
 
     let search_key = format!("{KH_SEARCH_PREFIX}{}", state.search_rev);
     let live_query = live_input_value(input_owner, &search_key, &state.search_query, cx);
@@ -527,8 +520,14 @@ pub fn render_known_hosts_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         .into_any_element()
                 } else {
                     let is_grid = !state.list_mode;
-                    // Certificate cards are wider than SSH items at every breakpoint.
-                    let grid_cols = grid_cols - 1;
+                    // Certificate cards keep their own wider breakpoints.
+                    let grid_cols: u16 = if viewport_width >= 1280.0 {
+                        3
+                    } else if viewport_width >= 640.0 {
+                        2
+                    } else {
+                        1
+                    };
                     let m = netcatty_ui::i18n::Messages::current(cx);
                     let cols = if is_grid { grid_cols as usize } else { 1 };
                     let now_ms = chrono::Utc::now().timestamp_millis();

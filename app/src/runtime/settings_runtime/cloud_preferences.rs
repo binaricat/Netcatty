@@ -2,7 +2,7 @@
 //! profile reconciles that record even if the app quit immediately after the vault write.
 use super::*;
 use netcatty_domain::{models::SyncPayload, storage::FileVaultStore};
-use netcatty_settings_core::cloud_preferences::{apply_changes, normalize_preference_wire, put, read_fields, Fields, TERMINAL};
+use netcatty_domain::cloud_preferences::{apply_changes, normalize_preference_wire, put, read_fields, Fields, TERMINAL};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
@@ -105,6 +105,9 @@ fn incoming(dir: &Path) -> Result<Incoming, DomainError> {
 }
 
 pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    if FileVaultStore::desktop_profile_attached(dir) {
+        return Ok(());
+    }
     // A damaged vault must not prevent opening Settings to recover from a backup.
     let Ok((restore_id, next)) = incoming(dir) else {
         return Ok(());
@@ -119,7 +122,7 @@ pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<()
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     if restored {
-        netcatty_settings_core::cloud_preferences::reset_restore_baseline(&mut prior);
+        netcatty_domain::cloud_preferences::reset_restore_baseline(&mut prior);
     }
     if !restored && prior == next {
         return Ok(());
@@ -135,7 +138,6 @@ pub(super) fn reconcile(dir: &Path, env: &mut SettingsDiskEnvelope) -> Result<()
     {
         super::chat_preferences::normalize_incoming(&mut env.settings, restored);
     }
-    reconcile_inbound_auto_close_on_exit(&mut env.settings);
     record_changes(&original, env)?;
     if let Some(id) = restore_id {
         env.local_ui.insert(OBSERVED_RESTORE.into(), id.into());
@@ -200,16 +202,8 @@ impl SettingsRuntime {
                 true,
             )
         });
-        let touched = explicit(&self.envelope);
-        // Electron distinguishes an explicitly emptied list from a missing setting.
-        #[cfg(target_os="macos")]
-        let touched = {
-            let mut touched=touched;
-            if FileVaultStore::desktop_has_providers(&self.root_dir)? {
-                touched.insert("ai/providers".into());
-            }
-            touched
-        };
+        let mut touched = explicit(&self.envelope);
+        touched.extend(FileVaultStore::desktop_explicit_preferences(&self.root_dir)?);
         let mut wire = payload
             .raw_settings_json
             .clone()
@@ -246,22 +240,14 @@ impl SettingsRuntime {
                 wire.as_object_mut().unwrap().remove(absent);
             }
         }
-        // Explicitly enabling auto-close must carry its marker even though
-        // the marker itself is the default and would otherwise be omitted.
-        if self.settings().terminal_settings.auto_close_on_exit
-            && self.settings().auto_close_on_exit_default_migrated
-        {
-            wire["autoCloseOnExitDefaultMigrated"] = true.into();
-        }
         normalize_preference_wire(&mut wire);
-        // Old GPUI snapshots could contain a complete native settings envelope.
+        netcatty_domain::cloud_preferences::omit_tool_authority(&mut wire);
         // These fields are device-owned in the original application's collector.
         let wire_object = wire.as_object_mut().expect("validated record");
         for key in [
             "windowOpacity",
             "windowBackgroundBlur",
             "appLockEnabled",
-            "externalMcpEnabled",
             "autoSyncIntervalMinutes",
             "syncPrefs",
             "cloudProviderConnections",
@@ -290,23 +276,25 @@ impl SettingsRuntime {
             ai.remove("externalAgents");
             ai.remove("webSearch");
         }
-        // Missing preferences inherit the live value on restore. An undo snapshot
-        // must therefore include host-list defaults, without creating an empty backup.
+        // An omitted setting inherits the live value. Capture portable defaults
+        // in the protective copy, without turning an empty vault into a backup.
         if before_restore
             && (!wire_object.is_empty() || !payload.is_effectively_empty() || !payload.known_hosts.is_empty())
         {
-            for key in [
-                "showRecentHosts",
-                "showOnlyUngroupedHostsInRoot",
-                "hostClickBehavior",
-                "showSftpTab",
-            ] {
-                if let Some(value) = fields.get(key) {
-                    wire_object.insert(key.into(), value.clone());
+            for (key, value) in &fields {
+                if !key.starts_with("ai/") {
+                    put(&mut wire, key, value.clone(), false);
                 }
             }
+            if self.settings().default_proxy_profile_id.is_none() {
+                wire["defaultProxyProfileId"] = "".into();
+            }
+            if wire["ai"].get("providers").is_none() && self.settings().ai.providers.is_empty() {
+                put(&mut wire, "ai/providers", Value::Array(Vec::new()), false);
+            }
+            normalize_preference_wire(&mut wire);
         }
-        if !wire_object.is_empty() {
+        if wire.as_object().is_some_and(|fields| !fields.is_empty()) {
             payload.settings = serde_json::from_value(wire.clone()).ok();
             payload.raw_settings_json = Some(wire);
         } else {
@@ -478,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_terminal_choices_and_explicit_opt_in_round_trip_across_profiles() {
+    fn explicit_terminal_choices_round_trip_without_rewriting_siblings() {
         let source = tempfile::tempdir().unwrap();
         let dir = source.path();
         let mut vault = VaultRuntime::open_in_dir(dir.into(), true).unwrap();
@@ -489,7 +477,7 @@ mod tests {
         vault.replace_payload(legacy).unwrap();
         let mut local = SettingsRuntime::open_in_dir(dir.into()).unwrap();
         let terminal = &local.settings().terminal_settings;
-        assert!(!terminal.auto_close_on_exit);
+        assert!(terminal.auto_close_on_exit);
         assert_eq!(terminal.middle_click_action(), "disabled");
         assert_eq!(terminal.scrollback, 7812);
 
@@ -500,8 +488,9 @@ mod tests {
         let mut outgoing = SyncPayload::default();
         local.export_cloud_preferences(&mut outgoing).unwrap();
         let wire = outgoing.raw_settings_json.as_ref().unwrap();
-        assert_eq!(wire["autoCloseOnExitDefaultMigrated"], true);
-        assert_eq!(wire["terminalSettings"]["middleClickPaste"], true);
+        assert!(wire.get("autoCloseOnExitDefaultMigrated").is_none());
+        assert_eq!(wire["terminalSettings"]["middleClickBehavior"], "paste");
+        assert_eq!(wire["terminalSettings"]["middleClickPaste"], false);
 
         let target = tempfile::tempdir().unwrap();
         let mut peer = VaultRuntime::open_in_dir(target.path().into(), true).unwrap();

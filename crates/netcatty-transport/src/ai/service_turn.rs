@@ -28,7 +28,7 @@ impl CattyAiService {
         outputs: Option<Arc<ToolOutputTurn>>,
         jobs: Option<JobExecutorFn>,
     ) -> Result<async_channel::Receiver<AiStreamChunk>, TransportError> {
-        self.stream_chat_with_jobs_and_steer(request, cancel, executor, outputs, jobs, None)
+        self.stream_chat_with_jobs_and_steer(request, cancel, executor, outputs, jobs, None, None)
             .await
     }
 
@@ -40,8 +40,9 @@ impl CattyAiService {
         outputs: Option<Arc<ToolOutputTurn>>,
         jobs: Option<JobExecutorFn>,
         steer_rx: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
+        tls_exception_base: Option<String>,
     ) -> Result<async_channel::Receiver<AiStreamChunk>, TransportError> {
-        self.stream_internal(request, cancel, executor, outputs, jobs, steer_rx, None).await
+        self.stream_internal(request, cancel, executor, outputs, jobs, steer_rx, None, tls_exception_base).await
     }
 
     /// Single, tool-free title request. The title queue owns the only retry
@@ -54,7 +55,7 @@ impl CattyAiService {
         request.tools.clear();
         request.max_steps = Some(1);
         let (tx, finish) = tokio::sync::oneshot::channel();
-        let chunks = self.stream_internal(request, cancel, None, None, None, None, Some(tx)).await?;
+        let chunks = self.stream_internal(request, cancel, None, None, None, None, Some(tx), None).await?;
         Ok((chunks, finish))
     }
 
@@ -67,10 +68,24 @@ impl CattyAiService {
         jobs: Option<JobExecutorFn>,
         mut steer_rx: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
         mut title_finish: Option<tokio::sync::oneshot::Sender<TitleFinishReason>>,
+        tls_exception_base: Option<String>,
     ) -> Result<async_channel::Receiver<AiStreamChunk>, TransportError> {
         let (tx, rx) = async_channel::bounded(128);
-        let client = self.client.clone();
         let configured_blocklist = self.command_blocklist.read().clone();
+        // The exception belongs to this model call only. MCP never shares its pool.
+        let mcp_client = self.client.clone();
+        let client = if tls_exception_base.as_ref() == Some(&request.base_url)
+            && reqwest::Url::parse(&request.base_url).is_ok_and(|u| u.scheme() == "https")
+        {
+            crate::http_proxy::apply_http_network_proxy(Client::builder()
+                .user_agent("Netcatty-GPUI-Catty/1.0")
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .danger_accept_invalid_certs(true))?
+                .build().map_err(|e| TransportError::Connect(e.to_string()))?
+        } else {
+            self.client.clone()
+        };
         let privacy_bridge = self.privacy_bridge.clone();
         let mcp_servers = if title_finish.is_some() { HashMap::new() } else { self.mcp_servers.read().clone() };
         let redact_mcp_output = self.redact_mcp_output;
@@ -78,12 +93,13 @@ impl CattyAiService {
         let summary_chat = self.summary_chat.clone();
         let successful_summary = self.successful_summary.clone();
         let summary_epoch = self.summary_epoch;
+        let sampling = if title_finish.is_some() { ChatSampling::default() } else { self.sampling };
 
         tokio::spawn(async move {
             // AI-04: Discover tools from enabled user-configured MCP client servers (bounded per-server timeout).
             if !mcp_servers.is_empty() {
                 let discovered =
-                    discover_mcp_tool_specs(&client, &mcp_servers, Duration::from_secs(5)).await;
+                    discover_mcp_tool_specs(&mcp_client, &mcp_servers, Duration::from_secs(5)).await;
                 let mut existing: std::collections::HashSet<String> =
                     request.tools.iter().map(|t| t.name.clone()).collect();
                 for spec in discovered {
@@ -282,7 +298,7 @@ impl CattyAiService {
                         });
                         let step_res = tokio::time::timeout_at(
                             step_end,
-                            stream_single_llm_step(&client, &request, &rounds, &inner_tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
+                            stream_single_llm_step(&client, &request, sampling, &rounds, &inner_tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
                         ).await.unwrap_or_else(|_| Err(TransportError::Timeout("AI response step timeout".into())));
                         drop(inner_tx);
                         match fwd_task.await {
@@ -293,7 +309,7 @@ impl CattyAiService {
                     } else {
                         tokio::time::timeout_at(
                             step_end,
-                            stream_single_llm_step(&client, &request, &rounds, &tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
+                            stream_single_llm_step(&client, &request, sampling, &rounds, &tx, &cancel, deadlines.idle, &mut rejected_signature, omit_images, notice.as_deref(), title_finish.is_some()),
                         ).await.unwrap_or_else(|_| Err(TransportError::Timeout("AI response step timeout".into())))
                     };
                     if let Some(last) = rounds.last_mut() {
@@ -632,7 +648,7 @@ impl CattyAiService {
                                 match serde_json::from_str::<Value>(&tc_args) {
                                     Ok(args) if args.is_object() => {
                                         let run = invoke_mcp_tool_direct(
-                                            &client,
+                                            &mcp_client,
                                             &mcp_servers,
                                             redact_mcp_output,
                                             mcp_server,
@@ -864,4 +880,3 @@ impl CattyAiService {
         Ok(rx)
     }
 }
-

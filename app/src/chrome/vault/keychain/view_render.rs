@@ -39,6 +39,21 @@ pub fn render_keychain_view<V: 'static>(input_owner: gpui_kit::WindowId,
     } else {
         1
     };
+    // Keep the Electron breakpoints unless the icon, gaps, padding and edit
+    // button (126 px) would leave less than 46 px for the caption.
+    let resize_snap = ResizeLayoutGlobal::snapshot(input_owner, cx);
+    let dims = &resize_snap.dims;
+    let aside_w = if host_editor_open {
+        dims.vault_aside_width
+    } else if aside_open {
+        dims.vault_utility_aside_width
+    } else {
+        0.
+    };
+    // Stage gutter, surface borders and scroll body padding.
+    let grid_width = viewport_width - dims.vault_sidebar_width - aside_w - 8. - 2. - 24.;
+    let fitting_cols = ((grid_width + 12.) / (172. + 12.)) as u16;
+    let grid_cols = grid_cols.min(fitting_cols.max(1));
 
     let search_key = format!("{KEYCHAIN_SEARCH_PREFIX}{}", state.search_rev);
     let live_query = live_input_value(input_owner, &search_key, &state.search_query, cx);
@@ -457,8 +472,6 @@ pub fn render_keychain_view<V: 'static>(input_owner: gpui_kit::WindowId,
                 return this.child(host_picker::render(input_owner, picker,state.export_picker_revision,state.export_host.as_slice(),&[],
                     custom_groups,host_groups,ungrouped_hosts,&ui,move|view,a,w,cx|choose(view,KeychainAction::ExportPicker(a),w,cx),cx));
             }
-            let resize_snap = ResizeLayoutGlobal::snapshot(input_owner, cx);
-            let aside_w = resize_snap.dims.vault_utility_aside_width;
             let dragging = resize_snap
                 .active_drag
                 .is_some_and(|d| d.target == ResizeTarget::VaultUtilityAside);

@@ -184,7 +184,7 @@ pub fn render_tab_overflow_popover<V: 'static>(
             })
             .when(!quick, |d| {
                 d.tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx)
                 })
                 .child(div().w(px(16.)).flex_shrink_0().when(selected, |d| {
                     d.child(Icon::new(IconName::Check).size(px(14.)))

@@ -76,12 +76,8 @@ impl NetcattyShell {
         {
             return Err("Terminal permission changed. Request approval again.".into());
         }
-        let rules = &settings.settings().ai.command_blocklist;
-        let blocklist = if rules.is_empty() {
-            netcatty_transport::ai::safety::default_command_blocklist()
-        } else {
-            crate::chrome::settings::migrate_legacy_command_blocklist(rules)
-        };
+        let blocklist = settings.settings().ai.command_blocklist.clone()
+            .unwrap_or_else(netcatty_transport::ai::safety::default_command_blocklist);
         let mode = match self.side_panel_state.ai.permission_mode {
             AiPermissionMode::Observer => Mode::Observer,
             AiPermissionMode::Confirm => Mode::Confirm,

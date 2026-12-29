@@ -1,28 +1,17 @@
-//! Import appearance and device preferences only when creating the native settings file.
-//! Electron may store revisioned values, which must not be rewritten as scalars.
+//! Read appearance and device preferences from the active profile.
 use super::*;
 use super::seed::Reader;
 use crate::appearance::{parse_custom_accent_record, serialize_custom_accent_record, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::models::AppSettings;
 
 fn font_size(raw: &str) -> Option<f32> {
-    let raw = raw.trim();
-    let size = if raw.starts_with('{') {
-        let parsed: Value = serde_json::from_str(raw).ok()?;
-        parsed["fontSize"].as_f64()? as f32
-    } else {
-        let mut fields = raw.split('|');
-        let number = fields.next()?.parse::<f32>().ok()?;
-        if let Some(version) = fields.next() {
-            if !version.parse::<f64>().ok()?.is_finite()
-                || fields.next()?.is_empty()
-                || fields.next().is_some()
-            {
-                return None;
-            }
-        }
-        number
-    };
+    let mut fields = raw.trim().split('|');
+    let size = fields.next()?.parse::<f32>().ok()?;
+    if !fields.next()?.parse::<f64>().ok()?.is_finite()
+        || fields.next()?.is_empty() || fields.next().is_some()
+    {
+        return None;
+    }
     size.is_finite()
         .then(|| size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE))
 }
@@ -107,14 +96,20 @@ pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Do
     seed_system(db, settings)
 }
 
-// These localStorage values belong to this device. Keep them outside the
-// synced vault payload and never update Chromium's settings on native edits.
-pub(super) fn seed_announcements(
+pub(super) const LOG_APPLICATION: &str = "netcatty.sessionLogApplication";
+
+// These localStorage values belong to this device, outside the synced vault.
+pub(super) fn seed_local_ui(
     db: &dyn Reader,
     initial: &mut crate::models::SettingsDiskEnvelope,
 ) -> Result<(), DomainError> {
     use crate::release_check::{announcement_record, cached_announcement, numeric_version};
     let local = &mut initial.local_ui;
+    if let Some(app) = db.json::<Value>(LOG_APPLICATION)? {
+        if app["path"].as_str().is_some_and(|p| Path::new(p).is_absolute() && !p.contains('\0')) {
+            local.insert(LOG_APPLICATION.into(), app);
+        }
+    }
     let dismissed = "netcatty_update_dismissed_version_v1";
     if let Some(version) = db.read(dismissed)?.filter(|v| numeric_version(v) == Some(v.as_str())) {
         local.insert(dismissed.into(), version.into());
@@ -195,11 +190,16 @@ fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Domain
     {
         prefs.insert("sessionLogsDir".into(), Value::String(path));
     }
-    if let Some(chord) = db
-        .read("netcatty_toggle_window_hotkey_v1")?
-        .filter(|v| !v.trim().is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
-    {
-        prefs.insert("globalHotkey".into(), Value::String(chord));
+    if let Some(close) = prefs.get("closeToTray").cloned() {
+        prefs.entry("showTrayIcon").or_insert(close);
+    }
+    if let Some(chord) = db.read("netcatty_toggle_window_hotkey_v1")? {
+        // Missing means use the default shortcut. An empty chord unregisters it.
+        if chord.is_empty() {
+            prefs.insert("globalHotkeyEnabled".into(), false.into());
+        } else if !chord.trim().is_empty() && chord.len() <= 128 && !chord.chars().any(char::is_control) {
+            prefs.insert("globalHotkey".into(), Value::String(chord));
+        }
     }
     if !prefs.is_empty() {
         settings
@@ -258,10 +258,10 @@ fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Domain
 }
 
 #[test]
-fn accepts_legacy_and_revisioned_font_sizes() {
-    assert_eq!(font_size("14"), Some(14.0));
+fn reads_revisioned_font_sizes() {
+    assert_eq!(font_size("14"), None);
     assert_eq!(font_size("15|888|origin"), Some(15.0));
-    assert_eq!(font_size(r#"{"fontSize":17.7,"version":4}"#), Some(18.0));
+    assert_eq!(font_size(r#"{"fontSize":17.7,"version":4}"#), None);
     assert_eq!(font_size("22|invalid"), None);
     assert_eq!(font_size("NaN"), None);
 }

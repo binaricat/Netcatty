@@ -36,6 +36,35 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     result
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_selected_manifest_resumes_a_pending_first_launch() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let temp = Temp::new();
+    let db = temp.0.join("Local Storage/leveldb");
+    fs::create_dir_all(&db).unwrap();
+    fs::write(db.join("CURRENT"), b"MANIFEST-000007\n").unwrap();
+    let mut pending = Box::pin(wait_for_manifest(&temp.0));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::write(db.join("MANIFEST-000006"), b"unrelated").unwrap();
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::rename(db.join("MANIFEST-000006"), db.join("MANIFEST-000007")).unwrap();
+    assert_eq!(pending.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(fs::read(db.join("CURRENT")).unwrap(), b"MANIFEST-000007\n");
+
+    fs::remove_file(db.join("MANIFEST-000007")).unwrap();
+    let mut pending = Box::pin(wait_for_manifest(&temp.0));
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::rename(&db, temp.0.join("aside")).unwrap();
+    fs::create_dir(&db).unwrap();
+    fs::write(db.join("CURRENT"), b"MANIFEST-000009\n").unwrap();
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::write(db.join("MANIFEST-000009"), b"restored").unwrap();
+    assert_eq!(pending.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_linked_source_and_truncated_descriptors() {
@@ -70,6 +99,38 @@ fn rejects_bad_lengths_and_unknown_wire_values() {
     body.truncate(17);
     body.push(b'^');
     assert!(blink::decode(&body, &mut 1024, &mut 100, MAX_ROW).is_err());
+}
+
+#[test]
+fn initialized_sync_never_uses_a_stale_copy_after_loss_or_truncation() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    let key = crate::models::SyncStorageKeys::CONVERGENT_REPLICA;
+    db::install_fixture(root, &[(key, r#""stale""#)]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        sync_handoff::DesktopSync(Desktop::mount(root.clone(), memory.clone(), memory).unwrap())
+    };
+    assert_eq!(reopen().replica().unwrap(), None);
+    reopen().save_replica(Some("first"), true).unwrap();
+    assert_eq!(reopen().state().unwrap()["paused"], true);
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("first"));
+
+    // Lose only the active key, not the user's choice to use multi-device sync.
+    write_sync_blob(root, key, None).unwrap();
+    assert!(reopen().replica().is_err());
+    write_sync_blob(root, key, Some("recovered")).unwrap();
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("recovered"));
+
+    // A torn final batch must not expose the earlier, well-formed record.
+    write_sync_blob(root, key, Some("newest")).unwrap();
+    let log = root.join(PATH).join("000003.log");
+    let complete = fs::read(&log).unwrap();
+    fs::write(&log, &complete[..complete.len() - 1]).unwrap();
+    assert!(reopen().replica().is_err());
+    fs::write(&log, complete).unwrap();
+    assert_eq!(reopen().replica().unwrap().as_deref(), Some("newest"));
+    assert_eq!(reopen().state().unwrap()["paused"], true);
 }
 
 #[cfg(target_os = "macos")]
@@ -494,226 +555,309 @@ fn electron_external_chat_blobs_survive_counter_rollover_without_following_links
     assert_eq!(other.replay.len(), 2);
 }
 
-#[cfg(target_os = "macos")]
 fn old_chat(id: &str, updated: u64) -> Value {
     json!({"id":id,"title":id,"scope":{"type":"global"},"agentId":"agent","updatedAt":updated,
         "messages":[{"id":"m","role":"user","content":"测试🐈","timestamp":1}]})
 }
 
-#[cfg(target_os = "macos")]
-fn legacy_store(root: &Path) -> FileVaultStore {
-    let local = root.join("native");
-    let memory = Arc::new(MemorySecretStore::default());
-    let data = Desktop::open(root.into(), &local, memory.clone(), memory.clone())
-        .unwrap()
-        .unwrap();
-    FileVaultStore {
-        desktop: Some(data),
-        device: Some(Device::new(local.clone(), memory)),
-        root_dir: local,
-    }
-}
-
-#[cfg(target_os = "macos")]
 #[test]
-fn legacy_chunks_merge_and_only_marked_disk_sessions_survive_once() {
+fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
     let temp = Temp::new();
     let root = &temp.0;
-    let dir = root.join("ai-sessions-backup");
-    fs::create_dir(&dir).unwrap();
-    let backup = json!([old_chat("disk", 5), old_chat("removed", 8)]).to_string();
-    fs::write(dir.join("ai-sessions-1.json"), &backup).unwrap();
-    fs::write(dir.join("ai-sessions-2.json"), "{").unwrap();
-    let mut equal = old_chat("tie", 3);
-    equal["title"] = "old".into();
-    let chunk = json!([old_chat("split", 2), old_chat("newer", 4), equal]).to_string();
-    let (a, b) = chunk.split_at(chunk.find('🐈').unwrap());
-    let primary = json!([old_chat("tie", 3), old_chat("newer", 1), null]).to_string();
-    db::install_fixture(
-        root,
-        &[
-            ("netcatty_ai_sessions_v1", &primary),
-            ("netcatty_ai_sessions_overflow_v1", a),
-            ("netcatty_ai_sessions_overflow_v1_2", b),
-            (
-                "netcatty_ai_sessions_disk_overflow_v1",
-                r#"["disk","missing"]"#,
-            ),
-        ],
-    );
-    {
-        let store = legacy_store(root);
-        let mut snapshot = store.load_snapshot().unwrap();
-        assert_eq!(
-            snapshot.payload.ai_sessions.take().unwrap(),
-            vec![
-                old_chat("disk", 5),
-                old_chat("newer", 4),
-                old_chat("tie", 3),
-                old_chat("split", 2)
-            ]
-        );
-        assert_eq!(
-            snapshot
-                .desktop_history_import
-                .as_ref()
-                .unwrap()
-                .skipped_chats,
-            2
-        );
-        snapshot.payload.ai_sessions = Some(vec![]);
-        store.save_snapshot(&snapshot).unwrap();
-    }
-    assert_eq!(
-        legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions,
-        Some(vec![])
-    );
-    assert_eq!(
-        fs::read_to_string(dir.join("ai-sessions-1.json")).unwrap(),
-        backup
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn partial_history_skips_quarantine_stale_primary_and_cleared_generations() {
-    let temp = Temp::new();
-    let root = &temp.0;
-    let dir = root.join("ai-sessions-backup");
-    fs::create_dir(&dir).unwrap();
-    fs::write(
-        dir.join("ai-sessions-1.json"),
-        json!([old_chat("old", 1)]).to_string(),
-    )
-    .unwrap();
-    fs::write(dir.join("ai-sessions-2.json"), "[]").unwrap();
-    let raw = json!([
-        old_chat("blocked", 6),
-        old_chat("unreadable", 7),
-        old_chat("live", 5),
-        old_chat("removed", 4),
-        old_chat("missing", 3)
-    ])
-    .to_string();
-    db::install_fixture(
-        root,
-        &[
-            ("netcatty_ai_sessions_v1", &raw),
-            (
-                "netcatty_ai_sessions_disk_overflow_v1",
-                r#"["old","blocked","live","missing","unreadable"]"#,
-            ),
-        ],
-    );
-    let store = legacy_store(root);
-    let mut items = Imported {
-        chats: Some(vec![old_chat("live", 1)]),
-        unreadable_ids: BTreeSet::from(["unreadable".into()]),
-        ..Default::default()
+    let chunk = json!([old_chat("split", 4), old_chat("other", 3)]).to_string();
+    db::install_fixture(root, &[("netcatty_ai_sessions_overflow_v1", &chunk)]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        FileVaultStore {
+            desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+            device: None,
+            root_dir: root.clone(),
+        }
     };
-    legacy::recover(
-        store.desktop.as_ref().unwrap(),
-        &mut items,
-        Some(r#"{"quarantinedIds":["blocked"]}"#),
-    )
-    .unwrap();
-    assert_eq!(
-        items.chats.unwrap(),
-        vec![old_chat("missing", 3), old_chat("live", 1)]
-    );
-    assert_eq!(items.report.skipped_chats, 1);
+    let store = reopen();
+    // Old chunks never backfill a missing database, including after reopen.
+    assert!(store.desktop.is_some());
+    assert!(store.read_chats().unwrap().is_empty());
+    drop(store);
+    let store = reopen();
+    assert!(store.read_chats().unwrap().is_empty());
+    assert!(!root.join(PATH).exists());
+    store.edit_chats_if_changed(|snapshot| {
+        assert!(snapshot.payload.ai_sessions.as_ref().unwrap().is_empty());
+        snapshot.payload.ai_sessions = Some(vec![old_chat("current", 5)]);
+        Ok(true)
+    }).unwrap();
+    assert!(store.vault_modified().is_some());
+    drop(store);
+    let store = reopen();
+    assert_eq!(store.read_chats().unwrap(), [old_chat("current", 5)]);
+    store.edit_chats_if_changed(|_| Ok(true)).unwrap();
+    assert!(store.vault_modified().is_none());
+    store.edit_chats_if_changed(|snapshot| {
+        snapshot.payload.ai_sessions = Some(vec![]);
+        Ok(true)
+    }).unwrap();
+    assert!(store.vault_modified().is_some());
+    drop(store);
+    assert!(reopen().read_chats().unwrap().is_empty());
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-#[ignore = "Requires NETCATTY_TEST_ELECTRON. Uses a new temporary profile only."]
-fn cleared_electron_store_blocks_legacy_recovery() {
-    let generated = Temp::new();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../research/electron-idb-check/tests/fixture.cjs");
-    assert!(
-        std::process::Command::new(std::env::var_os("NETCATTY_TEST_ELECTRON").unwrap())
-            .arg(script)
-            .arg(&generated.0)
-            .arg("--cleared")
-            .status()
-            .unwrap()
-            .success()
-    );
-    let temp = Temp::new();
-    let root = &temp.0;
-    fs::rename(generated.0.join("IndexedDB"), root.join("IndexedDB")).unwrap();
-    db::install_fixture(
-        root,
-        &[(
-            "netcatty_ai_sessions_v1",
-            &json!([old_chat("old", 1)]).to_string(),
-        )],
-    );
-    assert!(Imported::read(root, None).unwrap().migration_completed);
-    assert_eq!(
-        legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions,
-        Some(vec![])
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn missing_or_corrupt_legacy_restores_latest_but_never_after_valid_empty() {
-    for (primary, sync, expected) in [
-        (None, false, 50),
-        (Some("{"), false, 50),
-        (None, true, 56),
-        (Some("[]"), false, 0),
-    ] {
-        let temp = Temp::new();
-        let root = &temp.0;
-        let dir = root.join("ai-sessions-backup");
-        fs::create_dir(&dir).unwrap();
-        let mut row = old_chat("saved", 20);
-        row["messages"] = Value::Array(
-            (0..56)
-                .map(
-                    |n| json!({"id":n.to_string(),"role":"user","content":"content","timestamp":n}),
-                )
-                .collect(),
-        );
-        row["contextCompaction"] = json!({"compactedMessageCount":9});
-        fs::write(dir.join("ai-sessions-1.json"), json!([row]).to_string()).unwrap();
-        fs::write(dir.join("export-2.json"), "[]").unwrap();
-        let mut fields = vec![("netcatty_ai_session_message_cap_v1", "50")];
-        if sync {
-            fields.push(("netcatty_cloud_sync_ai_sessions_v1", r#"{"enabled":true}"#));
-        }
-        if let Some(value) = primary {
-            fields.push(("netcatty_ai_sessions_v1", value));
-        }
-        db::install_fixture(root, &fields);
-        let chats = legacy_store(root)
-            .load_snapshot()
-            .unwrap()
-            .payload
-            .ai_sessions
-            .unwrap();
-        if expected == 0 {
-            assert!(chats.is_empty());
-            continue;
-        }
-        assert_eq!(chats.len(), 1);
-        assert_eq!(chats[0]["messages"].as_array().unwrap().len(), expected);
+fn compressed_chats_share_the_expanded_byte_budget() {
+    let mut chat = old_chat("compressed", 1);
+    chat["messages"][0]["attachments"] = json!([{"base64Data":"ABCD".repeat(16384)}]);
+    let wire = encode::encode(&chat, &mut 500_000).unwrap();
+    let mut compressed = vec![0xff, 0x11, 2];
+    compressed.extend(snap::raw::Encoder::new().compress_vec(&wire).unwrap());
+    assert!(compressed.len() < wire.len() / 2);
+    for (mut budget, fits) in [(2 * wire.len() - 1, false), (2 * wire.len(), true)] {
+        let mut nodes = 500_000;
         assert_eq!(
-            chats[0]["contextCompaction"]["compactedMessageCount"],
-            if sync { 9 } else { 3 }
+            blink::decode(&compressed, &mut budget, &mut nodes, MAX_CHAT).unwrap(),
+            chat
+        );
+        assert_eq!(
+            blink::decode(&compressed, &mut budget, &mut nodes, MAX_CHAT).is_ok(),
+            fits
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn encrypted_desktop_backup_restores_large_attachments_after_sync_and_deletion() {
+    use crate::sync::{restore_local_chat_data, strip_ai_session_payload_for_sync};
+
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(
+        root,
+        &[("netcatty_notes_v1", r#"[{"id":"n","title":"Note"}]"#)],
+    );
+    let memory = Arc::new(MemorySecretStore::default());
+    memory
+        .set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key")
+        .unwrap();
+    let open = || FileVaultStore {
+        desktop: Desktop::open(root.clone(), root, memory.clone(), memory.clone()).unwrap(),
+        device: None,
+        root_dir: root.clone(),
+    };
+    let store = open();
+    let mut chat = old_chat("photo", 7);
+    let bytes = "ABCD".repeat(2 << 20);
+    chat["messages"][0]["attachments"] =
+        json!([{"filename":"photo.png","mediaType":"image/png","base64Data":bytes}]);
+    store
+        .edit_chat("photo", None, |s| {
+            s.payload.ai_sessions = Some(vec![chat]);
+            Ok(())
+        })
+        .unwrap();
+    let local = store.read_chats().unwrap();
+    let mut peer = strip_ai_session_payload_for_sync(&local);
+    assert_eq!(peer[0]["messages"][0]["attachments"][0]["base64Data"], "");
+    peer[0]["updatedAt"] = 9.into();
+    peer[0]["title"] = "Remote title".into();
+    store
+        .edit_chats_if_changed(|s| {
+            s.payload.ai_sessions = restore_local_chat_data(Some(&local), Some(&peer));
+            Ok(true)
+        })
+        .unwrap();
+    let key = generate_backup_key();
+    let path = store.create_backup("manual", 2, &key).unwrap().unwrap();
+    let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(record["payloadEncoding"], "safeStorage-gzip-v1");
+    store
+        .edit_chat("photo", None, |s| {
+            s.payload.ai_sessions.as_mut().unwrap().clear();
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let store = open();
+    assert!(store.read_chats().unwrap().is_empty());
+    store
+        .restore_with_backup(&path, &key, 2, BackupVersions::default(), |_, _| Ok(()))
+        .unwrap();
+    drop(store);
+    let restored = open().read_chat("photo").unwrap().unwrap();
+    assert_eq!(restored["title"], "Remote title");
+    assert!(restored["messages"][0]["attachments"][0]["base64Data"] == bytes);
+}
+
+#[test]
+fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(root, &[("netcatty_notes_v1", "[]")]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        #[cfg(target_os = "macos")]
+        memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key").unwrap();
+        FileVaultStore {
+            desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+            device: None,
+            root_dir: root.clone(),
+        }
+    };
+    let store = reopen();
+    assert!(store.desktop.is_some());
+    let mut full = store.load_snapshot_with_chats().unwrap();
+    assert_eq!(full.payload.ai_sessions, Some(vec![]));
+    assert!(!root.join(PATH).exists());
+    let chat = old_chat("saved", 7);
+    full.payload.ai_sessions = Some(vec![chat.clone()]);
+    store.save_snapshot(&full).unwrap();
+    let light = store.load_snapshot().unwrap();
+    assert!(light.payload.ai_sessions.is_none());
+    store.save_snapshot(&light).unwrap();
+    let backup = store.load_snapshot_with_chats().unwrap();
+    assert_eq!(backup.payload.ai_sessions, Some(vec![chat.clone()]));
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), None, |s| {
+        s.payload.ai_sessions = Some(vec![old_chat("uncommitted", 9)]);
+        Ok(true)
+    }, |_| Err(invalid()));
+    assert!(rejected.is_err());
+    assert_eq!(store.read_chats().unwrap(), [chat.clone()]);
+    full.payload.ai_sessions = Some(vec![]);
+    store.save_snapshot(&full).unwrap();
+    assert!(store.read_chats().unwrap().is_empty());
+    store.commit_restored(backup).unwrap();
+    drop(store);
+    assert_eq!(reopen().read_chats().unwrap(), [chat]);
+}
+
+#[test]
+fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(root, &[("netcatty_notes_v1", "[]")]);
+    let memory = Arc::new(MemorySecretStore::default());
+    #[cfg(target_os = "macos")]
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key").unwrap();
+    let store = FileVaultStore {
+        desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+        device: None,
+        root_dir: root.clone(),
+    };
+    // Four separate messages. The wire value alone exceeds both former limits.
+    let mut big = old_chat("big", 9);
+    big["scope"] = json!({"type":"terminal","targetId":"closed"});
+    big["scopeLabel"] = "Archived terminal".into();
+    big["messages"] = Value::Array((0..4).map(|i| {
+        let mut msg = json!({"id":i,"role":"user","attachments":[{}]});
+        msg["attachments"][0]["base64Data"] = Value::String("ABCD".repeat(4 * 1024 * 1024));
+        msg
+    }).collect());
+    store.edit_chat("big", None, |s| {
+        s.payload.ai_sessions = Some(vec![big]);
+        Ok(())
+    }).unwrap();
+    let dir = root.join(PATH).with_extension("blob").join("1/00");
+    let first = dir.join("2");
+    assert!(fs::metadata(&first).unwrap().len() > MAX_TOTAL as u64);
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(),
+        Some(("big", None)), |s| {
+            s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "rolled back".into();
+            Ok(true)
+        }, |_| Err(invalid()));
+    assert!(rejected.is_err());
+    assert!(!dir.join("3").exists());
+    assert_eq!(store.read_chats().unwrap()[0]["title"], "big");
+    fs::write(dir.join("3"), b"orphan").unwrap();
+    store.edit_chat("big", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "new".into();
+        Ok(())
+    }).unwrap();
+    assert_eq!(fs::read(dir.join("3")).unwrap(), b"orphan");
+    assert!(!first.exists());
+    let latest = dir.join("4");
+    let held = root.join("held");
+    fs::rename(&latest, &held).unwrap();
+    assert!(store.load_snapshot().is_ok());
+    assert!(store.load_snapshot_with_chats().is_err());
+    assert!(store.edit_chats_if_changed(|_| panic!("partial replacement")).is_err());
+    store.edit_chat("small", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![old_chat("small", 1)]);
+        Ok(())
+    }).unwrap();
+    let index = store.chat_history(None).unwrap();
+    assert_eq!(index.unavailable, ["big"]);
+    assert_eq!(index.rows, [old_chat("small", 1)]);
+    fs::rename(held, latest).unwrap();
+    let index = store.chat_history(None).unwrap();
+    assert!(index.deferred.contains("big"));
+    assert_eq!(index.rows.len(), 2);
+    assert_eq!(index.rows[0]["scopeLabel"], "Archived terminal");
+    assert!(index.rows[0]["messages"][0].get("attachments").is_none());
+    assert_eq!(store.read_chat("big").unwrap().unwrap()["messages"].as_array().unwrap().len(), 4);
+    let rows = store.read_chats().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["title"], "new");
+    for msg in rows[0]["messages"].as_array().unwrap() {
+        assert_eq!(msg["attachments"][0]["base64Data"].as_str().unwrap().len(), 16 << 20);
+    }
+    drop(rows);
+    let wide = |id: &str| {
+        let mut row = old_chat(id, 5);
+        row["extra"] = Value::Array(vec![Value::Bool(false); 249_993]);
+        row
+    };
+    // Individually valid records must not make a full read impossible.
+    store.edit_chat("x", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("x")]);
+        Ok(())
+    }).unwrap();
+    assert!(store.edit_chat("y", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("y")]);
+        Ok(())
+    }).is_err());
+    assert!(store.edit_chats_if_changed(|s| {
+        s.payload.ai_sessions = Some(vec![wide("x"), wide("y")]);
+        Ok(true)
+    }).is_err());
+    assert_eq!(store.read_chats().unwrap().len(), 3);
+
+    // Simulate another Chromium writer, which has no aggregate node limit.
+    live::Transaction::open(root, live::CHATS, true).unwrap()
+        .commit(BTreeMap::from([("y".to_owned(), Some(wide("y")))])).unwrap();
+    assert!(store.read_chats().is_err());
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 4);
+    store.edit_chat("small", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chat("small").unwrap().unwrap()["title"], "renamed");
+    store.edit_chat("y", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap().clear();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chats().unwrap().len(), 3);
+}
+
+#[test]
+fn repeated_blob_edits_can_exceed_the_read_budget_and_still_be_deleted() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    write_sync_blob(root, "untouched", Some("keep")).unwrap();
+    // Use high-entropy ASCII so Snappy cannot shrink the writes below 64 MiB.
+    let mut state = 937u32;
+    let mut value: String = (0..9 * 1024 * 1024).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (32 + (state % 90) as u8) as char
+    }).collect();
+    for _ in 0..8 {
+        value.push('a');
+        write_sync_blob(root, "edited", Some(&value)).unwrap();
+    }
+    assert!(sync_blob(root, "edited").unwrap().as_ref() == Some(&value));
+    write_sync_blob(root, "edited", None).unwrap();
+    assert!(sync_blob(root, "edited").unwrap().is_none());
+    assert_eq!(sync_blob(root, "untouched").unwrap().as_deref(), Some("keep"));
 }
 
 // A separate process must own the exclusive POSIX record lock; another fd in
@@ -769,20 +913,19 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
         assert!(holder.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
-    let begin = Instant::now();
-    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_millis(120))).is_err());
-    assert!(begin.elapsed() >= Duration::from_millis(120));
+    assert!(local_storage(&temp.0).is_err());
     assert_eq!(snapshot(), before);
     // Same live writer releases while this read waits; both ordinary data and
     // safety checks are still performed after acquiring the real shared lock.
     let release_copy = release.clone();
     let releaser = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(3200));
         fs::write(release_copy, b"release").unwrap();
     });
     let begin = Instant::now();
-    let (source, rows) = local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).unwrap();
-    assert!(begin.elapsed() >= Duration::from_millis(100));
+    wait_for_handoff(&temp.0, false).unwrap();
+    let (source, rows) = local_storage(&temp.0).unwrap();
+    assert!(begin.elapsed() >= Duration::from_secs(3));
     assert_eq!(rows.get(b"_app://netcatty\0\x01netcatty_theme_v1".as_slice()), Some(&b"\x01dark".to_vec()));
     drop(source);
     releaser.join().unwrap();
@@ -792,6 +935,6 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
     fs::remove_file(dir.join("LOCK")).unwrap();
     std::os::unix::fs::symlink("/nonexistent", dir.join("LOCK")).unwrap();
     let begin = Instant::now();
-    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).is_err());
+    assert!(wait_for_handoff(&temp.0, false).is_err());
     assert!(begin.elapsed() < Duration::from_secs(1));
 }

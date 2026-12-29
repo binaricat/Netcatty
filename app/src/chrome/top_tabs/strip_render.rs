@@ -265,7 +265,7 @@ pub fn render_top_tabs<V: 'static>(
                             .role(Role::Button).tab_index(0)
                             .aria_label(host_tree_aria)
                             .tooltip(move |w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(host_tree_tip.clone())
+                                netcatty_ui::controls::text_tooltip(host_tree_tip.clone())
                                     .build(w, cx)
                             })
                             .h(px(UTILITY_BUTTON_SIZE))
@@ -435,7 +435,7 @@ pub fn render_top_tabs<V: 'static>(
                                         .role(Role::Button)
                                         .aria_label(add_aria)
                                         .tooltip(move |w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
+                                            netcatty_ui::controls::text_tooltip(
                                                 add_tip.clone(),
                                             )
                                             .build(w, cx)
@@ -507,7 +507,7 @@ pub fn render_top_tabs<V: 'static>(
                     .focus(move |s| s.bg(hover_bg))
                     .aria_expanded(overflow_menu_open)
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(overflow_tip.clone())
+                        netcatty_ui::controls::text_tooltip(overflow_tip.clone())
                             .build(w, cx)
                     })
                     .relative()
@@ -566,7 +566,7 @@ pub fn render_top_tabs<V: 'static>(
                             .role(Role::Button)
                             .aria_label(transfers_aria)
                             .tooltip(move |w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(transfers_tip.clone())
+                                netcatty_ui::controls::text_tooltip(transfers_tip.clone())
                                     .build(w, cx)
                             })
                             .focusable()
@@ -623,7 +623,7 @@ pub fn render_top_tabs<V: 'static>(
                     cx,
                 ).role(Role::Button)
                  .aria_label(netcatty_ui::i18n::Messages::current(cx).text("topTabs.aiAssistant"))
-                 .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(
+                 .tooltip(|w, cx| netcatty_ui::controls::text_tooltip(
                      netcatty_ui::i18n::Messages::current(cx).text("topTabs.aiAssistant"),
                  ).build(w, cx)))
                 .child({
@@ -644,7 +644,7 @@ pub fn render_top_tabs<V: 'static>(
                     .role(Role::Button)
                     .aria_label(sync_aria)
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(sync_tip.clone()).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(sync_tip.clone()).build(w, cx)
                     })
                     .relative()
                     .children(sync_status.indicator().map(|color| {
@@ -689,7 +689,7 @@ pub fn render_top_tabs<V: 'static>(
                         .role(Role::Button)
                         .aria_label(lock_aria)
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(lock_tooltip.clone())
+                            netcatty_ui::controls::text_tooltip(lock_tooltip.clone())
                                 .build(window, cx)
                         }),
                     )
@@ -723,7 +723,7 @@ pub fn render_top_tabs<V: 'static>(
                         }
                     }, |_, _, _, _| {}).absolute().inset_0().size_full())
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(qc_tooltip.clone())
+                        netcatty_ui::controls::text_tooltip(qc_tooltip.clone())
                             .build(window, cx)
                     })
                 })
@@ -740,7 +740,7 @@ pub fn render_top_tabs<V: 'static>(
                     cx,
                 ).role(Role::Button)
                  .aria_label(netcatty_ui::i18n::Messages::current(cx).text("topTabs.openSettings"))
-                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(
+                 .tooltip(|window, cx| netcatty_ui::controls::text_tooltip(
                      netcatty_ui::i18n::Messages::current(cx).text("topTabs.openSettings"),
                  ).build(window, cx))),
         )

@@ -108,7 +108,7 @@ pub(in crate::chrome::vault::aside) fn card<V: 'static>(
             }
         }))
         .when_some(tip, |el, tip| {
-            el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            el.tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx))
         })
         .child(NcBadge::new(kind, ui).variant(netcatty_ui::controls::NcBadgeVariant::Secondary))
         .child(

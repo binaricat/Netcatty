@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
 
 pub(super) fn key_field(label: &'static str, color: Hsla) -> Div {
     div().w_full().flex_none().flex().flex_col().child(
@@ -159,7 +158,7 @@ pub(super) fn populate_keychain_aside_details_export<V: 'static>(
                                     .child(
                                         div()
                                             .id("keychain-public-copy-hint")
-                                            .tooltip(move |w, cx| Tooltip::new(copy_hint).build(w, cx))
+                                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(copy_hint).build(w, cx))
                                             .flex_shrink_0()
                                             .border_l_1()
                                             .border_color(ui.border.alpha(0.60))
@@ -206,7 +205,7 @@ pub(super) fn populate_keychain_aside_details_export<V: 'static>(
                                 .child(k.key_type.clone())
                                 .when(type_hint != k.key_type, |row| {
                                     row.aria_label(type_hint.clone())
-                                        .tooltip(move |w, cx| Tooltip::new(type_hint.clone()).build(w, cx))
+                                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(type_hint.clone()).build(w, cx))
                                 }),
                         ),
                     )
@@ -324,7 +323,7 @@ pub(super) fn populate_keychain_aside_details_export<V: 'static>(
                                                 .line_height(px(16.))
                                                 .text_color(ui.foreground)
                                                 .child(fp.clone())
-                                                .tooltip(move |w, cx| Tooltip::new(fp.clone()).build(w, cx)),
+                                                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(fp.clone()).build(w, cx)),
                                         ),
                                 ),
                         );

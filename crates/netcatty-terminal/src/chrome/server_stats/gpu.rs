@@ -69,7 +69,7 @@ pub(super) fn cards(
                             .tooltip({
                                 let title = name.to_owned();
                                 move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(title.clone())
+                                    netcatty_ui::controls::text_tooltip(title.clone())
                                         .build(w, cx)
                                 }
                             })
@@ -137,7 +137,7 @@ pub(super) fn cards(
                     .tooltip({
                         let title = name.to_owned();
                         move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                            netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx)
                         }
                     })
                     .child(SharedString::from(name.to_owned())),

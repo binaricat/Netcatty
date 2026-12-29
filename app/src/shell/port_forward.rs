@@ -188,7 +188,10 @@ impl NetcattyShell {
                     self.execute_port_action(&ToggleRule(id.clone()), cx);
                 }
             }
-            _ => return false,
+            // Only a drag still needs the generic subpage save. Opening a menu
+            // or editing a draft must not materialize missing rule ranks.
+            MoveRule { .. } => return false,
+            _ => state.apply(action.clone()),
         }
         true
     }

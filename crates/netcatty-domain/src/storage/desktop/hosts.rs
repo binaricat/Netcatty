@@ -5,7 +5,6 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 const PANEL_TABS: &str = "netcatty_terminal_side_panel_tab_layout_v1";
-const PANEL_ORDER: &str = "netcatty_terminal_side_panel_tab_order_v1";
 const SYSTEM_TABS: &str = "netcatty_system_manager_tab_layout_v1";
 pub(super) const PROXY: &str = "netcatty_global_default_proxy_profile_v1";
 const AUTO_IMPORT: &str = "netcatty_auto_import_system_known_hosts_v1";
@@ -94,15 +93,11 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         }
     }
     let local = &mut initial.local_ui;
-    for key in [SYSTEM_TABS, PANEL_TABS, PANEL_ORDER] {
-        // Electron only consults the order-only key when the current key is absent.
-        if key == PANEL_ORDER && local.contains_key(PANEL_TABS) {
-            continue;
-        }
+    for key in [SYSTEM_TABS, PANEL_TABS] {
         if let Some(layout) = db
             .read(key)?
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .filter(|v| v.is_array() || v["order"].is_array())
+            .filter(|v| v["order"].is_array() || (key == SYSTEM_TABS && v.is_array()))
         {
             local.insert(key.into(), layout);
         }
@@ -154,14 +149,16 @@ mod tests {
     }
 
     #[test]
-    fn side_panel_toolbar_imports_electron_layout_in_preference_to_order() {
-        let legacy = (PANEL_ORDER,r#"["history","sftp"]"#);
+    fn side_panel_toolbar_reads_only_the_layout_object() {
+        let legacy = ("netcatty_terminal_side_panel_tab_order_v1", r#"["history","sftp"]"#);
         let modern = (PANEL_TABS,r#"{"order":["ai","theme"],"placement":{"theme":"collapse"}}"#);
         let ui = import(&[legacy, modern]).local_ui;
         assert_eq!(ui[PANEL_TABS]["order"][0], "ai");
         assert_eq!(ui[PANEL_TABS]["placement"]["theme"], "collapse");
-        assert!(!ui.contains_key(PANEL_ORDER));
-        assert_eq!(import(&[legacy]).local_ui[PANEL_ORDER], json!(["history","sftp"]));
+        assert!(!ui.contains_key(legacy.0));
+        let ui = import(&[legacy]).local_ui;
+        assert!(!ui.contains_key(legacy.0) && !ui.contains_key(PANEL_TABS));
+        assert!(!import(&[(PANEL_TABS, legacy.1)]).local_ui.contains_key(PANEL_TABS));
     }
 
     #[test]

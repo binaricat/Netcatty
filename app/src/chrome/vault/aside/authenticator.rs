@@ -359,7 +359,7 @@ impl Render for LiveCode {
                 .debug_selector(|| "host-authenticator-row-code".into())
                 .text_xs()
                 .child(code)
-                .tooltip(move |w, cx| Tooltip::new(countdown.clone()).build(w, cx))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(countdown.clone()).build(w, cx))
                 .into_any_element();
         }
         let issuer = parsed.issuer.trim();

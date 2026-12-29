@@ -501,7 +501,7 @@ pub(super) fn editor_icon_btn<V: 'static>(
             button
                 .role(Role::Button)
                 .aria_label(text)
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(text).build(w, cx))
         })
         // In narrow panes, shrink the icon gutters before the language picker.
         .when(pane_button, |el| el.min_w(px(13.)).flex_shrink(1000.))

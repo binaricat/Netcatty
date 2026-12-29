@@ -266,6 +266,7 @@ impl LiveAiPanelRuntime {
         Arc::make_mut(&mut self.sessions).insert(
             0,
             LiveChatSession {
+                deferred: false,
                 source:None,
                 stored:None,
                 live_summary_digest: None,
@@ -336,13 +337,8 @@ impl LiveAiPanelRuntime {
         self.max_iterations=crate::chrome::settings::normalize_max_iterations(config.max_iterations);
         self.response_idle_secs=config.response_idle_seconds();
         self.command_timeout_secs=config.command_timeout;
-        self.command_blocklist = if config.command_blocklist.is_empty() {
-            Some(netcatty_transport::ai::safety::default_command_blocklist())
-        } else {
-            Some(crate::chrome::settings::migrate_legacy_command_blocklist(
-                &config.command_blocklist,
-            ))
-        };
+        self.command_blocklist = Some(config.command_blocklist.clone()
+            .unwrap_or_else(netcatty_transport::ai::safety::default_command_blocklist));
         netcatty_transport::ai::permission_grants::configure_permission_grants_dir(
             self.settings_dir.clone(),
         );
@@ -449,6 +445,7 @@ impl LiveAiPanelRuntime {
     pub(super) fn select_session(&mut self, session_id: &str) {
         if self.active_session_id.as_deref() == Some(session_id) { return; }
         self.hydrate();
+        if !self.load_session_body(session_id) { return; }
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
             self.leave_chat();
             self.reply = self.background_replies.remove(session_id).unwrap_or_else(|| ChatReply {

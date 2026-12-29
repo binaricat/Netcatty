@@ -22,7 +22,6 @@ pub enum AiProviderId {
 }
 
 impl AiProviderId {
-    #[cfg(test)]
     pub const ALL: &'static [Self] = &[
         Self::Hualong,
         Self::Zhenapi,
@@ -777,4 +776,3 @@ pub fn reasoning_effort_label(level: &str) -> &'static str {
         _ => "Default",
     }
 }
-

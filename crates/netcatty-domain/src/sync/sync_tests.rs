@@ -33,15 +33,17 @@ mod tests {
     }
 
     #[test]
-    fn canonical_hash_survives_legacy_ssh_default_but_tracks_explicit_opt_out() {
+    fn canonical_hash_distinguishes_absent_and_explicit_ssh_input_choices() {
         let mut local = SyncPayload::default();
         local.hosts.push(make_host("old-ssh"));
         let mut downloaded: SyncPayload =
             serde_json::from_value(serde_json::to_value(&local).unwrap()).unwrap();
         assert_eq!(local.hosts[0].ssh_input_compatibility, None);
-        assert_eq!(downloaded.hosts[0].ssh_input_compatibility, Some(true));
+        assert_eq!(downloaded.hosts[0].ssh_input_compatibility, None);
         let hash = canonical_payload_hash(&local).unwrap();
         assert_eq!(hash, canonical_payload_hash(&downloaded).unwrap());
+        downloaded.hosts[0].ssh_input_compatibility = Some(true);
+        assert_ne!(hash, canonical_payload_hash(&downloaded).unwrap());
         downloaded.hosts[0].ssh_input_compatibility = Some(false);
         assert_ne!(hash, canonical_payload_hash(&downloaded).unwrap());
     }
@@ -506,7 +508,7 @@ mod tests {
             ])
         );
 
-        // Legacy autoCloseOnExit guard: never glue local migration marker onto legacy true
+        // The selected remote value wins independently of unrelated metadata.
         let l_mig: SyncPayload = serde_json::from_value(json!({
             "hosts": [], "keys": [], "snippets": [], "customGroups": [], "syncedAt": 0,
             "settings": {
@@ -525,7 +527,7 @@ mod tests {
         let m_ac = merge_sync_payloads(None, &l_mig, &r_leg, MergeSyncPayloadsOptions::default());
         assert_eq!(
             m_ac.payload.raw_settings_json.as_ref().unwrap()["terminalSettings"]["autoCloseOnExit"],
-            false
+            true
         );
 
         // Migrated explicit opt-in from remote IS kept
@@ -672,6 +674,25 @@ mod tests {
             sc_merged.payload.plugin_sidecars,
             Some(PluginSyncSidecarBundle { version: 1, entries: vec![] })
         );
+    }
+
+    #[test]
+    fn chat_deletion_ignores_local_binding_but_keeps_new_messages() {
+        let mut chat = json!({
+            "id":"chat", "scope":{"type":"terminal","targetId":"local-2"},
+            "scopeOrigin":{"type":"terminal","hostIds":["original"]},
+            "messages":[{"id":"one","role":"user","content":"hello"}]
+        });
+        let payload = |rows| SyncPayload { ai_sessions: Some(rows), ..Default::default() };
+        let base = payload(strip_ai_session_payload_for_sync(std::slice::from_ref(&chat)));
+        let deleted = payload(vec![]);
+        let merge = |l, r| merge_sync_payloads(Some(&base), l, r, MergeSyncPayloadsOptions::default())
+            .payload.ai_sessions.unwrap();
+        let stale = payload(vec![chat.clone()]);
+        assert!(merge(&stale, &deleted).is_empty());
+        assert!(merge(&deleted, &stale).is_empty());
+        chat["messages"].as_array_mut().unwrap().push(json!({"id":"two","role":"user","content":"new"}));
+        assert_eq!(merge(&payload(vec![chat.clone()]), &deleted), vec![chat]);
     }
 
     #[test]

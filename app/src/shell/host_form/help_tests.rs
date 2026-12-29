@@ -24,6 +24,39 @@ fn host_form_help_in_simplified_chinese() {
     check_help("zh-CN", hint!("登录方式"), hint!("优先交互式认证"), hint!("备注"));
 }
 
+#[::core::prelude::v1::test]
+fn long_tooltips_wrap_without_stretching_short_labels() {
+    use gpui_kit::base::ElementExt as _;
+    use netcatty_ui::{controls::nc_tooltip_builder, tokens::UiTokens};
+    let profile = profile_for("en");
+    let (app, _shell, mut ui) = crate::shell::ui_test_support::offline_window(profile.path());
+    for (width, scale) in [(944., 1.), (320., 1.5), (800., 2.)] {
+        ui.simulate_resize(size(px(width), px(800.)));
+        ui.simulate_scale_factor_change(scale);
+        frame(&mut ui);
+        for kit in [false, true] {
+            let mut measure = |text: String| {
+                let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+                let result = bounds.clone();
+                ui.draw(Point::default(), AvailableSpace::min_size(), |w, cx| {
+                    let view = if kit {
+                        netcatty_ui::controls::text_tooltip(text).build(w, cx)
+                    } else {
+                        nc_tooltip_builder(text, UiTokens::light_snow())(w, cx)
+                    };
+                    div().on_prepaint(move |b, _, _| result.set(b)).child(view)
+                });
+                bounds.get().size
+            };
+            let short = measure("Save".into());
+            let long = measure("LongHost".repeat(25) + "END");
+            assert!(short.width < px(120.) && short.height > px(0.));
+            assert!(long.width <= px(width) && long.height > short.height, "{kit} {width}: {long:?}");
+        }
+    }
+    app.quit();
+}
+
 pub(super) fn profile_for(language: &str) -> tempfile::TempDir {
     let profile = tempfile::tempdir().unwrap();
     crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(profile.path().into())
@@ -133,7 +166,8 @@ fn check_help(
     let tooltip = ui
         .debug_bounds(popup)
         .expect("hover opens the login-method help");
-    assert!((tooltip.bottom() - trigger.top() + px(4.)).abs() <= px(0.5));
+    assert!(tooltip.right() < trigger.left());
+    assert!((tooltip.center().y - trigger.center().y).abs() <= px(1.));
     assert!(tooltip.size.width <= px(260.));
     ui.simulate_mouse_move(tooltip.center(), None, Default::default());
     frame(&mut ui);
@@ -145,10 +179,11 @@ fn check_help(
     ui.simulate_mouse_move(second_bounds.center(), None, Default::default());
     frame(&mut ui);
     assert!(ui.debug_bounds(popup).is_none());
-    assert!(
-        ui.debug_bounds(second_popup).is_some(),
-        "neighbor uses the open tooltip delay"
-    );
+    let hint = ui.debug_bounds(second_popup).expect("neighbor uses the open tooltip delay");
+    if language == "zh-CN" {
+        assert!(hint.size.height > px(40.), "the MFA explanation needs multiple lines");
+        assert!(hint.right() <= ui.debug_bounds("host-aside-login-method").unwrap().left());
+    }
     ui.simulate_mouse_move(trigger.center(), None, Default::default());
     frame(&mut ui);
     assert!(ui.debug_bounds(popup).is_some());
@@ -199,5 +234,19 @@ fn check_help(
         ui.debug_bounds(notes_popup).is_none(),
         "scrolling its section closes the help"
     );
+    let (keepalive, description) = if language == "zh-CN" {
+        hint!("为此主机单独配置")
+    } else {
+        hint!("Override global keepalive")
+    };
+    scroll_click(&mut ui, keepalive);
+    let trigger = ui.debug_bounds(keepalive).unwrap().center();
+    ui.simulate_mouse_move(trigger + point(px(30.), px(0.)), None, Default::default());
+    ui.simulate_mouse_move(trigger, None, Default::default());
+    frame(&mut ui);
+    ui.cx.background_executor.advance_clock(Duration::from_millis(300));
+    frame(&mut ui);
+    let bubble = ui.debug_bounds(description).unwrap();
+    assert!(bubble.size.width <= px(260.) && bubble.size.height > px(60.), "{bubble:?}");
     app.quit();
 }

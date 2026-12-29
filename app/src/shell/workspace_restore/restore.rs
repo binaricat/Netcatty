@@ -37,7 +37,9 @@ impl NetcattyShell {
             tab
         });
         session.update(cx, |session, _| {
-            session.pending_initial_cwd = None;
+            if !session.restore_disconnected {
+                session.pending_initial_cwd = None;
+            }
             session.startup_line_delay = host.as_ref().and_then(|host| host.startup_command_run_mode)
                 == Some(netcatty_domain::models::MultiLineRunMode::LineDelay);
         });
@@ -504,10 +506,13 @@ impl NetcattyShell {
                     .and_then(|id| self.vault_runtime.as_ref()?.find_domain_host(id))
                     .is_some_and(|host| host.protocol.as_ref().is_some_and(|p| p.built_in().is_none()))
             });
-            if saved.explicit_workspace || saved.root.pane_count() > 1 || provider || blocked {
+            // A rejected shared pane must not fall through to a live default
+            // connection just because its saved launch is no longer usable.
+            let rejected = provider || blocked || !saved.awaiting_reconnect.is_empty();
+            if saved.explicit_workspace || saved.root.pane_count() > 1 || rejected {
                 self.close_tab(&tab.id, cx);
             }
-            return provider || blocked;
+            return rejected;
         };
         for id in desktops {
             self.connect_workspace_desktop(&saved.panes[&id],cx);
@@ -580,7 +585,7 @@ impl NetcattyShell {
                     entity.update(cx, |s, _| s.host_id = pane.host_id.clone());
                 }
                 self.bind_terminal_tab(&pane_tab, id, cx);
-                if local_transport && !self.app_locked {
+                if local_transport && !self.app_locked && !saved.awaiting_reconnect.contains(id) {
                     self.reconnect_terminal_session(id, cx);
                 }
             }

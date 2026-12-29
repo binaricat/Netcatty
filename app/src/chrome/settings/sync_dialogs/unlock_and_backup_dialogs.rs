@@ -236,7 +236,8 @@ impl SettingsWindowView {
             cx.notify();
             return;
         };
-        let Some(local_payload) = self.vault_runtime.as_ref().and_then(|v| v.cloud_payload().ok()) else {
+        let chats = self.state.sync_chat_history;
+        let Some(local_payload) = self.vault_runtime.as_ref().and_then(|v| v.cloud_payload_with_chats(chats).ok()) else {
             self.state.sync_last_status = m.text("cloudSync.provider.vaultUnavailable").into();
             cx.notify();
             return;
@@ -244,10 +245,17 @@ impl SettingsWindowView {
         let resolved = rt.resolve_conflict(resolution, &local_payload, &active.remote_payload);
         drop(rt);
         match resolved {
-            Ok(payload) => {
+            Ok(mut payload) => {
                 if resolution == ConflictResolution::UseRemote {
                     if let Some(vr) = self.vault_runtime.as_mut() {
-                        if vr.replace_payload(payload).is_err() {
+                        payload.ai_sessions = if chats {
+                            netcatty_domain::sync::restore_local_chat_data(
+                                local_payload.ai_sessions.as_deref(), payload.ai_sessions.as_deref(),
+                            )
+                        } else {
+                            local_payload.ai_sessions.clone()
+                        };
+                        if vr.replace_payload_if_chats_unchanged(payload, &local_payload).is_err() {
                             self.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.applyFailed").into();
                             cx.notify();
                             return;

@@ -5,7 +5,6 @@ use std::sync::Arc;
 impl FileVaultStore {
     pub fn with_device(root_dir: PathBuf, device: Arc<device::Device>) -> Self {
         Self {
-            #[cfg(target_os = "macos")]
             desktop: None,
             root_dir,
             device: Some(device),
@@ -23,47 +22,28 @@ impl FileVaultStore {
         Ok(json)
     }
     pub fn shares_desktop(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.desktop.is_some()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.desktop.is_some()
     }
     pub fn vault_secrets(&self, fallback: Arc<dyn SecretStore>) -> Arc<dyn SecretStore> {
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
             return data.clone();
         }
         fallback
     }
     pub(super) fn current_doc(&self) -> Result<Value, DomainError> {
-        let (doc, _fresh) = match fs::read(self.vault_file_path()) {
-            Ok(bytes) => (self.read_json(&bytes)?, false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let initial = serde_json::to_value(VaultSnapshot::default())
-                    .map_err(|e| DomainError::Storage(e.to_string()))?;
-                (initial, true)
-            }
-            Err(e) => return Err(DomainError::Storage(e.to_string())),
-        };
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
-            let mut doc = doc;
-            if _fresh {
-                data.seed_history(self, &mut doc)?;
-            }
-            data.attach(&mut doc)?;
-            return Ok(doc);
+            return data.installed_doc();
         }
-        Ok(doc)
+        match fs::read(self.vault_file_path()) {
+            Ok(bytes) => self.read_json(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::to_value(VaultSnapshot::default())
+                .map_err(|e| DomainError::Storage(e.to_string())),
+            Err(e) => Err(DomainError::Storage(e.to_string())),
+        }
     }
     pub(super) fn write_json(&self, json: Value) -> Result<(), DomainError> {
-        #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
-            return data.save(self, json);
+            return data.save(json);
         }
         Self::write_atomic(&self.vault_file_path(), &self.native_bytes(json)?)
     }
