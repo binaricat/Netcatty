@@ -89,7 +89,11 @@ app
         }));
         payload.sessions[0].charset = "GBK";
         delete payload.sessions[1].protocol;
-        const hosts = [{ id: payload.sessions[1].hostId, label: "Shell", hostname: "localhost", protocol: "local", username: "", os: "macos" }];
+        const hosts = [{
+          id: payload.sessions[1].hostId, label: "Shell", hostname: "localhost", protocol: "local", username: "",
+          os: "macos", osOverride: "auto", port: 22, sshInputCompatibility: false,
+          localShell: "bin-bash", localShellArgs: ["-l"],
+        }];
         await win.webContents.executeJavaScript("localStorage.setItem('netcatty_hosts_v1'," + JSON.stringify(JSON.stringify(hosts)) + ")");
         payload.tabOrder = ["empty", "grid"];
         snapshot = JSON.stringify(payload);

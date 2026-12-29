@@ -135,10 +135,8 @@ pub(super) fn valid_reference_path(path: &str) -> bool {
     !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
 }
 
-// The Electron Vault local-shell factory is a different connection type from
-// SSH to localhost. Same-account migration can preserve a known interactive
-// shell and the user's startup command. Network hosts and portable imports
-// cannot acquire a local launch target through this path.
+// The Vault local-shell factory is distinct from SSH to localhost. Only the
+// mounted profile can supply interactive local targets, never portable imports.
 fn local_shell(record: &Value, current_os: &str) -> bool {
     let Some(fields) = record.as_object() else {
         return false;
@@ -152,6 +150,9 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
     if !matches!(os, "windows" | "linux" | "macos") {
         return false;
     }
+    // The CSV host builder includes these network defaults even for local
+    // rows. They convey no command, credential or routing authority.
+    let csv_defaults = record["port"] == 22 && record["sshInputCompatibility"] == false;
     if !fields.iter().all(|(name, value)| {
         value.is_null()
             || match name.as_str() {
@@ -161,15 +162,14 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 }
                 "tags" | "createdAt" | "pinned" | "lastConnectedAt" | "order" => true,
                 "localShell" | "localShellArgs" | "localStartDir" => true,
-                // Electron v1.2.4 applies these fixed local-host UI normalization values
-                // after creation. They are not SSH credentials or routing policy.
+                "port" => value == 22,
+                "sshInputCompatibility" => value == false,
                 "authPolicyVersion" => value == 1,
-                // The old getHostOsSelection returns auto for a newly created
-                // Linux host, while Windows/macOS persist the matching OS.
-                "osOverride" => value == os || (os == "linux" && value == "auto"),
+                "osOverride" => value == os || ((os == "linux" || csv_defaults) && value == "auto"),
                 "distro" => value == "",
                 "startupCommand" => value.as_str().is_some_and(|cmd| {
-                    cmd.is_empty() || (os == current_os && !cmd.contains('\0'))
+                    cmd.is_empty() || (os == current_os && record["port"].is_null()
+                        && record["sshInputCompatibility"].is_null() && !cmd.contains('\0'))
                 }),
                 _ => false,
             }
@@ -193,7 +193,8 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
     let program = if os == "windows" {
         shell.strip_suffix(".exe").unwrap_or(shell)
     } else {
-        ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+        ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/",
+         "bin-", "usr-bin-", "usr-local-bin-", "opt-homebrew-bin-"]
             .iter().find_map(|prefix| shell.strip_prefix(prefix)).unwrap_or(shell)
     };
     let stock_args = match (os, program) {
