@@ -3,6 +3,26 @@ use crate::shell::ui_test_support::{click, offline_window, scroll_click};
 use serde_json::json;
 
 #[::core::prelude::v1::test]
+fn startup_landing_distinguishes_placeholder_from_explicit_navigation() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut ui) = offline_window(root.path());
+    ui.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            assert!(!s.keep_loading_tab(window, cx));
+            s.vault_search_input.update(cx, |field, cx| field.set_value("lab", window, cx));
+            assert!(s.keep_loading_tab(window, cx));
+            s.vault_search_input.update(cx, |field, cx| field.set_value("", window, cx));
+            s.set_active_tab_id(SFTP_TAB_ID.into());
+            assert_eq!(s.active_tab_id, SFTP_TAB_ID);
+            assert!(s.keep_loading_tab(window, cx));
+            s.set_active_tab_id(VAULT_TAB_ID.into());
+            assert!(s.keep_loading_tab(window, cx));
+        });
+    });
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
 fn startup_landing_preference_defaults_and_invalid_values() {
     let root = tempfile::tempdir().unwrap();
     let mut prefs = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
