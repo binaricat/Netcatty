@@ -15,7 +15,7 @@ pub(super) fn repair_metadata(row: &mut Value, timestamp: Option<&str>) {
 
 // Only lost records (e.g. a bookmark) make a host incomplete. Normalizing
 // an obsolete presentation setting does not lose a connection.
-pub(super) fn repair_options(row: &mut Value, group: bool) -> bool {
+pub(in crate::storage::desktop) fn repair_options(row: &mut Value, group: bool) -> bool {
     use serde::Deserialize;
     repair_metadata(row, (!group).then_some("lastConnectedAt"));
     if !group {

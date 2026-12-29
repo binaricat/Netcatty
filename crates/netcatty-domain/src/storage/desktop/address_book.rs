@@ -3,7 +3,7 @@
 //! Stripping just a proxy, jump host or login policy can change the destination.
 pub(super) mod forwards;
 mod routes;
-mod same_profile;
+pub(super) mod same_profile;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -20,8 +20,10 @@ pub struct DesktopImport {
     pub skipped_forwards: usize,
 }
 
-pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) {
-    for mut host in recovery_hosts(rows, &payload.hosts) {
+pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) -> Value {
+    let mut positions = json!({});
+    for (index, mut host) in recovery_hosts(rows, &payload.hosts) {
+        positions[&host.id] = index.into();
         let mut fields = host.extras.remove("recoveryFields").unwrap_or_default();
         host.proxy_profile_id = fields["proxyProfileId"].as_str().map(str::to_owned);
         host.host_chain = serde_json::from_value(fields["hostChain"].clone()).ok();
@@ -35,16 +37,17 @@ pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) {
         payload.hosts.push(host);
     }
     payload.refresh_desktop_routes();
+    positions
 }
 
 // The executable graph must never double as the list of visible hosts. Keep
 // untrusted route text in the editor only; never copy a credential or a slot.
-pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
+fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<(usize, Host)> {
     let active: HashSet<_> = accepted.iter().map(|h| h.id.as_str()).collect();
     let duplicates = routes::duplicates(rows);
     let mut reserved: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
     let mut drafts = Vec::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
         let mut id = text("id");
         if active.contains(id.as_str()) || (text("hostname").trim().is_empty() && text("label").trim().is_empty()) { continue; }
@@ -66,7 +69,7 @@ pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
             ..Default::default()
         };
         host.extras.insert("recoveryFields".into(), Host::recovery_fields(row));
-        drafts.push(host);
+        drafts.push((index, host));
     }
     drafts
 }

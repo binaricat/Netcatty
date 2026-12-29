@@ -28,6 +28,10 @@ fn is_slot(key: &str) -> bool {
 }
 impl Desktop {
     pub(super) fn repaired_host(&self, draft: &crate::models::Host) -> Result<Option<crate::models::Host>, DomainError> {
+        let view = self.view.lock().map_err(|_| invalid())?;
+        let Some(source) = view["hosts"].as_array().into_iter().flatten().find(|r| r["id"] == draft.id && r["gpuiUnverifiedHost"] == true) else { return Ok(None) };
+        if source["proxyProfileId"].as_str() != draft.proxy_profile_id.as_deref()
+            || source["hostChain"] != json!(draft.host_chain) { return Ok(None); }
         let verified = self.verify_repair(draft)?;
         *self.pending_repair.lock().map_err(|_| invalid())? = verified.as_ref().map(|v| v.2.clone());
         Ok(verified.map(|(host, _, _)| host))
@@ -38,9 +42,6 @@ impl Desktop {
     pub(super) fn verify_repair(&self, draft: &crate::models::Host)
         -> Result<Option<(crate::models::Host, Slots, String)>, DomainError>
     {
-        let Some((key, source)) = self.recovery.iter().find(|(_, row)| row["id"] == draft.id) else { return Ok(None) };
-        if source["proxyProfileId"].as_str() != draft.proxy_profile_id.as_deref()
-            || source["hostChain"] != json!(draft.host_chain) { return Ok(None); }
         let mut graph = json!({});
         let reader = self.db.startup()?;
         let mut malformed = false;
@@ -56,7 +57,6 @@ impl Desktop {
         let Some(row) = rows.next() else { return Ok(None) };
         if rows.next().is_some() || row["group"].as_str() != draft.group.as_deref() { return Ok(None); }
         let original = format!("{:x}", Sha256::digest(row.to_string().as_bytes()));
-        if &original != key { return Ok(None); }
         let mut candidate = draft.clone();
         let mut fields = crate::models::Host::recovery_fields(row);
         if let Some(port) = draft.port.filter(|&p| p > 0 && fields.get("port").is_some()) {
@@ -82,10 +82,10 @@ impl Desktop {
     }
 
     fn change_slot(&self, key: &str, value: Option<String>) -> Result<(), DomainError> {
-        // Local repairs may use but never replace an original credential.
+        let view = self.view.lock().map_err(|_| invalid())?;
         let mut slots = self.slots.lock().map_err(|_| invalid())?;
-        if self.recovery.iter().any(|(_, row)| row["id"].as_str().is_some_and(|id|
-            HOST.iter().any(|(_, _, _, kind)| slot_name(kind, id) == key))) {
+        if view["unverifiedRows"].as_object().into_iter().flat_map(|m| m.keys()).any(|id|
+            HOST.iter().any(|(_, _, _, kind)| slot_name(kind, id) == key)) {
             // Bulk sync also clears absent slots. Permit only genuine no-ops.
             return if slots.get(key) == value.as_ref() { Ok(()) } else { Err(invalid()) };
         }
@@ -230,62 +230,115 @@ pub(super) fn duplicates(field: &str, rows: &[Value]) -> HashSet<String> {
         .filter(|id| !seen.insert(*id)).map(str::to_owned).collect()
 }
 
-// A local overlay is never a Host deserialization source. Only copy display
-// fields onto a fresh projection; in particular, never accept credential slots.
-const EDITABLE: [&str; 9] = ["label", "hostname", "username", "tags", "notes", "group",
-    "pinned", "order", "port"];
-
-pub(super) fn edited_draft(source: &Value, edits: &Value) -> Value {
-    let mut draft = source.clone();
-    for key in EDITABLE {
-        let Some(value) = edits.get(key) else { continue };
-        if matches!(key, "notes" | "group" | "order" | "pinned" | "port") && value.is_null() {
-            draft.as_object_mut().unwrap().remove(key);
-            continue;
-        }
-        let valid = match key {
-            "order" => value.is_i64(),
-            "pinned" => value.is_boolean(),
-            "port" => value.as_u64().is_some_and(|p| p <= u16::MAX as u64),
-            "tags" => value.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
-            _ => value.is_string(),
-        };
-        if valid { draft[key] = value.clone(); }
-    }
-    draft
-}
-
-pub(super) fn draft_changes(source: &Value, row: &Value) -> Result<Value, DomainError> {
-    let mut edits = json!({});
-    for key in EDITABLE {
-        if row.get(key) != source.get(key) { edits[key] = row[key].clone(); }
-    }
-    if edited_draft(source, &edits) != *row { return Err(invalid()); }
-    Ok(edits)
-}
-
-// Reconstruct only the requested correction. The caller compares the entire
-// proposed host, including credential markers, with a fresh graph validation.
-pub(super) fn repair_candidate(source: &Value, row: &Value, edits: &Value) -> Result<Value, DomainError> {
-    let mut draft = edited_draft(source, edits);
-    for key in ["label", "hostname", "tags", "notes"] {
-        if let Some(value) = row.get(key) { draft[key] = value.clone(); }
-        else { draft.as_object_mut().ok_or_else(invalid)?.remove(key); }
-    }
-    if edits["approved"].is_null() && row["port"].is_u64() {
-        draft["port"] = row["port"].clone();
-    }
-    Ok(draft)
-}
-
 impl Desktop {
-    pub(super) fn replace_repaired_slots(&self, slots: &mut Slots, recovered: Slots) {
-        for (_, source) in &self.recovery {
-            if let Some(id) = source["id"].as_str() {
-                for &(_, _, _, kind) in HOST { slots.remove(&slot_name(kind, id)); }
+    // A projection is not a serializable replacement for its source. Keep its
+    // original position, including when the UI needed a synthetic id.
+    pub(super) fn merge_hosts(&self, original: &Value, current: &Value, positions: &mut Value,
+        new: &mut Value, saved: &Slots, restoring: bool) -> Result<Slots, DomainError> {
+        let mut recovered = Slots::new();
+        let mut raw = original.clone();
+        let mut indexed = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        for before in current["hosts"].as_array().ok_or_else(invalid)? {
+            let id = identity("hosts", before).ok_or_else(invalid)?;
+            if let Some(i) = positions[id].as_u64() {
+                indexed.insert(i as usize, id);
+                previous.insert(id, before);
             }
         }
-        slots.extend(recovered);
+        let mut edits = BTreeMap::new();
+        let mut ordinary = Vec::new();
+        for row in new.as_array_mut().ok_or_else(invalid)?.drain(..) {
+            let id = identity("hosts", &row).ok_or_else(invalid)?;
+            if previous.contains_key(id) {
+                if edits.insert(id.to_owned(), row).is_some() { return Err(invalid()); }
+            } else {
+                if row.get("gpuiUnverifiedHost").is_some() { return Err(invalid()); }
+                ordinary.push(row);
+            }
+        }
+        *new = Value::Array(ordinary);
+        let mut retained = Vec::new();
+        let mut removed = 0;
+        for (&index, &id) in &indexed {
+            let before = previous[id];
+            let mut source = raw.get_mut(index).ok_or_else(invalid)?.take();
+            let Some(row) = edits.remove(id) else {
+                if restoring { return Err(invalid()); }
+                removed += 1;
+                continue;
+            };
+            let unresolved = row["gpuiUnverifiedHost"] == true;
+            let mut allowed = before.clone();
+            for key in ["label", "tags", "notes", "order", "pinned"] {
+                if let Some(v) = row.get(key) { allowed[key] = v.clone(); }
+                else { allowed.as_object_mut().unwrap().remove(key); }
+            }
+            if unresolved {
+                if allowed != row { return Err(invalid()); }
+            } else {
+                if restoring || source["id"] != id { return Err(invalid()); }
+                let candidate = serde_json::from_value(row.clone()).map_err(|_| invalid())?;
+                let (verified, slots, fingerprint) = self.verify_repair(&candidate)?.ok_or_else(invalid)?;
+                if self.pending_repair.lock().map_err(|_| invalid())?.take() != Some(fingerprint)
+                    || serde_json::to_value(verified).map_err(|_| invalid())? != row { return Err(invalid()); }
+                allowed["hostname"] = row["hostname"].clone();
+                allowed["port"] = row["port"].clone();
+                source["label"] = row["label"].clone();
+                recovered.extend(slots);
+            }
+            apply_diff(&mut source, before, &allowed);
+            retained.push((index - removed, id, unresolved, source));
+        }
+        let mut index = 0;
+        raw.as_array_mut().ok_or_else(invalid)?.retain(|_| {
+            let keep = !indexed.contains_key(&index);
+            index += 1;
+            keep
+        });
+        pack(&self.fields, "hosts", new, saved)?;
+        preserve(&raw, &current["hosts"], "hosts", new)?;
+        *positions = json!({});
+        let output = new.as_array_mut().unwrap();
+        for (index, id, unresolved, source) in retained {
+            let index = index.min(output.len());
+            if unresolved { positions[id] = index.into(); }
+            output.insert(index, source);
+        }
+        Ok(recovered)
+    }
+}
+
+impl FileVaultStore {
+    /// Report current losses, including both UI and original IDs. A duplicate
+    /// or absent ID cannot be reconciled by a remote per-ID merge.
+    pub fn desktop_unread_hosts(root: &Path) -> Result<(HashSet<String>, bool), DomainError> {
+        let Some(data) = active(root) else { return Ok(Default::default()) };
+        let view = data.view.lock().map_err(|_| invalid())?;
+        let mut unread = HashSet::new();
+        let mut complete = HashSet::new();
+        let payload: SyncPayload = serde_json::from_value(json!({
+            "hosts":view["hosts"], "groupConfigs":view["groupConfigs"], "proxyProfiles":view["proxyProfiles"],
+            "keys":[], "snippets":[], "customGroups":[]
+        })).map_err(|_| invalid())?;
+        for host in payload.hosts {
+            if host.desktop_execution_error().is_some() { unread.insert(host.id); }
+            else { complete.insert(host.id); }
+        }
+        let Some(raw) = data.db.read("netcatty_hosts_v1")? else { return Ok((unread, false)) };
+        let Ok(rows) = serde_json::from_str::<Vec<Value>>(&raw) else { return Ok((unread, true)) };
+        let mut ambiguous = false;
+        let mut seen = HashSet::new();
+        for mut row in rows {
+            let Some(id) = identity("hosts", &row).map(str::to_owned) else { ambiguous = true; continue };
+            if !seen.insert(id.clone()) { ambiguous = true; unread.insert(id); continue; }
+            if !complete.contains(&id) || address_book::same_profile::repair_options(&mut row, false)
+                || HOST.iter().any(|(parent, key, _, _)| row.pointer(parent).and_then(|v| v[*key].as_str())
+                    .is_some_and(|s| !s.is_empty() && data.fields.open_without_prompt(s).is_err())) {
+                unread.insert(id);
+            }
+        }
+        Ok((unread, ambiguous))
     }
 }
 

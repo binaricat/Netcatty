@@ -269,6 +269,20 @@ impl VaultRuntime {
         // Shared slots are ciphertext in the original row. An unchanged slot
         // must never enter the read/rollback transaction, even when locked.
         let previous = self.find_domain_host(&host.id).filter(|_| self.store.shares_desktop());
+        if let Some(old) = previous {
+            let changed_route = old.hostname != host.hostname || old.host_chain != host.host_chain
+                || old.proxy_profile_id != host.proxy_profile_id || old.direct_proxy != host.direct_proxy
+                || old.proxy_config != host.proxy_config;
+            let redirect = changed_route || old.username != host.username || old.protocol != host.protocol
+                || (old.port != host.port && !old.extras.contains_key("gpuiInvalidPort"));
+            if (redirect && old.extras.contains_key("gpuiHostPassword") && password_edit.is_none())
+                || ((changed_route || old.telnet_port != host.telnet_port || old.telnet_username != host.telnet_username
+                    || old.username != host.username) && host.extras.contains_key("gpuiTelnetPassword") && host.telnet_password.is_none())
+                || (old.proxy_config != host.proxy_config && host.proxy_config.as_ref().is_some_and(|p|
+                    p.extras.contains_key("gpuiHostProxyPassword") && p.password.is_none())) {
+                return Err(DomainError::Validation("Clear or re-enter the saved password before changing its destination.".into()));
+            }
+        }
         let keep_password = password_edit.is_none() && previous.is_some_and(|old| {
             old.hostname == host.hostname && old.port == host.port && old.username == host.username
                 && old.protocol == host.protocol && old.identity_id == host.identity_id
@@ -435,12 +449,21 @@ impl VaultRuntime {
                 }
             }
             if old.extras.contains_key("gpuiUnverifiedHost") {
-                host.extras.insert("gpuiUnverifiedHost".into(), true.into());
-                #[cfg(target_os = "macos")]
-                if self.store.shares_desktop() && old.port != host.port {
-                    if let Some(verified) = self.store.repaired_host(&host, &next.payload)? {
-                        host = verified;
-                    }
+                if old.proxy_profile_id != host.proxy_profile_id || old.host_chain != host.host_chain
+                    || old.proxy_config != host.proxy_config || old.group != host.group {
+                    return Err(DomainError::Validation("Correct the saved route before changing its credential destination.".into()));
+                }
+                // The form supplies connection defaults even for a label edit.
+                // Never apply those defaults to an unreadable original.
+                let mut edited = old.clone();
+                edited.label = host.label;
+                edited.tags = host.tags;
+                edited.notes = host.notes;
+                edited.port = host.port;
+                host = edited;
+                if old.port != host.port {
+                    host = self.store.repaired_host(&host, &next.payload)?.ok_or_else(||
+                        DomainError::Validation("The saved connection could not be verified.".into()))?;
                 }
             }
         }

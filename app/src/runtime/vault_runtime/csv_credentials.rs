@@ -5,7 +5,6 @@ mod ssh_passphrases;
 
 use super::*;
 use netcatty_domain::default_key_passphrases::DefaultKeyPassphraseFile;
-use sha2::{Digest, Sha256};
 
 pub(super) const DEFAULT_KEY_PASSPHRASES: &str = netcatty_domain::default_key_passphrases::SECRET_SLOT;
 
@@ -25,12 +24,6 @@ fn path_key(path: &str) -> String {
         .or(expanded)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_owned())
-}
-fn slot(normal: &str) -> String {
-    format!(
-        "ssh:file-passphrase:{:x}",
-        Sha256::digest(normal.as_bytes())
-    )
 }
 
 impl VaultRuntime {
@@ -75,7 +68,7 @@ impl VaultRuntime {
     }
 
     /// Called with the credential and vault locks held. Only the last reference
-    /// owns removal of the shared default and CSV-imported path credentials.
+    /// owns removal of the shared path credential.
     pub(super) fn stage_reference_deletion(
         &self,
         deleted: &SshKey,
@@ -89,10 +82,10 @@ impl VaultRuntime {
         let home = home_dir();
         let aliases = alias_paths(path, home.as_deref());
         let names: BTreeSet<_> = aliases.iter().map(|alias| alias_key(alias)).collect();
-        let remaining = keys.iter()
+        let mut remaining = keys.iter()
             .filter(|k| k.id != deleted.id && k.source == KeySource::Reference)
             .filter_map(|k| k.file_path.as_deref());
-        if remaining.clone().any(|other| {
+        if remaining.any(|other| {
             alias_paths(other, home.as_deref()).iter().any(|s| names.contains(&alias_key(s)))
         }) {
             return Ok(());
@@ -105,18 +98,6 @@ impl VaultRuntime {
             self.store_passphrase_file(&file)?;
             rollback.push((DEFAULT_KEY_PASSPHRASES.into(), previous));
         }
-        // CSV also indexes by canonical path. A distinct symlink may still
-        // share that slot even though it uses a separate default-key entry.
-        let slots: BTreeSet<_> = aliases.iter().map(|alias| path_key(alias)).collect();
-        for normal in slots {
-            let cache = slot(&normal);
-            let Some(value) = self.load_secret(&cache)? else { continue };
-            if remaining.clone().any(|other| path_key(other) == normal) {
-                continue;
-            }
-            self.delete_secret(&cache)?;
-            rollback.push((cache, Some(value)));
-        }
         Ok(())
     }
 
@@ -127,9 +108,6 @@ impl VaultRuntime {
         verify_import: bool,
     ) -> Result<BTreeSet<String>, DomainError> {
         let mut values = BTreeSet::new();
-        if let Some(p) = self.load_secret(&slot(normal))? {
-            values.insert(p);
-        }
         for key in keys.iter().filter(|k| {
             k.source == KeySource::Reference
                 && k.file_path
@@ -212,32 +190,6 @@ impl VaultRuntime {
                     "Conflicting key passphrases for {normal} were skipped."
                 ));
                 continue;
-            }
-            let mut targets = vec![slot(&normal)];
-            for key in keys.iter().filter(|k| {
-                k.source == KeySource::Reference
-                    && k.file_path
-                        .as_deref()
-                        .is_some_and(|p| path_key(p) == normal)
-            }) {
-                targets.push(format!("key:{}:passphrase", key.id));
-                if let Some(k) = self
-                    .snapshot
-                    .payload
-                    .keys
-                    .iter_mut()
-                    .find(|k| k.id == key.id)
-                {
-                    k.save_passphrase = Some(true);
-                    k.passphrase = None;
-                }
-            }
-            for id in targets {
-                let old = self.load_secret(&id)?;
-                if old.as_deref() != Some(value) {
-                    rollback.push((id.clone(), old));
-                    self.store_secret(&id, value)?;
-                }
             }
             // A failed host commit must also restore the shared default-key map.
             if !rollback.iter().any(|(key, _)| key == DEFAULT_KEY_PASSPHRASES) {

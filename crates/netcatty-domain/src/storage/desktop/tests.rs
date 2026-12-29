@@ -318,7 +318,7 @@ fn shared_wire_port_round_trips_and_corrects_in_place_with_ciphertext() {
 }
 
 #[test]
-fn explicit_port_repair_rechecks_the_original_route_and_never_publishes_the_local_host() {
+fn explicit_port_repair_rechecks_the_original_route_and_updates_only_the_original() {
     let system = Arc::new(CountStore(AtomicUsize::new(0)));
     let encrypted = Fields::new(system.clone()).seal("original-password").unwrap();
     let mut rows = json!([
@@ -354,23 +354,24 @@ fn explicit_port_repair_rechecks_the_original_route_and_never_publishes_the_loca
         snapshot.payload.hosts[1] = verified;
         store.save_snapshot(&snapshot).unwrap();
         assert_eq!(data.get_secret("host:password:x").unwrap().as_deref(), Some("original-password"));
-        assert!(data.delete_secret("host:password:x").is_err());
+        rows[0]["port"] = json!(45281);
+        rows[0]["label"] = json!(x.label);
+        assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), rows);
     }
     for n in 1..=2 {
         let store = open();
         let mut snapshot = store.load_snapshot().unwrap();
         assert_eq!(snapshot.payload.hosts.len(), 3);
         assert!(snapshot.payload.hosts[2].desktop_execution_error().is_some());
-        assert!(snapshot.payload.hosts[1].desktop_execution_error().is_none());
+        assert!(snapshot.payload.hosts[0].desktop_execution_error().is_none());
         assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:x").unwrap().as_deref(), Some("original-password"));
-        assert_eq!(store.current_doc().unwrap()["manualRecoveryIds"], json!(["x"]));
-        let state = fs::read_to_string(store.vault_file_path()).unwrap();
-        assert!(!state.contains("manualRecoveryIds") && !state.contains("original-password") && !state.contains(&encrypted));
-        let x = &mut snapshot.payload.hosts[1];
+        let x = &mut snapshot.payload.hosts[0];
         assert_eq!((x.id.as_str(), x.port), ("x", Some(45281)));
         x.last_connected_at = Some(n);
         x.label = format!("edited-{n}");
-        snapshot.payload.hosts[0].label = format!("real-{n}");
+        rows[0]["label"] = json!(x.label);
+        rows[0]["lastConnectedAt"] = json!(n);
+        snapshot.payload.hosts[1].label = format!("real-{n}");
         store.save_snapshot(&snapshot).unwrap();
         rows[2]["label"] = json!(format!("real-{n}"));
         let data = store.desktop.as_ref().unwrap();
@@ -378,13 +379,13 @@ fn explicit_port_repair_rechecks_the_original_route_and_never_publishes_the_loca
         assert_eq!(store.load_snapshot().unwrap().payload.hosts, snapshot.payload.hosts);
         assert!(data.incomplete.load(Ordering::Acquire));
     }
-    rows[0]["future"]["accent"] = json!("replaced");
-    Db::open(&f.0).unwrap().commit(&[("netcatty_hosts_v1", Some(rows.to_string()))]).unwrap();
-    let store = open();
-    let snapshot = store.load_snapshot().unwrap();
-    assert_eq!(snapshot.payload.hosts.len(), 3);
-    assert!(snapshot.payload.hosts[1..].iter().all(|h| h.desktop_execution_error().is_some()));
-    assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:x").unwrap(), None);
+    {
+        let store = open();
+        let mut snapshot = store.load_snapshot().unwrap();
+        snapshot.payload.hosts.retain(|h| h.id != "r");
+        store.save_snapshot(&snapshot).unwrap();
+    }
+    assert_eq!(open().load_snapshot().unwrap().payload.hosts.len(), 2);
 }
 
 #[test]
