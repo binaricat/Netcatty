@@ -598,7 +598,7 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     store.save_snapshot(&light).unwrap();
     let backup = store.load_snapshot_with_chats().unwrap();
     assert_eq!(backup.payload.ai_sessions, Some(vec![chat.clone()]));
-    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), |s| {
+    let rejected = FileVaultStore::commit_chats(store.desktop.as_ref().unwrap(), VaultSnapshot::default(), None, |s| {
         s.payload.ai_sessions = Some(vec![old_chat("uncommitted", 9)]);
         Ok(true)
     }, |_| Err(invalid()));

@@ -82,6 +82,9 @@ impl ChatSessionStore {
     pub(crate) fn read(&self) -> Result<Vec<Value>, DomainError> {
         self.0.read_chats()
     }
+    pub(crate) fn history(&self) -> Result<(Vec<Value>, Vec<String>), DomainError> {
+        self.0.chat_history()
+    }
     pub(crate) fn branch_from(
         &self,
         source: &Value,
@@ -213,7 +216,7 @@ impl ChatSessionStore {
         let mut task_warning = false;
         let id = record["id"].clone();
         let conflict = || DomainError::Storage("Chat conflict. Reopen History and review before retrying.".into());
-        self.edit_chats(|latest| {
+        self.0.edit_chat(id.as_str().ok_or_else(conflict)?, cap.map(|_| 1000), |latest| {
             let rows = latest.payload.ai_sessions.get_or_insert_with(Vec::new);
             let mut matches = rows.iter_mut().filter(|row| row["id"] == id);
             if let Some(row) = matches.next() {
@@ -328,7 +331,7 @@ impl ChatSessionStore {
     }
     pub(crate) fn rename(&self, id: &str, title: &str) -> Result<(), DomainError> {
         self.cancel_opening_title(id);
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let row = vault
                 .payload
                 .ai_sessions

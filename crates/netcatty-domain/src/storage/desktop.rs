@@ -382,7 +382,7 @@ impl Desktop {
             updates.extend(preferences.iter().map(|(key, value)| (key.as_str(), value.clone())));
             updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
             let result = match chats {
-                Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), |snapshot| {
+                Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), None, |snapshot| {
                     snapshot.payload.ai_sessions = Some(rows);
                     Ok(true)
                 }, |_| self.db.commit(&updates)),

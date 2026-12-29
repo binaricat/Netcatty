@@ -13,6 +13,7 @@ use super::windows_io::{lock_database, wait_for_database, check_directory};
 #[cfg(test)]
 mod attachments;
 mod blink;
+mod chat_blobs;
 mod encode;
 pub(super) mod live;
 mod level;
@@ -23,9 +24,11 @@ type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
 #[cfg(test)]
 const MAX_ROW: usize = 8 << 20;
-// A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
-// aggregate read, inflated-byte and node limits across all databases.
-const MAX_CHAT: usize = 32 << 20;
+const MAX_VALUE: usize = 32 << 20;
+// One session contains many messages, each with its own attachments. Bound
+// the materialized snapshot separately from the LevelDB tables and WAL.
+const MAX_CHAT: usize = 192 << 20;
+const MAX_CHATS: usize = 384 << 20;
 pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
 
 fn ensure(valid: bool) -> Result<()> {
@@ -129,6 +132,7 @@ pub(super) struct Source {
     path: PathBuf,
     _lock: File,
     remaining: usize,
+    external: usize,
 }
 impl Source {
     #[cfg(test)]
@@ -171,23 +175,21 @@ impl Source {
             comparator,
             _lock: lock,
             remaining: MAX_TOTAL,
+            external: MAX_TOTAL,
         })
     }
 
     fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>> {
-        self.copy(&self.path.join(name), limit)
+        Self::copy(&self.path.join(name), limit, &mut self.remaining)
     }
-    fn copy(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>> {
+    fn copy(path: &Path, limit: usize, remaining: &mut usize) -> Result<Vec<u8>> {
         let file = open(path)?;
         let meta = file.metadata().map_err(|_| ())?;
         let len = usize::try_from(meta.len()).map_err(|_| ())?;
         ensure(len <= limit)?;
-        self.remaining = self.remaining.checked_sub(len).ok_or(())?;
-        let mut bytes = Vec::with_capacity(len);
-        (&file)
-            .take(len as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ())?;
+        *remaining = remaining.checked_sub(len).ok_or(())?;
+        let mut bytes = vec![0; len];
+        (&file).read_exact(&mut bytes).map_err(|_| ())?;
         let after = file.metadata().map_err(|_| ())?;
         ensure(
             len == bytes.len()
@@ -202,9 +204,8 @@ impl Source {
         let number = varint(&mut link)?;
         // Chromium partitions external objects by the next byte of
         // their number. Once the counter passes 255, files move to 01/.
-        let number = u16::try_from(number).map_err(|_| ())?;
-        ensure(number != 0)?;
-        ensure(string(&mut link)? == "application/vnd.blink-idb-value-wrapper")?;
+        ensure(number >= 2)?;
+        ensure(string(&mut link)? == chat_blobs::MIME)?;
         let size = varint(&mut link)?;
         ensure(
             size <= max
@@ -213,11 +214,8 @@ impl Source {
                 && varint(&mut wrapper)? == 0
                 && wrapper.is_empty(),
         )?;
-        let path = self
-            .path
-            .with_extension("blob")
-            .join(format!("{db:x}/{:02x}/{number:x}", number >> 8));
-        let data = self.copy(&path, size)?;
+        let path = chat_blobs::path(&self.path, db, number);
+        let data = Self::copy(&path, size, &mut self.external)?;
         ensure(data.len() == size)?;
         Ok(data)
     }

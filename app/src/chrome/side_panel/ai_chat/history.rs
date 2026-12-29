@@ -711,8 +711,11 @@ impl LiveAiPanelRuntime {
         let Some(store) = self.history_store.as_ref() else {
             return;
         };
-        match store.read() {
-            Ok(mut records) => {
+        match store.history() {
+            Ok((mut records, unavailable)) => {
+                if !unavailable.is_empty() {
+                    self.panel_command_note = Some(format!("Could not read {} chat(s). Their records remain on disk.", unavailable.len()));
+                }
                 if self.plugin.is_some() {
                     records.retain(|r| plugin_panel::owns_record(&self.scope, r));
                 }
@@ -760,6 +763,9 @@ impl LiveAiPanelRuntime {
                     }));
                 }
                 if self.active_session_id.is_some() && !self.is_streaming() {
+                    if self.active_session_id.as_ref().is_some_and(|id| unavailable.contains(id)) {
+                        return;
+                    }
                     if let Some(session) = self
                         .sessions
                         .iter()
