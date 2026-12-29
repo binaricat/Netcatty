@@ -91,10 +91,11 @@ fn streamed_chat_keeps_private_bytes_across_sync_and_portable_backup() {
     };
     let device = Device::new(dir.0.clone(), std::sync::Arc::new(MemorySecretStore::default()));
     let mut decoder = Decoder {
-        source: &mut source, rows: &Rows::new(), device: Some(&device),
-        attachment_budget: MAX_HISTORY, limit: 1024, nodes: 100,
+        source: &mut source, rows: &Rows::new(), limit: 1024, nodes: 100,
     };
-    let mut row = decoder.stream_chat(file, path.metadata().unwrap(), header, &device).unwrap().unwrap();
+    let mut budget = MAX_HISTORY;
+    let mut row = decoder.stream_chat(file, path.metadata().unwrap(), header, &device, &mut budget).unwrap().unwrap();
+    assert_eq!(budget, MAX_HISTORY - (8 << 20));
     assert_eq!(fs::read(path).unwrap(), wire);
     row["id"] = "session".into();
     row["messages"][0]["id"] = "turn".into();

@@ -29,6 +29,7 @@ impl Decoder<'_> {
         meta: fs::Metadata,
         header: [u8; 17],
         device: &Device,
+        attachment_budget: &mut usize,
     ) -> Result<Option<Value>> {
         let mut input = BufReader::new(file);
         let mut wire = header.to_vec();
@@ -36,7 +37,7 @@ impl Decoder<'_> {
         let budget = self.source.remaining.min(self.limit).min(MAX_CHAT);
         let mut base64 = false;
         let mut skipped = 0usize;
-        if meta.len() > (budget + self.attachment_budget) as u64 {
+        if meta.len() > (budget + *attachment_budget) as u64 {
             return Ok(None);
         }
         // This pass copies tokens, not arbitrary substring matches. Container
@@ -119,10 +120,10 @@ impl Decoder<'_> {
                         continue;
                     };
                     session_bytes += len;
-                    if session_bytes > MAX_HISTORY || len > self.attachment_budget {
+                    if session_bytes > MAX_HISTORY || len > *attachment_budget {
                         return Ok(None);
                     }
-                    self.attachment_budget -= len;
+                    *attachment_budget -= len;
                     used.insert(token.to_owned());
                     input.seek(SeekFrom::Start(pos as u64)).map_err(|_| ())?;
                     let mut data = vec![0; len];

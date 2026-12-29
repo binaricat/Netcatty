@@ -321,32 +321,38 @@ fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
 struct Decoder<'a> {
     source: &'a mut Source,
     rows: &'a Rows,
-    device: Option<&'a Device>,
-    attachment_budget: usize,
     limit: usize,
     nodes: usize,
 }
 
 impl Decoder<'_> {
+    // A present record that exceeds the budget is not a missing record.
+    fn decode(&mut self, key: &[u8], data: &[u8], max: usize) -> Result<Value> {
+        self.decode_history(key, data, max, None)?.ok_or(())
+    }
+
     // None means the row must stay in IndexedDB for a later import. Do not
     // consume the remaining expansion budget: later small rows can still fit.
-    fn decode(&mut self, key: &[u8], mut data: &[u8], max: usize) -> Result<Option<Value>> {
+    fn decode_history(
+        &mut self, key: &[u8], mut data: &[u8], max: usize,
+        attachments: Option<(&Device, &mut usize)>,
+    ) -> Result<Option<Value>> {
         varint(&mut data)?;
         let separate;
         let data = if let Some(wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) {
             let mut blob_key = key.to_owned();
             blob_key[3] = 3;
             let (path, size) = self.source.blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper)?;
-            if size > max || size > self.source.remaining || (self.device.is_some() && max == MAX_CHAT && size > MAX_ROW) {
+            if size > max || size > self.source.remaining || (attachments.is_some() && size > MAX_ROW) {
                 let mut file = open(&path)?;
                 let meta = file.metadata().map_err(|_| ())?;
                 ensure(meta.len() == size as u64)?;
                 let mut header = [0; 17];
                 file.read_exact(&mut header).map_err(|_| ())?;
                 blink::expanded_size(&header)?;
-                if max == MAX_CHAT && header.starts_with(&[255, 21, 254]) {
-                    if let Some(device) = self.device {
-                        return self.stream_chat(file, meta, header, device);
+                if header.starts_with(&[255, 21, 254]) {
+                    if let Some((device, budget)) = attachments {
+                        return self.stream_chat(file, meta, header, device, budget);
                     }
                 }
                 if size > max || size > self.source.remaining { return Ok(None); }
@@ -421,11 +427,10 @@ impl Imported {
                 false
             })
         });
+        let mut attachment_budget = 2 * MAX_HISTORY;
         let mut decoder = Decoder {
             source: &mut source,
             rows: &rows,
-            device,
-            attachment_budget: 2 * MAX_HISTORY,
             limit,
             nodes: 500_000,
         };
@@ -462,7 +467,11 @@ impl Imported {
                 output.report.skipped_chats += 1;
                 continue;
             }
-            let result = decoder.decode(key, value, if chat { MAX_CHAT } else { MAX_ROW });
+            let result = if chat {
+                decoder.decode_history(key, value, MAX_CHAT, device.map(|d| (d, &mut attachment_budget)))
+            } else {
+                decoder.decode(key, value, MAX_ROW).map(Some)
+            };
             if chat && matches!(result, Ok(None)) {
                 output.deferred_chats += 1;
             }
@@ -493,7 +502,7 @@ impl Imported {
         }
         // Decode optional metadata last so it cannot displace actual history.
         if let (Some((key, value)), Some(chats)) = (mirror, output.chats.as_ref()) {
-            if let Ok(Some(row)) = decoder.decode(key, value, MAX_ROW) {
+            if let Ok(row) = decoder.decode(key, value, MAX_ROW) {
                 if let Some(map) = row["value"]
                     .as_object()
                     .filter(|_| row["key"] == "activeSessionMap")
