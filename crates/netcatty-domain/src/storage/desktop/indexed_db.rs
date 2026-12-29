@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 pub(super) use super::windows_io::open;
 #[cfg(windows)]
-use super::windows_io::{lock_database, check_directory};
+use super::windows_io::{lock_database, wait_for_database, check_directory};
 mod attachments;
 mod blink;
 mod level;
@@ -86,7 +86,7 @@ fn lock_database(path: &Path) -> Result<File> {
 // Chromium's exclusive LevelDB locks. Wait only for real fcntl lock contention
 // on an already checked, read-only file; never wait for failed opens, invalid
 // ownership, an unsupported database, or any other error.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn wait_for_database(path: &Path) -> Result<File> {
     let file = open(path)?;
     rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared)).map_err(|_| ())?;
@@ -140,29 +140,23 @@ impl Source {
             Ok(())
         };
         check_dirs()?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let identities = || -> Result<Vec<(u64, u64)>> {
             [root, path.parent().ok_or(())?, &path].iter().map(|dir| {
                 let meta = fs::symlink_metadata(dir).map_err(|_| ())?;
                 Ok((meta.dev(), meta.ino()))
             }).collect()
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let before = wait.then(identities).transpose()?;
-        #[cfg(target_os = "linux")]
         let lock = if wait {
             wait_for_database(&path.join("LOCK"))?
         } else {
             lock_database(&path.join("LOCK"))?
         };
-        #[cfg(not(target_os = "linux"))]
-        let lock = {
-            let _ = wait;
-            lock_database(&path.join("LOCK"))?
-        };
         // A wait must not allow a directory replacement/permission
         // change to bypass the original source checks.
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(before) = before {
             check_dirs()?;
             ensure(identities()? == before)?;
@@ -224,16 +218,18 @@ impl Source {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> {
     drop(Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", true)?);
     if has_indexed_db {
-        drop(Source::database_with_lock(root, PATH, b"idb_cmp1", true)?);
+        wait_for_history(root)?;
     }
     Ok(())
 }
 
-#[cfg(any(target_os="linux",windows,test))]
+pub(super) fn wait_for_history(root: &Path) -> Result<()> {
+    Source::database_with_lock(root, PATH, b"idb_cmp1", true).map(drop)
+}
+
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
     let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;

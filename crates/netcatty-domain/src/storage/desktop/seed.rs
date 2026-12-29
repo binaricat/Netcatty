@@ -181,15 +181,23 @@ impl Desktop {
         partial: &mut bool,
     ) -> Result<(), DomainError> {
         let db = Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        self.seed_history_from(&db, doc).map(|_| ())
+        self.seed_history_from(&db, doc, true).map(|_| ())
+    }
+
+    pub(super) fn recover_history_without_indexed_db(&self, doc: &mut Value, partial: &mut bool) -> Result<(), DomainError> {
+        #[cfg(any(target_os = "linux", windows))]
+        let db = &Recovery(&self.db, std::cell::Cell::from_mut(partial));
+        #[cfg(target_os = "macos")]
+        let db = { let _ = partial; self };
+        self.seed_history_from(db, doc, false).map(|_| ())
     }
 
     #[cfg(target_os = "macos")]
     pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
-        self.seed_history_from(self, doc)
+        self.seed_history_from(self, doc, true)
     }
 
-    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
+    fn seed_history_from(&self, db: &dyn Reader, doc: &mut Value, include_indexed_db: bool) -> Result<bool, DomainError> {
         // Only on first load without a sidecar. Never re-import cleared history
         // or mutate Electron's IndexedDB replay data and associated references.
         for &(name, field) in electron::HISTORY {
@@ -249,7 +257,7 @@ impl Desktop {
             doc[field] = Value::Array(rows);
         }
         let completions = completions::seed(db, doc)?;
-        let history = indexed_db::seed(self, db, doc)?;
+        let history = include_indexed_db && indexed_db::seed(self, db, doc)?;
         Ok(browser::seed(&self.root, doc) || history || completions)
     }
 }
