@@ -173,10 +173,10 @@ impl Desktop {
     pub(in crate::storage) fn write_backup(
         &self, payload: &SyncPayload, label: &str, versions: BackupVersions, newest: Option<&VaultBackupInfo>,
     ) -> Result<PathBuf, DomainError> {
-        // Cloud serialization omits empty trust lists. A full local backup must
-        // explicitly undo trust added by a restore, unlike a partial import.
+        // Omission means preserve on import. Full backups must also undo additions.
         let mut wire = serde_json::to_value(payload).map_err(|_| invalid())?;
         if payload.known_hosts.is_empty() { wire["knownHosts"] = json!([]); }
+        if payload.browser_bookmarks.is_none() { wire["browserBookmarks"] = json!([]); }
         let timestamp = std::mem::replace(&mut wire["syncedAt"], json!(0));
         if let Some(newest) = newest {
             if let Ok(mut previous) = self.read_backup_payload::<Value>(&newest.path, Some(newest.file_digest)) {

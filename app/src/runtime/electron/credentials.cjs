@@ -293,7 +293,6 @@ app
       };
       if (mode === "seed-backup") {
         delete sample.netcatty_theme_v1;
-        sample.netcatty_ai_providers_v1 = [];
       }
       if (mode === "seed-ai") {
         sample.netcatty_side_panel_position = "right";
@@ -318,7 +317,13 @@ app
           "electron/bridges/vaultBackupBridge.cjs"));
         const service = bridge.createVaultBackupService({ app, safeStorage });
         const payload = {
-          settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 } },
+          settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 },
+            defaultProxyProfileId: "restored-proxy",
+            ai: { providers: [{id:"restored", providerId:"openai", name:"Test", enabled:true}] } },
+          proxyProfiles: [{id:"restored-proxy", label:"Test", createdAt:1,
+            config:{type:"socks5", host:"proxy.invalid", port:1080}}],
+          browserBookmarks: [{id:"page", title:"Test", url:"https://example.org/", scope:"all-hosts",
+            icon:"globe", color:"#123456", order:0, createdAt:11, updatedAt:12}],
           knownHosts: [{id:"trust", hostname:"host.invalid", port:2222, keyType:"ssh-ed25519", publicKey:"fixture", discoveredAt:20}],
           hosts: [{...sample.netcatty_hosts_v1[0], label: "恢复", password: "fixture-restored"}],
           keys: [{...sample.netcatty_keys_v1[0], privateKey: "restored-private", passphrase: "restored-phrase"}],
@@ -365,6 +370,9 @@ app
       assert.equal(payload.hosts[0].password, "demo-口令-1");
       assert.equal(payload.keys[0].passphrase, "test-passphrase");
       assert.deepEqual(payload.knownHosts, []);
+      assert.deepEqual(payload.browserBookmarks, []);
+      assert.deepEqual(payload.settings.ai.providers, []);
+      assert.equal(payload.settings.defaultProxyProfileId, "");
       assert.equal(payload.settings.theme, "system");
       assert.equal(payload.settings.terminalFontSize, 14);
     } else if (mode === "check-restored-backup") {

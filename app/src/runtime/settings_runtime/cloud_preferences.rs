@@ -286,6 +286,12 @@ impl SettingsRuntime {
                     put(&mut wire, key, value.clone(), false);
                 }
             }
+            if self.settings().default_proxy_profile_id.is_none() {
+                wire["defaultProxyProfileId"] = "".into();
+            }
+            if wire["ai"].get("providers").is_none() && self.settings().ai.providers.is_empty() {
+                put(&mut wire, "ai/providers", Value::Array(Vec::new()), false);
+            }
             normalize_preference_wire(&mut wire);
         }
         if wire.as_object().is_some_and(|fields| !fields.is_empty()) {

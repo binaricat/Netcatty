@@ -835,7 +835,7 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert!(vault.payload().known_hosts.is_empty());
     let mut exported = SyncPayload::default();
     settings().export_cloud_preferences(&mut exported).unwrap();
-    assert_eq!(exported.raw_settings_json.unwrap()["ai"]["providers"], serde_json::json!([]));
+    assert!(exported.raw_settings_json.as_ref().is_none_or(|s| s["ai"].get("providers").is_none()));
     let entries = vault.store.backup_history().unwrap();
     assert_eq!(entries.len(), 1);
     let source = &entries[0];
@@ -864,6 +864,9 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert_eq!(vault.payload().known_hosts.len(), 1);
     assert_eq!(settings().settings().terminal_font_size, 22.);
     assert_eq!(settings().settings().theme, "light");
+    assert_eq!(settings().settings().default_proxy_profile_id.as_deref(), Some("restored-proxy"));
+    assert_eq!(settings().settings().ai.providers[0]["id"], "restored");
+    assert_eq!(vault.payload().browser_bookmarks.as_ref().unwrap()[0].id, "page");
     assert_eq!(vault.payload().notes[0].content, "🐈");
     let protective = &vault.store.list_backups().unwrap()[0].path;
     let protected = fs::read(protective).unwrap();
@@ -892,6 +895,9 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert!(vault.payload().known_hosts.is_empty());
     assert_eq!(settings().settings().theme, initial.theme);
     assert_eq!(settings().settings().terminal_font_size, initial.terminal_font_size);
+    assert!(settings().settings().default_proxy_profile_id.is_none());
+    assert!(settings().settings().ai.providers.is_empty());
+    assert!(vault.payload().browser_bookmarks.as_ref().unwrap().is_empty());
     vault.restore_local_backup(&source.path).unwrap();
     vault.clear_local_backups().unwrap();
     assert!(vault.store.backup_history().unwrap().is_empty());
