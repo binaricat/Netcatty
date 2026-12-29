@@ -93,6 +93,7 @@ impl Import {
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             netcatty_domain::profile_directory::probe_profile(|| FileVaultStore::default_isolated()?
+                .with_journal_import(crate::runtime::settings_runtime::import_journals)
                 .import_locked_desktop(&pass, crate::runtime::vault_runtime::initial_snapshot)
                 .map(|accepted| accepted.then_some(pass)))
         });

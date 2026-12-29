@@ -3,7 +3,9 @@ use super::*;
 impl VaultRuntime {
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn import_desktop_snapshot(confirm_start: impl FnOnce(usize) -> bool) -> Result<Option<netcatty_domain::storage::DesktopImport>, DomainError> {
-        FileVaultStore::default_isolated()?.import_desktop_snapshot(initial_snapshot, confirm_start)
+        FileVaultStore::default_isolated()?
+            .with_journal_import(crate::runtime::settings_runtime::import_journals)
+            .import_desktop_snapshot(initial_snapshot, confirm_start)
     }
 
     /// Use the shared vault and credential store when attached at startup.

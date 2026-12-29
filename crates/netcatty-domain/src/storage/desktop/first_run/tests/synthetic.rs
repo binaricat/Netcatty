@@ -66,6 +66,66 @@ fn only_installed_persistent_mcp_preserves_the_local_switch() {
 }
 
 #[test]
+fn first_run_hands_off_device_journals_once_after_authorization() {
+    for flag in ["false", "true", "invalid"] {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+        let root = dir.join(ELECTRON_NAME);
+        install_fixture(&root, &[
+            ("netcatty_restore_previous_session_v1", flag),
+            ("netcatty_session_restore_v1", "tree"),
+            ("netcatty_sftp_transfer_center_v1", "journal"),
+        ]);
+        let native = dir.join("native");
+        let store = FileVaultStore::with_dir(native.clone()).with_journal_import(|root, _, tree, tasks| {
+            assert!(root.join(SETTINGS_FILE_NAME).is_file());
+            assert_eq!(tasks, Some("journal"));
+            fs::write(root.join("observed"), tree.unwrap_or("disabled")).unwrap();
+            true
+        });
+        store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap().unwrap();
+        let observed = native.join("observed");
+        assert_eq!(fs::read_to_string(&observed).unwrap(), if flag == "true" { "tree" } else { "disabled" });
+        fs::remove_file(&observed).unwrap();
+        store.confirm_desktop_import().unwrap();
+        store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+        assert!(!observed.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn confirmed_journals_do_not_depend_on_managed_sources_or_bypass_a_lock() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let native = dir.join("native");
+    install_fixture(&root, &[
+        ("netcatty_hosts_v1", r#"[{"id":"a","label":"A","hostname":"a.invalid","username":"alice","port":22}]"#),
+        ("netcatty_session_restore_v1", "previous"),
+    ]);
+    let store = FileVaultStore::with_dir(native.clone());
+    store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap().unwrap();
+    store.confirm_desktop_import().unwrap();
+    write_private_file(&native.join(".electron-metadata-v1"), b"1");
+    let store = store.with_journal_import(|root, _, tree, _| {
+        fs::write(root.join("observed"), tree.unwrap()).unwrap();
+        true
+    });
+    let boot = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+    let lock = root.join("app-lock-settings.json");
+    let observed = native.join("observed");
+    write_private_file(&lock, br#"{"enabled":true}"#);
+    boot();
+    assert!(!observed.exists());
+    fs::remove_file(lock).unwrap();
+    boot();
+    assert_eq!(fs::read_to_string(&observed).unwrap(), "previous");
+    fs::remove_file(&observed).unwrap();
+    boot();
+    assert!(!observed.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn first_run_auto_update() {
     let off = r#"{"enabled":false}"#;
     let mut observed = Vec::new();

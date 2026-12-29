@@ -68,6 +68,8 @@ pub trait VaultStore: Send + Sync {
 pub struct FileVaultStore {
     #[cfg(target_os="macos")]
     desktop: Option<std::sync::Arc<desktop::Desktop>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    journal_import: Option<fn(&Path, &SyncPayload, Option<&str>, Option<&str>) -> bool>,
     device: Option<std::sync::Arc<Device>>,
     root_dir: PathBuf,
 }
@@ -85,6 +87,8 @@ impl FileVaultStore {
         Self {
             #[cfg(target_os="macos")]
             desktop: desktop::active(&root_dir),
+            #[cfg(any(windows, target_os = "linux"))]
+            journal_import: None,
             root_dir, device
         }
     }

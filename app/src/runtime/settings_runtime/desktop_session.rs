@@ -210,8 +210,59 @@ fn remember_display(ws: &mut RestoredWorkspace, sid: &str, row: &Value) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn import_journals(
+    root: &Path,
+    payload: &netcatty_domain::models::SyncPayload,
+    session: Option<&str>,
+    transfers: Option<&str>,
+) -> bool {
+    // Optional histories are independent. Never turn an unreadable journal
+    // into a failed vault upgrade, or replace a native save (even an empty one).
+    let transferred = transfers.is_none_or(|raw| {
+        crate::runtime::sftp_runtime::import_transfer_history(root, raw).is_ok()
+    });
+    let path = root.join(SESSION_RESTORE_FILE_NAME);
+    let Some(raw) = session else { return transferred };
+    if !matches!(path.try_exists(), Ok(false)) || root.join("desktop-session-imported").exists() { return transferred; }
+    let Ok(settings) = SettingsRuntime::open_in_dir(root.to_owned()) else { return false };
+    if !settings.restore_previous_session() { return transferred; }
+    let Ok(mut data) = serde_json::from_str::<Value>(raw) else { return transferred };
+    if let Some(rows) = data.get_mut("sessions").and_then(Value::as_array_mut) {
+        let hosts: BTreeMap<_, _> = payload.hosts.iter().map(|h| (h.id.as_str(), h)).collect();
+        rows.retain_mut(|row| {
+            let Some(id) = text(&row["hostId"]) else { return false };
+            let local = row["protocol"] == "local";
+            if !(local && id == "local-terminal") {
+                let Some(host) = hosts.get(id) else { return false };
+                if host.desktop_execution_error().is_some()
+                    || host.protocol.as_ref().is_some_and(|p| p.built_in().is_none())
+                    || (!local && row["hostname"] != host.hostname)
+                { return false; }
+            }
+            // Resolve the current shell when the user reconnects. Electron's
+            // executable and argv can themselves be a one-shot command.
+            if local {
+                row["localShell"] = Value::Null;
+                row["localShellArgs"] = Value::Null;
+            }
+            true
+        });
+    }
+    let Some(mut snapshot) = convert_value(data) else { return transferred };
+    for ws in snapshot.workspaces.values_mut() {
+        ws.awaiting_reconnect = ws.panes.keys().cloned().collect();
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) else { return false };
+    write_atomic_checked(&path, &bytes, || matches!(path.try_exists(), Ok(false))).is_ok() && transferred
+}
+
+#[cfg(any(test, target_os = "macos"))]
 fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
-    let data: Value = serde_json::from_str(raw).ok()?;
+    convert_value(serde_json::from_str(raw).ok()?)
+}
+
+fn convert_value(data: Value) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
     if data["version"] != 1 {
         return None;
     }

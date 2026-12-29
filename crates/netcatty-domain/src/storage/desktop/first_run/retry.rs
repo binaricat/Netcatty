@@ -151,7 +151,9 @@ impl FileVaultStore {
         // Chromium when none of the independent consumers still need it.
         let sources_done = self.root_dir.join(".electron-metadata-v1");
         let sources_pending = !sources_done.try_exists().map_err(|_| invalid())?;
-        if !sources_pending
+        let journals_done = self.root_dir.join(".electron-journals");
+        let journals_pending = self.journal_import.is_some() && !journals_done.try_exists().map_err(|_| invalid())?;
+        if (!sources_pending && !journals_pending)
             || self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?
             || !root.join("Local Storage/leveldb/CURRENT").is_file()
         {
@@ -197,9 +199,17 @@ impl FileVaultStore {
         };
         if !same_profile {
             if sources_pending { Self::write_atomic(&sources_done, b"1")?; }
+            if journals_pending { Self::write_atomic(&journals_done, b"1")?; }
             return Ok(());
         }
         if !unlocked(root)? { return Ok(()); }
+        if journals_pending {
+            if snapshot.local_restore_id.is_some() {
+                Self::write_atomic(&journals_done, b"1")?;
+            } else {
+                self.import_journals(&db, &snapshot.payload);
+            }
+        }
 
         // Only the missing source table is eligible. An existing empty table
         // means the user detached it, not that this upgrade missed it.
@@ -253,7 +263,7 @@ impl FileVaultStore {
         Ok(())
     }
 
-    fn settings_guard(&self) -> Result<File, DomainError> {
+    pub(super) fn settings_guard(&self) -> Result<File, DomainError> {
         let file = File::options()
             .read(true)
             .write(true)

@@ -7,6 +7,8 @@ impl FileVaultStore {
         Self {
             #[cfg(target_os = "macos")]
             desktop: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            journal_import: None,
             root_dir,
             device: Some(device),
         }

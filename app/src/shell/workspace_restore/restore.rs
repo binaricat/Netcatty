@@ -580,7 +580,7 @@ impl NetcattyShell {
                     entity.update(cx, |s, _| s.host_id = pane.host_id.clone());
                 }
                 self.bind_terminal_tab(&pane_tab, id, cx);
-                if local_transport && !self.app_locked {
+                if local_transport && !self.app_locked && !saved.awaiting_reconnect.contains(id) {
                     self.reconnect_terminal_session(id, cx);
                 }
             }

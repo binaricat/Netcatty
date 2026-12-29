@@ -18,9 +18,13 @@ impl NetcattyShell {
         let mut session_font_sizes = BTreeMap::new();
         let mut session_charsets = BTreeMap::new();
         let mut session_names = BTreeMap::new();
+        let mut awaiting_reconnect = Vec::new();
         for sid in ws.root.collect_session_ids() {
             let entity = ws.session(&sid, cx)?;
             let session = entity.read(cx);
+            if session.restore_disconnected {
+                awaiting_reconnect.push(sid.clone());
+            }
             if !session.encoding.is_empty() {
                 session_charsets.insert(sid.clone(), session.encoding.clone());
             }
@@ -47,6 +51,7 @@ impl NetcattyShell {
         }
         Some(RestoredWorkspace {
             local_mount_order,
+            awaiting_reconnect,
             session_names,
             generated_title: ws.generated_title,
             custom_name: ws.custom_name.clone(),

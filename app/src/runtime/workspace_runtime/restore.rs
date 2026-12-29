@@ -15,6 +15,9 @@ pub struct RestoredWorkspace {
     pub focus_session_order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_mount_order: Vec<String>,
+    /// Imported panes have a layout, not permission to run startup commands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting_reconnect: Vec<String>,
     #[serde(default)]
     pub explicit_workspace: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -62,6 +65,7 @@ impl RestoredWorkspace {
         self.root = root;
         self.focus_session_order.retain(|id| self.panes.contains_key(id));
         self.local_mount_order.retain(|id| self.panes.contains_key(id));
+        self.awaiting_reconnect.retain(|id| self.panes.contains_key(id));
         if !self.panes.contains_key(&self.focused_session_id) {
             self.focused_session_id = self.root.collect_session_ids().into_iter().next().unwrap_or_default();
         }
@@ -82,6 +86,7 @@ impl RestoredWorkspace {
         self.session_charsets.clear();
         self.session_font_sizes.clear();
         self.local_mount_order.clear();
+        self.awaiting_reconnect.clear();
         self.focus_session_order.clear();
     }
 
@@ -95,6 +100,7 @@ impl RestoredWorkspace {
             view_mode: WorkspaceViewMode::Split,
             focus_session_order: Vec::new(),
             local_mount_order: Vec::new(),
+            awaiting_reconnect: Vec::new(),
             explicit_workspace: false,
             generated_title: false,
             panes: BTreeMap::from([(id, pane)]),
@@ -150,7 +156,8 @@ impl LiveWorkspaceController {
             });
             // Supported restored remote sessions start a new connection after Vault hydration,
             // even if their pane is hidden. Copy sources only apply to live clones.
-            let wait_for_reconnect = copy_connections.is_none() && !matches!(spec, TerminalLaunchSpec::Plugin(_) | TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Telnet(_) | TerminalLaunchSpec::Serial(_) | TerminalLaunchSpec::Mosh(_) | TerminalLaunchSpec::EternalTerminal(_));
+            let wait_for_reconnect = copy_connections.is_none() && (saved.awaiting_reconnect.contains(&sid)
+                || matches!(spec, TerminalLaunchSpec::Local(_)));
             let initial_config = cx
                 .try_global::<crate::shell::terminal_appearance::DefaultHostTerminalConfig>()
                 .map(|g| g.0.clone())

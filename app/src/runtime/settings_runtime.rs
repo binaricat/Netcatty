@@ -7,8 +7,9 @@ mod external_mcp;
 pub(crate) mod osc7337;
 #[cfg(target_os="macos")]
 mod desktop_lock;
-#[cfg(any(test, target_os = "macos"))]
 mod desktop_session;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use desktop_session::import_journals;
 mod panel_preset;
 mod catty_restore;
 mod cloud_preferences;
@@ -750,6 +751,10 @@ impl SettingsRuntime {
         self.session_base.lock().take();
         #[cfg(target_os = "macos")]
         self.finish_desktop_session_import()?;
+        #[cfg(any(windows, target_os = "linux"))]
+        if !self.root_dir.join("desktop-session-imported").exists() {
+            write_atomic(&self.root_dir.join("desktop-session-imported"), b"1")?;
+        }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),

@@ -20,7 +20,8 @@ impl TransferHistory {
         Ok(())
     }
 
-    fn import_snapshot(&self, raw: &str) -> Result<(), TransportError> {
+    pub(in crate::runtime::sftp_runtime) fn import_snapshot(&self, raw: &str) -> Result<(), TransportError> {
+        if self.0.try_exists()? { return Ok(()); }
         let parsed = deserialize_sftp_transfer_center(Some(raw), true, None);
         if parsed.tasks.is_empty() {
             return Ok(());
@@ -44,6 +45,10 @@ impl TransferHistory {
             task.control_kind = None;
             task.checkpoint_bytes = None;
             task.directory_checkpoint = None;
+            task.directory_entry_identity = None;
+            task.directory_entry_index = None;
+            task.save_as_receipt = None;
+            task.owner_id = None;
             task.conflict = None;
             task.preflight_stat_skipped = None;
             task.lifecycle_epoch = None;
@@ -67,7 +72,7 @@ impl TransferHistory {
             std::fs::create_dir_all(root)?;
         }
         let lock = open_lock(&self.0.with_extension("lock"))?;
-        lock.lock()?;
+        lock.try_lock().map_err(|e| TransportError::Io(e.to_string()))?;
         if !self.0.try_exists()? {
             crate::runtime::settings_runtime::write_atomic(
                 &self.0,
@@ -95,6 +100,7 @@ mod tests {
                 "direction":"download","startTime":now(),"speed":17,"totalBytes":100,"transferredBytes":32,
                 "retryable":true,"resumable":true,"checkpointBytes":32,
                 "sourceConnectionId":"host:forbidden","targetConnectionKey":"key-forbidden",
+                "ownerId":"owner-forbidden","saveAsReceipt":"ab".repeat(32),"targetIsLocal":true,
                 "password":"secret-forbidden","stagedTargetPath":"stage-forbidden"
             })
         };
@@ -115,6 +121,7 @@ mod tests {
         let stored = std::fs::read_to_string(&journal.0).unwrap();
         assert!(!stored.contains("forbidden"));
         assert!(!stored.contains("checkpointBytes"));
+        assert!(!stored.contains("saveAsReceipt"));
         let rows = journal.items().unwrap();
         assert_eq!(rows.len(), 6);
         let find = |name: &str| rows.iter().find(|row| row.file_name == name).unwrap();

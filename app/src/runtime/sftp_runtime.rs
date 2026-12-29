@@ -4,6 +4,10 @@
 
 pub(crate) const RECONNECT_ENDPOINTS: &str = "Reconnect the original transfer endpoints before resuming";
 mod history;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn import_transfer_history(root: &Path, raw: &str) -> Result<(), TransportError> {
+    history::TransferHistory::new(root).import_snapshot(raw)
+}
 pub(crate) mod download_location;
 mod folder;
 pub use folder::PackedDownloadOutcome;

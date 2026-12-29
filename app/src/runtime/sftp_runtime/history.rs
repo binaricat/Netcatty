@@ -1,5 +1,4 @@
 mod clipboard;
-#[cfg(any(test,target_os = "macos"))]
 mod desktop;
 mod retire;
 

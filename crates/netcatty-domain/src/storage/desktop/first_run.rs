@@ -137,6 +137,28 @@ impl FileVaultStore {
         Ok(Some(counts))
     }
 
+    /// The application owns both journal formats. Hand it only the two device
+    /// records while the authorized source and native settings are locked.
+    pub fn with_journal_import(mut self, import: fn(&Path, &SyncPayload, Option<&str>, Option<&str>) -> bool) -> Self {
+        self.journal_import = Some(import);
+        self
+    }
+
+    fn import_journals(&self, db: &Db, payload: &SyncPayload) {
+        let Some(import) = self.journal_import else { return };
+        let marker = self.root_dir.join(".electron-journals");
+        if !matches!(marker.try_exists(), Ok(false)) { return; }
+        let session = match db.read("netcatty_restore_previous_session_v1") {
+            Ok(None) => true,
+            Ok(Some(flag)) => flag == "true",
+            Err(_) => false,
+        }.then(|| db.read("netcatty_session_restore_v1").ok().flatten()).flatten();
+        let transfers = db.read("netcatty_sftp_transfer_center_v1").ok().flatten();
+        if import(&self.root_dir, payload, session.as_deref(), transfers.as_deref()) {
+            let _ = Self::write_atomic(&marker, b"1");
+        }
+    }
+
     pub fn import_desktop_snapshot(
         &self,
         initial: impl FnOnce() -> VaultSnapshot,
@@ -439,8 +461,13 @@ impl FileVaultStore {
                 rule.auto_reconnect = reconnect;
             }
         }
-        let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
+        let doc = serde_json::to_value(&snapshot).map_err(|_| invalid())?;
         self.publish_import(root, doc, envelope, passphrases, partial, retry, authorization.as_ref(), authorized)?;
+        if !retry && self.journal_import.is_some() {
+            if let Ok(_settings) = self.settings_guard() {
+                self.import_journals(&data.db, &snapshot.payload);
+            }
+        }
         if retry && Self::desktop_import_incomplete(&self.root_dir) { return Ok(None); }
         Ok(Some(report))
     }
