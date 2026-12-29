@@ -78,22 +78,34 @@ impl Transaction {
 
     pub(in super::super) fn count(&self) -> usize {
         self.table.map_or(0, |(db, table)| {
-            self.rows.keys().filter(|key| key.starts_with(&[0, db, table, 1])).count()
+            self.rows
+                .keys()
+                .filter(|key| key.starts_with(&[0, db, table, 1]))
+                .count()
         })
     }
 
-    pub(in super::super) fn select(&mut self, excluded: &BTreeSet<String>, only: Option<&str>,
-        mut listing: Option<&mut super::super::history::ChatHistory>) -> Result<Vec<Value>> {
+    pub(in super::super) fn select(
+        &mut self,
+        excluded: &BTreeSet<String>,
+        only: Option<&str>,
+        mut listing: Option<&mut super::super::history::ChatHistory>,
+    ) -> Result<Vec<Value>> {
         let Some((db, table)) = self.table else {
             return Ok(Vec::new());
         };
         let mut decoder = Decoder {
             source: &mut self.source,
             rows: &self.rows,
-            limit: if self.name == CHATS { MAX_CHATS } else { MAX_TOTAL },
+            limit: if self.name == CHATS {
+                MAX_CHATS
+            } else {
+                MAX_TOTAL
+            },
             nodes: 500_000,
         };
         let mut records = Vec::new();
+        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
@@ -115,7 +127,11 @@ impl Transaction {
                 decoder.limit = MAX_CHAT;
                 decoder.nodes = 500_000;
             }
-            let max = if self.name == CHATS { MAX_CHAT } else { MAX_VALUE };
+            let max = if self.name == CHATS {
+                MAX_CHAT
+            } else {
+                MAX_VALUE
+            };
             let field = if self.name == BLOBS { "key" } else { "id" };
             // The wrapper length cannot tell us the Snappy expansion, reference
             // cost or node count. Measure untouched records one at a time and
@@ -124,19 +140,39 @@ impl Transaction {
             let decoded = decoder.decode(key, value, max);
             if account {
                 let size = (bytes - decoder.limit).max(external - decoder.source.external);
-                self.chat_cost.insert(id.clone(), (size, nodes - decoder.nodes));
+                self.chat_cost
+                    .insert(id.clone(), (size, nodes - decoder.nodes));
             }
             if !selected {
                 continue;
             }
             match decoded {
                 Ok(mut row) if row[field].as_str() == Some(&id) => {
-                    if let Some(index) = listing.as_deref_mut().filter(|_| {
-                        only != Some(id.as_str()) && bytes - decoder.limit >= 64 * 1024
-                    }) {
-                        row.as_object_mut().ok_or(())?.retain(|k, _| matches!(k.as_str(),
-                            "id" | "title" | "agentId" | "scope" | "scopeDangling" |
-                            "workspaceNameSnapshot" | "createdAt" | "updatedAt" | "messages"));
+                    if let Some(index) =
+                        listing.as_deref_mut().filter(|_| only != Some(id.as_str()))
+                    {
+                        // Bound retained rows separately from the one body being decoded.
+                        let size = bytes - decoder.limit;
+                        let count = nodes - decoder.nodes;
+                        if size < 64 * 1024 && size <= list_bytes / 2 && count <= list_nodes / 2 {
+                            list_bytes -= size;
+                            list_nodes -= count;
+                            records.push(row);
+                            continue;
+                        }
+                        row.as_object_mut().ok_or(())?.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "id" | "title"
+                                    | "agentId"
+                                    | "scope"
+                                    | "scopeDangling"
+                                    | "workspaceNameSnapshot"
+                                    | "createdAt"
+                                    | "updatedAt"
+                                    | "messages"
+                            )
+                        });
                         for message in row["messages"].as_array_mut().into_iter().flatten() {
                             if let Some(fields) = message.as_object_mut() {
                                 fields.retain(|k, _| matches!(k.as_str(), "timestamp" | "role"));
@@ -144,6 +180,8 @@ impl Transaction {
                                 *message = Value::Null;
                             }
                         }
+                        let size = encode::encode(&row, &mut list_nodes)?.len();
+                        list_bytes = list_bytes.checked_sub(size).ok_or(())?;
                         index.deferred.insert(id);
                     }
                     records.push(row);
@@ -154,10 +192,7 @@ impl Transaction {
         Ok(records)
     }
 
-    pub(in super::super) fn commit(
-        self,
-        changes: BTreeMap<String, Option<Value>>,
-    ) -> Result<()> {
+    pub(in super::super) fn commit(self, changes: BTreeMap<String, Option<Value>>) -> Result<()> {
         self.commit_with(changes, || Ok(()))
     }
 
@@ -182,13 +217,31 @@ impl Transaction {
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         let generator = vec![0, db, 0, 0, 5];
         let mut files = chat_blobs::Files::default();
-        let (mut remaining, mut nodes) = (MAX_CHATS, 500_000usize);
-        for (id, (size, count)) in self.chat_cost {
-            if !changes.contains_key(&id) {
-                remaining = remaining.checked_sub(size).ok_or(())?;
-                nodes = nodes.checked_sub(count).ok_or(())?;
+        // An existing Chromium store may already exceed the full-export limit.
+        // Keep individual replacements and deletions available without letting
+        // an insertion or an edit turn a readable export into an unreadable one.
+        let replacing = changes.keys().all(|id| self.chat_cost.contains_key(id));
+        let mut bytes = 0usize;
+        let mut count = 0usize;
+        let mut replaced_bytes = 0usize;
+        let mut replaced_count = 0usize;
+        for (id, (size, n)) in self.chat_cost {
+            bytes = bytes.saturating_add(size);
+            count = count.saturating_add(n);
+            if changes.contains_key(&id) {
+                replaced_bytes += size;
+                replaced_count += n;
             }
         }
+        let available = |limit: usize, used, replaced| {
+            if replacing && used > limit {
+                limit
+            } else {
+                limit.saturating_sub(used - replaced)
+            }
+        };
+        let mut remaining = available(MAX_CHATS, bytes, replaced_bytes);
+        let mut nodes = available(500_000, count, replaced_count);
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -216,10 +269,18 @@ impl Transaction {
                 remaining = remaining.checked_sub(wire.len()).ok_or(())?;
                 drop(row);
                 if self.name == CHATS && wire.len() >= 64 * 1024 {
-                    link = Some(files.stage(&self.source.path, db, self.rows.get(&generator), &wire, &mut bytes)?);
+                    link = Some(files.stage(
+                        &self.source.path,
+                        db,
+                        self.rows.get(&generator),
+                        &wire,
+                        &mut bytes,
+                    )?);
                 } else {
                     ensure(wire.len() <= MAX_VALUE)?;
-                    let compressed = snap::raw::Encoder::new().compress_vec(&wire).map_err(|_| ())?;
+                    let compressed = snap::raw::Encoder::new()
+                        .compress_vec(&wire)
+                        .map_err(|_| ())?;
                     if compressed.len() + 3 < wire.len() {
                         bytes.extend([0xff, 0x11, 2]);
                         bytes.extend(compressed);
@@ -293,13 +354,18 @@ impl Transaction {
                     && self.log.base_bytes + record.len() <= MAX_TOTAL,
             )?;
             let mut original = Vec::new();
-            open(&path)?.take(self.log.length as u64 + 1).read_to_end(&mut original).map_err(|_| ())?;
+            open(&path)?
+                .take(self.log.length as u64 + 1)
+                .read_to_end(&mut original)
+                .map_err(|_| ())?;
             ensure(original.len() == self.log.length)?;
             files.published = true;
             FileVaultStore::write_atomic(&path, &bytes).map_err(|_| ())?;
             let sync = || {
                 #[cfg(unix)]
-                File::open(&self.source.path).and_then(|dir| dir.sync_all()).map_err(|_| ())?;
+                File::open(&self.source.path)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(|_| ())?;
                 Ok(())
             };
             if sync().and_then(|_| finish()).is_err() {
@@ -320,9 +386,9 @@ impl Transaction {
         ensure(out.metadata().map_err(|_| ())?.len() == self.log.length as u64)?;
         files.published = true;
         if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() || finish().is_err() {
-            out
-                .set_len(self.log.length as u64)
-                .and_then(|_| out.sync_all()).map_err(|_| ())?;
+            out.set_len(self.log.length as u64)
+                .and_then(|_| out.sync_all())
+                .map_err(|_| ())?;
             files.published = false;
             return Err(());
         }

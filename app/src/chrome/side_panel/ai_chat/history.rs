@@ -735,6 +735,10 @@ impl LiveAiPanelRuntime {
         };
         match store.history(self.active_session_id.as_deref()) {
             Ok(netcatty_domain::storage::ChatHistory { rows: mut records, unavailable, deferred }) => {
+                // Equal summaries do not imply equal searchable bodies.
+                if !deferred.is_empty() {
+                    self.history_search.request_reset();
+                }
                 if !unavailable.is_empty() {
                     self.panel_command_note = Some(format!("Could not read {} chat(s). Their records remain on disk.", unavailable.len()));
                 }

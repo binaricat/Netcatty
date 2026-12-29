@@ -699,6 +699,22 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         Ok(true)
     }).is_err());
     assert_eq!(store.read_chats().unwrap().len(), 3);
+
+    // Simulate another Chromium writer, which has no aggregate node limit.
+    live::Transaction::open(root, live::CHATS, true).unwrap()
+        .commit(BTreeMap::from([("y".to_owned(), Some(wide("y")))])).unwrap();
+    assert!(store.read_chats().is_err());
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 4);
+    store.edit_chat("small", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chat("small").unwrap().unwrap()["title"], "renamed");
+    store.edit_chat("y", None, |s| {
+        s.payload.ai_sessions.as_mut().unwrap().clear();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chats().unwrap().len(), 3);
 }
 
 #[test]
