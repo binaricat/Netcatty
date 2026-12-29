@@ -54,6 +54,7 @@ impl TrustedHostKeys {
         cache
     }
     pub(super) fn load(&self, hosts: &[KnownHost]) {
+        use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
         use netcatty_transport::ssh::system_known_hosts::{fingerprint_from_public_key, get_known_host_fingerprint};
         let mut records = self.records.write();
         records.clear();
@@ -73,25 +74,32 @@ impl TrustedHostKeys {
             record.fingerprint_sha256 = format!("SHA256:{fp}");
             // Wire bytes stored as text cannot be hashed after UTF-8 replacement.
             // The verifier checks that text against the actual packet as well as the pin.
-            let wire_text = h.public_key.starts_with('\0');
+            let material = &record.public_key_openssh;
+            let valid = if material.is_empty() || material.starts_with('\0') {
+                STANDARD_NO_PAD.decode(&fp).is_ok_and(|bytes| bytes.len() == 32)
+            } else {
+                !fp.is_empty() && fp == fingerprint_from_public_key(material)
+            };
             // Never let insertion order resolve conflicting history, including
             // a third matching row after two disagreeing ones.
-            if fp.is_empty() || (wire_text && h.fingerprint.is_none())
-                || (!wire_text && fp != fingerprint_from_public_key(&h.public_key))
-                || records.get(&key).and_then(Option::as_ref).is_some_and(|prior| {
-                    prior.fingerprint_sha256 != record.fingerprint_sha256
-                        || if wire_text || prior.public_key_openssh.starts_with('\0') {
-                            prior.public_key_openssh != h.public_key
-                        } else {
-                            prior.public_key_openssh.split_whitespace().take(2)
-                                .ne(h.public_key.split_whitespace().take(2))
-                        }
-                })
-            {
+            if !valid {
                 records.insert(key, None);
-            } else {
-                records.entry(key).or_insert(Some(record));
+                continue;
             }
+            if let Some(Some(prior)) = records.get(&key) {
+                let saved = &prior.public_key_openssh;
+                let consistent = saved.is_empty() || material.is_empty() || saved == material
+                    || (!saved.starts_with('\0') && !material.starts_with('\0')
+                        && saved.split_whitespace().take(2).eq(material.split_whitespace().take(2)));
+                if !consistent || prior.fingerprint_sha256 != record.fingerprint_sha256 {
+                    records.insert(key, None);
+                    continue;
+                }
+                if !saved.is_empty() {
+                    continue;
+                }
+            }
+            records.insert(key, Some(record));
         }
     }
 }

@@ -422,7 +422,8 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
                         row = serde_json::to_value(&model.known_hosts[0]).map_err(|_| invalid())?;
                     }
                     if model.known_hosts.iter().any(|pin| pin.hostname.trim().is_empty() || pin.port == 0
-                        || pin.key_type.trim().is_empty() || pin.public_key.trim().is_empty()) {
+                        || pin.key_type.trim().is_empty() || (pin.public_key.trim().is_empty()
+                            && pin.fingerprint.as_deref().is_none_or(|fp| fp.trim().is_empty()))) {
                         continue;
                     }
                 }

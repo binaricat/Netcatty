@@ -23,6 +23,16 @@ fn only_consistent_history_populates_ssh_trust() {
     store.load(&[first.clone(), second.clone(), pin("4", "(hashed)", other)]);
     assert_eq!(store.records_for_reuse().len(), 1);
     assert_eq!(store.lookup("host", 2222, "ssh-ed25519").unwrap().public_key_openssh, key);
+    let mut digest = pin("5", "host", "");
+    let fp = netcatty_domain::credentials::fingerprint_from_public_key(Some(key));
+    digest.fingerprint = Some(format!("SHA256:{fp}="));
+    for rows in [[&first, &digest], [&digest, &first]] {
+        store.load(&rows.map(Clone::clone));
+        assert_eq!(store.lookup("host", 2222, "ssh-ed25519").unwrap().public_key_openssh, key);
+    }
+    digest.fingerprint = Some("SHA256:bad".into());
+    store.load(&[digest]);
+    assert!(store.has_conflict("host", 2222, "ssh-ed25519"));
     for rows in [[&first, &conflict, &second], [&conflict, &second, &first]] {
         store.load(&rows.map(Clone::clone));
         assert!(store.lookup_by_host_port("host", 2222).is_empty());
