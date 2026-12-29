@@ -96,7 +96,7 @@ cc = "1"
 native-tls = "0.2.18"
 tokio-native-tls = "0.3.1"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Wdk_Storage_FileSystem"] }
 wait-timeout = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
