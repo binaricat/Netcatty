@@ -33,6 +33,9 @@ fn generations(root: &Path) -> Vec<PathBuf> {
     files
 }
 fn write_generation(root: &Path, records: &[Value]) -> Result<(), DomainError> {
+    if FileVaultStore::desktop_profile_attached(root) {
+        return Ok(());
+    }
     let bytes = serde_json::to_vec(records).map_err(|e| DomainError::Storage(e.to_string()))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(DomainError::Storage("Chat backup exceeds 64 MiB".into()));
@@ -74,6 +77,9 @@ pub(super) fn before_eviction(root: &Path, records: &[Value]) {
 }
 
 pub(super) fn schedule(root: &Path) {
+    if FileVaultStore::desktop_profile_attached(root) {
+        return;
+    }
     let root = root.to_owned();
     if PENDING
         .lock()
@@ -157,6 +163,9 @@ pub(crate) fn latest(root: &Path) -> Option<Vec<Value>> {
     None
 }
 fn recoverable_rows(store: &FileVaultStore) -> Result<Option<Vec<Value>>, DomainError> {
+    if FileVaultStore::desktop_profile_attached(store.root_dir()) {
+        return Ok(None);
+    }
     let Some(mut restored) = latest(store.root_dir()) else {
         return Ok(None);
     };
@@ -210,7 +219,7 @@ impl ChatSessionStore {
         &self,
         edit: impl FnOnce(&mut VaultSnapshot) -> Result<(), DomainError>,
     ) -> Result<(), DomainError> {
-        self.0.edit_snapshot(edit)?;
+        self.0.edit_chats_if_changed(|snapshot| edit(snapshot).map(|_| true))?;
         schedule(self.0.root_dir());
         Ok(())
     }

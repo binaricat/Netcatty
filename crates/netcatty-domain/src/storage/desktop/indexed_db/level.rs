@@ -46,6 +46,7 @@ fn log(data: &[u8], mut handle: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
 #[derive(Default)]
 struct Manifest {
     comparator: bool,
+    last: u64,
     wal: Option<usize>,
     previous: usize,
     tables: BTreeMap<usize, usize>,
@@ -60,7 +61,8 @@ impl Manifest {
                     self.comparator = true;
                 }
                 2 => self.wal = Some(varint(&mut bytes)?),
-                3 | 4 => {
+                4 => self.last = varint(&mut bytes)? as u64,
+                3 => {
                     varint(&mut bytes)?;
                 }
                 5 => {
@@ -208,6 +210,16 @@ pub(super) fn manifest_name(current: &[u8]) -> Result<&str> {
 }
 
 pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    snapshot(source).map(|(rows, _)| rows)
+}
+
+pub(super) struct Journal {
+    pub(super) name: String,
+    pub(super) length: usize,
+    pub(super) last: u64,
+}
+
+pub(super) fn snapshot(source: &mut Source) -> Result<(Rows, Journal)> {
     let current = source.read("CURRENT", 128)?;
     let name = manifest_name(&current)?;
     let mut manifest = Manifest::default();
@@ -241,16 +253,20 @@ pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
             && (wal == 0 || logs.contains(&wal))
             && (manifest.previous == 0 || logs.contains(&manifest.previous)),
     )?;
+    let mut journal = Journal { name: String::new(), length: 0, last: manifest.last };
     for num in logs {
-        log(
-            &source.read(&format!("{num:06}.log"), MAX_TOTAL)?,
-            |batch| rows.batch(batch),
-        )?;
+        journal.name = format!("{num:06}.log");
+        let bytes = source.read(&journal.name, MAX_TOTAL)?;
+        journal.length = bytes.len();
+        log(&bytes, |batch| rows.batch(batch))?;
     }
     ensure(source.read("CURRENT", 128)? == current)?;
-    Ok(rows
+    for (seq, _) in rows.rows.values() {
+        journal.last = journal.last.max(*seq);
+    }
+    Ok((rows
         .rows
         .into_iter()
         .filter_map(|(k, (_, v))| v.map(|v| (k, v)))
-        .collect())
+        .collect(), journal))
 }

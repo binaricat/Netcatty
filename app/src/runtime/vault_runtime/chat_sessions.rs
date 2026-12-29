@@ -80,12 +80,7 @@ impl ChatSessionStore {
         self.0.root_dir()
     }
     pub(crate) fn read(&self) -> Result<Vec<Value>, DomainError> {
-        Ok(self
-            .0
-            .load_snapshot()?
-            .payload
-            .ai_sessions
-            .unwrap_or_default())
+        self.0.read_chats()
     }
     pub(crate) fn branch_from(
         &self,

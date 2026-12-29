@@ -34,6 +34,14 @@ fn info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION, ()> {
 }
 
 fn checked_file(path: &Path, share: u32, wait: bool) -> Result<File, ()> {
+    access_file(path, share, wait, false)
+}
+
+pub(super) fn append_log(path: &Path) -> Result<File, ()> {
+    access_file(path, 0, false, true)
+}
+
+fn access_file(path: &Path, share: u32, wait: bool, append: bool) -> Result<File, ()> {
     if !path.is_absolute() {
         return Err(());
     }
@@ -44,7 +52,7 @@ fn checked_file(path: &Path, share: u32, wait: bool) -> Result<File, ()> {
         for dir in path.ancestors().skip(1) {
             check_directory(dir)?;
         }
-        match File::options().read(true).share_mode(share)
+        match File::options().read(true).append(append).share_mode(share)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
             Ok(file) => break file,
             Err(error) if wait && error.raw_os_error() == Some(32) && start.elapsed().as_secs() < 120 => {

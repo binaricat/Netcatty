@@ -1,6 +1,5 @@
-//! One-way first-run import. Only read checked, bounded, in-memory copies of
-//! the Netcatty origin under a platform-specific read lock. Never open IndexedDB with a
-//! writable database engine, execute JS or replay an unsupported record.
+//! Read Chromium records under the origin lock. Live edits use an exclusive
+//! lock and a single WriteBatch, never a bytewise LevelDB comparator.
 use super::*;
 #[cfg(unix)]
 use rustix::fs::{FlockOperation, Mode, OFlags, fcntl_lock};
@@ -13,6 +12,8 @@ pub(super) use super::windows_io::open;
 use super::windows_io::{lock_database, wait_for_database, check_directory};
 mod attachments;
 mod blink;
+mod encode;
+pub(super) mod live;
 mod level;
 mod legacy;
 #[cfg(target_os="macos")]
@@ -102,7 +103,12 @@ fn wait_for_database(path: &Path) -> Result<File> {
 
 #[cfg(unix)]
 pub(super) fn open(path: &Path) -> Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    checked_open(path, OFlags::RDONLY)
+}
+
+#[cfg(unix)]
+fn checked_open(path: &Path, access: OFlags) -> Result<File> {
+    let flags = access | OFlags::NONBLOCK | OFlags::CLOEXEC;
     #[cfg(target_os="macos")]
     let file = File::from(rustix::fs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty()).map_err(|_| ())?);
     #[cfg(target_os="linux")]
@@ -318,7 +324,7 @@ fn store(rows: &Rows, name: &str, store: &str) -> Result<Option<(u8, u8)>> {
     found.map(Some).ok_or(())
 }
 
-fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
+pub(super) fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
     let Some(raw) = recovery else {
         return Ok(BTreeSet::new());
     };
