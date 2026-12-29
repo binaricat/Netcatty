@@ -37,7 +37,9 @@ impl NetcattyShell {
             tab
         });
         session.update(cx, |session, _| {
-            session.pending_initial_cwd = None;
+            if !session.restore_disconnected {
+                session.pending_initial_cwd = None;
+            }
             session.startup_line_delay = host.as_ref().and_then(|host| host.startup_command_run_mode)
                 == Some(netcatty_domain::models::MultiLineRunMode::LineDelay);
         });

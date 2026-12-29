@@ -1056,6 +1056,36 @@ mod tests {
         }));
     }
 
+    #[cfg(target_os = "linux")]
+    #[::core::prelude::v1::test]
+    fn imported_telnet_waits_for_reconnect_and_uses_the_current_login() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let profile = |user: &str| serde_json::from_value(serde_json::json!({
+            "id":"lab","label":"Lab","protocol":"telnet","hostname":"127.0.0.1",
+            "port":port,"telnetPort":port,"telnetUsername":user
+        })).unwrap();
+        let mut vault = VaultRuntime::open_in_dir(root.path().into(), true).unwrap();
+        vault.upsert_host(profile("before")).unwrap();
+        let raw = serde_json::json!({"version":1,"workspaces":[],"tabOrder":["tab"],"activeTabId":"tab",
+            "sessions":[{"id":"tab","hostId":"lab","hostLabel":"Lab","protocol":"telnet",
+                "hostname":"127.0.0.1","port":port,"username":"before"}]}).to_string();
+        assert!(crate::runtime::settings_runtime::import_journals(root.path(), vault.payload(), Some(&raw), None));
+        let (_app, shell, mut ui) = window(root.path());
+        ui.update(|_, cx| shell.update(cx, |s, cx| {
+            let sid = s.workspace_controller.focused_session_id("tab", cx).unwrap();
+            assert!(s.workspace_controller.sessions.get_session(&sid).unwrap().read(cx).restore_disconnected);
+            assert!(listener.accept().is_err());
+            s.vault_runtime.as_mut().unwrap().upsert_host(profile("after")).unwrap();
+            assert!(s.reconnect_terminal_session(&sid, cx));
+            assert!(matches!(s.workspace_controller.sessions.session_launch_spec(&sid),
+                Some(TerminalLaunchSpec::Telnet(c)) if c.username.as_deref() == Some("after")));
+        }));
+        until(&mut ui, "explicit Telnet connection", |_| listener.accept().is_ok());
+    }
+
     #[::core::prelude::v1::test]
     fn saved_telnet_reconnect_uses_the_updated_port_and_login() {
         let root = tempfile::tempdir().unwrap();
