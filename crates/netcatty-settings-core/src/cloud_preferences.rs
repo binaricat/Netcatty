@@ -221,6 +221,9 @@ pub fn normalize_preference_wire(json: &mut Value) {
     };
     // Canonicalize only fields present in this patch. Missing keys must keep
     // the local preference, even when the remote settings object exists.
+    if term.get("rendererType").and_then(Value::as_str) == Some("canvas") {
+        term.insert("rendererType".into(), "dom".into());
+    }
     if let Some(lines) = term.get_mut("multilinePasteConfirmMinLines") {
         *lines = normalize_multiline_paste_confirm_min_lines(lines.as_f64()).into();
     }

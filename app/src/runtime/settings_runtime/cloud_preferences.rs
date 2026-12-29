@@ -450,9 +450,10 @@ mod tests {
         };
         let restored = receive(json!({
             "shiftEnterNewlineText": null, "multilinePasteConfirmMinLines": 7.5,
-            "confirmBeforeMultilinePaste": true
+            "confirmBeforeMultilinePaste": true, "rendererType": "canvas"
         }));
         let t = &restored.settings().terminal_settings;
+        assert_eq!(t.extras["rendererType"], "dom");
         assert_eq!(t.shift_enter_newline_text, r"\e\r");
         assert_eq!(t.multiline_paste_confirm_min_lines, 8);
         assert!(t.confirm_before_multiline_paste && t.kitty_keyboard_protocol_enabled);
@@ -475,6 +476,7 @@ mod tests {
         let wire = &out.raw_settings_json.unwrap()["terminalSettings"];
         assert_eq!(wire["shiftEnterNewlineText"], "\n");
         assert_eq!(wire["multilinePasteConfirmMinLines"], 8);
+        assert_eq!(wire["rendererType"], "dom");
     }
 
     #[test]

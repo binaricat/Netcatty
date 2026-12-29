@@ -24,7 +24,7 @@ fn desktop_update_opt_out_on_restart() {
             ("netcatty_close_to_tray_v1", "false"),
             ("netcatty_toggle_window_hotkey_v1", ""),
             ("netcatty.sessionLogApplication", r#"{"path":"/Applications/Viewer.app","name":"Viewer"}"#),
-            ("netcatty_term_settings_v1", r#"{"hibernatePreferWasmSerialize":true,"hibernateReplayChunkBytes":8192,"startupCommandDelayMs":0}"#),
+            ("netcatty_term_settings_v1", r#"{"rendererType":"webgl","hibernatePreferWasmSerialize":true,"hibernateReplayChunkBytes":8192,"startupCommandDelayMs":0}"#),
         ];
         let values: Option<&[(&str, &str)]> = match case.as_str() {
             "empty" => Some(&[]),
@@ -69,6 +69,7 @@ fn desktop_update_opt_out_on_restart() {
             assert_eq!(settings.log_application().unwrap().name, "Viewer");
             assert_eq!(settings.settings().terminal_settings.startup_command_delay_ms, 0);
             assert_eq!(settings.settings().terminal_settings.extras["hibernateReplayChunkBytes"], 8192);
+            assert_eq!(settings.settings().terminal_settings.extras["rendererType"], "webgl");
             assert!(!local.join(SETTINGS_FILE_NAME).exists());
             // Simulate the previous importer: a complete settings file with no
             // log viewer (possibly reset), no replay preferences and a later edit.
@@ -80,7 +81,16 @@ fn desktop_update_opt_out_on_restart() {
             }));
             let terminal = &mut previous.settings.terminal_settings.extras;
             terminal.remove("hibernateReplayChunkBytes");
+            terminal.remove("rendererType");
             terminal.insert("hibernatePreferWasmSerialize".into(), false.into());
+            for (key, choice) in [("renderer", "dom"), ("rendererType", "auto")] {
+                let mut edited = previous.clone();
+                edited.settings.terminal_settings.extras.insert(key.into(), choice.into());
+                fs::write(local.join(SETTINGS_FILE_NAME), serde_json::to_vec(&edited).unwrap()).unwrap();
+                let saved = open();
+                assert_eq!(saved.settings().terminal_settings.extras[key], choice);
+                if key == "renderer" { assert!(!saved.settings().terminal_settings.extras.contains_key("rendererType")); }
+            }
             fs::write(local.join(SETTINGS_FILE_NAME), serde_json::to_vec(&previous).unwrap()).unwrap();
             let mut upgraded = open();
             let system = &upgraded.settings().extras["systemPrefs"];
@@ -90,7 +100,11 @@ fn desktop_update_opt_out_on_restart() {
             let terminal = &upgraded.settings().terminal_settings.extras;
             assert_eq!(terminal["hibernateReplayChunkBytes"], 8192);
             assert_eq!(terminal["hibernatePreferWasmSerialize"], false);
+            assert_eq!(terminal["rendererType"], "webgl");
             upgraded.update_settings(|s| { s.terminal_settings.extras.remove("hibernateReplayChunkBytes"); }).unwrap();
+            let mut wire = netcatty_domain::models::SyncPayload::default();
+            open().export_cloud_preferences(&mut wire).unwrap();
+            assert_eq!(wire.raw_settings_json.unwrap()["terminalSettings"]["rendererType"], "webgl");
             assert!(!open().settings().terminal_settings.extras.contains_key("hibernateReplayChunkBytes"));
             return;
         }
