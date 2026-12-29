@@ -16,7 +16,7 @@ impl FileVaultStore {
         #[cfg(any(windows, target_os = "linux"))]
         {
             let root = first_run::electron_root()?;
-            if root != dirs::config_dir()?.join(ELECTRON_NAME) || !browser::unlocked(&root).ok()? {
+            if !browser::unlocked(&root).ok()? {
                 return None;
             }
             let db = Db::open(&root).ok()?;

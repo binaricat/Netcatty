@@ -353,7 +353,10 @@ pub(super) fn render<V: 'static>(
         {
             continue;
         }
+        let [dismiss, _, _] = session.overflow.folder_controls(count, cx);
+        let after_dismiss = first.clone();
         count += 1;
+        controls.push((dismiss.clone(), count));
         let path = row.path.clone();
         let label = if row.read_only {
             format!(
@@ -385,14 +388,16 @@ pub(super) fn render<V: 'static>(
                                 SharedString::from(format!("rd-history-{}", row.device_id)),
                                 ui,
                             )
+                            .track_focus(&dismiss)
                             .variant(NcButtonVariant::Ghost)
                             .size(NcButtonSize::IconXs)
                             .icon(IconName::X)
                             .accessibility_label(text("remoteDesktop.sharedFolders.remove"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, w, cx| {
                                 if let Some(h) = &history {
                                     h.dismiss(std::path::Path::new(&dismiss_path));
                                 }
+                                w.focus(&after_dismiss, cx);
                                 let _ = weak.update(cx, |_, cx| cx.notify());
                             }),
                         ),
