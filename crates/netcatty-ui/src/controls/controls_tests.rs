@@ -248,3 +248,236 @@ mod tests {
         assert!(in_dlg.portal_layer.priority() > NcPortalLayer::Default.priority());
     }
 }
+
+#[cfg(test)]
+mod tooltip_layout {
+    use super::*;
+    use gpui_kit::test::TestWindowExt;
+
+    const MAX_POPUP_WIDTH: f32 = 260.0;
+    const LINE_HEIGHT: f32 = 19.5;
+    const LONG_HELP_TEXT: &str =
+        "适用于必须通过 keyboard-interactive 输入密码和 MFA 的服务器。";
+
+    struct TooltipHarness {
+        text: SharedString,
+        shortcut: Option<SharedString>,
+        max_w: Option<Pixels>,
+        anchored_in_trigger: bool,
+        bounds: Rc<Cell<Bounds<Pixels>>>,
+        reference_bounds: Rc<Cell<Bounds<Pixels>>>,
+    }
+
+    impl Render for TooltipHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tokens = UiTokens::dark_midnight();
+            let mut tooltip = NcTooltip::new(self.text.clone(), &tokens);
+            if let Some(shortcut) = self.shortcut.clone() {
+                tooltip = tooltip.shortcut(shortcut);
+            }
+            let measured = self.bounds.clone();
+            let content = div()
+                .id("tooltip-under-test")
+                .when_some(self.max_w, |el, w| el.max_w(w))
+                .line_height(px(LINE_HEIGHT))
+                .relative()
+                .child(tooltip)
+                .child(
+                    canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            let subject = if self.anchored_in_trigger {
+                let target = Bounds::new(point(px(200.), px(200.)), size(px(20.), px(20.)));
+                div()
+                    .relative()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::BottomCenter)
+                                .attach(target, Anchor::TopCenter)
+                                .offset(point(px(0.), px(-4.)))
+                                .snap_to_window_with_margin(px(4.))
+                                .child(content),
+                        )
+                        .with_priority(crate::overlay::Z_CONTEXT_MENU),
+                    )
+                    .into_any_element()
+            } else {
+                div().flex().child(content).into_any_element()
+            };
+
+            let reference = self.reference_bounds.clone();
+            let reference_block = div()
+                .when_some(self.max_w, |el, w| el.max_w(w))
+                .px(px(12.0))
+                .py(px(6.0))
+                .text_size(px(12.0))
+                .line_height(px(LINE_HEIGHT))
+                .relative()
+                .child(self.text.clone())
+                .child(
+                    canvas(move |bounds, _, _| reference.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(subject)
+                .child(reference_block)
+        }
+    }
+
+    fn measure_tooltip(
+        ui: &mut VisualTestContext,
+        view: &Entity<TooltipHarness>,
+        text: &'static str,
+        shortcut: Option<&'static str>,
+        max_w: Option<Pixels>,
+        anchored_in_trigger: bool,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>, Vec<Quad>, f32) {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let reference = Rc::new(Cell::new(Bounds::default()));
+        ui.update(|window, cx| {
+            view.update(cx, |harness, cx| {
+                harness.text = SharedString::from(text);
+                harness.shortcut = shortcut.map(SharedString::from);
+                harness.max_w = max_w;
+                harness.anchored_in_trigger = anchored_in_trigger;
+                harness.bounds = bounds.clone();
+                harness.reference_bounds = reference.clone();
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        ui.run_until_parked();
+        let (quads, scale) = ui.update(|window, cx| {
+            window.render_frame(cx);
+            (window.painted_quads(), window.scale_factor())
+        });
+        (bounds.get(), reference.get(), quads, scale)
+    }
+
+    #[::core::prelude::v1::test]
+    fn tooltip_wraps_long_text_inside_max_w_and_keeps_short_tooltips_compact() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, ui) = app.add_window_view(|_, _| TooltipHarness {
+            text: SharedString::from(""),
+            shortcut: None,
+            max_w: None,
+            anchored_in_trigger: false,
+            bounds: Rc::default(),
+            reference_bounds: Rc::default(),
+        });
+
+        let (short_unconstrained, _, _, _) =
+            measure_tooltip(ui, &view, "Delete", None, None, false);
+        let (short_constrained, _, _, _) =
+            measure_tooltip(ui, &view, "Delete", None, Some(px(MAX_POPUP_WIDTH)), true);
+        assert!(
+            short_constrained.size.width < px(MAX_POPUP_WIDTH),
+            "short tooltip must stay compact, got {:?}",
+            short_constrained.size
+        );
+        assert_eq!(short_constrained.size.width, short_unconstrained.size.width);
+        assert!((short_constrained.size.height - short_unconstrained.size.height).abs() <= px(1.));
+
+        let (long_anchored, long_reference, long_quads, scale) = measure_tooltip(
+            ui,
+            &view,
+            LONG_HELP_TEXT,
+            None,
+            Some(px(MAX_POPUP_WIDTH)),
+            true,
+        );
+        assert!(
+            long_anchored.size.width <= px(MAX_POPUP_WIDTH),
+            "constrained tooltip width must not exceed max_w, got {:?}",
+            long_anchored.size
+        );
+        assert!(
+            long_anchored.size.height > short_constrained.size.height,
+            "long tooltip must wrap onto multiple lines instead of overflowing a single line: long={:?}, short={:?}",
+            long_anchored.size,
+            short_constrained.size
+        );
+        assert_eq!(
+            long_anchored.size.height, long_reference.size.height,
+            "tooltip wrapped height should match block text wrapping at the same max_w"
+        );
+        assert!(
+            long_quads.iter().any(|quad| {
+                quad.bounds.size.width <= px(MAX_POPUP_WIDTH + 0.5).scale(scale)
+                    && quad.bounds.size.height
+                        >= (long_anchored.size.height - px(0.5)).scale(scale)
+            }),
+            "tooltip background quad must expand vertically to enclose wrapped text: quads={long_quads:?}"
+        );
+
+        let (short_with_shortcut, _, short_shortcut_quads, scale) = measure_tooltip(
+            ui,
+            &view,
+            "Copy",
+            Some("Ctrl+K"),
+            Some(px(MAX_POPUP_WIDTH)),
+            false,
+        );
+        assert!(short_with_shortcut.size.width < px(MAX_POPUP_WIDTH));
+        assert!(
+            short_with_shortcut.size.height < px(LINE_HEIGHT * 2.0),
+            "short tooltip with shortcut must stay single-line, got {:?}",
+            short_with_shortcut.size
+        );
+        let short_badge_width = short_shortcut_quads
+            .iter()
+            .map(|quad| quad.bounds.size.width)
+            .min()
+            .expect("shortcut badge quad should be painted");
+
+        let (long_with_shortcut, _, long_shortcut_quads, _) = measure_tooltip(
+            ui,
+            &view,
+            LONG_HELP_TEXT,
+            Some("Ctrl+K"),
+            Some(px(MAX_POPUP_WIDTH)),
+            true,
+        );
+        assert!(long_with_shortcut.size.width <= px(MAX_POPUP_WIDTH));
+        assert!(
+            long_with_shortcut.size.height > short_with_shortcut.size.height,
+            "long tooltip with shortcut must wrap onto multiple lines: long={:?}, short={:?}",
+            long_with_shortcut.size,
+            short_with_shortcut.size
+        );
+        let bg_quad = long_shortcut_quads
+            .iter()
+            .max_by_key(|quad| quad.bounds.size.width)
+            .expect("tooltip background quad should be painted");
+        let badge_quad = long_shortcut_quads
+            .iter()
+            .min_by_key(|quad| quad.bounds.size.width)
+            .expect("shortcut badge quad should be painted");
+        assert!(
+            (badge_quad.bounds.size.width - short_badge_width).0.abs() <= px(1.0).scale(scale).0,
+            "shortcut badge must not shrink when tooltip text wraps: long={:?}, short={:?}",
+            badge_quad.bounds.size,
+            short_badge_width
+        );
+        assert!(
+            badge_quad.bounds.right() <= bg_quad.bounds.right() + px(0.5).scale(scale),
+            "shortcut badge must remain inside tooltip background: badge={:?}, bg={:?}",
+            badge_quad.bounds,
+            bg_quad.bounds
+        );
+    }
+}
