@@ -3,10 +3,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     UI::{
-        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetCursorPos, SendMessageW, SetCursor, WindowFromPoint, HTCLIENT, WM_NCDESTROY,
-            WM_SETCURSOR,
+            GetCursor, GetCursorPos, SendMessageW, SetCursor, WindowFromPoint, HTCLIENT,
+            WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR,
         },
     },
 };
@@ -52,7 +52,16 @@ unsafe extern "system" fn pointer(
         if msg == WM_NCDESTROY {
             RemoveWindowSubclass(hwnd, Some(pointer), key);
         }
-        DefSubclassProc(hwnd, msg, w, l)
+        let result = DefSubclassProc(hwnd, msg, w, l);
+        // On the first move after typing GPUI calls SetCursor directly. Input
+        // dispatch can also retire this element, so check ownership afterwards.
+        if msg == WM_MOUSEMOVE
+            && !GetCursor().is_null()
+            && GetWindowSubclass(hwnd, Some(pointer), key, &mut 0) != 0
+        {
+            SetCursor(std::ptr::null_mut());
+        }
+        result
     }
 }
 
