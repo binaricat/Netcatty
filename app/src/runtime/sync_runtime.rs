@@ -130,8 +130,11 @@ struct PersistedSyncRuntimeState {
     #[serde(default)]
     revision:u64,
     schema_version: u32,
+    #[serde(default)]
     device_id: String,
+    #[serde(default)]
     device_name: String,
+    #[serde(default)]
     local_version: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_content_hash: Option<String>,

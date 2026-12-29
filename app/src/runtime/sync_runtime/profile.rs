@@ -161,9 +161,7 @@ impl SyncRuntime {
             return Err(DomainError::SyncBlocked("Review one provider in Sync settings after restoring history.".into()));
         }
         let replica = self.replica_status(&key)?.0;
-        let connections = if automatic.is_some() {
-            cloud_connections::automatic(settings, replica)
-        } else { cloud_connections::list(settings) };
+        let connections = cloud_connections::list(settings);
         let mut mirrors = mirrors(&self.plugin_host, connections, vault)?;
         if mirrors.is_empty() {
             return Err(DomainError::SyncBlocked(
@@ -479,7 +477,7 @@ impl SyncRuntime {
             return Ok(CloudInspection::Paused);
         }
         let replica = self.replica_status(&key)?.0;
-        let mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
+        let mirrors = mirrors(&self.plugin_host, cloud_connections::list(settings), vault)?;
         let Some(first) = mirrors.first() else {
             return Ok(CloudInspection::Paused);
         };
@@ -601,7 +599,7 @@ impl SyncRuntime {
             ));
         }
         let replica = self.replica_status(&key)?.0;
-        let mut mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
+        let mut mirrors = mirrors(&self.plugin_host, cloud_connections::list(settings), vault)?;
         let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
         if replica {
             let preview = self

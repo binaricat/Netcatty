@@ -183,8 +183,9 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<()>);
+pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<SystemTime>);
 impl Db {
+    pub(super) fn settings_modified(&self) -> SystemTime { *self.2.lock().unwrap() }
     pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
         let path = root.join("Local Storage/leveldb");
         Ok(path.join("CURRENT").is_file() && self.1 == same_file::Handle::from_path(path).map_err(|_| invalid())?)
@@ -210,7 +211,7 @@ impl Db {
             DomainError::Storage(
                 "Close the other Netcatty window and check the original profile.".into(),
             )
-        })?, directory, Mutex::new(()));
+        })?, directory, Mutex::new(SystemTime::now()));
         if fresh {
             let mut batch = Writebatch::new();
             batch.put(Key(b"VERSION".to_vec()), b"1");
@@ -246,7 +247,7 @@ impl Db {
     }
     pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
         // A batch alone does not serialize the read-modify-write of the origin byte count.
-        let _writer = self.2.lock().map_err(|_| invalid())?;
+        let mut modified = self.2.lock().map_err(|_| invalid())?;
         let mut batch = Writebatch::new();
         let mut delta = 0i64;
         let mut changed = false;
@@ -280,7 +281,13 @@ impl Db {
         batch.put(Key(META.to_vec()), &metadata(&meta, delta)?);
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.write(options, &batch).map_err(|_| invalid())
+        self.0.write(options, &batch).map_err(|_| invalid())?;
+        // This handle excludes Electron writers. Notify other GPUI windows only
+        // after the settings batch or provider change is durable.
+        if updates.iter().any(|(key,_)| *key=="netcatty_settings_revision_v1" || key.starts_with("netcatty_provider_") || *key=="netcatty_convergent_sync_config_v2") {
+            *modified = SystemTime::now();
+        }
+        Ok(())
     }
 }
 

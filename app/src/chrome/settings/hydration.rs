@@ -648,7 +648,7 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
         }
     }
     state.sync_auto_enabled = sr.auto_sync_enabled();
-    if let Some(drafts) = sr.local_ui::<Value>("desktopSyncDrafts") {
+    if let Some(drafts) = netcatty_domain::storage::DesktopSync::at(sr.root_dir()).map(|s|s.drafts()) {
         for provider in state.sync_providers.iter_mut().filter(|p| !p.connected) {
             let draft = &drafts[&provider.id];
             let text = |key: &str| draft[key].as_str().unwrap_or_default().to_owned();

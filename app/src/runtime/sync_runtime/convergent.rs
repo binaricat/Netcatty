@@ -14,6 +14,7 @@ pub(crate) use review::ReplicaReview;
 mod plugin_mirror;
 mod recovery;
 mod shared_baselines;
+mod desktop_replica;
 
 pub(crate) type Providers = Vec<Arc<dyn CloudSyncService>>;
 
@@ -78,11 +79,13 @@ impl Prepared {
 impl SyncRuntime {
     fn read_replica_store(&self, key: &DerivedMasterKey) -> Result<Records, DomainError> {
         self.validate_key(key)?;
-        let Some(blob) = &self.encrypted_replica_store else {
-            return Ok(Records::default());
+        let mut records = match &self.encrypted_replica_store {
+            Some(blob)=>shared_baselines::decode(&WebCryptoCompatibleCrypto::decrypt_gzip_blob(blob, &key.raw_key)?)?,
+            None=>Records::default(),
         };
-        let raw = WebCryptoCompatibleCrypto::decrypt_gzip_blob(blob, &key.raw_key)?;
-        let records = shared_baselines::decode(&raw)?;
+        if let Some(sync)=self.desktop(){
+            records.replica=desktop_replica::read(&sync,key)?.map(|r|r.state);
+        }
         if let Some(state) = &records.replica {
             netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(
                 state,
@@ -113,10 +116,20 @@ impl SyncRuntime {
         records: &Records,
         key: &DerivedMasterKey,
     ) -> Result<(), DomainError> {
-        let raw = shared_baselines::encode(records)?;
+        let desktop=self.desktop();
+        let raw = if desktop.is_some(){
+            let mut native=records.clone();
+            native.replica=None;
+            shared_baselines::encode(&native)?
+        }else{shared_baselines::encode(records)?};
         let next = WebCryptoCompatibleCrypto::encrypt_gzip_blob(&raw, &key.raw_key)?;
         let _guard = self.state_lock()?;
         self.validate_key(key)?;
+        if let Some(sync)=desktop {
+            let previous=desktop_replica::read(&sync,key)?;
+            let encoded=records.replica.as_ref().map(|state|desktop_replica::encode(state,key,previous.as_ref().map(|p|p.updated_at))).transpose()?;
+            sync.save_replica(encoded.as_deref(),self.replica_paused)?;
+        }
         let previous = self.encrypted_replica_store.replace(next);
         if let Err(error) = self.persist_state_locked() {
             self.encrypted_replica_store = previous;

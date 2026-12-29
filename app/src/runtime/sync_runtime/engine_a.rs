@@ -1,8 +1,31 @@
 use super::*;
 
 impl SyncRuntime {
+    pub(super) fn desktop(&self)->Option<netcatty_domain::storage::DesktopSync>{
+        netcatty_domain::storage::DesktopSync::at(self.state.checkpoints_dir.parent()?)
+    }
+
+    fn read_desktop(&mut self)->Result<(),DomainError>{
+        let Some(sync)=self.desktop() else {return Ok(())};
+        let saved=sync.state()?;
+        self.state.master_key_config=sync.master()?;
+        self.state.security_state=if self.state.master_key_config.is_some(){SecurityState::Locked}else{SecurityState::NoKey};
+        self.state.device_id=saved["deviceId"].as_str().filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(generate_device_id);
+        self.state.device_name=saved["deviceName"].as_str().filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(get_default_device_name);
+        self.state.local_version=saved["localVersion"].as_u64().unwrap_or_default();
+        self.state.remote_version=saved["remoteVersion"].as_u64().unwrap_or_default();
+        self.state.local_updated_at_ms=saved["localUpdatedAt"].as_i64();
+        self.state.remote_updated_at_ms=saved["remoteUpdatedAt"].as_i64();
+        self.state.strategy=netcatty_domain::sync::normalize_cloud_sync_strategy(saved["syncStrategy"].as_str());
+        self.replica_paused=saved["paused"]==true;
+        Ok(())
+    }
+
     /// Optional display metadata. Reading a backup preview must not create a sync runtime.
     pub(crate) fn persisted_local_version(checkpoints_dir: &Path) -> Option<u64> {
+        if let Some(sync)=checkpoints_dir.parent().and_then(netcatty_domain::storage::DesktopSync::at){
+            return sync.state().ok()?["localVersion"].as_u64().filter(|n|*n>0);
+        }
         #[derive(Deserialize)]
         struct Version {
             #[serde(rename = "localVersion")]
@@ -47,12 +70,13 @@ impl SyncRuntime {
     /// `tombstones`, `strategy`, and `master_key_config` across app restarts.
     pub fn new(checkpoints_dir: PathBuf) -> Self {
         let state_path = Self::state_file_path(&checkpoints_dir);
-        if let Some(runtime) = Self::load_existing(checkpoints_dir.clone()) {
+        if let Some(mut runtime) = Self::load_existing(checkpoints_dir.clone()) {
+            runtime.desktop_pending=runtime.read_desktop().is_err();
             return runtime;
         }
         let mut runtime = Self::empty(checkpoints_dir);
         runtime.history = history::load(&runtime.state.checkpoints_dir);
-        if state_path.try_exists().unwrap_or(true) || runtime.persist_state().is_err() {
+        if state_path.try_exists().unwrap_or(true) || runtime.read_desktop().is_err() || runtime.persist_state().is_err() {
             runtime.desktop_pending = true;
         }
         runtime
@@ -224,11 +248,22 @@ impl SyncRuntime {
             strategy: self.state.strategy,
             master_key_config: self.state.master_key_config.clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&persisted)
+        let mut document=serde_json::to_value(&persisted).map_err(|e|DomainError::Storage(e.to_string()))?;
+        let desktop=self.desktop();
+        if desktop.is_some(){
+            for field in ["deviceId","deviceName","masterKeyConfig","localVersion","strategy","replicaPaused"]{document.as_object_mut().unwrap().remove(field);}
+        }
+        let bytes = serde_json::to_vec_pretty(&document)
             .map_err(|e| DomainError::Storage(format!("serialize sync state: {e}")))?;
         let dest = Self::state_file_path(&self.state.checkpoints_dir);
         key_rotation::atomic_file(&dest,&bytes)?;
         self.revision.store(revision,std::sync::atomic::Ordering::Relaxed);
+        if let Some(sync)=desktop {
+            sync.save_state(&serde_json::json!({"deviceId":self.state.device_id,"deviceName":self.state.device_name,
+                "localVersion":self.state.local_version,"remoteVersion":self.state.remote_version,
+                "localUpdatedAt":self.state.local_updated_at_ms,"remoteUpdatedAt":self.state.remote_updated_at_ms,
+                "paused":self.replica_paused}),self.state.master_key_config.as_ref())?;
+        }
         Ok(())
     }
 

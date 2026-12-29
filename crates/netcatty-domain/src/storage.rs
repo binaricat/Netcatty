@@ -7,7 +7,7 @@ mod backup_transaction;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
 mod desktop;
 #[cfg(any(target_os="macos",target_os="linux",windows))]
-pub use desktop::sync_handoff::DesktopSync;
+pub use desktop::sync_handoff::{DesktopSync, Login as DesktopLogin};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub use desktop::browser::BookmarkRecovery;
 #[cfg(any(target_os = "linux", windows))]

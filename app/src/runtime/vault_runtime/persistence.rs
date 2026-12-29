@@ -415,6 +415,11 @@ impl VaultRuntime {
     }
 
     pub fn cloud_credentials<T:serde::de::DeserializeOwned>(&self,provider:&str)->Result<Option<T>,DomainError>{
+        if provider.starts_with("desktop/") {
+            let sync=netcatty_domain::storage::DesktopSync::at(self.root_dir()).ok_or(DomainError::DecryptionFailed)?;
+            let credentials=crate::runtime::cloud_connections::desktop::credentials(&sync.login(provider)?)?;
+            return serde_json::to_value(credentials).and_then(serde_json::from_value).map(Some).map_err(|_|DomainError::DecryptionFailed);
+        }
         self.secrets.get_secret(&self.cloud_credentials_key(provider))?.map(|p|serde_json::from_str(&p).map_err(|e|DomainError::Storage(e.to_string()))).transpose()
     }
 

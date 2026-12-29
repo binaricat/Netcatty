@@ -67,6 +67,7 @@ impl SyncRuntime {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(storage(e)),
         };
+        let actual=match self.desktop(){Some(sync)=>sync.master()?,None=>actual};
         if actual.as_ref() != expected {
             return Err(DomainError::SyncBlocked(
                 "The master key changed in another window. Reopen sync settings.".into(),
@@ -198,6 +199,7 @@ impl SyncRuntime {
                 old_paths.push(item.path());
             }
             sync_directory(&dest)?;
+            self.rekey_desktop_replica(&old,&next)?;
             let previous_replica_store=std::mem::replace(&mut self.encrypted_replica_store,new_replica_store);
             let previous_base = std::mem::replace(&mut self.encrypted_base, new_base);
             let previous_snapshots = std::mem::replace(&mut self.encrypted_base_snapshots, new_base_snapshots);
@@ -219,6 +221,7 @@ impl SyncRuntime {
                 self.checkpoint_generation = previous_generation;
                 self.state.master_key_config = previous_config;
                 self.state.last_content_hash = previous_hash;
+                self.rekey_desktop_replica(&next,&old)?;
                 return Err(e);
             }
             Ok(())

@@ -113,6 +113,10 @@ fn encode(db: &Db, key: &str, old: &Value, new: &Value) -> Result<Option<String>
 }
 
 impl FileVaultStore {
+    pub fn desktop_settings_modified(root: &Path) -> Option<std::time::SystemTime> {
+        active(root).map(|data| data.db.settings_modified())
+    }
+
     pub fn save_desktop_preferences(root: &Path, before: &SettingsDiskEnvelope, after: &SettingsDiskEnvelope) -> Result<bool, DomainError> {
         let Some(data) = active(root).filter(|d| d.root == root) else { return Ok(false) };
         let old = serde_json::to_value(&before.settings).map_err(|_| invalid())?;
@@ -191,6 +195,7 @@ impl FileVaultStore {
         if !ttl(&old).is_null() && ttl(&new).is_null() {
             updates.insert("netcatty_sftp_transfer_pool_idle_ttl_ms_v1".into(), None);
         }
+        sync_handoff::DesktopSync(data.clone()).edit_prefs(&old["syncPrefs"], &new["syncPrefs"], &mut updates)?;
         updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
         data.db.commit(&updates.iter().map(|(k,v)| (k.as_str(),v.clone())).collect::<Vec<_>>())?;
         Ok(true)

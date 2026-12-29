@@ -40,31 +40,55 @@ pub(super) fn read_provider_creds_from_inputs(input_owner: gpui_kit::WindowId,
             if UiInputRegistry::contains(input_owner, "settings.sync.github.api_base", cx) {
                 creds.github_api_base = UiInputRegistry::value(input_owner, "settings.sync.github.api_base", cx);
             }
+            // A masked token authorized for GitHub must not follow an API
+            // base edit to a different server.
+            let api = |s: &str| match s.trim().trim_end_matches('/') {
+                "" => "https://api.github.com".to_owned(),
+                value => value.to_owned(),
+            };
+            if api(&creds.github_api_base) != api(&existing.github_api_base)
+                && creds.github_token == existing.github_token
+            {
+                creds.github_token.clear();
+            }
         }
         "webdav" => {
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.token", cx) {
-                creds.edit_webdav_token(UiInputRegistry::value(input_owner, "settings.sync.webdav.token", cx));
-            }
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.url", cx) {
                 creds.webdav_url = UiInputRegistry::value(input_owner, "settings.sync.webdav.url", cx);
             }
             if UiInputRegistry::contains(input_owner, "settings.sync.webdav.username", cx) {
                 creds.webdav_username = UiInputRegistry::value(input_owner, "settings.sync.webdav.username", cx);
             }
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.password", cx) {
-                creds.webdav_password = UiInputRegistry::value(input_owner, "settings.sync.webdav.password", cx);
+            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
+                creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
             }
+            let retargeted = creds.webdav_url != existing.webdav_url
+                || creds.webdav_auth != existing.webdav_auth
+                || creds.webdav_allow_insecure != existing.webdav_allow_insecure
+                || creds.webdav_resource_id() != existing.webdav_resource_id();
             if creds.webdav_auth == netcatty_domain::models::WebDavAuthType::Token {
                 creds.webdav_username.clear();
                 creds.webdav_password.clear();
-                creds.webdav_token = creds.webdav_token.trim().to_owned();
+                let entered = UiInputRegistry::value(input_owner, "settings.sync.webdav.token", cx);
+                if retargeted {
+                    creds.webdav_bearer_scope = None;
+                    creds.webdav_token = entered.trim().to_owned();
+                } else if !entered.trim().is_empty() {
+                    creds.edit_webdav_token(entered.trim().to_owned());
+                }
             } else {
                 creds.webdav_username = creds.webdav_username.trim().to_owned();
                 creds.webdav_token.clear();
                 creds.webdav_bearer_scope = None;
-            }
-            if UiInputRegistry::contains(input_owner, "settings.sync.webdav.path", cx) {
-                creds.webdav_path = UiInputRegistry::value(input_owner, "settings.sync.webdav.path", cx);
+                // The field starts empty. Only reuse the saved password for the
+                // same account and destination; explicit re-entry may be identical.
+                let entered = UiInputRegistry::value(input_owner, "settings.sync.webdav.password", cx);
+                if !entered.is_empty()
+                    || retargeted
+                    || creds.webdav_username != existing.webdav_username
+                {
+                    creds.webdav_password = entered;
+                }
             }
         }
         "s3" => {

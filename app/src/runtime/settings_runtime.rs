@@ -162,6 +162,9 @@ impl SettingsRuntime {
         chat_preferences::adopt_legacy(&mut envelope);
         netcatty_domain::FileVaultStore::read_desktop_ai(&root_dir, &mut envelope.settings.ai)?;
         cloud_preferences::reconcile(&root_dir,&mut envelope)?;
+        if let Some(sync)=netcatty_domain::storage::DesktopSync::at(&root_dir){
+            envelope.settings.extras.insert("syncPrefs".into(),sync.prefs());
+        }
         reconcile_inbound_auto_close_on_exit(&mut envelope.settings);
         Ok(Self {
             root_dir,
@@ -174,6 +177,9 @@ impl SettingsRuntime {
     }
 
     pub(crate) fn settings_modified(&self) -> Option<std::time::SystemTime> {
+        if self.desktop_baseline.is_some() {
+            return netcatty_domain::FileVaultStore::desktop_settings_modified(&self.root_dir);
+        }
         fs::metadata(self.root_dir.join(SETTINGS_FILE_NAME)).ok()?.modified().ok()
     }
 
