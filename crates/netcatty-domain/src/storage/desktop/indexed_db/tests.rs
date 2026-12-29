@@ -769,20 +769,18 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
         assert!(holder.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
-    let begin = Instant::now();
-    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_millis(120))).is_err());
-    assert!(begin.elapsed() >= Duration::from_millis(120));
+    assert!(local_storage(&temp.0).is_err());
     assert_eq!(snapshot(), before);
     // Same live writer releases while this read waits; both ordinary data and
     // safety checks are still performed after acquiring the real shared lock.
     let release_copy = release.clone();
     let releaser = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(3200));
         fs::write(release_copy, b"release").unwrap();
     });
     let begin = Instant::now();
-    let (source, rows) = local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).unwrap();
-    assert!(begin.elapsed() >= Duration::from_millis(100));
+    let (source, rows) = local_storage_with_lock(&temp.0, true).unwrap();
+    assert!(begin.elapsed() >= Duration::from_secs(3));
     assert_eq!(rows.get(b"_app://netcatty\0\x01netcatty_theme_v1".as_slice()), Some(&b"\x01dark".to_vec()));
     drop(source);
     releaser.join().unwrap();
@@ -792,6 +790,6 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
     fs::remove_file(dir.join("LOCK")).unwrap();
     std::os::unix::fs::symlink("/nonexistent", dir.join("LOCK")).unwrap();
     let begin = Instant::now();
-    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).is_err());
+    assert!(local_storage_with_lock(&temp.0, true).is_err());
     assert!(begin.elapsed() < Duration::from_secs(1));
 }

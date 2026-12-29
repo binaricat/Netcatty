@@ -31,7 +31,7 @@ pub(super) struct Desktop {
     pub(super) db: Db,
     pub(super) root: PathBuf,
     #[cfg(target_os = "linux")]
-    pub(super) lock_deadline: Option<std::time::Instant>,
+    pub(super) wait_for_writer: bool,
 }
 
 pub(super) struct Db {
@@ -308,12 +308,10 @@ impl FileVaultStore {
         if !fresh()? {
             return Ok(None);
         }
-        // A single bounded wait budget for the two databases held by the
-        // previous Electron process during its actual AppImage handoff.
+        // Only the detached first launch waits for Chromium. A confirmed
+        // native profile must remain usable even when Electron is still open.
         #[cfg(target_os = "linux")]
-        let lock_deadline = (!retry).then(|| std::time::Instant::now() + std::time::Duration::from_secs(3));
-        #[cfg(target_os = "linux")]
-        let storage = indexed_db::local_storage_until(root, lock_deadline);
+        let storage = indexed_db::local_storage_with_lock(root, !retry);
         #[cfg(not(target_os = "linux"))]
         let storage = indexed_db::local_storage(root);
         // Only a confirmed native pair can defer an unavailable source. The
@@ -333,7 +331,7 @@ impl FileVaultStore {
             },
             root: root.into(),
             #[cfg(target_os = "linux")]
-            lock_deadline,
+            wait_for_writer: !retry,
         };
         if let Err(error) = data.db.read(APPLY_IN_PROGRESS).and_then(check_vault_apply) {
             if retry { return Ok(None); }

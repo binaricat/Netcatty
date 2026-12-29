@@ -87,32 +87,17 @@ fn lock_database(path: &Path) -> Result<File> {
 // on an already checked, read-only file; never wait for failed opens, invalid
 // ownership, an unsupported database, or any other error.
 #[cfg(target_os = "linux")]
-fn lock_database_until(path: &Path, deadline: std::time::Instant) -> Result<File> {
-    use rustix::io::Errno;
-    use std::time::{Duration, Instant};
+fn wait_for_database(path: &Path) -> Result<File> {
     let file = open(path)?;
-    loop {
-        match fcntl_lock(&file, FlockOperation::NonBlockingLockShared) {
-            Ok(()) => {
-                // Do not open a second fd to revalidate: closing any fd for
-                // this inode releases process-associated POSIX record locks.
-                let pinned = file.metadata().map_err(|_| ())?;
-                let current = fs::symlink_metadata(path).map_err(|_| ())?;
-                ensure(current.is_file() && current.nlink() == 1
-                    && current.mode() & 0o022 == 0
-                    && current.uid() == rustix::process::geteuid().as_raw()
-                    && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
-                return Ok(file);
-            }
-            // POSIX permits either errno to report an incompatible held lock.
-            Err(Errno::AGAIN | Errno::ACCESS) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                ensure(!remaining.is_zero())?;
-                std::thread::sleep(remaining.min(Duration::from_millis(50)));
-            }
-            Err(_) => return Err(()),
-        }
-    }
+    rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared)).map_err(|_| ())?;
+    // Closing another fd for this inode releases process-associated POSIX locks.
+    let pinned = file.metadata().map_err(|_| ())?;
+    let current = fs::symlink_metadata(path).map_err(|_| ())?;
+    ensure(current.is_file() && current.nlink() == 1
+        && current.mode() & 0o022 == 0
+        && current.uid() == rustix::process::geteuid().as_raw()
+        && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -141,14 +126,12 @@ pub(super) struct Source {
     remaining: usize,
 }
 impl Source {
+    #[cfg(test)]
     fn new(root: &Path) -> Result<Self> {
-        Self::database(root, PATH, b"idb_cmp1")
+        Self::database_with_lock(root, PATH, b"idb_cmp1", false)
     }
-    fn database(root: &Path, relative: &str, comparator: &'static [u8]) -> Result<Self> {
-        Self::database_until(root, relative, comparator, None)
-    }
-    fn database_until(root: &Path, relative: &str, comparator: &'static [u8],
-        deadline: Option<std::time::Instant>) -> Result<Self> {
+    fn database_with_lock(root: &Path, relative: &str, comparator: &'static [u8],
+        wait: bool) -> Result<Self> {
         let path = root.join(relative);
         let check_dirs = || -> Result<()> {
             for dir in [root, path.parent().ok_or(())?, &path] {
@@ -165,18 +148,19 @@ impl Source {
             }).collect()
         };
         #[cfg(target_os = "linux")]
-        let before = deadline.map(|_| identities()).transpose()?;
+        let before = wait.then(identities).transpose()?;
         #[cfg(target_os = "linux")]
-        let lock = match deadline {
-            Some(deadline) => lock_database_until(&path.join("LOCK"), deadline)?,
-            None => lock_database(&path.join("LOCK"))?,
+        let lock = if wait {
+            wait_for_database(&path.join("LOCK"))?
+        } else {
+            lock_database(&path.join("LOCK"))?
         };
         #[cfg(not(target_os = "linux"))]
         let lock = {
-            let _ = deadline;
+            let _ = wait;
             lock_database(&path.join("LOCK"))?
         };
-        // A bounded wait must not allow a directory replacement/permission
+        // A wait must not allow a directory replacement/permission
         // change to bypass the original source checks.
         #[cfg(target_os = "linux")]
         if let Some(before) = before {
@@ -242,12 +226,12 @@ impl Source {
 
 #[cfg(any(target_os="linux",windows,test))]
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
-    local_storage_until(root, None)
+    local_storage_with_lock(root, false)
 }
 
 #[cfg(any(target_os="linux",windows,test))]
-pub(super) fn local_storage_until(root: &Path, deadline: Option<std::time::Instant>) -> Result<(Source, Rows)> {
-    let mut source = Source::database_until(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", deadline)?;
+pub(super) fn local_storage_with_lock(root: &Path, wait: bool) -> Result<(Source, Rows)> {
+    let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", wait)?;
     let mut rows = level::live(&mut source)?;
     ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
     // The autocomplete store predates the netcatty_ convention. Keep
@@ -355,13 +339,10 @@ struct Imported {
 impl Imported {
     #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
-        Self::read_until(root, recovery, None)
+        Self::read_with_lock(root, recovery, false)
     }
-    fn read_until(root: &Path, recovery: Option<&str>, deadline: Option<std::time::Instant>) -> Result<Self> {
-        let mut source = match deadline {
-            None => Source::new(root)?,
-            Some(deadline) => Source::database_until(root, PATH, b"idb_cmp1", Some(deadline))?,
-        };
+    fn read_with_lock(root: &Path, recovery: Option<&str>, wait: bool) -> Result<Self> {
+        let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", wait)?;
         let rows = level::live(&mut source)?;
         let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
         let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
@@ -531,7 +512,7 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
     }
     let read = if exists(&data.root) {
         #[cfg(target_os = "linux")]
-        let result = Imported::read_until(&data.root, recovery.as_deref(), data.lock_deadline);
+        let result = Imported::read_with_lock(&data.root, recovery.as_deref(), data.wait_for_writer);
         #[cfg(not(target_os = "linux"))]
         let result = Imported::read(&data.root, recovery.as_deref());
         result

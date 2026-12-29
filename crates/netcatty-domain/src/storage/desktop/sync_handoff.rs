@@ -156,7 +156,7 @@ impl DesktopSync {
                 db: Db::open(&root)?,
                 root,
                 #[cfg(target_os = "linux")]
-                lock_deadline: None,
+                wait_for_writer: false,
             }
         };
         check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
