@@ -185,6 +185,7 @@ impl SyncRuntime {
                 )?;
                 // Once any mirror is published, finish the entire verified
                 // replica batch, including verification and local commit.
+                self.check_chat_snapshot(&before)?;
                 stop::begin_commit()?;
                 let resource = self
                     .push_checked(

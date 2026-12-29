@@ -1035,7 +1035,7 @@ async fn exercise_download_history(id: &str, label: &str) {
             assert_eq!(base.hosts.len(), if reject { 1 } else { 2 });
             // Compare the typed provider baseline, just as the next legacy merge
             // would. A JSON round trip can materialize omitted host defaults.
-            let provider_base = state.legacy_base_for(provider.as_ref(), &key).unwrap().unwrap();
+            let provider_base = state.legacy_base_for(provider.as_ref(), &key, &local).unwrap().unwrap();
             let expected: SyncPayload = serde_json::from_value(serde_json::to_value(base).unwrap()).unwrap();
             assert_eq!(provider_base, expected);
             if reject {
