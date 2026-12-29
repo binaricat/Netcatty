@@ -21,7 +21,7 @@ mod tests {
         let root = PathBuf::from(dir).join("netcatty");
         assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(root.clone()));
         assert!(!root.exists());
-        FileVaultStore::connect_installed_desktop(|| true).unwrap();
+        FileVaultStore::connect_installed_desktop().unwrap();
         let mut vault = VaultRuntime::open_in_dir(root.clone(), true).unwrap();
         assert!(vault.store.shares_desktop());
         let empty = vault.cloud_payload_with_chats(true).unwrap();
