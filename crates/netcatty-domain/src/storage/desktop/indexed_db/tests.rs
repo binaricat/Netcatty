@@ -779,7 +779,8 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
         fs::write(release_copy, b"release").unwrap();
     });
     let begin = Instant::now();
-    let (source, rows) = local_storage_with_lock(&temp.0, true).unwrap();
+    wait_for_handoff(&temp.0, false).unwrap();
+    let (source, rows) = local_storage(&temp.0).unwrap();
     assert!(begin.elapsed() >= Duration::from_secs(3));
     assert_eq!(rows.get(b"_app://netcatty\0\x01netcatty_theme_v1".as_slice()), Some(&b"\x01dark".to_vec()));
     drop(source);
@@ -790,6 +791,6 @@ fn linux_first_run_waits_for_old_writer_or_fails_closed() {
     fs::remove_file(dir.join("LOCK")).unwrap();
     std::os::unix::fs::symlink("/nonexistent", dir.join("LOCK")).unwrap();
     let begin = Instant::now();
-    assert!(local_storage_with_lock(&temp.0, true).is_err());
+    assert!(wait_for_handoff(&temp.0, false).is_err());
     assert!(begin.elapsed() < Duration::from_secs(1));
 }

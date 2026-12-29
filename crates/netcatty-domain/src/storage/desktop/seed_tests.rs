@@ -116,8 +116,6 @@ fn recovery_preserves_replay_and_valid_history_siblings() {
     ]);
     let data = Desktop {
         db: fixture.db(), root: fixture.0.clone(),
-        #[cfg(target_os = "linux")]
-        wait_for_writer: false,
     };
     let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
     let mut partial = false;

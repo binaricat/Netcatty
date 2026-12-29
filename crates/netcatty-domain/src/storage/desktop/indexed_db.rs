@@ -224,14 +224,18 @@ impl Source {
     }
 }
 
-#[cfg(any(target_os="linux",windows,test))]
-pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
-    local_storage_with_lock(root, false)
+#[cfg(target_os = "linux")]
+pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> {
+    drop(Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", true)?);
+    if has_indexed_db {
+        drop(Source::database_with_lock(root, PATH, b"idb_cmp1", true)?);
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os="linux",windows,test))]
-pub(super) fn local_storage_with_lock(root: &Path, wait: bool) -> Result<(Source, Rows)> {
-    let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", wait)?;
+pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
+    let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;
     ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
     // The autocomplete store predates the netcatty_ convention. Keep
@@ -337,12 +341,8 @@ struct Imported {
     replay: BTreeMap<String, String>,
 }
 impl Imported {
-    #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
-        Self::read_with_lock(root, recovery, false)
-    }
-    fn read_with_lock(root: &Path, recovery: Option<&str>, wait: bool) -> Result<Self> {
-        let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", wait)?;
+        let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", false)?;
         let rows = level::live(&mut source)?;
         let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
         let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
@@ -511,11 +511,7 @@ pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> st
         db.malformed();
     }
     let read = if exists(&data.root) {
-        #[cfg(target_os = "linux")]
-        let result = Imported::read_with_lock(&data.root, recovery.as_deref(), data.wait_for_writer);
-        #[cfg(not(target_os = "linux"))]
-        let result = Imported::read(&data.root, recovery.as_deref());
-        result
+        Imported::read(&data.root, recovery.as_deref())
     } else {
         Ok(Imported::default())
     };

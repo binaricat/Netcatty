@@ -30,8 +30,6 @@ pub(super) fn validate_backup(payload: &SyncPayload) -> Result<(), DomainError> 
 pub(super) struct Desktop {
     pub(super) db: Db,
     pub(super) root: PathBuf,
-    #[cfg(target_os = "linux")]
-    pub(super) wait_for_writer: bool,
 }
 
 pub(super) struct Db {
@@ -192,15 +190,19 @@ impl FileVaultStore {
         Ok(verifier)
     }
 
-    pub fn import_locked_desktop(&self, password: &str, initial: impl FnOnce() -> VaultSnapshot) -> Result<bool, DomainError> {
+    pub fn authorize_desktop_import(&self, password: &str, initial: fn() -> VaultSnapshot)
+        -> Result<Option<impl FnOnce() -> Result<(), DomainError> + Send + 'static>, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         let verifier = Self::import_verifier(&record)?;
         if !crate::crypto::WebCryptoCompatibleCrypto.verify_app_lock(password, &verifier) {
-            return Ok(false);
+            return Ok(None);
         }
-        self.import_checked(&root, initial, |_| true, Some((&record, verifier)), false)?.ok_or_else(invalid)?;
-        Ok(true)
+        let store = self.clone();
+        Ok(Some(move || {
+            store.import_checked(&root, initial, |_| true, Some((&record, verifier)), false)?.ok_or_else(invalid)?;
+            Ok(())
+        }))
     }
 
     fn import_checked(
@@ -304,15 +306,20 @@ impl FileVaultStore {
             // A normal empty startup creates native files and prevents retry.
             return Err(invalid());
         }
+        // Never wait for Chromium with the native write lock or another
+        // database held. Reopen under the actual read locks for the import.
+        #[cfg(target_os = "linux")]
+        if !retry {
+            indexed_db::wait_for_handoff(root, has_indexed_db).map_err(|_| invalid())?;
+        }
         let _guard = self.write_lock()?;
         if !fresh()? {
             return Ok(None);
         }
-        // Only the detached first launch waits for Chromium. A confirmed
-        // native profile must remain usable even when Electron is still open.
-        #[cfg(target_os = "linux")]
-        let storage = indexed_db::local_storage_with_lock(root, !retry);
-        #[cfg(not(target_os = "linux"))]
+        if !authorized()? || (has_indexed_db && !indexed_db::exists(root)) {
+            if retry { return Ok(None); }
+            return Err(invalid());
+        }
         let storage = indexed_db::local_storage(root);
         // Only a confirmed native pair can defer an unavailable source. The
         // native repair journal was checked before this optional read.
@@ -330,8 +337,6 @@ impl FileVaultStore {
                 rows,
             },
             root: root.into(),
-            #[cfg(target_os = "linux")]
-            wait_for_writer: !retry,
         };
         if let Err(error) = data.db.read(APPLY_IN_PROGRESS).and_then(check_vault_apply) {
             if retry { return Ok(None); }

@@ -93,13 +93,13 @@ impl Import {
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             netcatty_domain::profile_directory::probe_profile(|| FileVaultStore::default_isolated()?
-                .import_locked_desktop(&pass, crate::runtime::vault_runtime::initial_snapshot)
-                .map(|accepted| accepted.then_some(pass)))
+                .authorize_desktop_import(&pass, crate::runtime::vault_runtime::initial_snapshot)
+                .map(|authorized| authorized.map(|import| (pass, import))))
         });
         let backoff = std::time::Duration::from_millis(250 << self.failures.min(3));
         let previous = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let pass = match task.await {
+            let (pass, import) = match task.await {
                 Ok(None) => {
                     cx.background_executor().timer(backoff).await;
                     let _ = this.update(cx, |view, cx| {
@@ -110,14 +110,14 @@ impl Import {
                     });
                     return;
                 }
-                Ok(Some(pass)) => pass,
+                Ok(Some(authorized)) => authorized,
                 Err(_) => crate::profile_failed(),
             };
             let _ = this.update(cx, |view, cx| {
                 if let Some(boot) = view.boot.take() {
                     let fallback = view.fallback.take();
                     cx.defer(move |cx| {
-                        crate::migration_recovery::load(boot, Some(pass), Some(previous), fallback, cx);
+                        crate::migration_recovery::load(boot, Some((pass, Box::new(import))), Some(previous), fallback, cx);
                     });
                 }
             });

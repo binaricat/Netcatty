@@ -67,10 +67,24 @@ pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<Zeroizin
     load(Box::new(boot), None, None, None, cx);
 }
 
-pub(super) fn load(boot: Boot, pass: Option<Zeroizing<String>>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
+type AuthorizedImport = (Zeroizing<String>, Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>);
+
+pub(super) fn load(boot: Boot, authorized: Option<AuthorizedImport>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut lock = previous;
-        let task = cx.background_executor().spawn(async { probe_profile(check) });
+        let (pass, import) = authorized.unzip();
+        if fallback.is_some() && import.is_some() {
+            if let Some(previous) = lock.take() {
+                let _ = cx.update(|cx| previous.update(cx, |_, window, _| window.remove_window()));
+            }
+        }
+        let task = cx.background_executor().spawn(async move {
+            probe_profile(|| {
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Some(import) = import { import()?; }
+                check()
+            })
+        });
         let result = if fallback.is_some() { task.await } else {
             use futures::future::{select, Either};
             let timer = cx.background_executor().timer(Duration::from_millis(450));
