@@ -497,6 +497,7 @@ impl Render for TerminalView {
             .opacity(self.screen_opacity())
             .when(show_notice, |grid| grid.pb(px(28.)))
             .when(config.scrollback > 0, |e|e.pr(px(scrollbar::WIDTH)))
+            .when(!in_preview, |g| g.cursor_text())
             .when(!in_preview && self.hovered_link.is_some(), |g| g.cursor(gpui_kit::CursorStyle::PointingHand))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_mouse_down))
