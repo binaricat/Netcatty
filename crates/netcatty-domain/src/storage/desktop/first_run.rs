@@ -1,9 +1,5 @@
 //! Verify the installed profile before mounting its shared database.
 pub(super) mod credentials;
-#[cfg(target_os = "linux")]
-mod health;
-#[cfg(target_os = "linux")]
-mod export;
 use super::browser::unlocked;
 use super::*;
 

@@ -93,15 +93,6 @@ fn identity_and_key_references_must_resolve_uniquely() {
 }
 
 #[test]
-fn totp_recovery_guidance_only_identifies_unsupported_syntax() {
-    use crate::totp::TotpEngine;
-    assert!(TotpEngine::unsupported_prompt_syntax(r"^\p{L}+$"));
-    for pattern in ["[", "", r"^Lab \d:$", &"a".repeat(201)] {
-        assert!(!TotpEngine::unsupported_prompt_syntax(pattern));
-    }
-}
-
-#[test]
 fn portable_backup_rejects_local_key_references() {
     let mut payload = SyncPayload::default();
     payload.keys.push(serde_json::from_value(json!({"id":"k", "label":"fixture", "type":"ED25519", "privateKey":"", "filePath":"~/.ssh/fixture key", "source":"reference", "category":"key", "created":1})).unwrap());

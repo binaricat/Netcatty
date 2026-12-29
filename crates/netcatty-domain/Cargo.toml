@@ -50,6 +50,8 @@ async-io = "2"
 tokio.workspace = true
 secret-service = "5.2"
 zbus = { version = "5", default-features = false, features = ["blocking-api"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 rusty-leveldb = { version = "4.0.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

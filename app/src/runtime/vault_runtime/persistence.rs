@@ -8,37 +8,6 @@ impl VaultRuntime {
         Self::open_with_provider_keys(store,secrets,crate::chrome::settings::tab_ai::default_credential_store())
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn export_electron_vault() -> Result<PathBuf, DomainError> {
-        use crate::runtime::settings_runtime::SettingsRuntime;
-        let blocked = || DomainError::Storage("Cannot verify the complete vault".into());
-        let store = FileVaultStore::default_isolated()?;
-        let root = store.root_dir();
-        if root.canonicalize().map_err(|_| blocked())? != root
-            || !root.join("settings.json").symlink_metadata().is_ok_and(|m| m.is_file())
-            || !store.vault_file_path().symlink_metadata().is_ok_and(|m| m.is_file())
-            || root.join(".electron-first-window").try_exists().map_err(|_| blocked())?
-        { return Err(blocked()); }
-        let lock = fs::File::options().create(true).truncate(false).write(true)
-            .open(root.join("settings.lock")).map_err(|_| blocked())?;
-        lock.try_lock().map_err(|_| blocked())?;
-        let settings = SettingsRuntime::open_in_dir(root.to_owned())?;
-        if settings.settings().app_lock_enabled || settings.app_lock_verifier().is_some() { return Err(blocked()); }
-        let revision = fs::read(store.vault_file_path()).map_err(|_| blocked())?;
-        // Ordinary startup repairs records and runs pending deletions. Export must do neither.
-        let snapshot = SharedSnapshot::from(store.load_snapshot()?);
-        if !snapshot.pending_host_password_deletions.is_empty() { return Err(blocked()); }
-        let vault = Self {
-            store,
-            secrets: Arc::new(netcatty_domain::storage::ProfileSecrets::current("vault")),
-            provider_keys: crate::chrome::settings::tab_ai::default_credential_store(),
-            last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot,
-        };
-        let _credentials = vault.host_credential_lock()?;
-        let payload = vault.payload_for_export_locked(false)?;
-        vault.store.export_electron_vault(payload, &revision)
-    }
-
     /// Open a `VaultRuntime` rooted at a custom directory (ideal for tests & isolated runs).
     pub fn open_in_dir(dir: PathBuf, use_memory_secrets: bool) -> Result<Self, DomainError> {
         if use_memory_secrets {

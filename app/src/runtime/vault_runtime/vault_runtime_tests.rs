@@ -57,39 +57,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires the disposable linux-credentials lab"]
-    fn linux_lab_downgrade() {
-        use std::io::Read;
-        let root = PathBuf::from("/home/lab/data/netcatty-gpui");
-        assert_eq!(std::env::current_dir().unwrap(), Path::new("/home/lab"));
-        assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(root.clone()));
-        assert!(root.join("vault.json").is_file());
-        let mut input = zeroize::Zeroizing::new(String::new());
-        std::io::stdin().read_to_string(&mut input).unwrap();
-        let secrets: Vec<_> = input.split('\0').collect();
-        assert_eq!(secrets.len(), 3);
-        let mut vault = VaultRuntime::open_default().unwrap();
-        let mut host = vault.snapshot().payload.hosts.iter().find(|h| h.id == "jump").unwrap().clone();
-        host.password = None;
-        vault.save_edited_host(host.clone(), Some(Some(secrets[0].into()))).unwrap();
-        host.id = "added".into();
-        host.label = "added".into();
-        host.hostname = "added.invalid".into();
-        let mut identity = vault.snapshot().payload.identities[0].clone();
-        identity.id = "added-identity".into();
-        identity.password = Some(secrets[2].into());
-        vault.save_host_and_identities(host, Some(Some(secrets[1].into())), vec![identity]).unwrap();
-        drop(vault);
-        let vault = VaultRuntime::open_default().unwrap();
-        for (id, expected) in [("jump", secrets[0]), ("added", secrets[1])] {
-            assert!(vault.load_secret(&format!("host:password:{id}")).unwrap().as_deref() == Some(expected));
-        }
-        let identity = vault.snapshot().payload.identities.iter().find(|i| i.id == "added-identity").unwrap();
-        assert!(vault.identity_password(identity).unwrap().as_deref() == Some(secrets[2]));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     #[ignore = "requires the disposable linux-credentials lab after restore"]
     fn linux_lab_manual_backup() {
         let root = PathBuf::from("/home/lab/data/netcatty-gpui");

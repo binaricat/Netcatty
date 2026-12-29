@@ -300,14 +300,6 @@ impl TotpEngine {
         prompt_regexes(pattern).is_some()
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(crate) fn unsupported_prompt_syntax(pattern: &str) -> bool {
-        let pattern = pattern.trim();
-        pattern.encode_utf16().count() <= MAX_PROMPT_PATTERN_LENGTH
-            && Regex::new(pattern).is_ok()
-            && !Self::valid_prompt_pattern(pattern)
-    }
-
     /// Check whether a keyboard-interactive prompt is safe to auto-answer with TOTP.
     /// Never auto-answers SMS, email, RADIUS, push, or confirmation prompts.
     pub fn is_auto_submittable_prompt(

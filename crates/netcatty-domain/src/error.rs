@@ -20,9 +20,6 @@ pub enum DomainError {
     #[error("the previously linked profile is missing or incomplete")]
     MissingDesktopProfile,
 
-    #[error("unsupported TOTP prompt rule")]
-    UnsupportedTotpPrompt,
-
     #[error("sync stopped")]
     SyncStopped,
 

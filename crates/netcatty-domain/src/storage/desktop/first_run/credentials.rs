@@ -72,37 +72,6 @@ pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];
-#[cfg(target_os = "linux")]
-const FIELDS: [&str; 6] = ["/password", "/telnetPassword", "/proxyConfig/password", "/config/password", "/privateKey", "/passphrase"];
-
-#[cfg(target_os = "linux")]
-fn paths(collection: &str) -> impl Iterator<Item = &'static str> {
-    FIELDS.into_iter().chain((collection == "hosts").then_some("/totp/uri"))
-}
-
-#[cfg(target_os = "linux")]
-fn check_totp(row: &Value) -> Result<(), DomainError> {
-    use crate::totp::TotpEngine;
-    let Some(config) = row.get("totp").filter(|v| !v.is_null()) else { return Ok(()) };
-    let config: crate::models::HostTotpConfig = serde_json::from_value(config.clone()).map_err(|_| invalid())?;
-    if !config.extras.is_empty() || !config.uri.starts_with("otpauth://totp/")
-        || TotpEngine::parse_otpauth_uri(&config.uri).is_err()
-    {
-        return Err(invalid());
-    }
-    if let Some(pattern) = config.prompt_pattern.as_deref() {
-        if !TotpEngine::valid_prompt_pattern(pattern) {
-            if TotpEngine::unsupported_prompt_syntax(pattern) {
-                return Err(DomainError::UnsupportedTotpPrompt);
-            }
-            return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
 pub(super) struct Source(Vec<u8>);
 
@@ -360,46 +329,6 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn seal(doc: &mut Value) -> Result<(), DomainError> {
-    // Downgrade export targets Electron's dedicated libsecret item only.
-    seal_with(doc, || {
-        std::thread::spawn(|| {
-            let passwords = secret_service_passwords(&[ELECTRON_NAME])?;
-            let [password] = passwords.as_slice() else { return Err(unavailable()) };
-            Ok(derive_key(password))
-        })
-        .join()
-        .map_err(|_| unavailable())?
-    })
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn seal_with(
-    doc: &mut Value,
-    mut load_key: impl FnMut() -> Result<Zeroizing<[u8; 16]>, DomainError>,
-) -> Result<(), DomainError> {
-    let mut cached: Option<Zeroizing<[u8; 16]>> = None;
-    for field in COLLECTIONS {
-        for row in doc[field].as_array_mut().ok_or_else(invalid)? {
-            if field == "hosts" { check_totp(row)?; }
-            for path in paths(field) {
-                let Some(value) = row.pointer_mut(path) else { continue };
-                if value.is_null() { continue; }
-                let text = value.as_str().ok_or_else(invalid)?;
-                if text.is_empty() { continue; }
-                if text.starts_with("enc:") { return Err(invalid()); }
-                if cached.is_none() {
-                    cached = Some(load_key()?);
-                }
-                let key = cached.as_ref().ok_or_else(invalid)?;
-                *value = encrypt(key, text)?.into();
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 pub(in crate::storage::desktop) fn encrypt(key: &[u8; 16], text: &str) -> Result<String, DomainError> {
     use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
     let mut bytes = Zeroizing::new(vec![0; text.len() + 16]);
@@ -428,15 +357,7 @@ mod tests {
 
     #[test]
     fn linux_import_accepts_the_key_that_decrypts_the_profile() {
-        let mut doc = json!({
-            "hosts": [{"password": "correct horse"}],
-            "groupConfigs": [],
-            "keys": [],
-            "identities": [],
-            "proxyProfiles": [{"config": {"password": "battery staple"}}]
-        });
-        seal_with(&mut doc, || Ok(derive_key(b"chromium-shared-key"))).unwrap();
-        let encrypted = doc["hosts"][0]["password"].as_str().unwrap();
+        let encrypted = encrypt(&derive_key(b"chromium-shared-key"), "correct horse").unwrap();
         assert!(encrypted.starts_with("enc:v1:"));
         let blob = BASE64
             .decode(encrypted.strip_prefix("enc:v1:").unwrap())
@@ -454,11 +375,9 @@ mod tests {
         assert!(wrong.decrypt(&blob).is_err());
 
         // Both distinct candidates decode this synthetic field. Refuse either order.
-        let mut ambiguous = json!({"hosts":[{"password":"correct horse"}], "groupConfigs":[],
-            "keys":[], "identities":[], "proxyProfiles":[]});
         let key = derive_key(b"AAECAwQFBgcICQoLDA0ODw==");
-        seal_with(&mut ambiguous, || Ok(key.clone())).unwrap();
-        let blob = BASE64.decode(&ambiguous["hosts"][0]["password"].as_str().unwrap()[7..]).unwrap();
+        let encrypted = encrypt(&key, "correct horse").unwrap();
+        let blob = BASE64.decode(&encrypted[7..]).unwrap();
         let other = derive_key(b"JbpCkLW5OWvDfE54SNJN5Q==");
         assert!(decrypt(&other, &blob).is_ok());
         let mut source = Source { keys: vec![key, other] };

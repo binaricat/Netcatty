@@ -188,17 +188,6 @@ fn main() {
         eprintln!("Private lab build requires explicit --native-successor-lab");
         std::process::exit(2);
     }
-    #[cfg(target_os = "linux")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--export-electron-vault")) {
-        if std::env::args_os().len() == 2 {
-            if let Ok(path) = runtime::vault_runtime::VaultRuntime::export_electron_vault() {
-                println!("Vault only. Keep both original profiles. Open the previous version with --user-data-dir=\"{}\"", path.display());
-                return;
-            }
-        }
-        eprintln!("Vault export not confirmed. Keep both profiles. Close both apps, unlock Netcatty and the original keyring, and check for unsupported data or an existing ~/Netcatty-Electron-Export. Nothing will be overwritten.");
-        std::process::exit(1);
-    }
     #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--upgrade-window-probe")) {
         return upgrade_startup::probe::run();

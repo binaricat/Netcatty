@@ -272,7 +272,7 @@ pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
     }
 }
 
-#[cfg(any(test, windows, target_os = "linux"))]
+#[cfg(test)]
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
     let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;
