@@ -9,7 +9,7 @@ fn excluded(data: &Desktop) -> Result<std::collections::BTreeSet<String>, Domain
 
 impl FileVaultStore {
     pub fn read_chats(&self) -> Result<Vec<Value>, DomainError> {
-        let Some(data) = active(self.root_dir()) else {
+        let Some(data) = self.desktop.as_deref() else {
             return Ok(self
                 .load_snapshot()?
                 .payload
@@ -22,12 +22,14 @@ impl FileVaultStore {
             .try_exists()
             .map_err(|_| invalid())?
         {
-            return Ok(Vec::new());
+            return indexed_db::legacy_chats(data, Vec::new());
         }
-        let blocked = excluded(&data)?;
-        let mut rows = Transaction::open(&data.root, CHATS, false)
-            .and_then(|mut tx| tx.read(&blocked))
-            .map_err(|_| invalid())?;
+        let blocked = excluded(data)?;
+        let mut tx = Transaction::open(&data.root, CHATS, false).map_err(|_| invalid())?;
+        let mut rows = tx.read(&blocked).map_err(|_| invalid())?;
+        if tx.chat_marker().map_err(|_| invalid())?.is_some() {
+            rows = indexed_db::legacy_chats(data, rows)?;
+        }
         rows.sort_by_key(|row| std::cmp::Reverse(row["updatedAt"].as_u64().unwrap_or_default()));
         Ok(rows)
     }
@@ -36,14 +38,19 @@ impl FileVaultStore {
         &self,
         edit: impl FnOnce(&mut VaultSnapshot) -> Result<bool, DomainError>,
     ) -> Result<(), DomainError> {
-        let Some(data) = active(self.root_dir()) else {
+        let Some(data) = self.desktop.as_deref() else {
             return self.edit_snapshot_if_changed(edit).map(drop);
         };
-        let blocked = excluded(&data)?;
+        let blocked = excluded(data)?;
         let mut tx = Transaction::open(&data.root, CHATS, true).map_err(|_| invalid())?;
         let rows = tx.read(&blocked).map_err(|_| invalid())?;
         let mut snapshot = VaultSnapshot::default();
-        snapshot.payload.ai_sessions = Some(rows.clone());
+        snapshot.payload.ai_sessions =
+            Some(if tx.chat_marker().map_err(|_| invalid())?.is_some() {
+                indexed_db::legacy_chats(data, rows.clone())?
+            } else {
+                rows.clone()
+            });
         if !edit(&mut snapshot)? {
             return Ok(());
         }

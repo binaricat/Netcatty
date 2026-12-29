@@ -6,6 +6,7 @@ use std::io::Write;
 static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(in super::super) const CHATS: (&str, &str) = ("netcatty_ai_sessions", "sessions");
+const COMPLETED: &str = "migrationCompleted";
 pub(in super::super) const REPLAYS: (&str, &str) =
     ("netcatty_connection_log_terminal_data", "entries");
 pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
@@ -98,25 +99,51 @@ impl Transaction {
         Ok(records)
     }
 
+    pub(in super::super) fn chat_marker(&self) -> Result<Option<Vec<u8>>> {
+        if self.name != CHATS {
+            return Ok(None);
+        }
+        let (db, meta) = match self.table {
+            None => (0, 2), // create_database assigns the actual db id below.
+            Some(_) => store(&self.rows, CHATS.0, "meta")?.ok_or(())?,
+        };
+        let mut key = vec![0, db, meta, 1, 1];
+        put_string(&mut key, COMPLETED);
+        Ok((!self.rows.contains_key(&key)).then_some(key))
+    }
+
     pub(in super::super) fn commit(self, changes: BTreeMap<String, Option<Value>>) -> Result<()> {
-        if changes.is_empty() {
+        let marker = self.chat_marker()?;
+        if changes.is_empty() && marker.is_none() {
             return Ok(());
         }
         ensure(self.writable)?;
         let mut batch = Vec::new();
         let (db, table) = match self.table {
             Some(pair) => pair,
-            None if changes.values().all(Option::is_none) => return Ok(()),
+            None if marker.is_none() && changes.values().all(Option::is_none) => return Ok(()),
             None => create_database(&self.rows, self.name, &mut batch)?,
         };
+        // A deliberate clear must remain empty in both clients, even if an
+        // old Local Storage chunk or a backup generation is still present.
+        if let Some(mut key) = marker {
+            key[1] = db;
+            let meta = key[2];
+            let version_key = vec![0, db, 0, 0, 50, meta, 4];
+            let version = last_version(&self.rows, &version_key, self.table.is_none())? + 1;
+            let mut bytes = Vec::new();
+            put_int(&mut bytes, version as usize);
+            bytes.extend(encode::encode(
+                &json!({"key": COMPLETED, "value": {"migrationCompleted": true}}),
+            )?);
+            let mut exists = key.clone();
+            exists[3] = 2;
+            batch.push((key, Some(bytes)));
+            batch.push((exists, Some(integer(version))));
+            batch.push((version_key, Some(integer(version))));
+        }
         let version_key = vec![0, db, 0, 0, 50, table, 4];
-        let raw = if self.table.is_none() {
-            &[1u8][..]
-        } else {
-            self.rows.get(&version_key).ok_or(())?.as_slice()
-        };
-        ensure((1..=8).contains(&raw.len()))?;
-        let mut version = raw.iter().rev().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+        let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -184,6 +211,17 @@ impl Transaction {
         }
         Ok(())
     }
+}
+
+fn last_version(rows: &Rows, key: &[u8], fresh: bool) -> Result<u64> {
+    if fresh {
+        return Ok(1);
+    }
+    let raw = rows.get(key).ok_or(())?;
+    ensure((1..=8).contains(&raw.len()))?;
+    let version = raw.iter().rev().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+    ensure(version < i64::MAX as u64)?;
+    Ok(version)
 }
 
 fn create_origin(root: &Path) -> Result<()> {

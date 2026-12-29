@@ -523,10 +523,44 @@ fn electron_external_chat_blobs_survive_counter_rollover_without_following_links
     assert_eq!(other.replay.len(), 2);
 }
 
-#[cfg(target_os = "macos")]
 fn old_chat(id: &str, updated: u64) -> Value {
     json!({"id":id,"title":id,"scope":{"type":"global"},"agentId":"agent","updatedAt":updated,
         "messages":[{"id":"m","role":"user","content":"测试🐈","timestamp":1}]})
+}
+
+#[test]
+fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    let chunk = json!([old_chat("split", 4), old_chat("other", 3)]).to_string();
+    db::install_fixture(root, &[("netcatty_ai_sessions_overflow_v1", &chunk)]);
+    let reopen = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        FileVaultStore {
+            desktop: Desktop::open(root.clone(), root, memory.clone(), memory).unwrap(),
+            device: None,
+            root_dir: root.clone(),
+        }
+    };
+    let store = reopen();
+    assert_eq!(store.read_chats().unwrap().len(), 2);
+    assert!(!root.join(PATH).exists());
+    store.edit_chats_if_changed(|snapshot| {
+        snapshot.payload.ai_sessions.as_mut().unwrap()[0]["title"] = json!("updated");
+        Ok(true)
+    }).unwrap();
+    drop(store);
+    let store = reopen();
+    assert_eq!(store.read_chats().unwrap(), [
+        { let mut row = old_chat("split", 4); row["title"] = json!("updated"); row },
+        old_chat("other", 3),
+    ]);
+    store.edit_chats_if_changed(|snapshot| {
+        snapshot.payload.ai_sessions = Some(vec![]);
+        Ok(true)
+    }).unwrap();
+    drop(store);
+    assert!(reopen().read_chats().unwrap().is_empty());
 }
 
 #[cfg(target_os = "macos")]

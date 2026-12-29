@@ -20,6 +20,14 @@ pub(super) use legacy::has_legacy;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn legacy_chats(data: &Desktop, rows: Vec<Value>) -> std::result::Result<Vec<Value>, DomainError> {
+    let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
+    blocked(recovery.as_deref()).map_err(|_| invalid())?;
+    let mut items = Imported { chats: Some(rows), ..Default::default() };
+    legacy::recover_from(data, data, &mut items, recovery.as_deref())?;
+    Ok(items.chats.unwrap_or_default())
+}
+
 type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
 const MAX_ROW: usize = 8 << 20;
