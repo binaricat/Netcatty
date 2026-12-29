@@ -17,6 +17,7 @@ mod shared_baselines;
 mod desktop_replica;
 
 pub(crate) type Providers = Vec<Arc<dyn CloudSyncService>>;
+pub(crate) const REPLICA_PAUSED: &str = "Multi-device sync is paused on this device";
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

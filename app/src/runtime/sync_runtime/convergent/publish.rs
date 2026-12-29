@@ -27,7 +27,7 @@ impl SyncRuntime {
         };
         stop::checkpoint()?;
         if self.replica_paused || self.gist_restore_pending {
-            return Err(blocked("Multi-device sync is paused on this device"));
+            return Err(blocked(REPLICA_PAUSED));
         }
         if self.awaiting_download == Some(reset::Recovery::Replica) {
             if approval.is_some() {
