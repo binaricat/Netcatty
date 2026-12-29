@@ -29,8 +29,17 @@ can restore that cache and any new image it saves stays on the branch.
 
 Main-branch checks and trusted preview runs populate separate dependency
 caches. A workspace version bump keeps the cache key. Changes to dependencies,
-the lockfile or Cargo settings update it. Cargo still checks the source on every
-build. Release runs read the caches without saving signed products or secrets.
+the lockfile or Cargo settings update it. Release runs read the dependency
+caches without saving signed products or secrets.
+
+Manual quick previews also save the unsigned desktop executable and the Mac
+recovery launcher in GitHub Actions before packaging. Repeating a preview
+with the same source, embedded assets, version, build scripts, workflow,
+target, runner image, toolchain and calendar month can skip compilation.
+Editing documentation alone keeps this cache valid. Staging, verification
+and packaging still run. A hit is reported separately with zero compilations.
+Scheduled builds, full packages, signing runs, upgrade labs and release tags
+always bypass this shortcut.
 
 The native library tests and desktop package builds also share Rust library
 compilations through sccache and the private `netcatty-sccache` R2 bucket.
