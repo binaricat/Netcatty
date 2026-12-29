@@ -1,0 +1,26 @@
+name: QA 5150 Windows installed profile
+on:
+  push:
+    branches: [qa/5150-installed-win-729368f]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'binaricat/Netcatty'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/qa5150
+      - name: Install the published 1.2.4 for this disposable user
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/qa5150/install.ps1
+      - name: Verify persistence and distinguish OS input from renderer-only access
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node scripts/qa5150/baseline.mjs
