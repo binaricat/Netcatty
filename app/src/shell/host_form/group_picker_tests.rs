@@ -156,6 +156,46 @@ fn tag_picker_anchors_to_wrapped_field_and_keeps_multi_selection_open() {
 }
 
 #[::core::prelude::v1::test]
+fn long_host_values_wrap_and_keep_the_tag_removable() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    ui.update(|w, cx| shell.update(cx, |s, cx| {
+        s.open_new_host_aside(HostProtocol::Ssh, w, cx);
+        s.host_editor_width = 320.;
+    }));
+    frame(&mut ui);
+    let long = "NoSpace0123456789".repeat(5);
+    for (field, create) in [
+        ("host-aside-group-trigger", "host-aside-group-create"),
+        ("host-aside-tags-combo", "host-aside-tags-combo-create"),
+    ] {
+        click(&mut ui, field);
+        ui.simulate_input("QA");
+        frame(&mut ui);
+        let short = ui.debug_bounds(create).unwrap();
+        ui.simulate_input(&long);
+        frame(&mut ui);
+        let wrapped = ui.debug_bounds(create).unwrap();
+        assert_eq!(wrapped.size.width, short.size.width);
+        assert!(wrapped.size.height > short.size.height, "{create}");
+        ui.simulate_keystrokes("enter");
+        frame(&mut ui);
+    }
+    let field = ui.debug_bounds("host-aside-tags-combo").unwrap();
+    let remove = ui.debug_bounds("host-aside-tags-combo-remove-0").unwrap();
+    assert!(remove.left() >= field.left() && remove.right() <= field.right());
+    ui.update(|w, cx| {
+        let value = format!("QA{long}");
+        assert_eq!(shell.read(cx).aside_group, value);
+        assert_eq!(HostAsideInteractiveState::snapshot(w.window_handle().window_id(), cx).tags, [value]);
+    });
+    click(&mut ui, "host-aside-tags-combo-remove-0");
+    ui.update(|w, cx| {
+        assert!(HostAsideInteractiveState::snapshot(w.window_handle().window_id(), cx).tags.is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn serial_editor_group_and_tags_stay_in_the_draft_until_save() {
     use netcatty_domain::models::{BuiltInHostProtocol, HostProtocol as Protocol};
     let root = tempfile::tempdir().unwrap();
