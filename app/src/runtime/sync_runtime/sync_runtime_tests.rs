@@ -166,7 +166,8 @@ pub(crate) mod tests {
     /// `SyncRuntime` end-to-end through the real `GithubGistSyncProvider` over loopback.
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn rotate_connected_backup_over_http_and_resume_a_pending_update() {
-        let dir=std::env::temp_dir().join(format!("nct-rotate-cloud-{}",Uuid::new_v4()));
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("checkpoints");
         let (endpoint,stored)=spawn_mock_gist_server().await;
         let provider=SyncRuntime::build_provider(&SyncProviderConfig::GithubGist{
             token:"fixture".into(),gist_id:Some("gist-mock-1".into()),filename:None,api_base:Some(endpoint),
@@ -177,10 +178,17 @@ pub(crate) mod tests {
         cloud.custom_groups.push("cloud-only".into());
         let mut local=cloud.clone();
         local.custom_groups.push("local-only".into());
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","messages":[]})]);
+        let mut source = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
+        cloud.ai_sessions = Some(vec![serde_json::json!({"id":"remote","messages":[]})]);
+        rt.include_chat_history = true;
+        source.replace_payload(cloud.clone()).unwrap();
         rt.push_payload(provider.clone(),&cloud,&old,None,None,true).await.unwrap();
+        source.replace_payload(local.clone()).unwrap();
         let (_,errors)=rt.rotate_connected_keys("fixture original","fixture rotated",vec![provider.clone()],Some(&local)).await.unwrap();
         assert!(errors.is_empty(),"{errors:?}");
         let remote=SyncRuntime::remote_snapshot(provider.as_ref(),"fixture rotated").await.unwrap().unwrap();
+        assert_eq!(remote.ai_sessions.as_ref().unwrap().len(), 2);
         assert!(cloud.custom_groups.iter().chain(&local.custom_groups).all(|group|remote.custom_groups.contains(group)));
         assert!(SyncRuntime::remote_snapshot(provider.as_ref(),"fixture original").await.is_err());
         let original=transport_to_domain_synced(&provider.pull().await.unwrap().unwrap());
@@ -405,6 +413,49 @@ pub(crate) mod tests {
         (format!("http://{addr}"), stored_ret)
     }
 
+    #[tokio::test]
+    async fn chat_publication_distinguishes_unseen_deleted_and_stale_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+        let pass = "fixture";
+        let key = rt.unlock_master_key(pass).unwrap();
+        let (url, stored) = spawn_mock_gist_server().await;
+        let provider = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+            token: "fixture".into(), gist_id: Some("gist-mock-1".into()), filename: None, api_base: Some(url),
+        }).unwrap();
+        let mut remote = SyncPayload::default();
+        remote.ai_sessions = Some(vec![serde_json::json!({"id":"remote","updatedAt":11,"messages":[]})]);
+        let mut local = SyncPayload::default();
+        local.custom_groups.push("local edit".into());
+        local.ai_sessions = Some(vec![serde_json::json!({"id":"local","updatedAt":23,"messages":[]})]);
+        vault.replace_payload(local).unwrap();
+        let before = vault.cloud_payload().unwrap();
+        rt.include_chat_history = false;
+        rt.push_payload(provider.clone(), &before, &key, Some(&remote), None, true).await.unwrap();
+        let saved = stored.lock().clone();
+        rt.include_chat_history = true;
+        let mut newer = before.clone();
+        newer.ai_sessions.as_mut().unwrap()[0]["title"] = "edited during fetch".into();
+        vault.replace_payload(newer).unwrap();
+        let result = rt.push_payload(provider.clone(), &before, &key, Some(&remote), None, true).await;
+        assert!(matches!(result, Err(DomainError::SyncBlocked(_))));
+        assert_eq!(*stored.lock(), saved);
+        let latest = vault.cloud_payload().unwrap();
+        rt.push_payload(provider.clone(), &latest, &key, Some(&remote), None, true).await.unwrap();
+        let joined = SyncRuntime::remote_snapshot(provider.as_ref(), pass).await.unwrap().unwrap();
+        assert_eq!(joined.ai_sessions.as_ref().unwrap().len(), 2);
+        assert!(joined.ai_sessions.as_ref().unwrap().iter().any(|row| row["id"] == "remote"));
+        vault.replace_payload(joined.clone()).unwrap();
+        crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(dir.path().into())
+            .remove_chats(&["remote".into()]).unwrap();
+        let deleted = vault.cloud_payload().unwrap();
+        rt.push_payload(provider.clone(), &deleted, &key, Some(&joined), None, true).await.unwrap();
+        let cloud = SyncRuntime::remote_snapshot(provider.as_ref(), pass).await.unwrap().unwrap();
+        assert_eq!(cloud.ai_sessions, deleted.ai_sessions);
+        assert!(cloud.sync_meta.unwrap().deletions.iter().any(|d| d.id == "remote"));
+    }
+
     #[test]
     fn sync_runtime_durable_state_v1_header_safety_enc_guard_and_checkpoint_pull() {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -412,7 +463,8 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let cp_dir = std::env::temp_dir().join(format!("netcatty-sync-cp-{}", Uuid::new_v4()));
+        let profile = tempfile::tempdir().unwrap();
+        let cp_dir = profile.path().join("checkpoints");
         let mut sync_rt = SyncRuntime::new(cp_dir.clone());
         let initial_device_id = sync_rt.state().device_id.clone();
         let crypto = WebCryptoCompatibleCrypto;
@@ -568,6 +620,8 @@ pub(crate) mod tests {
             assert_eq!(pulled.merged_payload.known_hosts[0].id, "kh-device-b");
             let restored_cp = other_rt.restore_checkpoint(&pulled.checkpoint, &key).unwrap();
             assert_eq!(restored_cp.hosts.len(), 2);
+            let mut vault = crate::runtime::vault_runtime::VaultRuntime::open_in_dir(profile.path().into(), true).unwrap();
+            vault.replace_payload(payload.clone()).unwrap();
             sync_rt.include_chat_history=true;
             sync_rt.push_payload(provider.clone(),&payload,&key,None,None,true).await.unwrap();
             let file:SyncedFile=serde_json::from_str(stored_raw.lock().as_deref().unwrap()).unwrap();
@@ -617,8 +671,6 @@ pub(crate) mod tests {
         assert_eq!(restored.hosts.len(), 1);
         assert_eq!(restored.ai_sessions,payload.ai_sessions);
         assert!(!fs::read_to_string(&backup_file).unwrap().contains("cHJpdmF0ZQ=="));
-
-        let _ = fs::remove_dir_all(&cp_dir);
     }
 
     #[test]

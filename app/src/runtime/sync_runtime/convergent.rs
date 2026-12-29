@@ -184,10 +184,25 @@ impl SyncRuntime {
         Ok(records.replica.is_none() && seen.payload == serde_json::to_value(remote).map_err(storage)?)
     }
 
+    // Observing a provider while opted out does not mean its chats ever
+    // reached this device. Only use shared rows for inferring deletions.
+    pub(super) fn restrict_chat_base(base: &mut SyncPayload, local: &SyncPayload, previous: &[Value]) {
+        let Some(rows) = &mut base.ai_sessions else { return };
+        let ids: std::collections::HashSet<_> = local.ai_sessions.iter().flatten()
+            .chain(previous)
+            .filter_map(|row| row.get("id")?.as_str())
+            .chain(local.sync_meta.iter().flat_map(|meta| &meta.deletions)
+                .filter(|d| d.entity_type == CloudSyncPayloadEntityKey::AiSessions)
+                .map(|d| d.id.as_str()))
+            .collect();
+        rows.retain(|row| row["id"].as_str().is_some_and(|id| ids.contains(id)));
+    }
+
     pub(super) fn legacy_base_for(
         &self,
         provider: &dyn CloudSyncService,
         key: &DerivedMasterKey,
+        local: &SyncPayload,
     ) -> Result<Option<SyncPayload>, DomainError> {
         let records = self.read_replica_store(key)?;
         if records.replica.is_some() {
@@ -195,16 +210,17 @@ impl SyncRuntime {
                 "This vault has a multi-device replica. Use the multi-device sync operation.",
             ));
         }
-        if let Some(seen) = records.providers.get(provider_key(provider)) {
-            return serde_json::from_value(seen.payload.clone())
-                .map(Some)
-                .map_err(storage);
-        }
-        Ok(if records.providers.is_empty() && provider.plugin_provider_id().is_none() {
+        let mut base = if let Some(seen) = records.providers.get(provider_key(provider)) {
+            Some(serde_json::from_value(seen.payload.clone()).map_err(storage)?)
+        } else if records.providers.is_empty() && provider.plugin_provider_id().is_none() {
             self.state.last_synced_base.clone()
         } else {
             None
-        })
+        };
+        if let (true, Some(base)) = (self.include_chat_history, &mut base) {
+            Self::restrict_chat_base(base, local, &[]);
+        }
+        Ok(base)
     }
 
     pub(super) fn remember_legacy_provider(
@@ -510,12 +526,18 @@ impl SyncRuntime {
             };
             let remote: SyncPayload =
                 serde_json::from_value(copy.document.clone()).map_err(storage)?;
-            let baseline: Option<SyncPayload> = records
+            let mut baseline: Option<SyncPayload> = records
                 .providers
                 .get(id)
                 .map(|b| serde_json::from_value(b.payload.clone()))
                 .transpose()
                 .map_err(storage)?;
+            if let (true, Some(base)) = (self.include_chat_history, &mut baseline) {
+                let previous = records.local_snapshot.as_ref()
+                    .and_then(|snapshot| snapshot["aiSessions"].as_array())
+                    .map_or(&[][..], Vec::as_slice);
+                Self::restrict_chat_base(base, &local_payload, previous);
+            }
             if let Some(bundle) = remote.plugin_sidecars.as_ref() {
                 let base = baseline
                     .as_ref()
@@ -757,6 +779,7 @@ impl SyncRuntime {
                     sync_schema_version: None,
                 },
             )?;
+            self.check_chat_snapshot(&applied)?;
             let resource = self
                 .push_checked(provider.as_ref(), &domain_to_transport_synced(&file), condition.as_ref(), None)
                 .await

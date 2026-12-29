@@ -623,4 +623,15 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     let doc = b.crypto.decrypt_cloud_document(&remote, pass).unwrap();
     assert!(doc["customGroups"].as_array().unwrap().iter().any(|v| v == "edit from opted-out peer"));
     assert_eq!(doc["aiSessions"], changed_doc["aiSessions"]);
+
+    // The cloud-only chat was observed, never downloaded. Joining with a
+    // different local chat must keep both, even after an opted-out upload.
+    b.include_chat_history = true;
+    b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+    let joined = vb.cloud_payload().unwrap().ai_sessions.unwrap();
+    assert_eq!(joined.len(), 2);
+    assert!(joined.iter().any(|row| row["id"] == "private-only"));
+    assert!(joined.iter().any(|row| row["title"] == "remote-only edit"));
+    a.sync_replica(&providers, &mut va, pass, &ka).await.unwrap();
+    assert_eq!(va.cloud_payload().unwrap().ai_sessions.unwrap().len(), 2);
 }

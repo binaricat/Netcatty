@@ -422,7 +422,7 @@ impl SyncRuntime {
                 let checkpoint =
                     create_recovery_checkpoint(local, &key.raw_key, Utc::now().timestamp_millis())?;
                 self.persist_checkpoint_file(&checkpoint)?;
-                let provider_base = self.legacy_base_for(provider.as_ref(), key)?;
+                let provider_base = self.legacy_base_for(provider.as_ref(), key, local)?;
                 let base = provider_base.as_ref();
                 let remote = heal_poisoned_secrets_for_merge(remote, local, base);
                 let mut merged = if recovering {
@@ -476,7 +476,7 @@ impl SyncRuntime {
         let force = matches!(choice, ManualChoice::ConfirmShrink(ref finding, _)
             if finding.suspicious && *finding == self.check_push_safety(outgoing, remote.as_ref()));
         match self
-            .push_reviewed_payload(provider.clone(), outgoing, key, remote.as_ref(), condition.as_ref(), force, review.as_ref().or(retry.as_ref()), seed)
+            .push_reviewed_payload(provider.clone(), local, outgoing, key, remote.as_ref(), condition.as_ref(), force, review.as_ref().or(retry.as_ref()), seed)
             .await
         {
             Ok(sent) if !sent.pushed && action == CloudSyncConflictAction::SmartMerge => {
