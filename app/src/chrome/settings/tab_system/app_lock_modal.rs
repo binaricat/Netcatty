@@ -200,6 +200,10 @@ pub(in crate::chrome::settings) fn render_app_lock_modal(
                                     Ok(Ok((profile,enabled)))=>{
                                         if let Some(sr)=view.settings_runtime.as_mut(){ let _=sr.refresh_lock_settings(); }
                                         view.state.app_lock_enabled=enabled;
+                                        if !enabled {
+                                            view.state.system_unlock_enabled = false;
+                                            view.state.system_unlock_auto_prompt_enabled = false;
+                                        }
                                         view.state.app_lock_dialog_mode=None;
                                         view.state.app_lock_dialog_error=None;
                                         UiInputRegistry::remove_prefix(input_owner, "settings.applock.", &mut *cx);
@@ -340,4 +344,3 @@ impl SettingsWindowView {
             .format("settings.system.crashLogs.cleared", &[("count", &removed.to_string())]));
     }
 }
-

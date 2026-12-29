@@ -676,8 +676,7 @@ fn cjk_font_options_match_official_terminal_cjk_fonts_rules() {
 fn app_lock_timeout_and_typed_error_mapping_match_official_spec() {
     // Port of `domain/appLock.ts` + `AppLockSettingsSection.tsx` (`settings-102`, `settings-115`)
     assert_eq!(super::APP_LOCK_TIMEOUT_OPTIONS_MINUTES, &[0, 1, 5, 15, 30, 60]);
-    assert_eq!(super::app_lock_timeout_label(0), "Never");
-    assert_eq!(super::app_lock_timeout_label(60), "1 hour");
+    assert_eq!(super::app_lock_timeout_minutes_from_str("1 hour"), Some(60));
     assert_eq!(super::app_lock_timeout_minutes_from_str("30"), Some(30));
     assert_eq!(super::app_lock_timeout_minutes_from_str("Never"), Some(0));
     assert_eq!(super::app_lock_timeout_minutes_from_str("99"), None);

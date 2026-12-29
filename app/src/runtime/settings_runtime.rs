@@ -5,7 +5,6 @@ mod app_lock;
 pub(crate) mod release_cache;
 mod external_mcp;
 pub(crate) mod osc7337;
-#[cfg(target_os="macos")]
 mod desktop_lock;
 #[cfg(any(test, target_os = "macos"))]
 mod desktop_session;
@@ -154,7 +153,6 @@ impl SettingsRuntime {
                 fields.insert("autoUpdateEnabled".into(), false.into());
             }
         }
-        #[cfg(target_os="macos")]
         if let Some(path)=netcatty_domain::FileVaultStore::desktop_lock_path(&root_dir){
             desktop_lock::load(&path,&mut envelope)?;
         }
@@ -508,14 +506,12 @@ impl SettingsRuntime {
     /// Atomically persist `settings.json`.
     pub fn save(&self) -> Result<(), DomainError> {
         let mut json = serde_json::to_value(&self.envelope).map_err(|e| DomainError::Storage(e.to_string()))?;
-        #[cfg(target_os="macos")]
-        if let Some(path)=netcatty_domain::FileVaultStore::desktop_lock_path(&self.root_dir){
+        if netcatty_domain::FileVaultStore::desktop_lock_path(&self.root_dir).is_some() {
+            #[cfg(target_os="macos")]
             netcatty_domain::FileVaultStore::save_desktop_ai(
                 &self.root_dir, &self.view_baseline.ai, &mut json["settings"]["ai"]
             )?;
-            desktop_lock::save(&path,&self.envelope)?;
-            json["appLockVerifier"]=serde_json::Value::Null;
-            json["settings"]["appLockEnabled"]=false.into();
+            desktop_lock::omit_from_settings(&mut json);
         }
         if let Some(before) = self.desktop_baseline.as_deref() {
             if netcatty_domain::FileVaultStore::save_desktop_preferences(&self.root_dir, before, &self.envelope)? {

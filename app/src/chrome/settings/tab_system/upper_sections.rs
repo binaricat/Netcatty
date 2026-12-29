@@ -256,9 +256,13 @@ pub(in crate::chrome::settings) fn render_system_tab(
                                     if let Some(mins) =
                                         app_lock_timeout_minutes_from_str(chosen.as_ref())
                                     {
+                                        let Some(sr) = this.settings_runtime.as_mut() else { return };
+                                        if let Err(error) = sr.set_lock_timeout(mins) {
+                                            crate::chrome::overlays::toast_error(error.to_string(), None);
+                                            return;
+                                        }
                                         this.state.app_lock_timeout_minutes = mins;
-                                        this.persist_settings(&*cx);
-                                        if let Some(sr)=this.settings_runtime.as_ref(){cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(sr.root_dir().into()));}
+                                        cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(sr.root_dir().into()));
                                     }
                                 },
                                 cx,
@@ -659,4 +663,3 @@ pub(in crate::chrome::settings) fn render_system_tab(
     ;
     attach_system_tab_lower_sections(root, view, &tokens, &ui, messages, window, &temp_dir_display, unregistered, cx)
 }
-

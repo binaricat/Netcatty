@@ -259,11 +259,6 @@ impl SettingsWindowView {
             "url": sanitized_proxy_url,
             "bypass": proxy_bypass,
         });
-        let lock_timeout_minutes = state.app_lock_timeout_minutes;
-        let lock_timeout = app_lock_timeout_label(lock_timeout_minutes).to_string();
-        let system_unlock_enabled = state.app_lock_enabled && state.system_unlock_enabled;
-        let system_unlock_auto_prompt_enabled =
-            system_unlock_enabled && state.system_unlock_auto_prompt_enabled;
         let system_extras = json!({
             "autoUpdateEnabled": state.auto_update_enabled,
             "autoLaunchEnabled": state.auto_launch_enabled,
@@ -467,20 +462,6 @@ impl SettingsWindowView {
 
             // System, Plugins, Sync, Appearance extras
             s.extras.insert("networkProxy".to_string(), proxy_cfg);
-            s.extras.insert(
-                "appLockTimeoutMinutes".to_string(),
-                json!(lock_timeout_minutes),
-            );
-            s.extras
-                .insert("appLockTimeout".to_string(), Value::String(lock_timeout));
-            s.extras.insert(
-                "systemUnlockEnabled".to_string(),
-                Value::Bool(system_unlock_enabled),
-            );
-            s.extras.insert(
-                "systemUnlockAutoPromptEnabled".to_string(),
-                Value::Bool(system_unlock_auto_prompt_enabled),
-            );
             for (name,controls) in [
                 ("systemPrefs",system_extras),("pluginPrefs",plugin_extras),
                 ("appearancePrefs",appearance_extras)
