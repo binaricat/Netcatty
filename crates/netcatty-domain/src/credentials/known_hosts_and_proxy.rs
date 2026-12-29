@@ -148,6 +148,23 @@ pub fn normalize_known_host(known_host: &crate::models::KnownHost) -> Option<cra
     Some(next)
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn known_host_name(host: &str) -> &str {
+    host.trim().trim_start_matches('[').trim_end_matches(']')
+}
+
+/// RC3 could import a lone Electron placeholder without leaving a partial receipt.
+pub fn normalize_native_known_hosts(snapshot: &mut crate::models::VaultSnapshot) -> bool {
+    let pins = &mut snapshot.payload.known_hosts;
+    let changed = normalize_known_hosts(pins);
+    let count = pins.len();
+    #[cfg(any(windows, target_os = "linux"))]
+    snapshot.inactive_known_hosts.extend(pins.extract_if(.., |pin| {
+        known_host_name(&pin.hostname).eq_ignore_ascii_case("(hashed)")
+    }));
+    changed || count != pins.len()
+}
+
 pub fn normalize_known_hosts(known_hosts: &mut [crate::models::KnownHost]) -> bool {
     let mut changed = false;
     for item in known_hosts.iter_mut() {
@@ -372,4 +389,3 @@ pub fn remove_proxy_profile_references(
     }
     changed
 }
-

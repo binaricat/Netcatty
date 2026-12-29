@@ -93,10 +93,10 @@ impl VaultRuntime {
                 Ok(())
             })?;
         }
-        let normalized_keys = netcatty_domain::credentials::normalize_known_hosts(&mut snapshot.payload.known_hosts);
+        let normalized_keys = netcatty_domain::credentials::normalize_native_known_hosts(&mut snapshot);
         if normalized_keys || snapshot.shell_history.iter().any(|row| !super::super::command_history::recordable(&row.command)) {
             store.edit_snapshot(|current| {
-                netcatty_domain::credentials::normalize_known_hosts(&mut current.payload.known_hosts);
+                netcatty_domain::credentials::normalize_native_known_hosts(current);
                 current.shell_history.retain(|row| super::super::command_history::recordable(&row.command));
                 snapshot.clone_from(current);
                 Ok(())

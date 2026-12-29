@@ -143,7 +143,8 @@ fn entities<T: serde::de::DeserializeOwned>(
     result
 }
 
-pub(super) fn load(db: &Db, payload: &mut SyncPayload, partial: &mut bool) {
+pub(super) fn load(db: &Db, snapshot: &mut VaultSnapshot, partial: &mut bool) {
+    let payload = &mut snapshot.payload;
     for &(key, field) in electron::COLLECTIONS {
         match field {
             "notes" => {
@@ -180,30 +181,42 @@ pub(super) fn load(db: &Db, payload: &mut SyncPayload, partial: &mut bool) {
                 if let Some(rows) = db.records(key, partial) {
                     let mut pins = entities::<KnownHost>(rows, field, partial);
                     crate::credentials::normalize_known_hosts(&mut pins);
-                    let mut seen = HashSet::new();
-                    let mut conflicts = HashSet::new();
+                    // Electron collapsed unrelated OpenSSH hashes to the same
+                    // placeholder. Only coalesce real targets with identical
+                    // key material AND fingerprint; SSH can consult either.
                     let selector = |pin: &KnownHost| {
                         (
-                            pin.hostname.trim().to_lowercase(),
+                            crate::credentials::known_host_name(&pin.hostname).to_lowercase(),
                             pin.port,
-                            pin.key_type.clone(),
+                            pin.key_type.trim().to_ascii_lowercase(),
                         )
                     };
-                    for pin in &pins {
-                        if !seen.insert(selector(pin)) {
-                            conflicts.insert(selector(pin));
+                    let mut unique = std::collections::HashMap::new();
+                    for (i, pin) in pins.iter().enumerate() {
+                        let key = selector(pin);
+                        if key.0.is_empty() || pin.port == 0 || key.2.is_empty()
+                            || pin.public_key.trim().is_empty()
+                        {
+                            *partial = true;
+                            unique.insert(key, None);
+                            continue;
+                        }
+                        let first = unique.entry(key).or_insert(Some(i));
+                        if first.is_some_and(|j| {
+                            pins[j].public_key != pin.public_key || pins[j].fingerprint != pin.fingerprint
+                        }) {
+                            *first = None;
                         }
                     }
-                    let count = pins.len();
-                    pins.retain(|pin| {
-                        !pin.hostname.trim().is_empty()
-                            && pin.port != 0
-                            && !pin.key_type.trim().is_empty()
-                            && !pin.public_key.trim().is_empty()
-                            && !conflicts.contains(&selector(pin))
-                    });
-                    *partial |= count != pins.len();
-                    payload.known_hosts = pins;
+                    payload.known_hosts.clear();
+                    for (i, pin) in pins.into_iter().enumerate() {
+                        let key = selector(&pin);
+                        if key.0 != "(hashed)" && unique[&key] == Some(i) {
+                            payload.known_hosts.push(pin);
+                        } else {
+                            snapshot.inactive_known_hosts.push(pin);
+                        }
+                    }
                 }
             }
             _ => (),

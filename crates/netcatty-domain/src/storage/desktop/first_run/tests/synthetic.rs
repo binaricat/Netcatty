@@ -771,6 +771,54 @@ fn cross_version_readback_of_settings_themes_shortcuts_notes_images_snippets_and
 }
 
 #[test]
+fn electron_pin_history_is_local_and_does_not_pause_uploads() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+    let root = dir.join("source");
+    let pin = |id: &str, host: &str, key: &str| json!({
+        "id":id, "hostname":host, "port":22, "keyType":"ssh-ed25519", "publicKey":key
+    });
+    let normal = pin("normal", "one.invalid", "SHA256:one");
+    let pins = json!([
+        normal, pin("h1", "(hashed)", "SHA256:a"), pin("h2", "(hashed)", "SHA256:b"),
+        pin("d1", "two.invalid", "SHA256:a"), pin("d2", " TWO.invalid ", "SHA256:a"),
+        pin("c1", "three.invalid", "SHA256:a"), pin("c2", "three.invalid", "SHA256:b"),
+        pin("c3", "three.invalid", "SHA256:a")
+    ]).to_string();
+    let hosts = r#"[{"id":"a","label":"A","hostname":"one.invalid"}]"#;
+    for mode in ["fresh", "rc3", "deleted", "unrelated"] {
+        let native = dir.join(mode);
+        let store = FileVaultStore::with_dir(native.clone());
+        let import = || store.import_from(&root, VaultSnapshot::default, |_| panic!()).unwrap();
+        let seed = |known: &str, notes: &str| install_fixture(&root, &[
+            ("netcatty_hosts_v1", hosts), ("netcatty_known_hosts_v1", known), ("netcatty_notes_v1", notes),
+        ]);
+        if mode != "fresh" {
+            // Recreate RC3's partial baseline: only the normal pin survived.
+            seed(&json!([normal, null]).to_string(), "[]");
+            import().unwrap();
+            store.confirm_desktop_import().unwrap();
+            assert!(FileVaultStore::desktop_import_incomplete(&native));
+            if mode == "deleted" {
+                store.edit_snapshot(|s| { s.payload.known_hosts.clear(); Ok(()) }).unwrap();
+            }
+        }
+        seed(&pins, if mode == "unrelated" { "{" } else { "[]" });
+        import();
+        if mode == "fresh" { store.confirm_desktop_import().unwrap(); }
+        assert_eq!(FileVaultStore::desktop_import_incomplete(&native), mode == "unrelated");
+        let saved = store.load_snapshot().unwrap();
+        let active: Vec<_> = saved.payload.known_hosts.iter().map(|p| p.id.as_str()).collect();
+        if mode == "deleted" { assert!(active.is_empty()); } else { assert_eq!(active, ["normal", "d1"]); }
+        assert_eq!(saved.inactive_known_hosts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["h1", "h2", "d2", "c1", "c2", "c3"]);
+        assert!(import().is_none());
+        assert_eq!(store.load_snapshot().unwrap(), saved);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn first_run_preserves_known_hosts_and_provider_configuration() {
     use std::sync::Arc;
     let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());

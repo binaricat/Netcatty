@@ -56,6 +56,9 @@ fn merge(field: &str, base: &Value, current: &mut Value, recovered: &Value) -> b
         recovered.as_object(),
     ) {
         for (name, value) in new {
+            if field == "payload" && name == "knownHosts" && local.get(name) != old.get(name) {
+                continue;
+            }
             match (old.get(name), local.get_mut(name)) {
                 (Some(before), Some(now)) if before != value => {
                     if !merge(name, before, now, value) {
@@ -192,9 +195,28 @@ impl FileVaultStore {
         let _settings = self.settings_guard()?;
         let base: Baseline =
             serde_json::from_slice(&read(&self.root_dir.join(PARTIAL))?).map_err(|_| invalid())?;
-        let before = self.read_json(base.vault.as_bytes())?;
+        let mut before = self.read_json(base.vault.as_bytes())?;
         let vault = read(&self.vault_file_path())?;
         let mut local = self.read_json(&vault)?;
+        if !local["localRestoreId"].is_null() {
+            return Ok(());
+        }
+        // RC3 kept single placeholders, including on otherwise partial
+        // imports. Compare the same projection even if a previous launch
+        // already moved that placeholder out of the active set.
+        if doc["inactiveKnownHosts"].is_array() {
+            for snapshot in [&mut before, &mut local] {
+                let pins = snapshot["payload"].as_object_mut().ok_or_else(invalid)?
+                    .entry("knownHosts").or_insert_with(|| json!([])).as_array_mut().ok_or_else(invalid)?;
+                let history: Vec<_> = pins.extract_if(.., |pin| {
+                    pin["hostname"].as_str().is_some_and(|s| {
+                        crate::credentials::known_host_name(s).eq_ignore_ascii_case("(hashed)")
+                    })
+                }).collect();
+                snapshot.as_object_mut().ok_or_else(invalid)?.entry("inactiveKnownHosts")
+                    .or_insert_with(|| json!([])).as_array_mut().ok_or_else(invalid)?.extend(history);
+            }
+        }
         let prefs = read(&self.root_dir.join(SETTINGS_FILE_NAME))?;
         let mut current: Value = serde_json::from_slice(&prefs).map_err(|_| invalid())?;
         // Do not churn ciphertext or re-add deleted rows on every boot. While
@@ -205,6 +227,8 @@ impl FileVaultStore {
         };
         if incomplete
             && unverified(&doc) >= unverified(&before)
+            && doc["inactiveKnownHosts"].as_array().map_or(0, Vec::len)
+                <= before["inactiveKnownHosts"].as_array().map_or(0, Vec::len)
             && !electron::COLLECTIONS.iter().any(|&(_, name)| {
                 doc["payload"][name].as_array().map_or(0, Vec::len)
                     > before["payload"][name].as_array().map_or(0, Vec::len)
@@ -252,6 +276,13 @@ impl FileVaultStore {
             let old = by_id(prior);
             let current_rows = by_id(active);
             let new_rows = by_id(next);
+            // RC3 skipped entire duplicate groups. A native edit (including
+            // clearing all pins) wins: recover history, never replay trust.
+            if name == "knownHosts" && doc["inactiveKnownHosts"].is_array()
+                && current_rows != old && old.iter().all(|(id, row)| new_rows.get(id) == Some(row))
+            {
+                continue;
+            }
             if old.iter().any(|(id, value)| {
                 current_rows.get(id) != Some(value) || (new_rows.get(id) != Some(value)
                     && !(name == "hosts" && value["gpuiUnverifiedHost"] == true

@@ -351,7 +351,7 @@ impl FileVaultStore {
         let mut doc = serde_json::to_value(initial()).map_err(|_| invalid())?;
         data.recover_history(&mut doc, &mut partial)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
-        collections::load(&data.db, &mut snapshot.payload, &mut partial);
+        collections::load(&data.db, &mut snapshot, &mut partial);
         let groups = collections::groups(&data.db, &mut partial);
         let group_count = groups.len();
         let mut broken_configs = false;

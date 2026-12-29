@@ -65,6 +65,7 @@ pub fn build_test_lab_snapshot() -> VaultSnapshot {
     });
 
     VaultSnapshot {
+        inactive_known_hosts: Vec::new(),
         recovery_hosts: Vec::new(),
         manual_recovery_ids: Vec::new(),
         manual_forward_ids: Vec::new(),

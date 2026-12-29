@@ -669,6 +669,9 @@ pub struct DesktopHistoryImport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshot {
+    /// Electron import history only. Never feed these records to SSH or sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_known_hosts: Vec<KnownHost>,
     /// Editable local projections, never connection targets or sync entities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_hosts: Vec<Host>,
@@ -705,6 +708,7 @@ pub struct VaultSnapshot {
 impl Default for VaultSnapshot {
     fn default() -> Self {
         Self {
+            inactive_known_hosts: Vec::new(),
             recovery_hosts: Vec::new(),
             manual_recovery_ids: Vec::new(),
             manual_forward_ids: Vec::new(),

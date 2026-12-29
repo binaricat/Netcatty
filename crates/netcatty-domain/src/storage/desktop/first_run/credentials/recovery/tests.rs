@@ -83,7 +83,7 @@ fn electron_rsa_key_and_references_survive_first_run() {
     let db = Db::open(&root).unwrap();
     let mut snapshot = VaultSnapshot::default();
     let mut partial = false;
-    collections::load(&db, &mut snapshot.payload, &mut partial);
+    collections::load(&db, &mut snapshot, &mut partial);
     assert_eq!(snapshot.payload.keys.len(), 1);
     address_book::transfer_same_profile(
         &mut snapshot.payload,
