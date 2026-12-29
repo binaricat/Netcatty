@@ -1,6 +1,7 @@
 //! Electron retained paths but no directory identity or peer binding. These
 //! records are display hints only, never input to the RDPDR grant store.
 use super::*;
+use crate::host_tree::{ancestor_group_paths, normalize_group_path, resolve_connection_host};
 use crate::models::{Host, Identity};
 
 impl FileVaultStore {
@@ -42,7 +43,28 @@ fn history(db: &Db, id: &str) -> Option<(Host, Vec<Identity>, Vec<Value>)> {
         return None;
     }
     crate::models::sync::legacy_rows::host(&mut row);
+    row.as_object_mut()?.remove("password");
     let host: Host = serde_json::from_value(row).ok()?;
+    let mut groups = Vec::new();
+    if let Some(group) = host.group.as_deref() {
+        let ancestors = ancestor_group_paths(group);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(raw) = db.read("netcatty_group_configs_v1").ok()? {
+            for mut config in serde_json::from_str::<Vec<Value>>(&raw).ok()? {
+                let path = normalize_group_path(config["path"].as_str().unwrap_or_default());
+                if !ancestors.contains(&path) {
+                    continue;
+                }
+                if !seen.insert(path) {
+                    return None;
+                }
+                crate::models::sync::legacy_rows::numeric_port(&mut config, "port");
+                config.as_object_mut()?.remove("password");
+                groups.push(serde_json::from_value(config).ok()?);
+            }
+        }
+    }
+    let host = resolve_connection_host(&host, &groups, None, &[]);
     let mut identities = Vec::new();
     for key in [
         host.identity_id.as_deref(),
