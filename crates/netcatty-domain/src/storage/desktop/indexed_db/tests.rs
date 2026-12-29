@@ -571,6 +571,91 @@ fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
 }
 
 #[test]
+fn compressed_chats_share_the_expanded_byte_budget() {
+    let mut chat = old_chat("compressed", 1);
+    chat["messages"][0]["attachments"] = json!([{"base64Data":"ABCD".repeat(16384)}]);
+    let wire = encode::encode(&chat, &mut 500_000).unwrap();
+    let mut compressed = vec![0xff, 0x11, 2];
+    compressed.extend(snap::raw::Encoder::new().compress_vec(&wire).unwrap());
+    assert!(compressed.len() < wire.len() / 2);
+    for (mut budget, fits) in [(2 * wire.len() - 1, false), (2 * wire.len(), true)] {
+        let mut nodes = 500_000;
+        assert_eq!(
+            blink::decode(&compressed, &mut budget, &mut nodes, MAX_CHAT).unwrap(),
+            chat
+        );
+        assert_eq!(
+            blink::decode(&compressed, &mut budget, &mut nodes, MAX_CHAT).is_ok(),
+            fits
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn encrypted_desktop_backup_restores_large_attachments_after_sync_and_deletion() {
+    use crate::sync::{restore_local_chat_data, strip_ai_session_payload_for_sync};
+
+    let temp = Temp::new();
+    let root = &temp.0;
+    db::install_fixture(
+        root,
+        &[("netcatty_notes_v1", r#"[{"id":"n","title":"Note"}]"#)],
+    );
+    let memory = Arc::new(MemorySecretStore::default());
+    memory
+        .set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "fixture-key")
+        .unwrap();
+    let open = || FileVaultStore {
+        desktop: Desktop::open(root.clone(), root, memory.clone(), memory.clone()).unwrap(),
+        device: None,
+        root_dir: root.clone(),
+    };
+    let store = open();
+    let mut chat = old_chat("photo", 7);
+    let bytes = "ABCD".repeat(2 << 20);
+    chat["messages"][0]["attachments"] =
+        json!([{"filename":"photo.png","mediaType":"image/png","base64Data":bytes}]);
+    store
+        .edit_chat("photo", None, |s| {
+            s.payload.ai_sessions = Some(vec![chat]);
+            Ok(())
+        })
+        .unwrap();
+    let local = store.read_chats().unwrap();
+    let mut peer = strip_ai_session_payload_for_sync(&local);
+    assert_eq!(peer[0]["messages"][0]["attachments"][0]["base64Data"], "");
+    peer[0]["updatedAt"] = 9.into();
+    peer[0]["title"] = "Remote title".into();
+    store
+        .edit_chats_if_changed(|s| {
+            s.payload.ai_sessions = restore_local_chat_data(Some(&local), Some(&peer));
+            Ok(true)
+        })
+        .unwrap();
+    let key = generate_backup_key();
+    let path = store.create_backup("manual", 2, &key).unwrap().unwrap();
+    let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(record["payloadEncoding"], "safeStorage-gzip-v1");
+    store
+        .edit_chat("photo", None, |s| {
+            s.payload.ai_sessions.as_mut().unwrap().clear();
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let store = open();
+    assert!(store.read_chats().unwrap().is_empty());
+    store
+        .restore_with_backup(&path, &key, 2, BackupVersions::default(), |_, _| Ok(()))
+        .unwrap();
+    drop(store);
+    let restored = open().read_chat("photo").unwrap().unwrap();
+    assert_eq!(restored["title"], "Remote title");
+    assert!(restored["messages"][0]["attachments"][0]["base64Data"] == bytes);
+}
+
+#[test]
 fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     let temp = Temp::new();
     let root = &temp.0;
