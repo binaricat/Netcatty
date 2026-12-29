@@ -342,7 +342,9 @@ impl Render for Banner {
             })
             .child(
                 div()
-                    .flex_shrink_0()
+                    .min_w_0()
+                    .max_w(relative(0.42))
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
