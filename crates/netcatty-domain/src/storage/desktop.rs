@@ -22,6 +22,7 @@ pub(super) mod sync_handoff;
 #[cfg_attr(windows, path = "desktop/fields_windows.rs")]
 mod fields;
 mod indexed_db;
+mod history;
 mod preferences;
 mod seed;
 mod records;
@@ -328,7 +329,7 @@ impl Desktop {
             *doc = store.read_json(&fs::read(path).map_err(|_| invalid())?)?;
             return Ok(());
         }
-        if self.read_history(doc)? {
+        if { self.recover_history_without_indexed_db(doc, &mut false)?; true } {
             // Persist only native history before attaching any shared records.
             // The atomic rename is also the import marker; no second database
             // commit or contact with the original storage is required.

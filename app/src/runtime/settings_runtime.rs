@@ -133,7 +133,6 @@ impl SettingsRuntime {
             let mut initial = SettingsDiskEnvelope::default();
             #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
             netcatty_domain::FileVaultStore::seed_update_opt_out(&root_dir, &mut initial);
-            #[cfg(target_os="macos")]
             {
                 netcatty_domain::FileVaultStore::seed_desktop_preferences(&root_dir, &mut initial)?;
                 if let Some(config) = initial.settings.extras.get_mut("externalEditor") {
@@ -142,7 +141,6 @@ impl SettingsRuntime {
             }
             initial
         };
-        #[cfg(target_os = "macos")]
         if netcatty_domain::FileVaultStore::desktop_update_opt_out(&root_dir)
             && (!existing || (envelope.settings.extras.get("systemPrefs")
                 .is_none_or(|prefs| prefs.get("autoUpdateEnabled").is_none())
@@ -163,7 +161,6 @@ impl SettingsRuntime {
             *config = crate::external_editor::normalize(Some(config));
         }
         chat_preferences::adopt_legacy(&mut envelope);
-        #[cfg(target_os="macos")]
         netcatty_domain::FileVaultStore::read_desktop_ai(&root_dir, &mut envelope.settings.ai)?;
         cloud_preferences::reconcile(&root_dir,&mut envelope)?;
         reconcile_inbound_auto_close_on_exit(&mut envelope.settings);
@@ -235,7 +232,6 @@ impl SettingsRuntime {
     }
 
     pub(crate) fn panel_position(&self) -> Result<Option<String>, DomainError> {
-        #[cfg(target_os = "macos")]
         if let Some(position) = netcatty_domain::FileVaultStore::desktop_panel_position(&self.root_dir) {
             return position;
         }
@@ -243,7 +239,6 @@ impl SettingsRuntime {
     }
 
     pub(crate) fn set_panel_position(&mut self, position: &str) -> Result<(), DomainError> {
-        #[cfg(target_os = "macos")]
         if netcatty_domain::FileVaultStore::save_desktop_panel_position(&self.root_dir, position)? {
             return Ok(());
         }
