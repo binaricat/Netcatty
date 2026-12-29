@@ -4,6 +4,50 @@ use super::*;
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installed_chat_include_omit_and_concurrent_delete() {
+        const CHILD: &str = "NETCATTY_TEST_CHAT_ROOT";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let temp = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("installed_chat_include_omit_and_concurrent_delete")
+                .env_clear().env(CHILD, temp.path()).env("HOME", temp.path())
+                .env("XDG_CONFIG_HOME", temp.path()).env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        let root = PathBuf::from(dir).join("netcatty");
+        assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(root.clone()));
+        assert!(!root.exists());
+        FileVaultStore::connect_installed_desktop(|| true).unwrap();
+        let mut vault = VaultRuntime::open_in_dir(root.clone(), true).unwrap();
+        assert!(vault.store.shares_desktop());
+        let empty = vault.cloud_payload_with_chats(true).unwrap();
+        assert_eq!(empty.ai_sessions, Some(vec![]));
+        let mut incoming = empty.clone();
+        let row = serde_json::json!({"id":"saved","title":"A","updatedAt":3,"createdAt":1,
+            "scope":{"type":"global"},"agentId":"catty","messages":[]});
+        incoming.ai_sessions = Some(vec![row.clone()]);
+        vault.restore_empty_vault_if_chats_unchanged(incoming, &empty).unwrap();
+        let mut other = vault.reopen().unwrap();
+        assert!(other.payload().ai_sessions.is_none());
+        assert_eq!(other.portable_payload().unwrap().ai_sessions, Some(vec![row.clone()]));
+        let omitted = other.cloud_payload_with_chats(false).unwrap();
+        assert!(omitted.ai_sessions.is_none());
+        other.replace_payload_if_chats_unchanged(omitted.clone(), &omitted).unwrap();
+        let before = other.cloud_payload().unwrap();
+        assert_eq!(before.ai_sessions, Some(vec![row]));
+        let sessions = chat_sessions::ChatSessionStore::new(root);
+        sessions.delete("saved").unwrap();
+        assert!(vault.replace_payload_if_chats_unchanged(before.clone(), &before).is_err());
+        assert!(sessions.read().unwrap().is_empty());
+        let after = other.cloud_payload().unwrap();
+        assert_eq!(after.ai_sessions, Some(vec![]));
+        assert!(after.sync_meta.unwrap().deletions.iter().any(|d| d.id == "saved"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn csv_rename_failure_rolls_back_and_retries_in_same_runtime() {
