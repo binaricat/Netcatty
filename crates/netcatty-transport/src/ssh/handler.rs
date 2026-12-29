@@ -230,10 +230,11 @@ impl Handler for NetcattySshHandler {
     ) -> Result<(), Self::Error> {
         let session = self.x11_session.read().clone();
         if let Some(x11_session) = session {
-            reply.accept().await;
             let events_tx = self.events_tx.clone();
             tokio::spawn(async move {
-                if let Err(err) = x11_forwarding::bridge_x11_channel(channel, x11_session).await {
+                if let Err(err) =
+                    x11_forwarding::bridge_x11_channel(channel, reply, x11_session).await
+                {
                     let msg = format!("\r\n{err}\r\n");
                     let _ = events_tx.try_send(TransportEvent::Output(Bytes::from(msg)));
                 }
