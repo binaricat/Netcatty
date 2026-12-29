@@ -72,6 +72,7 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
     let prefs = imported(
         json!({
             "cursorBlink":"invalid","localShell":null,"localShellArgs":["ignored"],
+            "keywordHighlightRules":[null,{"id":"custom","label":"Test","patterns":["foo"],"color":"#abcdef","enabled":false}],
             "dynamicTabTitleMode":"invalid","osc52Clipboard":"off","scrollOnInput":false,
             "middleClickPaste":false,"middleClickBehavior":"context-menu",
             "multilinePasteConfirmMinLines":8.7
@@ -79,6 +80,8 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
         false,
     );
     assert!(prefs.cursor_blink && prefs.local_shell_args.is_empty());
+    assert_eq!(prefs.keyword_highlight_rules[0].id, "custom");
+    assert!(!prefs.keyword_highlight_rules[0].enabled);
     assert_eq!(prefs.dynamic_tab_title_mode, "agent");
     assert_eq!(prefs.osc52_clipboard, "off");
     assert!(!prefs.scroll_on_input);

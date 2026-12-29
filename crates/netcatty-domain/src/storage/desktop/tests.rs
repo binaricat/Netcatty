@@ -177,10 +177,15 @@ fn installed_agent_edits_preserve_unexposed_fields_and_do_not_activate_manual_pa
 #[cfg(feature = "desktop-fixtures")]
 #[test]
 fn installed_preferences_round_trip_through_the_original_electron_records() {
+    let viewer = json!({"path": std::env::temp_dir().join("Viewer.app"), "name":"Viewer"});
     let f = Fixture::new(&[
         ("netcatty_sftp_transfer_pool_idle_ttl_ms_v1", "900000"),
         ("netcatty_show_recent_hosts_v1", "true"),
-        ("netcatty_term_settings_v1", r#"{"future":11,"autoCloseOnExit":false}"#),
+        ("netcatty_close_to_tray_v1", "false"),
+        ("netcatty_global_hotkey_enabled_v1", "true"),
+        ("netcatty_toggle_window_hotkey_v1", ""),
+        ("netcatty.sessionLogApplication", &viewer.to_string()),
+        ("netcatty_term_settings_v1", r#"{"future":11,"autoCloseOnExit":false,"rendererType":"webgl","hibernateReplayChunkBytes":8192,"hibernatePreferWasmSerialize":true,"startupCommandDelayMs":0}"#),
         ("netcatty_term_font_size_v1", "17|19|electron"),
         ("netcatty_sftp_file_associations_v1", r#"{"txt":"builtin-editor","x":{"openerType":"future"}}"#),
         ("netcatty_sftp_default_opener_v1", r#"{"openerType":"builtin-editor"}"#),
@@ -191,8 +196,16 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     let store = open();
     let mut old = SettingsDiskEnvelope::default();
     FileVaultStore::seed_desktop_preferences(&f.0, &mut old).unwrap();
+    assert_eq!(old.settings.extras["systemPrefs"]["showTrayIcon"], false);
+    assert_eq!(old.settings.extras["systemPrefs"]["globalHotkeyEnabled"], false);
+    assert_eq!(old.local_ui["netcatty.sessionLogApplication"]["name"], "Viewer");
+    assert_eq!(old.settings.terminal_settings.extras["hibernateReplayChunkBytes"], 8192);
+    assert_eq!(old.settings.terminal_settings.extras["hibernatePreferWasmSerialize"], true);
+    assert_eq!(old.settings.terminal_settings.startup_command_delay_ms, 0);
     let mut new = old.clone();
     new.settings.show_recent_hosts = false;
+    new.local_ui.get_mut("netcatty.sessionLogApplication").unwrap()["name"] = "Edited".into();
+    new.settings.terminal_settings.extras.insert("hibernatePreferWasmSerialize".into(), false.into());
     new.settings.ai.global_permission_mode = "observer".into();
     new.settings.ai.command_blocklist = Some(vec!["lab-denied".into()]);
     new.settings.ai.show_terminal_selection_action = false;
@@ -224,6 +237,12 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     let mut actual = SettingsDiskEnvelope::default();
     FileVaultStore::seed_desktop_preferences(&f.0, &mut actual).unwrap();
     assert!(actual.settings.terminal_settings.auto_close_on_exit);
+    assert_eq!(actual.settings.terminal_settings.extras["rendererType"], "webgl");
+    assert_eq!(actual.settings.terminal_settings.extras["hibernatePreferWasmSerialize"], false);
+    assert_eq!(actual.local_ui["netcatty.sessionLogApplication"]["name"], "Edited");
+    assert_eq!(read("netcatty_show_tray_icon_v1"), None);
+    assert_eq!(read("netcatty_toggle_window_hotkey_v1").as_deref(), Some(""));
+    assert_eq!(read("netcatty_global_hotkey_enabled_v1").as_deref(), Some("true"));
     assert_eq!(read("netcatty_term_auto_close_exit_migrated_v1"), None);
     assert_eq!(actual.settings.ai.global_permission_mode, "observer");
     assert_eq!(actual.settings.ai.command_blocklist.as_ref().unwrap(), &["lab-denied"]);
@@ -231,8 +250,12 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     assert_eq!(actual.local_ui["cattyReselect"], true);
     assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
     let mut reset = actual.clone();
+    reset.local_ui.remove("netcatty.sessionLogApplication");
+    reset.settings.extras.get_mut("systemPrefs").unwrap()["closeToTray"] = true.into();
     reset.settings.extras.get_mut("sftpExtras").unwrap().as_object_mut().unwrap().remove("idleTtl");
     FileVaultStore::save_desktop_preferences(&f.0, &actual, &reset).unwrap();
+    assert_eq!(read("netcatty.sessionLogApplication"), None);
+    assert_eq!(read("netcatty_show_tray_icon_v1").as_deref(), Some("false"));
     assert_eq!(read("netcatty_ssh_transport_idle_ttl_ms_v1"), None);
     assert_eq!(read("netcatty_sftp_transfer_pool_idle_ttl_ms_v1").as_deref(), Some("900000"));
     for path in ["native-v2", "netcatty-gpui", "desktop-overrides.json", "settings.json", "desktop-state.json"] {
