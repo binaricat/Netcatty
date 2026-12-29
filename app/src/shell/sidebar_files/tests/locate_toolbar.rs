@@ -45,6 +45,23 @@ fn sidebar_toolbar_locates_confirmed_local_path_and_copies_from_overflow() {
     until(&mut ui, "confirmed directory", |ui| {
         ui.debug_bounds("sp-sftp-entry-child").is_some()
     });
+    use crate::chrome::sftp::state::{SftpSortField, SftpSortOrder};
+    assert_eq!(ui.debug_bounds("sp-sftp-entry-child").unwrap().size.height, px(44.));
+    for (header, field) in [
+        ("sftp-col-mod-sidebar", SftpSortField::Modified),
+        ("sftp-col-size-sidebar", SftpSortField::Size),
+        ("sftp-col-kind-sidebar", SftpSortField::Kind),
+        ("sftp-col-owner-sidebar", SftpSortField::Owner),
+        ("sftp-col-name-sidebar", SftpSortField::Name),
+    ] {
+        for order in [SftpSortOrder::Asc, SftpSortOrder::Desc] {
+            click(&mut ui, header);
+            ui.read(|cx| {
+                let tab = shell.read(cx).sftp_state.sidebar.active_tab().unwrap();
+                assert_eq!((tab.sort_field, tab.sort_order), (field, order));
+            });
+        }
+    }
     let (id, terminal, pid, density) = ui.read(|cx| {
         let s = shell.read(cx);
         let (id, path) = s.sidebar_location(cx).expect("paired local browser");
@@ -58,6 +75,7 @@ fn sidebar_toolbar_locates_confirmed_local_path_and_copies_from_overflow() {
         )
     });
     click(&mut ui, "sp-sftp-density");
+    assert_eq!(ui.debug_bounds("sp-sftp-entry-child").unwrap().size.height, px(24.));
     ui.read(|cx| {
         assert_ne!(
             shell

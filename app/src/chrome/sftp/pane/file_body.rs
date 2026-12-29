@@ -5,6 +5,7 @@ mod connection_overlay;
 pub(crate) fn render_sidebar_browser<V: 'static>(
     tokens: &NetcattyTokens,
     state: &SftpWorkspaceState,
+    width: f32,
     editor_label: &str,
     allow_terminal_paths: bool,
     act: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
@@ -23,7 +24,16 @@ pub(crate) fn render_sidebar_browser<V: 'static>(
         )
     });
     let path_editor = render_path_row(tokens, state, side, tab, act.clone(), cx).into_any_element();
-    let (files, overlay) = render_file_body(tokens, state, side, tab, act.clone(), cx);
+    // Keep a usable name track plus the row insets and the pane border.
+    let narrow = width < 120. + COL_MODIFIED_W + COL_SIZE_W + COL_KIND_W + COL_OWNER_W + 34.;
+    let columns = SftpColumnVisibility {
+        modified: !narrow,
+        file_type: !narrow,
+        owner: !narrow,
+        ..Default::default()
+    };
+    let header = render_column_header(tokens, state, side, tab, narrow, act.clone(), cx);
+    let (files, overlay) = render_file_body(tokens, state, side, tab, columns, act.clone(), cx);
     Some((
         path_editor,
         div()
@@ -38,6 +48,7 @@ pub(crate) fn render_sidebar_browser<V: 'static>(
             .when(tab.filter_focus.is_some(), |el| {
                 el.child(render_filter_bar(tokens, side, tab, act.clone(), cx))
             })
+            .child(header)
             .map(|body| {
                 if tab.view_mode == SftpViewMode::Tree {
                     body.child(tree_region().child(files).children(overlay))
@@ -209,6 +220,7 @@ pub(super) fn render_file_body<V: 'static>(
     state: &SftpWorkspaceState,
     side: SftpPaneSide,
     tab: &SftpTabState,
+    column_visibility: SftpColumnVisibility,
     on_action: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> (AnyElement, Option<AnyElement>) {
@@ -289,9 +301,8 @@ pub(super) fn render_file_body<V: 'static>(
         previous.is_none() && side != SftpPaneSide::Sidebar,
         tokens, messages,
     );
-    let column_visibility = state.column_visibility;
     let widths = tab.column_widths;
-    let row_height = if tab.view_mode == SftpViewMode::Tree || side == SftpPaneSide::Sidebar {
+    let row_height = if tab.view_mode == SftpViewMode::Tree {
         SFTP_TREE_ROW_HEIGHT
     } else {
         tab.density.row_height()
@@ -723,4 +734,3 @@ pub(super) fn render_tree_status_row<V: 'static>(
             "sftp.tree.loading"
         }))
 }
-
