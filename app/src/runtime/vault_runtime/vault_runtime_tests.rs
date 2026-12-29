@@ -411,14 +411,19 @@ mod tests {
         assert_ne!(restore_id, &expected.local_restore_id);
         assert_eq!(Uuid::parse_str(restore_id.as_deref().unwrap()).unwrap().get_version_num(), 4);
         expected.local_restore_id.clone_from(restore_id);
-        // Version backups include the four Vault preferences even for an old profile.
-        let preferences = serde_json::json!({
-            "hostClickBehavior": "connect", "showOnlyUngroupedHostsInRoot": false,
-            "showRecentHosts": true, "showSftpTab": true,
-        });
-        expected.payload.settings = Some(serde_json::from_value(preferences.clone()).unwrap());
-        expected.payload.raw_settings_json = Some(preferences);
-        assert_eq!(store.load_snapshot().unwrap(), expected);
+        // Restore inherits omitted preferences from the protective snapshot.
+        let mut restored = store.load_snapshot().unwrap();
+        let preferences = restored.payload.raw_settings_json.take().unwrap();
+        assert_eq!(preferences["hostClickBehavior"], "connect");
+        assert_eq!(preferences["showOnlyUngroupedHostsInRoot"], false);
+        assert_eq!(preferences["showRecentHosts"], true);
+        assert_eq!(preferences["showSftpTab"], true);
+        assert_eq!(preferences["terminalFontSize"], 14.0);
+        assert_eq!(preferences["terminalSettings"]["scrollback"], 3000);
+        assert_eq!(preferences["defaultProxyProfileId"], "");
+        assert_eq!(preferences["ai"], serde_json::json!({"providers":[]}));
+        assert_eq!(restored.payload.settings.take(), Some(serde_json::from_value(preferences).unwrap()));
+        assert_eq!(restored, expected);
         let saved = reopened.find_domain_host("old").unwrap();
         assert_eq!(reopened.load_secret("host:password:old").unwrap().as_deref(), Some(markers[0]));
         assert_eq!(reopened.host_proxy_password("old", saved.proxy_config.as_ref().unwrap()).unwrap().as_deref(), Some(markers[1]));
