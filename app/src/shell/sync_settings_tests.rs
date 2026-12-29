@@ -1092,12 +1092,13 @@ fn chat_sync_reads_saved_drive_before_opt_in_without_crdt() {
         assert!(state.sync_auto_enabled && !state.sync_convergent_enabled && !state.sync_chat_history);
     });
     scroll_click(&mut ui, "sync-chat-history");
-    wait(&mut ui, "failed read", |ui| ui.update(|_, cx| view.read(cx).state.sync_last_status != "Ready"));
+    wait_for_control(&mut ui, "sync-chat-error");
     ui.update(|_, cx| assert_eq!(view.read(cx).state.sync_last_status,
         crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.invalidResponse")));
     assert!(!enabled());
     scroll_click(&mut ui, "sync-chat-history");
     wait(&mut ui, "saved Drive credentials should allow opt-in", |ui| ui.update(|_, cx| view.read(cx).state.sync_chat_history));
+    assert!(ui.debug_bounds("sync-chat-error").is_none());
     assert!(server.is_finished() && enabled());
     io.block_on(server).unwrap();
     let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();

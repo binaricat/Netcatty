@@ -9,7 +9,7 @@ use netcatty_domain::DomainError;
 
 impl SettingsWindowView {
     fn chat_sync_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        crate::chrome::overlays::toast_error(message.clone(), None);
+        self.state.sync_chat_error = Some(message.clone());
         self.state.sync_last_status = message;
         cx.notify();
     }
@@ -49,6 +49,7 @@ impl SettingsWindowView {
                 return;
             }
         };
+        self.state.sync_chat_error = None;
         self.state.sync_chat_loading = true;
         let profile_dir = settings.root_dir().to_owned();
         let task = TokioRuntime::spawn(cx, async move {

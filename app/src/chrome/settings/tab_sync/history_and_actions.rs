@@ -271,6 +271,10 @@ pub(super) fn render_sync_status_and_backups(
             ).when(view.state.sync_chat_loading, |row| {
                 row.child(div().text_size(px(12.)).text_color(tokens.primary)
                     .child(messages.text("cloudSync.aiSessions.checking")))
+            }).when_some(view.state.sync_chat_error.clone(), |row, reason| {
+                row.child(div().debug_selector(|| "sync-chat-error".into())
+                    .text_size(px(12.)).line_height(px(16.)).text_color(tokens.destructive)
+                    .child(reason))
             }))
             .child(
                 render_toggle(
