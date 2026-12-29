@@ -53,6 +53,16 @@ fn only_the_selected_manifest_resumes_a_pending_first_launch() {
     fs::rename(db.join("MANIFEST-000006"), db.join("MANIFEST-000007")).unwrap();
     assert_eq!(pending.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
     assert_eq!(fs::read(db.join("CURRENT")).unwrap(), b"MANIFEST-000007\n");
+
+    fs::remove_file(db.join("MANIFEST-000007")).unwrap();
+    let mut pending = Box::pin(wait_for_manifest(&temp.0));
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::rename(&db, temp.0.join("aside")).unwrap();
+    fs::create_dir(&db).unwrap();
+    fs::write(db.join("CURRENT"), b"MANIFEST-000009\n").unwrap();
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    fs::write(db.join("MANIFEST-000009"), b"restored").unwrap();
+    assert_eq!(pending.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
 }
 
 #[cfg(unix)]
