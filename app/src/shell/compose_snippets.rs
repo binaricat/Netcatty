@@ -417,7 +417,8 @@ impl NetcattyShell {
                             .iter_mut()
                             .find(|r| r.id == live_run_id)
                         {
-                            sync_script_run_item(row, &summary, &activity);
+                            let status = UiScriptRunStatus::from_run(summary.status, &live_run);
+                            sync_script_run_item(row, status, &summary, &activity);
                             cx.notify();
                         }
                     })
@@ -439,8 +440,8 @@ impl NetcattyShell {
             let _ = shell.update(cx, |shell, cx| {
                 shell.active_script_handles.remove(&run_id);
                 let (status, error) = match &summary {
-                    Ok(summary) => (summary.status, summary.error.clone()),
-                    Err(error) => (TransportScriptRunStatus::Failed, Some(error.to_string())),
+                    Ok(summary) => (UiScriptRunStatus::from_run(summary.status, &waiter), summary.error.clone()),
+                    Err(error) => (UiScriptRunStatus::Failed, Some(error.to_string())),
                 };
                 shell.finish_script_run(&session_for_queue, &run_id, status, error, cx);
                 let row = shell
@@ -454,10 +455,10 @@ impl NetcattyShell {
                 };
                 match summary {
                     Ok(summary) => {
-                        sync_script_run_item(row, &summary, &activity);
+                        sync_script_run_item(row, status, &summary, &activity);
                     }
                     Err(error) => {
-                        row.status = UiScriptRunStatus::Stopped;
+                        row.status = UiScriptRunStatus::Failed;
                         let msg = error.to_string();
                         row.error = Some(msg.clone());
                         row.output_preview = msg;
@@ -537,7 +538,7 @@ impl NetcattyShell {
         &mut self,
         session_id: &str,
         run_id: &str,
-        status: TransportScriptRunStatus,
+        status: UiScriptRunStatus,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -552,15 +553,12 @@ impl NetcattyShell {
         }
         self.connect_runs.remove(session_id);
         match status {
-            TransportScriptRunStatus::Completed => self.continue_connect_scripts(session_id, cx),
-            TransportScriptRunStatus::Failed if error.as_deref() == Some(netcatty_transport::script_runner::STOP_REASON) => {
-                self.script_triggers.queue_connect_scripts(session_id, Vec::new());
-            }
-            TransportScriptRunStatus::Failed => {
+            UiScriptRunStatus::Completed => self.continue_connect_scripts(session_id, cx),
+            UiScriptRunStatus::Failed => {
                 self.script_triggers.queue_connect_scripts(session_id, Vec::new());
                 toast_error(error.unwrap_or_else(|| "Script failed".into()), None);
             }
-            TransportScriptRunStatus::Cancelled | TransportScriptRunStatus::Running | TransportScriptRunStatus::Paused => {
+            UiScriptRunStatus::Stopped | UiScriptRunStatus::Running | UiScriptRunStatus::Paused => {
                 self.script_triggers.queue_connect_scripts(session_id, Vec::new());
             }
         }
@@ -621,19 +619,26 @@ fn output_trigger_bindings(
         .collect()
 }
 
+impl UiScriptRunStatus {
+    pub(super) fn from_run(status: TransportScriptRunStatus, run: &ScriptRunHandle) -> Self {
+        match status {
+            TransportScriptRunStatus::Running => Self::Running,
+            TransportScriptRunStatus::Paused => Self::Paused,
+            TransportScriptRunStatus::Completed => Self::Completed,
+            TransportScriptRunStatus::Failed if run.was_stopped() => Self::Stopped,
+            TransportScriptRunStatus::Cancelled => Self::Stopped,
+            TransportScriptRunStatus::Failed => Self::Failed,
+        }
+    }
+}
+
 fn sync_script_run_item(
     row: &mut crate::chrome::side_panel::state::ScriptRunItem,
+    status: UiScriptRunStatus,
     summary: &netcatty_transport::script_runner::ScriptRunSummary,
     activity: &netcatty_transport::script_runner::ScriptActivity,
 ) {
-    row.status = match summary.status {
-        TransportScriptRunStatus::Running => UiScriptRunStatus::Running,
-        TransportScriptRunStatus::Paused => UiScriptRunStatus::Paused,
-        TransportScriptRunStatus::Completed => UiScriptRunStatus::Completed,
-        TransportScriptRunStatus::Failed | TransportScriptRunStatus::Cancelled => {
-            UiScriptRunStatus::Stopped
-        }
-    };
+    row.status = status;
     row.started_at = summary.started_at;
     row.ended_at = summary.ended_at;
     row.operations = activity.operations;
@@ -646,7 +651,7 @@ fn sync_script_run_item(
         )
     });
     row.waiting_for = activity.waiting_for.clone();
-    row.error = summary.error.clone();
+    row.error = summary.error.clone().filter(|_| status == UiScriptRunStatus::Failed);
     row.logs = summary.logs.iter().map(|l| l.message.clone()).collect();
     let end = summary.ended_at.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     row.elapsed = format!(

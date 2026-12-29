@@ -794,13 +794,8 @@ impl SidePanelState {
             }
             SidePanelAction::ScriptsRowMenu(_, _) => {}
             SidePanelAction::ScriptsRunSnippet(_) => {}
-            SidePanelAction::ScriptsStopRun(run_id) => {
-                if let Some(run) = self.scripts.runs.iter_mut().find(|r| r.id == run_id) {
-                    run.status = ScriptRunStatus::Stopped;
-                    run.output_preview = "Terminated by user (SIGINT)".to_string();
-                    self.scripts.status_notice = Some(format!("Stopped {}", run.name));
-                }
-            }
+            // The run subscription reports whether stop won the race with completion.
+            SidePanelAction::ScriptsStopRun(_) => {}
             SidePanelAction::ScriptsTogglePauseRun(run_id) => {
                 if let Some(run) = self.scripts.runs.iter_mut().find(|r| r.id == run_id) {
                     run.status = match run.status {

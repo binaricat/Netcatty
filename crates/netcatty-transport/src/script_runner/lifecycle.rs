@@ -344,6 +344,7 @@ mod tests {
         handle.stop();
         assert_eq!(handle.status(), ScriptRunStatus::Failed);
         let immediate = handle.summary();
+        assert!(handle.was_stopped());
         assert_eq!(immediate.error.as_deref(), Some("Stopped by user"));
         assert!(immediate.ended_at.is_some());
         assert!(!handle.shared.settled.load(std::sync::atomic::Ordering::SeqCst));
@@ -354,6 +355,18 @@ mod tests {
         assert_eq!(settled.error.as_deref(), Some("Stopped by user"));
         assert_eq!(settled.ended_at, immediate.ended_at);
         assert_eq!(handle.status(), ScriptRunStatus::Failed);
+        assert!(handle.was_stopped());
+    }
+
+    #[tokio::test]
+    async fn a_script_error_is_not_a_stop_even_if_the_message_matches() {
+        let runner = ScriptRunner::default();
+        let handle = start(&runner, "run-error", "sess-error", "throw new Error('Stopped by user');");
+        let result = handle.wait().await;
+        assert_eq!(result.status, ScriptRunStatus::Failed);
+        assert!(result.error.unwrap().contains("Stopped by user"));
+        handle.stop();
+        assert!(!handle.was_stopped());
     }
 
     #[tokio::test]
