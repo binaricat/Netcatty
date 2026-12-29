@@ -42,6 +42,23 @@ pub(crate) struct HttpServerState {
     pub(crate) in_flight: Arc<AtomicUsize>,
 }
 
+// Disabling or rebinding a listener drops the dispatch future mid-call.
+// The private listener and its idle watchdog still share these counters.
+struct InFlight<'a> {
+    state: &'a HttpServerState,
+    sid: &'a str,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.state.sessions.write().get_mut(self.sid) {
+            session.in_flight -= 1;
+            session.last_activity = Instant::now();
+        }
+        self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct ParsedHttpRequest {
     method: String,
     path: String,
@@ -521,14 +538,11 @@ pub(crate) async fn serve_http_connection(
                     continue;
                 }
                 state.in_flight.fetch_add(1, Ordering::SeqCst);
+                let request = InFlight { state: &state, sid: &sid };
 
                 // JSON-RPC notifications (no "id") return 202 Accepted.
                 if id.is_none() || method == "notifications/initialized" {
-                    if let Some(sess) = state.sessions.write().get_mut(&sid) {
-                        sess.in_flight = sess.in_flight.saturating_sub(1);
-                        sess.last_activity = Instant::now();
-                    }
-                    state.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    drop(request);
                     write_http_response(&mut writer, 202, "Accepted", &[], &[], close).await?;
                     if close {
                         break;
@@ -692,12 +706,8 @@ pub(crate) async fn serve_http_connection(
                     }),
                 };
 
-                if let Some(sess) = state.sessions.write().get_mut(&sid) {
-                    sess.in_flight = sess.in_flight.saturating_sub(1);
-                    sess.last_activity = Instant::now();
-                }
-                state.in_flight.fetch_sub(1, Ordering::SeqCst);
                 *state.last_activity.write() = Instant::now();
+                drop(request);
 
                 let bytes = serde_json::to_vec(&response_json).unwrap_or_default();
                 write_http_response(&mut writer, 200, "OK", &[], &bytes, close).await?;
