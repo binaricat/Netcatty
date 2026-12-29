@@ -675,6 +675,25 @@ mod tests {
     }
 
     #[test]
+    fn chat_deletion_ignores_local_binding_but_keeps_new_messages() {
+        let mut chat = json!({
+            "id":"chat", "scope":{"type":"terminal","targetId":"local-2"},
+            "scopeOrigin":{"type":"terminal","hostIds":["original"]},
+            "messages":[{"id":"one","role":"user","content":"hello"}]
+        });
+        let payload = |rows| SyncPayload { ai_sessions: Some(rows), ..Default::default() };
+        let base = payload(strip_ai_session_payload_for_sync(std::slice::from_ref(&chat)));
+        let deleted = payload(vec![]);
+        let merge = |l, r| merge_sync_payloads(Some(&base), l, r, MergeSyncPayloadsOptions::default())
+            .payload.ai_sessions.unwrap();
+        let stale = payload(vec![chat.clone()]);
+        assert!(merge(&stale, &deleted).is_empty());
+        assert!(merge(&deleted, &stale).is_empty());
+        chat["messages"].as_array_mut().unwrap().push(json!({"id":"two","role":"user","content":"new"}));
+        assert_eq!(merge(&payload(vec![chat.clone()]), &deleted), vec![chat]);
+    }
+
+    #[test]
     fn ai_session_append_only_merge_and_sanitization_match_official() {
         let msg = |id: &str, ts: i64| json!({ "id": id, "role": "user", "content": id, "timestamp": ts });
         let sess = |id: &str, upd: i64, msgs: Value| json!({

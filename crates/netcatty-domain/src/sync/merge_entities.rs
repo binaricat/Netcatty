@@ -444,8 +444,11 @@ pub(super) fn merge_ai_session_arrays(
             }
             continue;
         }
+        // A device-local binding is not an edit to the shared chat. Compare
+        // the same representation that was saved as the cloud baseline.
+        let portable = |row: &Value| strip_ai_session_payload_for_sync(std::slice::from_ref(row));
         if let (Some(b), Some(l), None) = (base_item, local_item, remote_item) {
-            let local_changed = json_fingerprint(l) != json_fingerprint(b);
+            let local_changed = l != b && portable(l) != portable(b);
             if local_changed || options.preserve_deletions {
                 merged.push(l.clone());
                 if local_changed {
@@ -456,7 +459,7 @@ pub(super) fn merge_ai_session_arrays(
             continue;
         }
         if let (Some(b), None, Some(r)) = (base_item, local_item, remote_item) {
-            let remote_changed = json_fingerprint(r) != json_fingerprint(b);
+            let remote_changed = r != b && portable(r) != portable(b);
             if remote_changed || options.preserve_deletions {
                 merged.push(r.clone());
                 if remote_changed {
