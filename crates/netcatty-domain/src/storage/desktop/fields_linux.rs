@@ -12,6 +12,12 @@ impl Fields {
         Self
     }
 
+    pub(super) fn initialize_fresh() {
+        // The blocking D-Bus client owns its runtime. Non-secret edits still
+        // work without a keyring; seal() will fail closed on every secret write.
+        let _ = std::thread::spawn(super::first_run::credentials::initialize_fresh).join();
+    }
+
     pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
         refresh.then(|| profile_key().is_ok())
     }

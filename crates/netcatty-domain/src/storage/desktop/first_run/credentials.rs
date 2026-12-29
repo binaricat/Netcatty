@@ -224,6 +224,34 @@ fn unavailable() -> DomainError {
 }
 
 #[cfg(target_os = "linux")]
+pub(in crate::storage::desktop) fn initialize_fresh() -> Result<(), DomainError> {
+    use secret_service::{blocking::SecretService, EncryptionType};
+    // Only the exclusive creator of a new profile may provision an item.
+    // A failed read, an existing wallet or a locked collection is not consent.
+    if !kwallet_passwords()?.is_empty() {
+        return Ok(());
+    }
+    let service = SecretService::connect(EncryptionType::Dh).map_err(|_| unavailable())?;
+    let attributes = [
+        ("application", ELECTRON_NAME),
+        ("xdg:schema", CHROME_SAFE_STORAGE_SCHEMA),
+    ];
+    let items = service.search_items(attributes.into()).map_err(|_| unavailable())?;
+    if !items.locked.is_empty() || !items.unlocked.is_empty() {
+        return Ok(());
+    }
+    let collection = service.get_default_collection().map_err(|_| unavailable())?;
+    if collection.is_locked().map_err(|_| unavailable())? {
+        return Err(unavailable());
+    }
+    let random = Zeroizing::new(rand::random::<[u8; 16]>());
+    let password = Zeroizing::new(BASE64.encode(&*random));
+    collection.create_item("Chromium Safe Storage", attributes.into(), password.as_bytes(), false, "text/plain")
+        .map_err(|_| unavailable())?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub(in crate::storage::desktop) fn profile_key() -> Result<Zeroizing<[u8; 16]>, DomainError> {
     // Never select a write key by trial decryption or by the display label
     // (libsecret labels Netcatty's own item "Chromium Safe Storage").
