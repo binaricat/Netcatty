@@ -214,6 +214,65 @@ fn keyboard_grab_forwards_escape_to_the_remote_and_skips_shell_overlay_dismissal
 }
 
 #[::core::prelude::v1::test]
+fn keyboard_grab_preserves_bounds_and_fullscreen_top_edge_reveal() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, _shell, mut ui, sid, _stop) = connected_vnc(root.path());
+    ui.update(|w, _| w.activate_window());
+    settle_until(&mut ui, "fullscreen window active", |ui| ui.update(|w, _| w.is_window_active()));
+    let tick = |ui: &mut VisualTestContext, n| {
+        ui.run_until_parked();
+        ui.cx.background_executor.advance_clock(Duration::from_millis(n));
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+    };
+    let pointer = |ui: &mut VisualTestContext, y| {
+        ui.simulate_mouse_move(point(px(150.), px(y)), None, Default::default());
+    };
+    let bounds = |ui: &mut VisualTestContext| {
+        (ui.debug_bounds("remote-desktop-pane").unwrap(),
+         ui.debug_bounds("remote-desktop-canvas-area").unwrap())
+    };
+    let windowed = bounds(&mut ui);
+    for active in [true, false, true] {
+        click(&mut ui, "rd-keys-grab");
+        assert_eq!(ui.read(|cx| keyboard_grab_active(&sid, cx)), active);
+        assert_eq!(bounds(&mut ui), windowed);
+    }
+
+    click(&mut ui, "rd-fullscreen-btn");
+    tick(&mut ui, 1);
+    assert!(ui.update(|w, _| w.is_fullscreen()));
+    assert!(ui.read(|cx| keyboard_grab_active(&sid, cx)));
+    let fullscreen = bounds(&mut ui);
+    assert_eq!(fullscreen.1.origin.y, px(0.));
+    for y in [0., 1.] {
+        pointer(&mut ui, y);
+        tick(&mut ui, 319);
+        assert!(ui.debug_bounds("rd-fullscreen-pin").is_none());
+        tick(&mut ui, 1);
+        assert!(ui.debug_bounds("rd-fullscreen-pin").is_some());
+        assert_eq!(bounds(&mut ui), fullscreen);
+        pointer(&mut ui, 150.);
+        tick(&mut ui, 180);
+        assert!(ui.debug_bounds("rd-fullscreen-pin").is_none());
+    }
+
+    pointer(&mut ui, 3.);
+    tick(&mut ui, 160);
+    pointer(&mut ui, 0.);
+    tick(&mut ui, 159);
+    assert!(ui.debug_bounds("rd-fullscreen-pin").is_none());
+    tick(&mut ui, 1);
+    assert!(ui.debug_bounds("rd-fullscreen-pin").is_some());
+    assert!(ui.read(|cx| keyboard_grab_active(&sid, cx)));
+    for active in [false, true] {
+        click(&mut ui, "rd-keys-grab");
+        assert_eq!(ui.read(|cx| keyboard_grab_active(&sid, cx)), active);
+        assert_eq!(bounds(&mut ui), fullscreen);
+    }
+}
+
+#[::core::prelude::v1::test]
 fn fullscreen_reveal_does_not_resize_canvas_or_steal_drags() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui, sid, _stop) = connected_vnc(root.path());

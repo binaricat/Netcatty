@@ -259,6 +259,7 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
 
     div()
         .id("remote-desktop-pane")
+        .debug_selector(|| "remote-desktop-pane".into())
         .key_context(if session_ui.grab.active() {
             "RemoteDesktopPane remote_desktop_canvas remote_desktop_capture"
         } else {
@@ -276,10 +277,6 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&pane_focus_click, cx);
-        })
-        // Active Keyboard Grab border ring (`ring-2 ring-inset ring-primary/80`)
-        .when(session_ui.grab.active(), |this| {
-            this.border_2().border_color(tokens.primary.alpha(0.80))
         })
         // Escape dismissal across open popovers, dialogs, snip overlay, and AI preemption (`rdplug-032`/`081`/`092`/`094`/`096`)
         .capture_key_down({
@@ -544,6 +541,24 @@ pub fn render_remote_desktop_pane<V: 'static>(input_owner: gpui_kit::WindowId,
                 &session_ui,
                 cx,
             ))
+        })
+        // Paint the grab ring over the canvas without changing layout or hitboxes.
+        // Deferred fullscreen controls and popovers still paint above this layer.
+        .when(session_ui.grab.active(), |this| {
+            let color = tokens.primary.alpha(0.80);
+            this.child(gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_quad(gpui_kit::quad(
+                        bounds,
+                        px(0.),
+                        gpui_kit::transparent_black(),
+                        px(2.),
+                        color,
+                        gpui_kit::BorderStyle::Solid,
+                    ));
+                },
+            ).absolute().inset_0())
         })
 }
 
