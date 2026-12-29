@@ -50,7 +50,6 @@ impl NetcattyShell {
             return;
         }
         let primary = self.window_role == ShellWindowRole::Primary;
-        self.start_desktop_history(cx);
         self.sidepanel_controller = LiveSidePanelController::for_profile(
             self.trusted_host_keys.clone(),
             self.settings_runtime.as_ref().map(|s| s.root_dir()),

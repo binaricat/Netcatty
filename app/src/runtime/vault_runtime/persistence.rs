@@ -142,22 +142,6 @@ impl VaultRuntime {
         Self::open_with_provider_keys(self.store.clone(),self.secrets.clone(),self.provider_keys.clone())
     }
 
-    pub(crate) fn refresh_desktop_history(&mut self) -> Result<(), DomainError> {
-        let latest = self.store.load_snapshot()?;
-        for snapshot in [&mut self.snapshot, &mut *self.last_saved.lock()] {
-            snapshot.payload.ai_sessions.clone_from(&latest.payload.ai_sessions);
-            snapshot.desktop_history_import.clone_from(&latest.desktop_history_import);
-            for log in &mut snapshot.connection_logs {
-                if log.terminal_data.is_none() {
-                    if let Some(saved) = latest.connection_logs.iter().find(|entry| entry.id == log.id) {
-                        log.terminal_data.clone_from(&saved.terminal_data);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Apply only the device override, without materializing inherited connection fields.
     pub(crate) fn enable_network_device(&mut self, expected: &Host) -> Result<bool, DomainError> {
         let mut applied = false;

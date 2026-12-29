@@ -1,5 +1,5 @@
-//! Chromium owns the original databases. Only the app's own origin and
-//! explicitly supported keys are projected into the native profile.
+//! macOS shares the installed profile. Linux and Windows import a read-only snapshot. Chromium and GPUI must not have concurrent
+//! writers. Only the app's own origin and explicitly supported keys are used.
 use super::*;
 use serde_json::{json, Value};
 #[cfg(target_os = "macos")]
@@ -9,10 +9,6 @@ mod ai;
 pub(super) mod backups;
 mod chat;
 mod completions;
-mod deferred;
-mod history;
-#[cfg(any(target_os = "linux", windows))]
-mod mounted;
 pub(super) mod browser;
 pub(super) mod address_book;
 #[cfg(any(target_os = "linux", windows))]
@@ -204,7 +200,7 @@ impl Desktop {
         seed: &PreferenceSeed,
         choose_shared: impl FnOnce() -> bool,
     ) -> Result<Option<Arc<Self>>, DomainError> {
-        let db = Db::open_at(&root, local)?;
+        let db = Db::open(&root)?;
         let reader = db.startup()?;
         check_vault_apply(reader.read(APPLY_IN_PROGRESS)?)?;
         let mut partial = false;
@@ -341,11 +337,7 @@ impl Desktop {
             *doc = store.read_json(&fs::read(path).map_err(|_| invalid())?)?;
             return Ok(());
         }
-        if indexed_db::exists(&self.root) && ACTIVE.get().is_some_and(|(local, _)| local == store.root_dir()) {
-            self.recover_history_without_indexed_db(doc, &mut false)?;
-            store.defer_history(&self.root, doc)?;
-            FileVaultStore::write_atomic(&path, &store.native_bytes(doc.clone())?)?;
-        } else if self.read_history(doc)? {
+        if self.read_history(doc)? {
             // Persist only native history before attaching any shared records.
             // The atomic rename is also the import marker; no second database
             // commit or contact with the original storage is required.
@@ -579,16 +571,13 @@ impl FileVaultStore {
         choose_shared: impl FnOnce() -> bool,
         stores: impl FnOnce() -> (Arc<dyn SecretStore>, Arc<dyn SecretStore>),
     ) -> Result<bool, DomainError> {
-        if !db::attached(&local)? && local.join(VAULT_FILE_NAME).try_exists().map_err(|_| invalid())? && !choose_shared() {
-            return Ok(false);
-        }
         if !db::installed(&root, &local)? {
             remember_update_opt_out(&root, &local);
             browser::remember_source(&root, &local);
             return Ok(false);
         }
         let (system, other) = stores();
-        let attached = if let Some(data) = Desktop::open_with_seed(root.clone(), &local, system, other, &INITIAL_SETTINGS, || true)? {
+        let attached = if let Some(data) = Desktop::open_with_seed(root.clone(), &local, system, other, &INITIAL_SETTINGS, choose_shared)? {
             // A read-only session may never write a history sidecar. Remember
             // attachment without manufacturing history or touching either vault.
             if !db::attached(&local)? {
@@ -612,7 +601,6 @@ impl FileVaultStore {
     /// Recompute on every attachment. A local edit does not prove that
     /// records outside the current projection have been recovered.
     pub fn desktop_import_incomplete(root: &Path) -> bool {
-        if history::pending(root) { return true; }
         if let Some(data) = active(root) {
             return data.incomplete.load(std::sync::atomic::Ordering::Acquire);
         }

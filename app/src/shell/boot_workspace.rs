@@ -872,7 +872,6 @@ impl NetcattyShell {
             session_name_dialog: None,
             host_context_menu: None,
             app_locked,
-            desktop_history_started: false,
             startup_landing: Default::default(),
             pending_deep_links: if !offline && window_role == ShellWindowRole::Primary
                 && std::env::var_os("NETCATTY_UI_TEST_PROFILE").is_none()

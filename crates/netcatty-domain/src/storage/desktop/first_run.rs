@@ -150,8 +150,7 @@ impl FileVaultStore {
         initial: impl FnOnce() -> VaultSnapshot,
         confirm_start: impl FnOnce(usize) -> bool,
     ) -> Result<Option<DesktopImport>, DomainError> {
-        if self.mounted() { return Ok(None); }
-        let retry = !mounted::selected(&self.root_dir) && Self::desktop_import_incomplete(&self.root_dir)
+        let retry = Self::desktop_import_incomplete(&self.root_dir)
             && self.vault_file_path().is_file() && self.root_dir.join(SETTINGS_FILE_NAME).is_file()
             && !self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?;
         if retry {
@@ -163,8 +162,6 @@ impl FileVaultStore {
     }
 
     fn needs_initial_import(&self) -> Result<bool, DomainError> {
-        if self.mounted() { return Ok(false); }
-        if mounted::selected(&self.root_dir) { return Ok(true); }
         for name in [SETTINGS_FILE_NAME, health::RECEIPT] {
             if self.root_dir.join(name).try_exists().map_err(|_| invalid())? {
                 return Ok(false);
@@ -232,10 +229,7 @@ impl FileVaultStore {
             None => unlocked(root),
         };
         let prefs = self.root_dir.join(SETTINGS_FILE_NAME);
-        let direct = !retry && self.root_dir == root.join("native-v2") && self.device.is_some();
-        let linked = direct && mounted::selected(&self.root_dir);
         let fresh = || -> Result<bool, DomainError> {
-            if linked { return Ok(!self.root_dir.join(VAULT_FILE_NAME).try_exists().map_err(|_| invalid())?); }
             if retry {
                 return Ok(Self::desktop_import_incomplete(&self.root_dir)
                     && !self.root_dir.join(health::RECEIPT).try_exists().map_err(|_| invalid())?);
@@ -262,13 +256,12 @@ impl FileVaultStore {
             Err(_) if retry => return Ok(None),
             Err(_) => return Err(invalid()),
         };
-        if !direct && has_indexed_db && !indexed_db::exists(root) {
+        if has_indexed_db && !indexed_db::exists(root) {
             if retry { return Ok(None); }
             return Err(invalid());
         }
         let current = root.join("Local Storage/leveldb/CURRENT");
         if !current.try_exists().map_err(|_| invalid())? {
-            if linked { return Err(invalid()); }
             // An incomplete database is not a fresh install. Do not let a
             // normal boot (or a bookmarks-only import) mask a later retry.
             if root.join("Local Storage/leveldb").try_exists().map_err(|_| invalid())?
@@ -326,14 +319,15 @@ impl FileVaultStore {
         }
         // Never wait for Chromium with the native write lock or another
         // database held. Reopen under the actual read locks for the import.
+        #[cfg(target_os = "linux")]
         if !retry {
-            indexed_db::wait_for_handoff(root, !direct && has_indexed_db).map_err(|_| invalid())?;
+            indexed_db::wait_for_handoff(root, has_indexed_db).map_err(|_| invalid())?;
         }
         let _guard = self.write_lock()?;
         if !fresh()? {
             return Ok(None);
         }
-        if !authorized()? || (!direct && has_indexed_db && !indexed_db::exists(root)) {
+        if !authorized()? || (has_indexed_db && !indexed_db::exists(root)) {
             if retry { return Ok(None); }
             return Err(invalid());
         }
@@ -346,7 +340,6 @@ impl FileVaultStore {
             Err(_) => return Err(invalid()),
         };
         if rows.is_empty() && !indexed_db::exists(root) && !browser::has_bookmarks(root) {
-            if linked { return Err(invalid()); }
             return Ok(None);
         }
         let data = Desktop {
@@ -370,11 +363,7 @@ impl FileVaultStore {
                 persistent_mcp_enabled(&data.db, &envelope, root, dirs::config_dir().as_deref());
         }
         let mut doc = serde_json::to_value(initial()).map_err(|_| invalid())?;
-        if direct && has_indexed_db {
-            data.recover_history_without_indexed_db(&mut doc, &mut partial)?;
-        } else {
-            data.recover_history(&mut doc, &mut partial)?;
-        }
+        data.recover_history(&mut doc, &mut partial)?;
         let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
         collections::load(&data.db, &mut snapshot.payload, &mut partial);
         let groups = collections::groups(&data.db, &mut partial);
@@ -418,7 +407,7 @@ impl FileVaultStore {
             || report.skipped_proxies != 0 || payload.custom_groups.len() != group_count;
         terminal::recover_host_preferences(&data.db, &payload.hosts, &mut envelope, &mut partial)?;
         let forwards = data.db.records("netcatty_port_forwarding_v1", &mut partial).unwrap_or_default();
-        let path_secrets = if linked { None } else { data.db.optional(crate::default_key_passphrases::ELECTRON_STORAGE_KEY, &mut partial) };
+        let path_secrets = data.db.optional(crate::default_key_passphrases::ELECTRON_STORAGE_KEY, &mut partial);
         let passphrases = credentials::open_file_passphrases(root, path_secrets.as_deref(), self.device.is_some(), &mut partial)?;
         let mut ai = serde_json::Map::new();
         for &(name, field) in electron::AI {
@@ -429,9 +418,7 @@ impl FileVaultStore {
             else { partial = true; continue };
             if !value.is_null() { ai.insert(field.into(), value); }
         }
-        if !linked || !prefs.try_exists().map_err(|_| invalid())? {
-            credentials::reprotect_ai(root, Value::Object(ai), &mut envelope, self.device.as_ref(), &mut partial)?;
-        }
+        credentials::reprotect_ai(root, Value::Object(ai), &mut envelope, self.device.as_ref(), &mut partial)?;
         let original_flags: BTreeMap<_, _> = forwards.iter().filter_map(|row| {
             Some((row["id"].as_str()?.to_owned(), (row["autoStart"].as_bool(), row["autoReconnect"].as_bool())))
         }).collect();
@@ -458,16 +445,6 @@ impl FileVaultStore {
             }
         }
         let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
-        if direct {
-            inherit_update_opt_out(root, &mut envelope);
-            if let Some((record, verifier)) = authorization {
-                envelope.settings.app_lock_enabled = true;
-                envelope.app_lock_verifier = Some(verifier);
-                envelope.settings.extras.insert("appLockTimeoutMinutes".into(), record["timeoutMinutes"].clone());
-            }
-            self.mount(root, doc, envelope, partial, passphrases)?;
-            return Ok(Some(report));
-        }
         self.publish_import(root, doc, envelope, passphrases, partial, retry, authorization.as_ref(), authorized)?;
         if retry && Self::desktop_import_incomplete(&self.root_dir) { return Ok(None); }
         Ok(Some(report))

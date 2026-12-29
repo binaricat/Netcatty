@@ -145,7 +145,6 @@ fn merge(field: &str, base: &Value, current: &mut Value, recovered: &Value) -> b
 
 impl FileVaultStore {
     pub fn desktop_import_incomplete(root: &Path) -> bool {
-        if history::pending(root) || mounted::incomplete(root) { return true; }
         [PARTIAL, REPAIR].iter().any(|name| {
             !matches!(root.join(name).symlink_metadata(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound)

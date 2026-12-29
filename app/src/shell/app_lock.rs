@@ -89,7 +89,6 @@ impl NetcattyShell {
             self.quick_connect.open = false;
             self.maybe_schedule_auto_system_unlock(cx);
         } else {
-            self.start_desktop_history(cx);
             self.restore_sync_session(cx);
             self.last_auto_prompted_lock_epoch = None;
             self.app_lock_state.reset_transient_on_unlock();

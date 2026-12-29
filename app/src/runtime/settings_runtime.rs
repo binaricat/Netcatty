@@ -132,11 +132,7 @@ impl SettingsRuntime {
             #[allow(unused_mut)]
             let mut initial = SettingsDiskEnvelope::default();
             #[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
-            if let Some(base) = netcatty_domain::FileVaultStore::mounted_settings(&root_dir) {
-                initial = base;
-            } else {
-                netcatty_domain::FileVaultStore::seed_update_opt_out(&root_dir, &mut initial);
-            }
+            netcatty_domain::FileVaultStore::seed_update_opt_out(&root_dir, &mut initial);
             #[cfg(target_os="macos")]
             {
                 netcatty_domain::FileVaultStore::seed_desktop_preferences(&root_dir, &mut initial)?;

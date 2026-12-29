@@ -40,8 +40,6 @@ impl FileVaultStore {
         fallback
     }
     pub(super) fn current_doc(&self) -> Result<Value, DomainError> {
-        #[cfg(any(target_os = "linux", windows))]
-        if let Some(doc) = self.mounted_doc()? { return Ok(doc); }
         let (doc, _fresh) = match fs::read(self.vault_file_path()) {
             Ok(bytes) => (self.read_json(&bytes)?, false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -63,8 +61,6 @@ impl FileVaultStore {
         Ok(doc)
     }
     pub(super) fn write_json(&self, json: Value) -> Result<(), DomainError> {
-        #[cfg(any(target_os = "linux", windows))]
-        if self.mounted() { return self.write_mounted(json); }
         #[cfg(target_os = "macos")]
         if let Some(data) = &self.desktop {
             return data.save(self, json);
