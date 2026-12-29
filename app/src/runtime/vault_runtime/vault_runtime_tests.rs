@@ -116,7 +116,8 @@ mod tests {
         let runtime = SettingsRuntime::open_in_dir(root).ok().expect("settings unavailable");
         let s = runtime.settings();
         assert!(s.theme == "dark" && s.note_font_size == Some(19.) && s.terminal_font_size == 23.);
-        assert!(s.ai.global_permission_mode == "observer" && s.ai.command_blocklist == ["blocked"]);
+        assert_eq!(s.ai.global_permission_mode, "observer");
+        assert_eq!(s.ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
         if let Ok(mode) = std::env::var("NC_LAB_AGENT") {
             assert!(matches!(mode.as_str(), "local" | "revoked"));
             assert_eq!(s.ai.default_agent_id(), "catty");
@@ -583,7 +584,7 @@ mod tests {
         assert!(!proof.exists());
         let cold = SettingsRuntime::open_in_dir(dir.clone()).unwrap();
         assert_eq!(cold.settings().ai.global_permission_mode, "observer");
-        assert_eq!(cold.settings().ai.command_blocklist, ["blocked"]);
+        assert_eq!(cold.settings().ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
         assert_eq!(cold.settings().terminal_font_size, 23.);
         assert_eq!(cold.settings().theme, "dark");
         let saved = vault.store.list_backups().unwrap().remove(0);

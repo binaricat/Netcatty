@@ -591,7 +591,7 @@ fn desktop_system_preferences_are_seeded_once_from_electron() {
         assert!(agents[0].get("env").is_none());
         assert_eq!(ai.global_permission_mode, "observer");
         assert_eq!(ai.tool_integration_mode, "skills");
-        assert_eq!(ai.command_blocklist, ["fixture-only"]);
+        assert_eq!(ai.command_blocklist.as_ref().unwrap(), &["fixture-only"]);
         assert_eq!(ai.command_timeout, 43);
         assert_eq!(ai.max_iterations, 17);
         assert_eq!(ai.session_message_cap(), 376);

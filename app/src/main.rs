@@ -71,7 +71,7 @@ fn show_startup_error(message: &str) -> ! {
     std::process::exit(1)
 }
 
-#[cfg(not(feature = "ui-tests"))]
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
 fn upgrade_failed() -> ! {
     show_startup_error("The update was interrupted. Netcatty has stopped to allow recovery. Keep the application and its recovery files.\n\n更新中断，Netcatty 已停止本次启动以便恢复。请保留应用和恢复文件。")
 }

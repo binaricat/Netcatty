@@ -332,7 +332,7 @@ impl Default for TerminalSettings {
             hibernate_skip_alt_screen: true,
             right_click_behavior: default_context_menu(),
             show_context_menu_over_fullscreen_apps: false,
-            middle_click_behavior: default_paste(),
+            middle_click_behavior: String::new(),
             copy_on_select: false,
             normalize_text_on_copy: true,
             word_separators: default_word_separators(),
@@ -390,8 +390,9 @@ pub struct AiSettings {
     pub global_permission_mode: String, // "observer" | "confirm" | "auto"
     #[serde(default = "default_mcp")]
     pub tool_integration_mode: String, // "mcp" | "skills"
-    #[serde(default)]
-    pub command_blocklist: Vec<String>,
+    /// Missing uses the current built-ins. An explicit empty list is a user choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_blocklist: Option<Vec<String>>,
     #[serde(default = "default_ai_cmd_timeout")]
     pub command_timeout: u32,
     #[serde(default = "default_ai_max_iter")]
@@ -452,7 +453,7 @@ impl Default for AiSettings {
             active_model_id: None,
             global_permission_mode: default_confirm(),
             tool_integration_mode: default_mcp(),
-            command_blocklist: Vec::new(),
+            command_blocklist: None,
             command_timeout: default_ai_cmd_timeout(),
             max_iterations: default_ai_max_iter(),
             show_terminal_selection_action: true,
@@ -890,7 +891,6 @@ fn default_cursor_shape() -> String { "block".into() }
 fn default_cursor_bar_width() -> f32 { 2.0 }
 fn default_min_contrast() -> f32 { 1.0 }
 fn default_context_menu() -> String { "context-menu".into() }
-fn default_paste() -> String { "paste".into() }
 fn default_word_separators() -> String { DEFAULT_TERMINAL_WORD_SEPARATORS.into() }
 fn default_link_modifier() -> String { "none".into() }
 fn default_disconnected_notice_mode() -> String { "terminal".into() }

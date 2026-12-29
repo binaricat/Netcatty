@@ -20,6 +20,7 @@ pub(crate) fn begin_or_exit(
 }
 
 // Failed checks leave the prior health gate intact for a later retry.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn begin(
     recover: impl FnOnce() -> Result<(), String>,
     is_pending: impl FnOnce() -> Result<bool, String>,
@@ -29,6 +30,7 @@ pub(crate) fn begin(
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn commit(write: fn() -> Result<(), String>) -> Result<(), String> {
     if !pending() { return Err("No pending upgrade".into()); }
     write()?;

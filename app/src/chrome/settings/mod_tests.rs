@@ -5,8 +5,8 @@ use super::{
     SETTINGS_WINDOW_TITLE, SETTINGS_WINDOW_WIDTH, SUPPORTED_UI_LOCALES, SettingsState,
     SettingsTab, ShortcutRecorderState, SyncProviderCredentials, build_github_issue_url,
     build_sync_provider_config, format_bytes_human, format_modifier_only_tab_shortcut,
-    format_recorded_keystroke, match_supported_locale, migrate_legacy_command_blocklist,
-    normalize_extension, official_default_command_blocklist, official_legacy_command_blocklist,
+    format_recorded_keystroke, match_supported_locale,
+    normalize_extension, official_default_command_blocklist,
     parse_hex_or_hsl_to_token, parse_models_csv,
     resolve_supported_locale, sanitize_proxy_url, settings_titlebar_mac_spacer_height,
     special_suffix_for_binding, toggle_select_popover_id, validate_app_lock_change,
@@ -132,30 +132,17 @@ fn select_popover_toggles_closed_on_second_click() {
 }
 
 #[test]
-fn command_blocklist_migration_matches_official_test_suite() {
-    // Port of `application/state/commandBlocklistSettings.test.ts`
-    let legacy = official_legacy_command_blocklist();
-    let full = official_default_command_blocklist();
-
-    // 1. Untouched legacy defaults gain PowerShell group once
-    assert_eq!(migrate_legacy_command_blocklist(&legacy), full);
-
-    // 2. Customized legacy settings preserve removed defaults
-    let customized = legacy[1..].to_vec();
-    assert_eq!(migrate_legacy_command_blocklist(&customized), customized);
-    assert_eq!(migrate_legacy_command_blocklist(&[]), Vec::<String>::new());
-
-    // 3. Legacy settings keep user additions while gaining PowerShell defaults
-    let mut with_custom = legacy.clone();
-    with_custom.push("company-forbidden-command".to_string());
-    let migrated = migrate_legacy_command_blocklist(&with_custom);
-    assert!(migrated.contains(&"company-forbidden-command".to_string()));
-    assert_eq!(migrated.len(), full.len() + 1);
-
-    // 4. Already containing a PowerShell default is left unchanged
-    let mut already = legacy.clone();
-    already.push(full[legacy.len()].clone());
-    assert_eq!(migrate_legacy_command_blocklist(&already), already);
+fn command_blocklist_defaults_only_when_absent() {
+    use crate::runtime::settings_runtime::SettingsRuntime;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+    let mut state = SettingsState::default();
+    super::hydrate_state_from_runtime(&mut state, &open());
+    assert_eq!(state.ai_command_blocklist, official_default_command_blocklist());
+    open().replace_ai_rules(None, &[]).unwrap();
+    super::hydrate_state_from_runtime(&mut state, &open());
+    assert!(state.ai_command_blocklist.is_empty());
+    assert!(open().replace_ai_rules(None, &["stale".into()]).is_err());
 }
 
 #[test]
@@ -374,7 +361,7 @@ fn settings_runtime_hydration_round_trips_real_values_without_fixtures() {
         s.sftp_follow_terminal_cwd = true;
         s.ai.command_timeout = 95;
         s.ai.max_iterations = 42;
-        s.ai.command_blocklist = official_legacy_command_blocklist();
+        s.ai.command_blocklist = Some(official_default_command_blocklist()[..15].to_vec());
         s.extras.insert(
             "networkProxy".to_string(),
             serde_json::json!({
@@ -409,11 +396,7 @@ fn settings_runtime_hydration_round_trips_real_values_without_fixtures() {
     assert!(hydrated.sftp_follow_cwd);
     assert_eq!(hydrated.ai_command_timeout_sec, 95);
     assert_eq!(hydrated.ai_max_iterations, 42);
-    // Legacy blocklist automatically migrates to include PowerShell defaults
-    assert_eq!(
-        hydrated.ai_command_blocklist,
-        official_default_command_blocklist()
-    );
+    assert_eq!(hydrated.ai_command_blocklist, official_default_command_blocklist()[..15]);
     // Proxy credentials stripped on hydration too
     assert_eq!(hydrated.network_proxy_mode, "Custom proxy");
     assert_eq!(hydrated.network_proxy_url, "http://10.0.0.2:8080");

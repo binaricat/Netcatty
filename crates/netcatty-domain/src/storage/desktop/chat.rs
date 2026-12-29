@@ -133,16 +133,16 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     }
     if let Some(raw) = db.read("netcatty_ai_command_blocklist_v1")? {
         if let Ok(rules) = serde_json::from_str::<Vec<String>>(&raw) {
-            ai.command_blocklist = rules;
+            ai.command_blocklist = Some(rules);
         } else if db.recovering() {
             // Do not grant automatic execution against a truncated deny list.
             db.malformed();
             ai.global_permission_mode = "observer".into();
             if let Ok(rules) = serde_json::from_str::<Vec<Value>>(&raw) {
-                ai.command_blocklist = rules.into_iter().filter_map(|rule| match rule {
+                ai.command_blocklist = Some(rules.into_iter().filter_map(|rule| match rule {
                     Value::String(s) => Some(s),
                     _ => None,
-                }).collect();
+                }).collect());
             }
         }
     }

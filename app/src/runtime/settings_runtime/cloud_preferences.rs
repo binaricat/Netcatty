@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_terminal_choices_and_explicit_opt_in_round_trip_across_profiles() {
+    fn explicit_terminal_choices_round_trip_without_rewriting_siblings() {
         let source = tempfile::tempdir().unwrap();
         let dir = source.path();
         let mut vault = VaultRuntime::open_in_dir(dir.into(), true).unwrap();
@@ -496,7 +496,8 @@ mod tests {
         local.export_cloud_preferences(&mut outgoing).unwrap();
         let wire = outgoing.raw_settings_json.as_ref().unwrap();
         assert!(wire.get("autoCloseOnExitDefaultMigrated").is_none());
-        assert_eq!(wire["terminalSettings"]["middleClickPaste"], true);
+        assert_eq!(wire["terminalSettings"]["middleClickBehavior"], "paste");
+        assert_eq!(wire["terminalSettings"]["middleClickPaste"], false);
 
         let target = tempfile::tempdir().unwrap();
         let mut peer = VaultRuntime::open_in_dir(target.path().into(), true).unwrap();

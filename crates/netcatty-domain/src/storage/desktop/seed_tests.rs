@@ -50,7 +50,7 @@ fn recovery_keeps_valid_settings_but_never_rebinds_an_orphaned_command() {
     assert_eq!(settings.theme, "light");
     assert_eq!(settings.terminal_font_size, 17.);
     assert_eq!(settings.ai.global_permission_mode, "observer");
-    assert_eq!(settings.ai.command_blocklist, ["blocked"]);
+    assert_eq!(settings.ai.command_blocklist.as_ref().unwrap(), &["blocked"]);
     assert_eq!(settings.extras["systemPrefs"]["startupLanding"], "vault");
     let terminal = &settings.terminal_settings;
     assert!(terminal.copy_on_select && terminal.verify_host_keys);
@@ -341,7 +341,7 @@ fn desktop_chat_keeps_broken_privacy_visible_without_falling_back() {
     chat::seed(&fixture.db(), &mut initial).unwrap();
     let ai = initial.settings.ai;
     assert_eq!(ai.global_permission_mode, "confirm");
-    assert!(ai.command_blocklist.is_empty());
+    assert!(ai.command_blocklist.is_none());
     assert_eq!(ai.command_timeout, timeout);
     assert_eq!(ai.extras["toolOutputMaxChars"], 200_000);
     assert_eq!(ai.max_iterations, 1000);
