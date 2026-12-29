@@ -55,13 +55,13 @@ pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Do
                 *flag = safe.into();
             }
         }
-        if let Some(rules) = fields.get_mut("keywordHighlightRules").and_then(Value::as_array_mut) {
-            rules.retain(|rule| {
-                let keep = crate::models::KeywordHighlightRule::deserialize(rule).is_ok();
-                if !keep { db.malformed(); }
-                keep
-            });
-        }
+    }
+    if let Some(rules) = fields.get_mut("keywordHighlightRules").and_then(Value::as_array_mut) {
+        rules.retain(|rule| {
+            let keep = crate::models::KeywordHighlightRule::deserialize(rule).is_ok();
+            if !keep { db.malformed(); }
+            keep
+        });
     }
     // Match settingsStateDefaults.ts. A legacy materialized default should
     // change once, while a user who chose it again keeps the explicit choice.

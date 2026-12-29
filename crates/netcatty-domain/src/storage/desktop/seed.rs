@@ -382,7 +382,8 @@ impl FileVaultStore {
             .unwrap_or(false);
         settings.local_shell_side_panel_auto_open_tab =
             read_tab("netcatty_local_shell_side_panel_auto_open_tab_v1")?;
-        terminal::seed(db, settings)
+        terminal::seed(db, settings)?;
+        preferences::backfill(db, initial)
     }
 
     pub(super) fn read_retention(db: &dyn Reader) -> Result<Option<usize>, DomainError> {

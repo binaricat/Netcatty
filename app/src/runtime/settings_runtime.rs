@@ -143,6 +143,17 @@ impl SettingsRuntime {
             initial
         };
         #[cfg(target_os = "macos")]
+        if existing {
+            netcatty_domain::FileVaultStore::backfill_desktop_preferences(&root_dir, &mut envelope);
+        }
+        // Before the independent icon toggle, Electron used closeToTray for both.
+        // The native settings form always saves both values together.
+        if let Some(prefs) = envelope.settings.extras.get_mut("systemPrefs").and_then(serde_json::Value::as_object_mut) {
+            if prefs.get("closeToTray").and_then(serde_json::Value::as_bool) == Some(false) {
+                prefs.entry("showTrayIcon").or_insert(false.into());
+            }
+        }
+        #[cfg(target_os = "macos")]
         if netcatty_domain::FileVaultStore::desktop_update_opt_out(&root_dir)
             && (!existing || (envelope.settings.extras.get("systemPrefs")
                 .is_none_or(|prefs| prefs.get("autoUpdateEnabled").is_none())
