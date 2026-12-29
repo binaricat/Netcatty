@@ -50,7 +50,7 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
     {
         settings.workspace_focus_style = style;
     }
-    if let Some(css) = text("netcatty_custom_css_v1")? {
+    if let Some(css) = db.read("netcatty_custom_css_v1")? {
         settings.custom_css = Some(css);
     }
     if let Some(themes) = db.json::<Vec<Value>>("netcatty_custom_themes_v1")? {

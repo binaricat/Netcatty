@@ -101,12 +101,12 @@ fn normalize(prefs: &mut TerminalSettings) {
     let images = ImageOptions::read(&prefs.extras);
     let middle = prefs.middle_click_action();
     prefs.middle_click_behavior = middle.into();
-    // Unknown origin fields stay in the original desktop blob. Only carry
-    // extensions consumed by native settings into the syncable preferences.
+    // Keep the renderer choice portable even though GPUI draws natively.
     prefs.extras.retain(|key, _| {
         matches!(
             key.as_str(),
             "contextChipsEnabled"
+                | "rendererType"
                 | "linkBrowser"
                 | "rightClickLongPressMenu"
                 | "systemManagerProcessRefreshInterval"

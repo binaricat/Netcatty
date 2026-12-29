@@ -262,8 +262,11 @@ impl Desktop {
                 records::unpack(&self.fields, field, rows, &mut restored)?;
             }
         }
-        let normalized = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
+        let mut normalized: VaultSnapshot = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
         self.commit(doc, Some(restored))?;
+        // The next window merge reads vault records, not the restore patch.
+        normalized.payload.raw_settings_json = None;
+        normalized.payload.settings = None;
         *candidate = normalized;
         Ok(())
     }

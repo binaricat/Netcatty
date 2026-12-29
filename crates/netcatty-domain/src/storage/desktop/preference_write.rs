@@ -207,6 +207,12 @@ impl Desktop {
     pub(super) fn incoming_preferences(&self, wire: &mut Value) -> Result<BTreeMap<String, Option<String>>, DomainError> {
         use crate::cloud_preferences::{apply_changes, normalize_preference_wire, read_fields};
         normalize_preference_wire(wire);
+        // Only a local settings edit can change what tools may run here.
+        if let Some(ai) = wire.get_mut("ai").and_then(Value::as_object_mut) {
+            for key in ["globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode"] {
+                ai.remove(key);
+            }
+        }
         let fields = read_fields(wire, false);
         if fields.is_empty() { return Ok(BTreeMap::new()); }
         let mut before = SettingsDiskEnvelope::default();
@@ -299,7 +305,7 @@ impl Desktop {
                 ] {
                     edit(name, &a[field], &b[field])?;
                 }
-            } else if key.starts_with("netcatty_") {
+            } else if key.starts_with("netcatty_") || (cfg!(unix) && key == chat::CLIENT_PROFILE) {
                 edit(key, a, b)?;
             }
         }

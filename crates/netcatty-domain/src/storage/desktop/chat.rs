@@ -4,6 +4,7 @@ use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
+pub(super) const CLIENT_PROFILE: &str = "external_mcp_stdio_profile";
 pub(super) const MCP_ENABLED: &str = "netcatty_ai_external_mcp_enabled_v1";
 pub(super) const HTTP_ENABLED: &str = "netcatty_ai_external_mcp_http_enabled_v1";
 pub(super) const HTTP_CUSTOM: &str = "netcatty_ai_external_mcp_http_allow_custom_bind_v1";
@@ -87,6 +88,10 @@ fn manual_path(row: &Value) -> Option<&str> {
 }
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    #[cfg(unix)]
+    if let Some(id) = db.read(CLIENT_PROFILE)? {
+        initial.local_ui.insert(CLIENT_PROFILE.into(), id.into());
+    }
     let ai = &mut initial.settings.ai;
     for (field, key) in RESELECT {
         if db.flag(key)? == Some(true) {

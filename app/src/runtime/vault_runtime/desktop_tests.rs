@@ -641,6 +641,18 @@ fn desktop_system_preferences_round_trip_with_electron() {
         next.enabled = true;
         next.allow_custom_bind = false;
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(initial.client_profile(), None);
+        initial.enable_client_profile(id, rt.handle()).unwrap();
+        assert_eq!(load().client_profile(), Some(id));
+        load().start_external_mcp(rt.handle()).unwrap();
+        let socket = std::path::PathBuf::from(format!("/tmp/netcatty-mcp-{}/{id}", unsafe { libc::geteuid() }));
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        netcatty_transport::external_mcp_loopback::shared().stop();
+        fs::remove_file(socket.with_extension("lock")).unwrap();
+        let mut portable = SyncPayload::default();
+        load().export_cloud_preferences(&mut portable).unwrap();
+        assert!(!portable.raw_settings_json.unwrap().to_string().contains(&id.to_string()));
         initial.apply_mcp_http(&http, &next, rt.handle()).unwrap();
         assert_eq!(load().http_preferences(), next);
         initial.update_settings(|s| {
@@ -788,6 +800,8 @@ fn desktop_preferences_only_edits_use_the_shared_profile() {
     open().export_cloud_preferences(&mut exported).unwrap();
     let wire = exported.raw_settings_json.unwrap();
     assert_eq!(wire["customTerminalThemes"], serde_json::json!([]));
+    assert_eq!(wire["customCSS"], "");
+    assert_eq!(wire["terminalSettings"]["rendererType"], "auto");
     assert_eq!(wire["terminalSettings"]["scrollback"], 10000);
     assert!(wire["terminalSettings"].get("cursorBlink").is_none());
     assert!(wire.get("customKeyBindings").is_none());
@@ -811,14 +825,19 @@ fn desktop_preferences_only_edits_use_the_shared_profile() {
 #[ignore = "Requires NETCATTY_TEST_ELECTRON and NETCATTY_TEST_ELECTRON_SOURCE"]
 fn electron_backup_history_restores_secrets_and_preserves_source() {
     let profile = tempfile::tempdir().unwrap();
-    let local = tempfile::tempdir().unwrap();
     // The IndexedDB lock rejects symlink ancestors, including macOS /var.
     let root = &profile.path().canonicalize().unwrap();
     fs::write(root.join("fixture-only"), "Netcatty").unwrap();
     run(root, "seed-backup", 1);
-    let mut vault = open(root, local.path());
-    let settings = || crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(local.path().into()).unwrap();
+    let mut vault = open(root, root);
+    let settings = || crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.clone()).unwrap();
+    settings().update_settings(|s| {
+        s.ai.global_permission_mode = "observer".into();
+        s.ai.command_blocklist = Some(vec!["local-rule".into()]);
+        s.ai.tool_integration_mode = "disabled".into();
+    }).unwrap();
     let initial = settings().settings().clone();
+    assert_eq!(initial.ai.global_permission_mode, "observer");
     assert!(vault.payload().known_hosts.is_empty());
     let mut exported = SyncPayload::default();
     settings().export_cloud_preferences(&mut exported).unwrap();
@@ -848,6 +867,10 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     assert_eq!(vault.store.list_backups().unwrap(), entries);
     vault.restore_local_backup(&source.path).unwrap();
     check(&vault, "fixture-restored", "restored-phrase");
+    assert_eq!(settings().client_profile(), None);
+    assert_eq!(settings().settings().ai.global_permission_mode, "observer");
+    assert_eq!(settings().settings().ai.command_blocklist, Some(vec!["local-rule".into()]));
+    assert_eq!(settings().settings().ai.tool_integration_mode, "disabled");
     assert!(!settings().settings().external_mcp_enabled);
     assert!(!settings().http_preferences().enabled);
     assert!(!settings().http_preferences().allow_custom_bind);
@@ -870,10 +893,10 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
 
     // Drop cached desktop keys. Denying access must not consume a backup.
     for _ in 0..2 {
-        assert_hosts_visible_without_credentials(root, local.path(), 1);
+        assert_hosts_visible_without_credentials(root, root, 1);
     }
     run(root, "check-after-denial", 0);
-    let mut vault = open(root, local.path());
+    let mut vault = open(root, root);
     assert_eq!(vault.store.list_backups().unwrap().len(), 2);
     assert_eq!(fs::read(protective).unwrap(), protected);
     assert_eq!(fs::read(&source.path).unwrap(), original);
@@ -882,7 +905,7 @@ fn electron_backup_history_restores_secrets_and_preserves_source() {
     check(&vault, "demo-口令-1", "test-passphrase");
     assert!(vault.payload().notes.is_empty());
     drop(vault);
-    let mut vault = open(root, local.path());
+    let mut vault = open(root, root);
     assert!(vault.payload().known_hosts.is_empty());
     assert_eq!(settings().settings().theme, initial.theme);
     assert_eq!(settings().settings().terminal_font_size, initial.terminal_font_size);

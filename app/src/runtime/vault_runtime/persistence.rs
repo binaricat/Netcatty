@@ -791,7 +791,7 @@ impl VaultRuntime {
         payload.record_populated_collections();
         netcatty_domain::models::repair_duplicate_note_ids(&mut payload.notes);
         self.protect_provider_preferences(&mut payload)?;
-        let shared_ai=self.take_shared_ai(&mut payload);
+        let preferences = self.take_shared_preferences(&mut payload);
         let old_secrets = self.proxy_password_keys();
         let mut old_host_secrets=Vec::new();
         let result = self.stage_desktop_passphrases(&mut payload, &mut old_host_secrets)
@@ -806,9 +806,8 @@ impl VaultRuntime {
                 }
                 Ok(())
             }, |merged| {
-                if !shared_ai.is_empty() {
-                    let settings = merged.payload.raw_settings_json.get_or_insert_with(|| serde_json::json!({}));
-                    for (name,value) in shared_ai { settings["ai"][name]=value; }
+                if preferences.is_some() {
+                    merged.payload.raw_settings_json = preferences;
                 }
             });
             if result.is_err() {

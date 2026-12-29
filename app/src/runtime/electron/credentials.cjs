@@ -52,7 +52,8 @@ app
         netcatty_term_font_size_v1: "19|3|window",
         netcatty_global_default_proxy_profile_v1: "proxy-one",
         netcatty_custom_themes_v1: "[]",
-        netcatty_term_settings_v1: JSON.stringify({scrollback: 10000}),
+        netcatty_custom_css_v1: "",
+        netcatty_term_settings_v1: JSON.stringify({scrollback: 10000, rendererType: "auto"}),
         netcatty_ai_providers_v1: JSON.stringify([{id:"one", providerId:"openai", name:"Synthetic", enabled:true}]),
         netcatty_side_panel_position: "bottom",
         netcatty_workspace_layout_preset_v1: JSON.stringify({
@@ -332,10 +333,12 @@ app
         const payload = {
           settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 },
             externalMcpEnabled: true, netcatty_ai_external_mcp_http_enabled_v1: true,
+            external_mcp_stdio_profile: "168bd204-2850-4c72-87bc-314bf09906c3",
             netcatty_ai_external_mcp_http_allow_custom_bind_v1: true,
             cloudProviderConnections: { webdav: { config: { allowInsecure: true } } },
             defaultProxyProfileId: "restored-proxy",
-            ai: { providers: [{id:"restored", providerId:"openai", name:"Test", enabled:true}] } },
+            ai: { globalPermissionMode:"auto", commandBlocklist:[], toolIntegrationMode:"mcp",
+              providers: [{id:"restored", providerId:"openai", name:"Test", enabled:true}] } },
           proxyProfiles: [{id:"restored-proxy", label:"Test", createdAt:1,
             config:{type:"socks5", host:"proxy.invalid", port:1080}}],
           browserBookmarks: [{id:"page", title:"Test", url:"https://example.org/", scope:"all-hosts",

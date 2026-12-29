@@ -233,17 +233,51 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
     assert_eq!(p["autoSyncInterval"], 17);
     assert_eq!(p["syncStrategy"], "preferCloud");
     assert_eq!(p["chatHistory"], true);
+    settings.update_settings(|s| {
+        s.ai.global_permission_mode = "observer".into();
+        s.ai.tool_integration_mode = "disabled".into();
+        s.ai.command_blocklist = Some(vec!["fixture-blocked".into()]);
+    }).unwrap();
     let incoming = json!({"hosts":[], "keys":[], "snippets":[], "syncedAt":1, "settings":{
         "theme":"light", "externalMcpEnabled":true,
+        "external_mcp_stdio_profile":uuid::Uuid::new_v4().to_string(),
+        "ai":{"globalPermissionMode":"auto","commandBlocklist":[],"toolIntegrationMode":"mcp","commandTimeout":71},
         "netcatty_ai_external_mcp_http":{"enabled":true,"allowCustomBind":true},
         "netcatty_ai_external_mcp_http_enabled_v1":true,
         "cloudProviderConnections":{"webdav":{"config":{"allowInsecure":true}}}
     }});
+    let check = |timeout| {
+        let imported = SettingsRuntime::open_in_dir(root.clone()).unwrap();
+        assert_eq!(imported.settings().theme, "light");
+        assert_eq!(imported.settings().ai.command_timeout, timeout);
+        assert_eq!(imported.settings().ai.global_permission_mode, "observer");
+        assert_eq!(imported.settings().ai.tool_integration_mode, "disabled");
+        assert_eq!(imported.settings().ai.command_blocklist, Some(vec!["fixture-blocked".into()]));
+        assert_eq!(imported.client_profile(), None);
+        assert!(!imported.settings().external_mcp_enabled);
+        assert!(!imported.http_preferences().enabled && !imported.http_preferences().allow_custom_bind);
+        assert!(list(&imported).is_empty());
+    };
+    for timeout in [69, 70] {
+        let mut wire = incoming["settings"].clone();
+        wire["ai"]["commandTimeout"] = timeout.into();
+        let payload = netcatty_domain::models::SyncPayload { raw_settings_json: Some(wire), ..Default::default() };
+        let expected = reopened_vault.payload().clone();
+        if timeout == 69 {
+            reopened_vault.restore_empty_vault_if_chats_unchanged(payload, &expected).unwrap();
+        } else {
+            reopened_vault.replace_payload_if_chats_unchanged(payload, &expected).unwrap();
+        }
+        check(timeout);
+    }
     reopened_vault.import_official_backup(&incoming.to_string(), None).unwrap();
-    let imported = SettingsRuntime::open_in_dir(root.clone()).unwrap();
-    assert_eq!(imported.settings().theme, "light");
-    assert!(!imported.settings().external_mcp_enabled);
-    assert!(!imported.http_preferences().enabled && !imported.http_preferences().allow_custom_bind);
-    assert!(list(&imported).is_empty());
+    check(71);
+    settings.update_settings(|s| {
+        s.ai.global_permission_mode = "auto".into();
+        s.ai.command_blocklist = Some(vec![]);
+    }).unwrap();
+    let local = SettingsRuntime::open_in_dir(root.clone()).unwrap();
+    assert_eq!(local.settings().ai.global_permission_mode, "auto");
+    assert_eq!(local.settings().ai.command_blocklist, Some(vec![]));
     assert!(!root.join("settings.json").exists());
 }
