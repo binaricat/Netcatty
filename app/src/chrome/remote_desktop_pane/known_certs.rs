@@ -62,8 +62,8 @@ pub enum RemoteDesktopCertDecisionValue {
     AcceptAlways,
 }
 
-/// Normalize a SHA-256 fingerprint into canonical uppercase colon-separated hex
-/// (`AA:BB:CC:...`) matching `normalizeCertFingerprint` in `knownRemoteDesktopCerts.ts`.
+/// Accept a full SHA-256 digest, either compact or separated into octets.
+/// Never turn malformed stored text into a trusted pin by stripping arbitrary bytes.
 pub fn normalize_cert_fingerprint(fingerprint: &str) -> String {
     let trimmed = fingerprint.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -74,28 +74,30 @@ pub fn normalize_cert_fingerprint(fingerprint: &str) -> String {
     } else {
         trimmed
     };
-    let cleaned: String = stripped
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if cleaned.is_empty() {
+    let digest = stripped.trim();
+    let stride = match digest.len() {
+        64 => 2,
+        95 if matches!(digest.as_bytes()[2], b':' | b' ' | b'-') => 3,
+        _ => return String::new(),
+    };
+    if !digest.bytes().enumerate().all(|(i, b)| {
+        if i % stride == 2 {
+            b == digest.as_bytes()[2]
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    }) {
         return String::new();
     }
-    if cleaned.len() % 2 == 0 {
-        let mut out = String::with_capacity(cleaned.len() + cleaned.len() / 2);
-        let bytes = cleaned.as_bytes();
-        for (idx, chunk) in bytes.chunks_exact(2).enumerate() {
-            if idx > 0 {
-                out.push(':');
-            }
-            out.push(chunk[0] as char);
-            out.push(chunk[1] as char);
+    let mut out = String::with_capacity(95);
+    for octet in digest.as_bytes().chunks(stride) {
+        if !out.is_empty() {
+            out.push(':');
         }
-        out
-    } else {
-        cleaned
+        out.push(octet[0].to_ascii_uppercase() as char);
+        out.push(octet[1].to_ascii_uppercase() as char);
     }
+    out
 }
 
 pub fn get_remote_desktop_cert_key(protocol: CertProtocol, host: &str, port: u16) -> String {
@@ -163,7 +165,20 @@ impl KnownRemoteDesktopCertStore {
         let obj = val.as_object()?;
         let mut out = HashMap::new();
         for (key, value) in obj {
+            let Some((protocol, host, port)) = parse_remote_desktop_cert_key(key) else {
+                continue;
+            };
+            if get_remote_desktop_cert_key(protocol, &host, port) != *key {
+                continue;
+            }
             let Some(rec) = value.as_object() else {
+                continue;
+            };
+            let Some(trusted_at) = rec
+                .get("trustedAt")
+                .and_then(|v| v.as_u64())
+                .filter(|&t| t > 0)
+            else {
                 continue;
             };
             let Some(raw_fp) = rec.get("fingerprintSha256").and_then(|v| v.as_str()) else {
@@ -187,10 +202,7 @@ impl KnownRemoteDesktopCertStore {
                     issuer: opt_str("issuer"),
                     valid_from: opt_str("validFrom"),
                     valid_to: opt_str("validTo"),
-                    trusted_at: rec
-                        .get("trustedAt")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
+                    trusted_at,
                     last_seen_at: rec
                         .get("lastSeenAt")
                         .and_then(|v| v.as_u64())
@@ -307,7 +319,7 @@ impl KnownRemoteDesktopCertStore {
         now_ms: u64,
     ) -> Option<KnownRemoteDesktopCertRecord> {
         let normalized_fp = normalize_cert_fingerprint(fingerprint_sha256);
-        if normalized_fp.is_empty() {
+        if normalized_fp.is_empty() || now_ms == 0 || host.trim().is_empty() {
             return None;
         }
         let key = get_remote_desktop_cert_key(protocol, host, port);

@@ -300,9 +300,11 @@ fn known_host_delete_and_rd_cert_confirm_dialogs_persist_across_reopen() {
         extras: BTreeMap::new(),
     });
     let mut certs = KnownRemoteDesktopCertStore::for_profile(dir.path());
-    certs.trust(CertProtocol::Rdp, "win-prod.local", 3389, "AA:BB:CC:DD:EE:FF",
+    let rdp_fp = ["AA"; 32].join(":");
+    let vnc_fp = ["11"; 32].join(":");
+    certs.trust(CertProtocol::Rdp, "win-prod.local", 3389, &rdp_fp,
         Some("CN=win-prod.local".into()), None, None, None, 2000).unwrap();
-    certs.trust(CertProtocol::Vnc, "::1", 5900, "11:22:33:44:55:66",
+    certs.trust(CertProtocol::Vnc, "::1", 5900, &vnc_fp,
         Some("CN=vnc.local".into()), None, None, None, 3000).unwrap();
     drop(certs);
     vault.replace_payload(payload).unwrap();
@@ -360,18 +362,18 @@ fn known_host_delete_and_rd_cert_confirm_dialogs_persist_across_reopen() {
     assert!(ui.debug_bounds(newer).unwrap().center().y < ui.debug_bounds(first).unwrap().center().y);
 
     click(&mut ui, "rdc-copy-rdp:win-prod.local:3389");
-    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some(rdp_fp.as_str()));
     assert!(ui.read(|cx| shell.read(cx).vault_subpages.known_hosts.inspecting.is_none()));
     let position = ui.debug_bounds(newer).unwrap().center();
     ui.simulate_event(MouseDownEvent { position, button: MouseButton::Right, click_count: 1, ..Default::default() });
     ui.simulate_event(MouseUpEvent { position, button: MouseButton::Right, click_count: 1, ..Default::default() });
     ui.update(|w,cx|w.render_frame(cx));
     click(&mut ui, "rdc-ctx-copy");
-    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some("11:22:33:44:55:66"));
+    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some(vnc_fp.as_str()));
     assert!(ui.read(|cx| shell.read(cx).vault_subpages.known_hosts.cert_menu.is_none()));
     click(&mut ui, first);
     click(&mut ui, "rdc-copy");
-    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(ui.update(|_,cx|cx.read_from_clipboard().and_then(|i|i.text())).as_deref(),Some(rdp_fp.as_str()));
     click(&mut ui, "rdc-close");
     click(&mut ui, "rdc-del-rdp:win-prod.local:3389");
     assert!(ui.debug_bounds("vault-delete-confirm-dialog").is_some());
@@ -893,7 +895,7 @@ fn desktop_pin_rotation_invalidates_open_revoke_and_failed_write_keeps_trust() {
         ).unwrap();
     };
     ui.update(|w, cx| {
-        pin(cx, "AA:BB");
+        pin(cx, &"aabb".repeat(16));
         shell.update(cx, |s, cx| {
             s.select_tab(VAULT_TAB_ID.into(), w, cx);
             s.vault_nav_section = VaultNavSection::KnownHosts;
@@ -905,7 +907,7 @@ fn desktop_pin_rotation_invalidates_open_revoke_and_failed_write_keeps_trust() {
     click(&mut ui, "rdc-del-vnc:::1:3389");
     assert!(ui.debug_bounds("vault-delete-confirm-dialog").is_some());
     ui.update(|w, cx| {
-        pin(cx, "CC:DD");
+        pin(cx, &"ccdd".repeat(16));
         cx.refresh_windows();
         w.render_frame(cx);
     });
@@ -919,8 +921,8 @@ fn desktop_pin_rotation_invalidates_open_revoke_and_failed_write_keeps_trust() {
         ui.read(|cx| {
             let rows = &shell.read(cx).vault_subpages.known_hosts.rd_certs;
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].sha256, "CC:DD");
-            assert!(matches!(app_known_certs(cx).read().verify(Vnc, "::1", 3389, "CCDD"), Trusted { .. }));
+            assert_eq!(rows[0].sha256, ["CC:DD"; 16].join(":"));
+            assert!(matches!(app_known_certs(cx).read().verify(Vnc, "::1", 3389, &"CCDD".repeat(16)), Trusted { .. }));
         });
     }
     app.quit();

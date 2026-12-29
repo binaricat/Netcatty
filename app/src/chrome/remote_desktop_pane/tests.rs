@@ -213,15 +213,12 @@ fn vnc_keymap_modifiers_unicode_qemu_and_clipboard() {
 
 #[test]
 fn known_certs_tofu_store_normalization_keys_mismatch_and_notifications() {
-    assert_eq!(
-        normalize_cert_fingerprint("sha256:aa:bb:cc:dd"),
-        "AA:BB:CC:DD"
-    );
-    assert_eq!(normalize_cert_fingerprint("aabbccdd"), "AA:BB:CC:DD");
-    assert_eq!(
-        normalize_cert_fingerprint("  SHA-256:01 23 ab cd  "),
-        "01:23:AB:CD"
-    );
+    let compact = "aabbccdd".repeat(8);
+    let fp = ["AA:BB:CC:DD"; 8].join(":");
+    assert_eq!(normalize_cert_fingerprint(&format!("sha256:{fp}")), fp);
+    assert_eq!(normalize_cert_fingerprint(&compact), fp);
+    let spaced = fp.replace(':', " ");
+    assert_eq!(normalize_cert_fingerprint(&format!("  SHA-256:{spaced}  ")), fp);
     assert_eq!(normalize_cert_fingerprint(""), "");
 
     assert_eq!(
@@ -259,7 +256,7 @@ fn known_certs_tofu_store_normalization_keys_mismatch_and_notifications() {
     }));
 
     assert_eq!(
-        store.verify(CertProtocol::Rdp, "server.example", 3389, "aa:bb:cc:dd"),
+        store.verify(CertProtocol::Rdp, "server.example", 3389, &fp),
         RemoteDesktopCertVerificationResult::FirstSeen
     );
 
@@ -268,7 +265,7 @@ fn known_certs_tofu_store_normalization_keys_mismatch_and_notifications() {
             CertProtocol::Rdp,
             "server.example",
             3389,
-            "aabbccdd",
+            &compact,
             Some("CN=server.example".to_string()),
             Some("CN=Self".to_string()),
             Some("2025-01-01T00:00:00Z".to_string()),
@@ -276,19 +273,19 @@ fn known_certs_tofu_store_normalization_keys_mismatch_and_notifications() {
             1000,
         )
         .expect("saved");
-    assert_eq!(saved.fingerprint_sha256, "AA:BB:CC:DD");
+    assert_eq!(saved.fingerprint_sha256, fp);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
     assert_eq!(
-        store.verify(CertProtocol::Rdp, "SERVER.EXAMPLE", 3389, "AA:BB:CC:DD"),
+        store.verify(CertProtocol::Rdp, "SERVER.EXAMPLE", 3389, &fp),
         RemoteDesktopCertVerificationResult::Trusted {
-            previous_fingerprint: "AA:BB:CC:DD".to_string()
+            previous_fingerprint: fp.clone()
         }
     );
     assert_eq!(
-        store.verify(CertProtocol::Rdp, "server.example", 3389, "11:22:33:44"),
+        store.verify(CertProtocol::Rdp, "server.example", 3389, &"11".repeat(32)),
         RemoteDesktopCertVerificationResult::Changed {
-            previous_fingerprint: "AA:BB:CC:DD".to_string()
+            previous_fingerprint: fp
         }
     );
     // Distinguishes VNC vs RDP on same host:port
@@ -304,6 +301,36 @@ fn known_certs_tofu_store_normalization_keys_mismatch_and_notifications() {
     assert_eq!(store.list().len(), 0);
     assert_eq!(store.clear_all(), 0);
     let _ = known_certs::RemoteDesktopCertDecisionValue::AcceptOnce;
+}
+
+#[test]
+fn known_certs_only_trust_complete_pins_for_the_exact_endpoint() {
+    use RemoteDesktopCertVerificationResult::{FirstSeen, Trusted};
+    let fp = "ab".repeat(32);
+    let pin = serde_json::json!({"fingerprintSha256": fp, "trustedAt": 4});
+    let raw = serde_json::json!({
+        "rdp:::1:3389": pin,
+        "vnc:::1:3389": pin,
+        "rdp:::1:3390": {"fingerprintSha256": fp, "lastSeenAt": 10},
+        "rdp:zero:3389": {"fingerprintSha256": fp, "trustedAt": 0},
+        "rdp:short:3389": {"fingerprintSha256": "aa", "trustedAt": 1},
+        "rdp:noise:3389": {"fingerprintSha256": format!("{fp}!"), "trustedAt": 1},
+        "rdp:HOST:3389": pin,
+        "rdp:host:03389": pin,
+        "ssh:host:22": pin
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pins.json");
+    std::fs::write(&file, raw.to_string()).unwrap();
+    let mut store = KnownRemoteDesktopCertStore::from_disk(file.clone());
+    assert_eq!(store.list().len(), 2);
+    assert_eq!(store.verify(CertProtocol::Rdp, "::1", 3390, &fp), FirstSeen);
+    assert!(store.remove(CertProtocol::Rdp, "::1", 3389));
+    let mut store = KnownRemoteDesktopCertStore::from_disk(file.clone());
+    assert_eq!(store.verify(CertProtocol::Rdp, "::1", 3389, &fp), FirstSeen);
+    assert!(matches!(store.verify(CertProtocol::Vnc, "::1", 3389, &fp), Trusted { .. }));
+    assert_eq!(store.clear_all(), 1);
+    assert!(KnownRemoteDesktopCertStore::from_disk(file).list().is_empty());
 }
 
 // ---- Ported from `remoteDesktopHelpers.test.ts` (rdplug-072, rdplug-073, rdplug-101) ----
