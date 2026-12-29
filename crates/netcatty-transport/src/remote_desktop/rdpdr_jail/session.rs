@@ -230,9 +230,8 @@ impl Session {
                 drive.files.remove(&h.file_id).ok_or(Denied)?;
                 let path = drive.file_paths.remove(&h.file_id);
                 if drive.delete_on_close.remove(&h.file_id) && !drive.share.read_only {
-                    if let Some(rel) = path.filter(|p| !p.is_empty()) {
-                        let _ = drive.share.unlink_entry(&rel);
-                    }
+                    let rel = path.filter(|p| !p.is_empty()).ok_or(Denied)?;
+                    drive.share.unlink_entry(&rel)?;
                 }
                 Ok(Completion::Closed)
             }
