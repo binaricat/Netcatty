@@ -344,15 +344,21 @@ impl DesktopSync {
         // The initialized flag protects causal history even without a remembered key.
         let mode = read(&data.db, "netcatty_convergent_sync_config_v2").unwrap_or_default();
         if mode["initialized"] == true {
-            let mut copies = Vec::new();
             let key = "netcatty_convergent_sync_replica_v2";
-            if let Some(Value::String(encoded)) = read(&data.db, key) {
-                copies.push(encoded);
-            }
-            if let Ok(Some(encoded)) = indexed_db::sync_blob(&data.root, key) {
-                copies.push(encoded);
-            }
-            copies.retain(|s| BASE64.decode(s).is_ok_and(|bytes| bytes.len() >= 28));
+            // Either mirror may be newer. Keep the pending replica fence if
+            // we cannot establish which copies exist or safely compare them.
+            let local = data.db.read(key).map_err(|_| ()).and_then(|raw| {
+                raw.map(|s| serde_json::from_str::<String>(&s).map_err(|_| ())).transpose()
+            });
+            let copies = match (local, indexed_db::sync_blob(&data.root, key)) {
+                (Ok(local), Ok(idb)) => local.into_iter().chain(idb).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            let copies = if copies.iter().all(|s| BASE64.decode(s).is_ok_and(|bytes| bytes.len() >= 28)) {
+                copies
+            } else {
+                Vec::new()
+            };
             replica = Some((mode["enabled"] == true, copies));
         }
         if password.is_some() {

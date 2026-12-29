@@ -345,12 +345,24 @@ impl Decoder<'_> {
 }
 
 pub(super) fn sync_blob(root: &Path, name: &str) -> Result<Option<String>> {
+    // Older profiles may only have localStorage. A broken link or an
+    // unreadable database is not evidence that the replica is absent.
+    for path in [root.join("IndexedDB"), root.join(PATH)] {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_dir() => (),
+            _ => return Err(()),
+        }
+    }
     let mut source = Source::new(root)?;
     let rows = level::live(&mut source)?;
     let Some((db, table)) = store(&rows, "netcatty_sync_blobs", "blobs")? else { return Ok(None) };
     for (key, value) in &rows {
-        let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else { continue };
-        if string(&mut tail)? != name || !tail.is_empty() { continue; }
+        let Some(mut tail) = key.strip_prefix(&[0, db, table, 1]) else { continue };
+        ensure(byte(&mut tail)? == 1)?;
+        let id = string(&mut tail)?;
+        ensure(tail.is_empty())?;
+        if id != name { continue; }
         let mut decoder = Decoder { source: &mut source, rows: &rows, limit: MAX_TOTAL, nodes: 16 };
         let record = decoder.decode(key, value, MAX_TOTAL)?;
         ensure(record["key"] == name)?;

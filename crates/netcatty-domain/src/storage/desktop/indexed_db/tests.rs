@@ -187,8 +187,7 @@ fn reads_electron_chats_and_replay_once_without_touching_the_original() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn compacted_tables_plus_newer_log_deletions_and_missing_table_on_linux() {
+fn linux_idb(write: impl FnOnce(&mut rusty_leveldb::DB)) -> Temp {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let temp = Temp::new();
     let dir = temp.0.join(PATH);
@@ -218,12 +217,7 @@ fn compacted_tables_plus_newer_log_deletions_and_missing_table_on_linux() {
     let env = options.env.clone();
     let path = Path::new("idb");
     let mut db = rusty_leveldb::DB::open(path, options).unwrap();
-    for i in 1u8..=80 {
-        db.put(&[i], &vec![i; 512]).unwrap();
-    }
-    db.flush().unwrap();
-    db.delete(&[1]).unwrap();
-    db.put(&[2], b"updated").unwrap();
+    write(&mut db);
     db.close().unwrap();
     drop(db);
     let mut private = File::options();
@@ -237,6 +231,48 @@ fn compacted_tables_plus_newer_log_deletions_and_missing_table_on_linux() {
         std::io::copy(&mut input, &mut out).unwrap();
     }
     private.open(dir.join("LOCK")).unwrap();
+    temp
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sync_blob_distinguishes_absent_from_unreadable_records() {
+    assert_eq!(sync_blob(&Temp::new().0, "r"), Ok(None));
+    let temp = linux_idb(|db| {
+        let mut key = vec![0, 0, 0, 0, 201];
+        for name in ["app_netcatty_0", "netcatty_sync_blobs"] {
+            key.push(name.len() as u8);
+            key.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+        }
+        db.put(&key, &[1]).unwrap();
+        let store: Vec<_> = "blobs".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        db.put(&[0, 1, 0, 0, 50, 1, 0], &store).unwrap();
+        let mut row = vec![1, 255, 21, 254];
+        row.resize(16, 0);
+        row.extend_from_slice(b"\xff\x10o\"\x03key\"\x01r\"\x05value\"\x03abc{\x02");
+        db.put(&[0, 1, 1, 1, 1, 1, 0, b'r'], &row).unwrap();
+        // Snappy header declaring 64 MiB + 1, rejected before allocation.
+        db.put(&[0, 1, 1, 1, 1, 1, 0, b'x'], &[1, 255, 17, 2, 129, 128, 128, 32]).unwrap();
+        db.put(&[0, 1, 1, 1, 1, 1, 0, b'y'], &[1, 255]).unwrap();
+    });
+    assert_eq!(sync_blob(&temp.0, "r"), Ok(Some("abc".into())));
+    assert_eq!(sync_blob(&temp.0, "z"), Ok(None));
+    assert!(sync_blob(&temp.0, "x").is_err());
+    assert!(sync_blob(&temp.0, "y").is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compacted_tables_plus_newer_log_deletions_and_missing_table_on_linux() {
+    let temp = linux_idb(|db| {
+        for i in 1u8..=80 {
+            db.put(&[i], &vec![i; 512]).unwrap();
+        }
+        db.flush().unwrap();
+        db.delete(&[1]).unwrap();
+        db.put(&[2], b"updated").unwrap();
+    });
+    let dir = temp.0.join(PATH);
     let live = level::live(&mut Source::new(&temp.0).unwrap()).unwrap();
     assert_eq!(live.len(), 79);
     assert_eq!(live.get(&[2u8][..]).map(Vec::as_slice), Some(b"updated".as_slice()));

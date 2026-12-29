@@ -43,7 +43,7 @@ pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Resu
         state: ConvergentSyncStateV2,
     }
     // Electron mirrors the encrypted IDB row in localStorage. Prefer IDB on ties.
-    let latest = copies.iter().filter_map(|encoded| {
+    let latest = copies.iter().map(|encoded| {
         let blob = STANDARD.decode(encoded).ok()?;
         let (iv, ciphertext) = blob.split_at_checked(12)?;
         let raw = zeroize::Zeroizing::new(WebCryptoCompatibleCrypto::decrypt_raw(ciphertext, &key.raw_key, iv.try_into().ok()?).ok()?);
@@ -51,9 +51,28 @@ pub(super) fn desktop_replica(copies: &[String], key: &DerivedMasterKey) -> Resu
         if replica.schema_version != 2 { return None; }
         netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(&replica.state).ok()?;
         Some(replica)
-    }).max_by_key(|r| r.updated_at).ok_or(DomainError::DecryptionFailed)?;
+    }).collect::<Option<Vec<_>>>().ok_or(DomainError::DecryptionFailed)?
+        .into_iter().max_by_key(|r| r.updated_at).ok_or(DomainError::DecryptionFailed)?;
     let records = Records { replica: Some(latest.state), ..Default::default() };
     WebCryptoCompatibleCrypto::encrypt_gzip_blob(&shared_baselines::encode(&records)?, &key.raw_key)
+}
+
+#[test]
+fn desktop_replica_cannot_fall_back_to_a_stale_mirror() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let key = DerivedMasterKey {
+        raw_key: zeroize::Zeroizing::new([1; 32]),
+        salt: [2; 32],
+        iterations: 1,
+    };
+    let iv = [3; 12];
+    let plain = br#"{"schemaVersion":2,"updatedAt":7,"state":{"schemaVersion":2}}"#;
+    let mut blob = iv.to_vec();
+    blob.extend(WebCryptoCompatibleCrypto::encrypt_raw_with_iv(plain, &key.raw_key, &iv).unwrap());
+    let mirror = STANDARD.encode(&blob);
+    assert!(desktop_replica(std::slice::from_ref(&mirror), &key).is_ok());
+    blob[12] ^= 1;
+    assert!(desktop_replica(&[mirror, STANDARD.encode(blob)], &key).is_err());
 }
 
 pub(crate) struct Prepared {
