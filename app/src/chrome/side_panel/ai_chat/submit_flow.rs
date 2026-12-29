@@ -648,7 +648,12 @@ pub(super) fn submit_prompt_or_command(
                 };
                 opencode_headers(&req.base_url,rt.active_session_id.as_deref(),&mut req.extra_headers);
                 let opening_title=needs_opening_title.then(||LiveAiPanelRuntime::title_from_messages(&rt.reply.messages));
-                Some((req, rt.active_session_id.clone().expect("session created before sending"), assistant_id, cancel,opening_title))
+                let sampling = netcatty_transport::ai::ChatSampling {
+                    top_p: params.top_p,
+                    frequency_penalty: params.frequency_penalty,
+                    presence_penalty: params.presence_penalty,
+                };
+                Some((req, sampling, rt.active_session_id.clone().expect("session created before sending"), assistant_id, cancel,opening_title))
             }
         } else {
             // Official AIChatSidePanel.tsx:1907 — no configured provider
@@ -661,7 +666,7 @@ pub(super) fn submit_prompt_or_command(
     cx.refresh_windows();
 
     // 3. Stream real SSE chunks from CattyAiService (tokio worker) -> GPUI foreground executor
-    let Some((req, chat_id, assistant_id, cancel,opening_title)) = request_and_assistant_id else {
+    let Some((req, sampling, chat_id, assistant_id, cancel,opening_title)) = request_and_assistant_id else {
         return;
     };
 
@@ -684,9 +689,10 @@ pub(super) fn submit_prompt_or_command(
     }
     // Freeze this turn's server list before credential resolution yields. Another
     // window may start a turn with different integration settings meanwhile.
-    let svc = ai_service.for_scoped_chat_turn(
+    let mut svc = ai_service.for_scoped_chat_turn(
         blocklist_snapshot, &chat_id, summary_profile.as_deref().filter(|_| plugin.is_none()), &summary_scope,
     );
+    svc.sampling = sampling;
     if plugin.is_none() {
     let mcp_configs = grant_dir_snapshot.clone()
         .filter(|_| tool_integration_mode == "mcp")

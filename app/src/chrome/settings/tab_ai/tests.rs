@@ -4,6 +4,20 @@ use netcatty_domain::storage::MemorySecretStore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+#[test]
+fn advanced_params_survive_provider_reload_without_filling_blanks() {
+    use crate::runtime::settings_runtime::SettingsRuntime;
+    for params in [json!({"topP":0.,"temperature":0.,"maxTokens":127,"frequencyPenalty":0.,"presencePenalty":-0.5}), json!({"topP":0.35})] {
+        let provider = ProviderConfig::from_json(&json!({"id":"example","providerId":"openai","advancedParams":params})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        SettingsRuntime::open_in_dir(dir.path().into()).unwrap()
+            .update_settings(|s| s.ai.providers = vec![provider.to_json()]).unwrap();
+        let reopened = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        let loaded = ProviderConfig::from_json(&reopened.settings().ai.providers[0]).unwrap();
+        assert_eq!(loaded.advanced_params.unwrap().to_json(), params);
+    }
+}
+
 struct FailingSecretStore;
 impl SecretStore for FailingSecretStore {
     fn set_secret(&self, _key: &str, _secret: &str) -> Result<(), netcatty_domain::DomainError> {
