@@ -129,7 +129,12 @@ impl VaultRuntime {
         match value{Some(v)=>self.store_secret(key,v),None=>self.delete_secret(key)}
     }
 
-    pub(super) fn stage_host_payload_secrets(&self,payload:&mut SyncPayload,rollback:&mut Vec<(String,Option<String>)>)->Result<(),DomainError>{
+    pub(super) fn stage_host_payload_secrets(
+        &self,
+        payload: &mut SyncPayload,
+        rollback: &mut Vec<(String, Option<String>)>,
+        replace_identities: bool,
+    ) -> Result<(), DomainError> {
         let mut pending = Vec::new();
         let latest=self.store.load_snapshot()?;
         for host in &mut payload.hosts {
@@ -195,7 +200,10 @@ impl VaultRuntime {
                 pending.push((totp_key, None));
             }
         }
-        self.prepare_imported_identity_passwords(&latest.payload,payload,&mut pending)?;
+        // Host additions omit identities. Only a full replacement can delete absent ones.
+        if replace_identities {
+            self.prepare_imported_identity_passwords(&latest.payload, payload, &mut pending)?;
+        }
         for group in &mut payload.group_configs {
             let previous=latest.payload.group_configs.iter().find(|g|g.path==group.path);
             self.protect_group_passwords(group,previous)?;

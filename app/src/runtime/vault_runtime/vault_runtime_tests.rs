@@ -1118,6 +1118,27 @@ mod tests {
     }
 
     #[test]
+    fn additive_host_imports_leave_existing_identity_passwords_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        vault.replace_payload(serde_json::from_value(serde_json::json!({
+            "identities":[{"id":"i","label":"saved","username":"ops","authMethod":"password",
+                "created":1,"password":"fixture"}]
+        })).unwrap()).unwrap();
+
+        vault.import_from_str(ImportFormat::Csv, "Label,Hostname\nFirst,one.invalid\n").unwrap();
+        let mut reopened = vault.reopen().unwrap();
+        assert_eq!(reopened.identity_password(&reopened.payload().identities[0]).unwrap().as_deref(), Some("fixture"));
+        reopened.agent_import_hosts(ImportFormat::Csv, "Label,Hostname\nSecond,two.invalid\n", true, false).unwrap();
+        let mut saved = reopened.reopen().unwrap();
+        assert_eq!(saved.payload().hosts.len(), 2);
+        assert_eq!(saved.identity_password(&saved.payload().identities[0]).unwrap().as_deref(), Some("fixture"));
+
+        saved.replace_payload(SyncPayload::default()).unwrap();
+        assert_eq!(saved.load_secret("identity:password:i").unwrap(), None);
+    }
+
+    #[test]
     fn import_export_known_hosts_and_real_keygen() {
         let dir = temp_dir("ops");
         let mut rt = VaultRuntime::open_in_dir(dir.clone(), true).unwrap();

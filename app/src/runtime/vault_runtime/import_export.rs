@@ -92,7 +92,7 @@ impl VaultRuntime {
         incoming.hosts=result.hosts.iter().cloned().map(sanitize_host).collect();
         let mut changes=Vec::new();
         let before=self.snapshot.payload.clone();
-        let saved=self.stage_host_payload_secrets(&mut incoming,&mut changes).and_then(|()| {
+        let saved=self.stage_host_payload_secrets(&mut incoming,&mut changes,false).and_then(|()| {
             for group in &result.groups {
                 if !group.is_empty() && !self.snapshot.payload.custom_groups.contains(group) {
                     self.snapshot.payload.custom_groups.push(group.clone());
@@ -177,7 +177,7 @@ impl VaultRuntime {
         let mut changes = Vec::new();
         let before = self.snapshot.payload.clone();
         let saved = self
-            .stage_host_payload_secrets(&mut incoming, &mut changes)
+            .stage_host_payload_secrets(&mut incoming, &mut changes, false)
             .and_then(|()| {
                 for group in &result.groups {
                     if !group.is_empty() && !self.snapshot.payload.custom_groups.contains(group) {
