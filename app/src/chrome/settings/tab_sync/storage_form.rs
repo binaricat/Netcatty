@@ -120,6 +120,17 @@ pub(super) fn fields(
             window,
             cx,
         );
+        if connected {
+            for key in ["settings.sync.webdav.url", "settings.sync.webdav.username"] {
+                let entity = owner.clone();
+                UiInputRegistry::on_input_change(key, window, cx, move |_, cx| {
+                    let _ = entity.update(cx, |v, cx| {
+                        v.state.storage_draft.webdav_insecure = Some(false);
+                        cx.notify();
+                    });
+                });
+            }
+        }
         let pass = UiInputRegistry::ensure_masked(
             "settings.sync.webdav.password",
             "",
@@ -153,6 +164,9 @@ pub(super) fn fields(
             move |settings, selected, _, _| {
                 if settings.state.sync_providers[idx].busy {
                     return;
+                }
+                if connected {
+                    settings.state.storage_draft.webdav_insecure = Some(false);
                 }
                 settings.state.storage_draft.auth = Some(match selected.as_ref() {
                     "digest" => WebDavAuthType::Digest,

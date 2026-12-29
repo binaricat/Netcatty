@@ -34,6 +34,7 @@ pub(crate) fn credentials(handoff: &DesktopLogin) -> Result<SyncProviderCredenti
             webdav_url: draft["endpoint"].as_str().unwrap_or_default().into(),
             webdav_username: draft["username"].as_str().unwrap_or_default().into(),
             webdav_auth: serde_json::from_value(draft["authType"].clone()).unwrap_or_default(),
+            webdav_allow_insecure: handoff.webdav_allow_insecure,
             ..Default::default()
         };
         if creds.webdav_auth == WebDavAuthType::Token {
@@ -173,6 +174,7 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
         webdav_url: "https://example.invalid:8443/folder".into(),
         webdav_auth: WebDavAuthType::Token,
         webdav_token: "fixture-bearer".into(),
+        webdav_allow_insecure: true,
         s3_endpoint: "https://store.invalid".into(),
         s3_bucket: "bucket".into(),
         s3_region: "west".into(),
@@ -202,6 +204,7 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
             "onedrive" => assert!(saved.onedrive_refresh_token == creds.onedrive_refresh_token),
             "webdav" => assert!(
                 saved.webdav_token == creds.webdav_token && saved.webdav_bearer_scope.is_some()
+                    && saved.webdav_allow_insecure
             ),
             _ => assert!(
                 saved.s3_session_token == creds.s3_session_token
@@ -222,7 +225,7 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
         );
     }
     drop(vault);
-    let _vault = open(&root, &root);
+    let mut reopened_vault = open(&root, &root);
     let reopened = SettingsRuntime::open_in_dir(root.clone()).unwrap();
     assert!(list(&reopened).is_empty());
     assert!(!reopened.auto_sync_enabled());
@@ -230,5 +233,17 @@ fn shared_connections_preferences_and_disconnect_survive_reopen() {
     assert_eq!(p["autoSyncInterval"], 17);
     assert_eq!(p["syncStrategy"], "preferCloud");
     assert_eq!(p["chatHistory"], true);
+    let incoming = json!({"hosts":[], "keys":[], "snippets":[], "syncedAt":1, "settings":{
+        "theme":"light", "externalMcpEnabled":true,
+        "netcatty_ai_external_mcp_http":{"enabled":true,"allowCustomBind":true},
+        "netcatty_ai_external_mcp_http_enabled_v1":true,
+        "cloudProviderConnections":{"webdav":{"config":{"allowInsecure":true}}}
+    }});
+    reopened_vault.import_official_backup(&incoming.to_string(), None).unwrap();
+    let imported = SettingsRuntime::open_in_dir(root.clone()).unwrap();
+    assert_eq!(imported.settings().theme, "light");
+    assert!(!imported.settings().external_mcp_enabled);
+    assert!(!imported.http_preferences().enabled && !imported.http_preferences().allow_custom_bind);
+    assert!(list(&imported).is_empty());
     assert!(!root.join("settings.json").exists());
 }

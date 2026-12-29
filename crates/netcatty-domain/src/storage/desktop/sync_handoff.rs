@@ -22,6 +22,7 @@ pub struct Login {
     pub drafts: Value,
     pub oauth: Vec<DesktopOAuth>,
     pub webdav_password: Option<Zeroizing<String>>,
+    pub webdav_allow_insecure: bool,
     pub s3: Option<crate::models::S3Config>,
 }
 
@@ -237,7 +238,10 @@ impl DesktopSync {
             "webdav" => {
                 login.webdav_password = webdav_field(&row, &login.drafts[id])
                     .and_then(|s| open_secret(data, s))
-                    .filter(|s| !s.is_empty() && !s.starts_with("enc:"))
+                    .filter(|s| !s.is_empty() && !s.starts_with("enc:"));
+                // The exception belongs to the verified local login, never a draft.
+                login.webdav_allow_insecure = login.webdav_password.is_some()
+                    && row["config"]["allowInsecure"] == true;
             }
             _ => login.oauth.extend(oauth(data, id, &row)),
         }
@@ -501,7 +505,6 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
         || cfg["username"] != draft["username"]
         || cfg["authType"] != draft["authType"]
         || !matches!(cfg["authType"].as_str(), Some("basic" | "digest" | "token"))
-        || !matches!(cfg.get("allowInsecure"), None | Some(Value::Bool(false)))
     {
         return None;
     }
@@ -562,6 +565,8 @@ mod tests {
         assert!(webdav_field(&row, &row["config"]).is_none());
         row["config"]["endpoint"] = draft["endpoint"].clone();
         row["config"]["allowInsecure"] = true.into();
+        assert_eq!(webdav_field(&row, &draft), Some("YWJj"));
+        row["account"]["name"] = json!("bob@example.invalid:8443");
         assert!(webdav_field(&row, &draft).is_none());
         row["config"] =
             json!({"endpoint":draft["endpoint"],"authType":"token","token":"enc:v1:YWJj"});
