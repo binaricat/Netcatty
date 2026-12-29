@@ -126,7 +126,7 @@ impl VaultRuntime {
                 PortForwardRule {
                     id: r.id.clone(),
                     label: r.label.clone(),
-                    order:None,
+                    order: previous.and_then(|r| r.order),
                     kind: match r.rule_type {
                         ForwardRuleType::Local => PortForwardType::Local,
                         ForwardRuleType::Remote => PortForwardType::Remote,
@@ -152,9 +152,13 @@ impl VaultRuntime {
             })
             .collect();
         self.snapshot.manual_forward_ids.retain(|id| subpages.port_forwarding.rules.iter().any(|r| r.id == *id && !r.auto_start));
-        netcatty_domain::models::apply_forward_order(&self.snapshot.payload.port_forwarding_rules, &mut pf_rules);
-        self.snapshot.payload.port_forwarding_rules =
-            netcatty_domain::credentials::to_persisted_port_forwarding_rules(&pf_rules);
+        // Compare in display order. An unrelated save must preserve both the
+        // original array order and any missing ranks in the stored collection.
+        let rules = &mut self.snapshot.payload.port_forwarding_rules;
+        if pf_rules.iter().ne(netcatty_domain::models::ordered_forward_rules(rules)) {
+            netcatty_domain::models::apply_forward_order(rules, &mut pf_rules);
+            *rules = netcatty_domain::credentials::to_persisted_port_forwarding_rules(&pf_rules);
+        }
 
         // Sync Snippets & Packages; prune dangling host login/connect script bindings on deletion
         let prev_snippet_ids: std::collections::HashSet<String> = self
@@ -275,8 +279,13 @@ impl VaultRuntime {
                 extras: old.map(|note| note.extras.clone()).unwrap_or_default(),
             }
         }).collect();
-        netcatty_domain::models::apply_note_order(&self.snapshot.payload.notes, &mut local_notes);
-        let normalized_local = netcatty_domain::models::normalize_vault_notes(local_notes, now);
+        let notes = &self.snapshot.payload.notes;
+        let normalized_local = if local_notes.iter().eq(netcatty_domain::models::ordered_notes(notes)) {
+            notes.clone()
+        } else {
+            netcatty_domain::models::apply_note_order(notes, &mut local_notes);
+            netcatty_domain::models::normalize_vault_notes(local_notes, now)
+        };
         let disk_notes = self
             .store
             .load_snapshot()
@@ -284,7 +293,9 @@ impl VaultRuntime {
             .map(|s| s.payload.notes)
             .unwrap_or_else(|| previous.payload.notes.clone());
         let base_notes = self.last_saved.lock().payload.notes.clone();
-        self.snapshot.payload.notes = if disk_notes != base_notes {
+        self.snapshot.payload.notes = if normalized_local == base_notes {
+            disk_notes
+        } else if disk_notes != base_notes {
             netcatty_domain::models::rebase_pending_vault_notes(
                 &base_notes,
                 &normalized_local,

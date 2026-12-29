@@ -809,6 +809,33 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_snippet_preserves_unrelated_sparse_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let payload = &mut vault.snapshot.payload;
+        payload.snippets = serde_json::from_value(serde_json::json!([
+            {"id":"s","label":"Remove","command":"pwd"}
+        ])).unwrap();
+        payload.notes = serde_json::from_value(serde_json::json!([
+            {"id":"a","title":"A","content":"one","createdAt":10,"updatedAt":20},
+            {"id":"b","title":"B","content":"two","createdAt":11,"updatedAt":21,"order":500}
+        ])).unwrap();
+        payload.port_forwarding_rules = serde_json::from_value(serde_json::json!([
+            {"id":"p","label":"P","type":"dynamic","localPort":1080,"bindAddress":"127.0.0.1","createdAt":10},
+            {"id":"q","label":"Q","type":"dynamic","localPort":1081,"bindAddress":"127.0.0.1","createdAt":11,"order":500}
+        ])).unwrap();
+        vault.save().unwrap();
+        let before = vault.payload().clone();
+        let mut pages = vault.to_ui_subpages();
+        pages.snippets.items.clear();
+        vault.sync_from_ui_subpages(&pages).unwrap();
+        let reopened = vault.reopen().unwrap();
+        assert!(reopened.payload().snippets.is_empty());
+        assert_eq!(reopened.payload().port_forwarding_rules, before.port_forwarding_rules);
+        assert_eq!(reopened.payload().notes, before.notes);
+    }
+
+    #[test]
     fn root_snippets_and_target_selection_round_trip_without_unrelated_changes() {
         let dir=temp_dir("root-snippet-targets");
         let mut vault=VaultRuntime::open_in_dir(dir.clone(),true).unwrap();
