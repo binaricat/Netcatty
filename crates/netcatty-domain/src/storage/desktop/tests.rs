@@ -1215,6 +1215,31 @@ fn everyday_saved_terminal_survives_reopening_the_shared_vault() {
 }
 
 #[test]
+fn rebinding_a_missing_forward_target_does_not_transfer_automatic_actions() {
+    let key = "netcatty_port_forwarding_v1";
+    let rules = json!([{"id":"a","label":"A","type":"dynamic","hostId":"gone","createdAt":1,
+        "localPort":1080,"bindAddress":"127.0.0.1","autoStart":true,"autoReconnect":true}]);
+    let f = Fixture::new(&[
+        ("netcatty_hosts_v1", r#"[{"id":"keep","hostname":"db","label":"DB"}]"#),
+        (key, &rules.to_string()),
+    ]);
+    {
+        let store = f.store();
+        let mut snapshot = store.load_snapshot().unwrap();
+        let rule = &snapshot.payload.port_forwarding_rules[0];
+        assert_eq!((rule.auto_start, rule.auto_reconnect), (Some(false), Some(false)));
+        store.save_snapshot(&snapshot).unwrap();
+        assert_eq!(store.desktop.as_ref().unwrap().db.read(key).unwrap().unwrap(), rules.to_string());
+        snapshot.payload.port_forwarding_rules[0].host_id = Some("keep".into());
+        store.save_snapshot(&snapshot).unwrap();
+    }
+    let snapshot = f.store().load_snapshot().unwrap();
+    let rule = &snapshot.payload.port_forwarding_rules[0];
+    assert_eq!(rule.host_id.as_deref(), Some("keep"));
+    assert_eq!((rule.auto_start, rule.auto_reconnect), (Some(false), Some(false)));
+}
+
+#[test]
 fn everyday_forwards_keep_saved_startup_without_blocking_other_rules() {
     let f = Fixture::new(&[
         ("netcatty_hosts_v1", r#"[{"id":"h","hostname":"db","label":"DB"}]"#),

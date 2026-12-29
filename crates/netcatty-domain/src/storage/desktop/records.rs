@@ -650,6 +650,15 @@ pub(super) fn preserve(old: &Value, visible: &Value, field: &str, new: &mut Valu
             // Compare like with like: old ciphertext, never slot markers or
             // decrypted inline values, against the newly packed record.
             let mut model = (*before).clone();
+            if field == "portForwardingRules" && model["hostId"] != output[index]["hostId"] {
+                // A missing target masks saved automatic actions in the editor.
+                // Compare with the raw flags when assigning a different target.
+                for key in ["autoStart", "autoReconnect"] {
+                    if let Some(value) = source.get(key) {
+                        model[key] = value.clone();
+                    }
+                }
+            }
             for &(parent, name, marker, kind) in slots(field) {
                 if let Some(map) = model.pointer_mut(parent).and_then(Value::as_object_mut) {
                     if kind != "passphrase" { map.remove(marker); }
