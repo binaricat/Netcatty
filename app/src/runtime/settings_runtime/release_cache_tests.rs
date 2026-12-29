@@ -21,6 +21,10 @@ fn desktop_update_opt_out_on_restart() {
             ),
             (KEY, "true"),
             ("netcatty_ui_language_v1", "ar"),
+            ("netcatty_close_to_tray_v1", "false"),
+            ("netcatty_toggle_window_hotkey_v1", ""),
+            ("netcatty.sessionLogApplication", r#"{"path":"/Applications/Viewer.app","name":"Viewer"}"#),
+            ("netcatty_term_settings_v1", r#"{"hibernatePreferWasmSerialize":true,"hibernateReplayChunkBytes":8192,"startupCommandDelayMs":0}"#),
         ];
         let values: Option<&[(&str, &str)]> = match case.as_str() {
             "empty" => Some(&[]),
@@ -59,6 +63,36 @@ fn desktop_update_opt_out_on_restart() {
                 .unwrap();
             assert_eq!(snapshot.payload.hosts[0].id, "lab");
             assert_eq!(settings.settings().ui_language, "ar");
+            let system = &settings.settings().extras["systemPrefs"];
+            assert_eq!(system["showTrayIcon"], false);
+            assert_eq!(system["globalHotkeyEnabled"], false);
+            assert_eq!(settings.log_application().unwrap().name, "Viewer");
+            assert_eq!(settings.settings().terminal_settings.startup_command_delay_ms, 0);
+            assert_eq!(settings.settings().terminal_settings.extras["hibernateReplayChunkBytes"], 8192);
+            assert!(!local.join(SETTINGS_FILE_NAME).exists());
+            // Simulate the previous importer: a complete settings file with no
+            // log viewer (possibly reset), no replay preferences and a later edit.
+            let mut previous = settings.envelope.clone();
+            previous.revision = 7;
+            previous.local_ui.clear();
+            previous.settings.extras.insert("systemPrefs".into(), json!({
+                "closeToTray":false, "showTrayIcon":true, "globalHotkey":"⌃ + F8", "globalHotkeyEnabled":true
+            }));
+            let terminal = &mut previous.settings.terminal_settings.extras;
+            terminal.remove("hibernateReplayChunkBytes");
+            terminal.insert("hibernatePreferWasmSerialize".into(), false.into());
+            fs::write(local.join(SETTINGS_FILE_NAME), serde_json::to_vec(&previous).unwrap()).unwrap();
+            let mut upgraded = open();
+            let system = &upgraded.settings().extras["systemPrefs"];
+            assert_eq!(system["showTrayIcon"], true);
+            assert_eq!(system["globalHotkeyEnabled"], true);
+            assert!(upgraded.log_application().is_none());
+            let terminal = &upgraded.settings().terminal_settings.extras;
+            assert_eq!(terminal["hibernateReplayChunkBytes"], 8192);
+            assert_eq!(terminal["hibernatePreferWasmSerialize"], false);
+            upgraded.update_settings(|s| { s.terminal_settings.extras.remove("hibernateReplayChunkBytes"); }).unwrap();
+            assert!(!open().settings().terminal_settings.extras.contains_key("hibernateReplayChunkBytes"));
+            return;
         }
         if case == "saved" || case == "explicit" {
             assert_eq!(settings.settings().ui_language, "fr");

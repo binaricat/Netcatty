@@ -257,6 +257,49 @@ fn seed_system(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Domain
     Ok(())
 }
 
+pub(super) fn backfill(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
+    const DONE: &str = "desktopDevicePreferencesV1";
+    if initial.local_ui.contains_key(DONE) {
+        return Ok(());
+    }
+    // The native form saves both the switch and the chord on every edit.
+    // Electron unregisters an empty chord even when the switch is on.
+    let extras = &mut initial.settings.extras;
+    if extras.get("systemPrefs").is_none_or(|p| p.is_object() && p.get("globalHotkey").is_none())
+        && db.read("netcatty_toggle_window_hotkey_v1")?.as_deref() == Some("")
+    {
+        extras.entry("systemPrefs".to_owned()).or_insert_with(|| json!({}))["globalHotkeyEnabled"] = false.into();
+    }
+    // These two controls are retained for Electron. Native suspension does
+    // not replay a serialized terminal. Native edits (including reset) write values.
+    const REPLAY: &str = "hibernateReplayChunkBytes";
+    const WASM: &str = "hibernatePreferWasmSerialize";
+    let terminal = &mut initial.settings.terminal_settings.extras;
+    if !terminal.contains_key(REPLAY) || !terminal.contains_key(WASM) {
+        if let Some(raw) = db.json::<Value>("netcatty_term_settings_v1")? {
+            if let Some(n) = raw[REPLAY].as_f64() {
+                terminal.entry(REPLAY.to_owned()).or_insert_with(|| (n.round().clamp(4096., 65536.) as u32).into());
+            }
+            if let Some(flag) = raw[WASM].as_bool() {
+                terminal.entry(WASM.to_owned()).or_insert_with(|| flag.into());
+            }
+        }
+    }
+    const KEY: &str = "netcatty.sessionLogApplication";
+    // Native resets remove this key and increment the revision. An edited
+    // profile without a key is indistinguishable from a deliberate reset.
+    if initial.revision == 0 && !initial.local_ui.contains_key(KEY) {
+        if let Some(app) = db.json::<Value>(KEY)? {
+            if let Some(path) = app["path"].as_str().filter(|p| Path::new(p).is_absolute() && !p.contains('\0')) {
+                let name = app["name"].as_str().unwrap_or(path);
+                initial.local_ui.insert(KEY.into(), json!({"path": path, "name": name}));
+            }
+        }
+    }
+    initial.local_ui.insert(DONE.into(), true.into());
+    Ok(())
+}
+
 #[test]
 fn accepts_legacy_and_revisioned_font_sizes() {
     assert_eq!(font_size("14"), Some(14.0));

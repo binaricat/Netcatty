@@ -626,6 +626,14 @@ impl FileVaultStore {
         Ok(())
     }
 
+    /// Only an attached Electron profile can supply missing device preferences.
+    pub fn backfill_desktop_preferences(root: &Path, settings: &mut SettingsDiskEnvelope) {
+        if let Some(data) = active(root) {
+            // An optional device preference must not block startup or mark the vault incomplete.
+            let _ = preferences::backfill(&data.db, settings);
+        }
+    }
+
     /// A device-only snapshot. Never read session launches from sync payloads.
     pub fn desktop_session_restore(root: &Path) -> Result<Option<String>, DomainError> {
         let Some(data) = active(root) else { return Ok(None) };

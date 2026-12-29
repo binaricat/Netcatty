@@ -72,6 +72,7 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
             "cursorBlink":"invalid","localShell":null,"localShellArgs":["ignored"],
             "dynamicTabTitleMode":"invalid","osc52Clipboard":"off","scrollOnInput":false,
             "middleClickPaste":false,"middleClickBehavior":"context-menu",
+            "keywordHighlightRules":[null,{"id":"custom","label":"Test","patterns":["foo"],"color":"#abcdef","enabled":false}],
             "multilinePasteConfirmMinLines":8.7
         }),
         false,
@@ -80,6 +81,8 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
     assert_eq!(prefs.dynamic_tab_title_mode, "agent");
     assert_eq!(prefs.osc52_clipboard, "off");
     assert!(!prefs.scroll_on_input);
+    assert_eq!(prefs.keyword_highlight_rules[0].id, "custom");
+    assert!(!prefs.keyword_highlight_rules[0].enabled);
     assert_eq!(prefs.middle_click_action(), "context-menu");
     assert_eq!(prefs.multiline_paste_confirm_min_lines, 9);
     assert_eq!(imported(Value::Null, false), TerminalSettings::default());
