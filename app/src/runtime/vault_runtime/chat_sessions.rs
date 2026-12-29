@@ -82,8 +82,11 @@ impl ChatSessionStore {
     pub(crate) fn read(&self) -> Result<Vec<Value>, DomainError> {
         self.0.read_chats()
     }
-    pub(crate) fn history(&self) -> Result<(Vec<Value>, Vec<String>), DomainError> {
-        self.0.chat_history()
+    pub(crate) fn history(&self, active: Option<&str>) -> Result<netcatty_domain::storage::ChatHistory, DomainError> {
+        self.0.chat_history(active)
+    }
+    pub(crate) fn read_one(&self, id: &str) -> Result<Option<Value>, DomainError> {
+        self.0.read_chat(id)
     }
     pub(crate) fn branch_from(
         &self,

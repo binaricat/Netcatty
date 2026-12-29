@@ -28,7 +28,7 @@ const MAX_VALUE: usize = 32 << 20;
 // One session contains many messages, each with its own attachments. Bound
 // the materialized snapshot separately from the LevelDB tables and WAL.
 const MAX_CHAT: usize = 192 << 20;
-const MAX_CHATS: usize = 384 << 20;
+const MAX_CHATS: usize = 512 << 20;
 pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
 
 fn ensure(valid: bool) -> Result<()> {

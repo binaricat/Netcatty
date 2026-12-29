@@ -4,6 +4,15 @@ use crate::models::SyncStorageKeys;
 use indexed_db::live::{CHATS, REPLAYS, Transaction};
 use sha2::{Digest, Sha256};
 
+/// Read-only listing. Deferred rows carry scope and timestamps, never a
+/// replacement for the original session. Open their bodies with `read_chat`.
+#[derive(Default)]
+pub struct ChatHistory {
+    pub rows: Vec<Value>,
+    pub unavailable: Vec<String>,
+    pub deferred: std::collections::BTreeSet<String>,
+}
+
 fn fingerprint(row: &Value) -> Result<[u8; 32], DomainError> {
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, row).map_err(|_| invalid())?;
@@ -40,26 +49,31 @@ impl FileVaultStore {
     }
 
     pub fn read_chats(&self) -> Result<Vec<Value>, DomainError> {
-        self.read_chat_rows(None)
+        self.read_chat_rows(None, None)
+    }
+
+    pub fn read_chat(&self, id: &str) -> Result<Option<Value>, DomainError> {
+        Ok(self.read_chat_rows(Some(id), None)?.pop())
     }
 
     /// Display only. Never use the readable subset for export, sync or replacement.
-    pub fn chat_history(&self) -> Result<(Vec<Value>, Vec<String>), DomainError> {
-        let mut unavailable = Vec::new();
-        let rows = self.read_chat_rows(Some(&mut unavailable))?;
-        Ok((rows, unavailable))
+    pub fn chat_history(&self, active: Option<&str>) -> Result<ChatHistory, DomainError> {
+        let mut listing = ChatHistory::default();
+        listing.rows = self.read_chat_rows(active, Some(&mut listing))?;
+        Ok(listing)
     }
 
     fn read_chat_rows(
         &self,
-        unavailable: Option<&mut Vec<String>>,
+        id: Option<&str>,
+        listing: Option<&mut ChatHistory>,
     ) -> Result<Vec<Value>, DomainError> {
         let Some(data) = self.desktop.as_deref() else {
-            return Ok(self
-                .load_snapshot()?
-                .payload
-                .ai_sessions
-                .unwrap_or_default());
+            let mut rows = self.load_snapshot()?.payload.ai_sessions.unwrap_or_default();
+            if let Some(id) = id.filter(|_| listing.is_none()) {
+                rows.retain(|row| row["id"] == id);
+            }
+            return Ok(rows);
         };
         if !data
             .root
@@ -72,7 +86,7 @@ impl FileVaultStore {
         let blocked = excluded(data)?;
         let mut tx = Transaction::open(&data.root, CHATS, false).map_err(|_| invalid())?;
         let mut rows = tx
-            .select(&blocked, None, unavailable)
+            .select(&blocked, id, listing)
             .map_err(|_| invalid())?;
         rows.sort_by_key(|row| std::cmp::Reverse(row["updatedAt"].as_u64().unwrap_or_default()));
         Ok(rows)

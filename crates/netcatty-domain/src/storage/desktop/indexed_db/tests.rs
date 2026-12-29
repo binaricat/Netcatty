@@ -664,10 +664,15 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         s.payload.ai_sessions = Some(vec![old_chat("small", 1)]);
         Ok(())
     }).unwrap();
-    let (rows, errors) = store.chat_history().unwrap();
-    assert_eq!(errors, ["big"]);
-    assert_eq!(rows, [old_chat("small", 1)]);
+    let index = store.chat_history(None).unwrap();
+    assert_eq!(index.unavailable, ["big"]);
+    assert_eq!(index.rows, [old_chat("small", 1)]);
     fs::rename(held, latest).unwrap();
+    let index = store.chat_history(None).unwrap();
+    assert!(index.deferred.contains("big"));
+    assert_eq!(index.rows.len(), 2);
+    assert!(index.rows[0]["messages"][0].get("attachments").is_none());
+    assert_eq!(store.read_chat("big").unwrap().unwrap()["messages"].as_array().unwrap().len(), 4);
     let rows = store.read_chats().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["title"], "new");

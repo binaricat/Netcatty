@@ -22,7 +22,7 @@ pub(super) mod sync_handoff;
 #[cfg_attr(windows, path = "desktop/fields_windows.rs")]
 mod fields;
 mod indexed_db;
-mod history;
+pub(super) mod history;
 mod replay;
 mod preference_write;
 mod preferences;

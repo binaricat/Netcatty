@@ -83,7 +83,7 @@ impl Transaction {
     }
 
     pub(in super::super) fn select(&mut self, excluded: &BTreeSet<String>, only: Option<&str>,
-        mut unavailable: Option<&mut Vec<String>>) -> Result<Vec<Value>> {
+        mut listing: Option<&mut super::super::history::ChatHistory>) -> Result<Vec<Value>> {
         let Some((db, table)) = self.table else {
             return Ok(Vec::new());
         };
@@ -103,10 +103,17 @@ impl Transaction {
             if excluded.contains(&id) {
                 continue;
             }
-            let selected = only.is_none_or(|wanted| wanted == id);
+            let selected = listing.is_some() || only.is_none_or(|wanted| wanted == id);
             let account = self.writable && self.name == CHATS;
             if !selected && !account {
                 continue;
+            }
+            // Listings and scoped edits discard bodies between records. They
+            // do not require the complete export to fit in memory.
+            if listing.is_some() || (account && only.is_some()) {
+                decoder.source.external = MAX_CHAT;
+                decoder.limit = MAX_CHAT;
+                decoder.nodes = 500_000;
             }
             let max = if self.name == CHATS { MAX_CHAT } else { MAX_VALUE };
             let field = if self.name == BLOBS { "key" } else { "id" };
@@ -123,8 +130,25 @@ impl Transaction {
                 continue;
             }
             match decoded {
-                Ok(row) if row[field].as_str() == Some(&id) => records.push(row),
-                _ => unavailable.as_deref_mut().ok_or(())?.push(id),
+                Ok(mut row) if row[field].as_str() == Some(&id) => {
+                    if let Some(index) = listing.as_deref_mut().filter(|_| {
+                        only != Some(id.as_str()) && bytes - decoder.limit >= 64 * 1024
+                    }) {
+                        row.as_object_mut().ok_or(())?.retain(|k, _| matches!(k.as_str(),
+                            "id" | "title" | "agentId" | "scope" | "scopeDangling" |
+                            "workspaceNameSnapshot" | "createdAt" | "updatedAt" | "messages"));
+                        for message in row["messages"].as_array_mut().into_iter().flatten() {
+                            if let Some(fields) = message.as_object_mut() {
+                                fields.retain(|k, _| matches!(k.as_str(), "timestamp" | "role"));
+                            } else {
+                                *message = Value::Null;
+                            }
+                        }
+                        index.deferred.insert(id);
+                    }
+                    records.push(row);
+                }
+                _ => listing.as_deref_mut().ok_or(())?.unavailable.push(id),
             }
         }
         Ok(records)

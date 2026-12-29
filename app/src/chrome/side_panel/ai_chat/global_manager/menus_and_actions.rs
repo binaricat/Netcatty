@@ -396,8 +396,9 @@ pub(in crate::chrome::side_panel::ai_chat) fn restore(panel: &mut LiveAiPanelRun
     let key = format!("{}:{}", panel.scope.kind(), panel.scope.target.as_deref().unwrap_or_default());
     if let Some(chat) = panel.scope.initial_chat(&panel.sessions, &panel.manager.saved_active) {
         let id = chat.id.clone();
+        if !panel.load_session_body(&id) { return; }
         if panel.active_session_id.as_deref() != Some(id.as_str()) { panel.revoke_successful_summary(); }
-        panel.reply.messages = chat.open_messages();
+        panel.reply.messages = panel.sessions.iter().find(|s| s.id == id).unwrap().open_messages();
         panel.active_session_id = Some(id.clone());
         if panel.manager.saved_active.get(&key) != Some(&id) {
             remember(panel);
