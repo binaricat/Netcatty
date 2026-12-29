@@ -124,12 +124,23 @@ pub fn apply_note_order(previous: &[Note], current: &mut [Note]) {
 }
 
 pub fn apply_forward_order(previous: &[PortForwardRule], current: &mut [PortForwardRule]) {
+    let displayed = ordered_forward_rules(previous);
+    if current.iter().map(|r| &r.id).eq(displayed.iter().map(|r| &r.id)) {
+        // Missing ranks depend on the stored array positions, not the display
+        // positions. Editing a rule must preserve both parts of that ordering.
+        let slots: HashMap<_, _> = previous.iter().enumerate().map(|(i, r)| (&r.id, i)).collect();
+        current.sort_by_key(|r| slots[&r.id]);
+        for (rule, old) in current.iter_mut().zip(previous) {
+            rule.order = old.order;
+        }
+        return;
+    }
     apply_order(
         previous,
         current,
         |r| &r.id,
         |r| &mut r.order,
         orders(previous.iter().map(|r| r.order)),
-        ordered_forward_rules(previous),
+        displayed,
     );
 }

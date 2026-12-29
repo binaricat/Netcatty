@@ -47,6 +47,14 @@ fn failure(e: impl std::fmt::Display) -> DomainError {
 }
 
 pub(super) fn compress(snapshot: &VaultSnapshot) -> Result<Vec<u8>, DomainError> {
+    #[derive(serde::Serialize)]
+    struct Backup<'a> {
+        payload: &'a super::SyncPayload,
+    }
+    compress_json(&Backup { payload: &snapshot.payload })
+}
+
+pub(super) fn compress_json(value: &impl serde::Serialize) -> Result<Vec<u8>, DomainError> {
     let out = Limited {
         inner: Vec::new(),
         remaining: MAX_GZIP,
@@ -55,19 +63,7 @@ pub(super) fn compress(snapshot: &VaultSnapshot) -> Result<Vec<u8>, DomainError>
         inner: io::BufWriter::new(GzEncoder::new(out, Compression::default())),
         remaining: MAX_JSON,
     };
-    // Terminal command history, import markers and credential deletion queues
-    // are not part of a restore payload. Do not archive them incidentally.
-    #[derive(serde::Serialize)]
-    struct Backup<'a> {
-        payload: &'a super::SyncPayload,
-    }
-    serde_json::to_writer(
-        &mut writer,
-        &Backup {
-            payload: &snapshot.payload,
-        },
-    )
-    .map_err(failure)?;
+    serde_json::to_writer(&mut writer, value).map_err(failure)?;
     let gzip = writer.inner.into_inner().map_err(failure)?;
     Ok(gzip.finish().map_err(failure)?.inner)
 }

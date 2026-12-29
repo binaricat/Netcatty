@@ -8,9 +8,9 @@ impl VaultRuntime {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    pub(crate) fn recover_bookmarks(
+    pub(crate) fn import_bookmarks(
         &mut self,
-        plan: netcatty_domain::storage::BookmarkRecovery,
+        plan: netcatty_domain::storage::BookmarkImport,
     ) -> Result<(), DomainError> {
         if self.snapshot != *self.last_saved.get_mut() {
             return Err(DomainError::Storage("Save changes and try again. / 请先保存更改再重试。".into()));

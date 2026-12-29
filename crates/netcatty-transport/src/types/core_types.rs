@@ -921,6 +921,8 @@ impl SshConnectConfig {
         self.username = login.username.clone();
         let previous_agent = self.use_ssh_agent;
         self.agent_public_keys.clear();
+        self.add_keys_to_agent = None;
+        self.use_keychain = None;
         self.identities_only = false;
         self.use_ssh_agent = false;
         match &login.credential {

@@ -48,6 +48,31 @@ impl SettingsRuntime {
     // Called while holding the settings lock. Preserve the timestamp when a
     // shell invalidates and then reports the same cwd before the debounce.
     pub(super) fn publish_session_base(&self, mut snapshot: Snapshot) -> Result<(), DomainError> {
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            // File stamps cannot validate a Chromium record. Active-tab changes
+            // therefore rebuild from live panes rather than patching a stale base.
+            self.session_base.lock().take();
+            if snapshot.tabs.is_empty() {
+                return self.clear_session_restore();
+            }
+            // Compare the same allowlisted projection on both sides. A quit
+            // alone must not normalize the original record or drop fields
+            // that are deliberately excluded from native launches.
+            let next = desktop_session::encode(&snapshot);
+            if let Some(mut current) =
+                netcatty_domain::FileVaultStore::desktop_session_restore(&self.root_dir)?
+                    .and_then(|raw| desktop_session::convert(&raw))
+            {
+                current.saved_at_ms = snapshot.saved_at_ms;
+                if desktop_session::encode(&current) == next {
+                    return Ok(());
+                }
+            }
+            return netcatty_domain::FileVaultStore::save_desktop_session_restore(
+                &self.root_dir,
+                Some(next),
+            );
+        }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);
         let unchanged = fs::read(&path)
             .ok()
@@ -90,6 +115,9 @@ impl SettingsRuntime {
         visible: impl Iterator<Item = &'a str>,
     ) -> Result<bool, DomainError> {
         let _lock = self.lock_settings()?;
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir) {
+            return Ok(false);
+        }
         let Some(mut base) = self.session_base.lock().take() else {
             return Ok(false);
         };
@@ -123,6 +151,43 @@ impl SettingsRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires disposable Electron with mock keychain"]
+    fn desktop_session_unchanged_quit_keeps_the_original_record() {
+        use crate::runtime::vault_runtime::desktop_tests::{open, run};
+        use netcatty_domain::FileVaultStore;
+        let profile = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        fs::write(profile.path().join("fixture-only"), "Netcatty").unwrap();
+        run(profile.path(), "seed-session-local", 0);
+        let _vault = open(profile.path(), local.path());
+        let runtime = SettingsRuntime::open_in_dir(local.path().into()).unwrap();
+        let read = || {
+            FileVaultStore::desktop_session_restore(local.path())
+                .unwrap()
+                .unwrap()
+        };
+        let original = read();
+        let mut snapshot = runtime.load_session_restore().unwrap();
+        assert_eq!(snapshot.workspaces["grid"].root.collect_session_ids(), ["a", "b"]);
+        snapshot.saved_at_ms += 1;
+        runtime.publish_session_base(snapshot).unwrap();
+        assert_eq!(read(), original);
+        let mut changed = runtime.load_session_restore().unwrap();
+        changed.active_tab_id = Some("empty".into());
+        runtime.publish_session_base(changed).unwrap();
+        assert_eq!(
+            runtime
+                .load_session_restore()
+                .unwrap()
+                .active_tab_id
+                .as_deref(),
+            Some("empty")
+        );
+        assert!(!read().contains("localShellArgs"));
+    }
 
     #[test]
     fn active_patch_keeps_launch_data_and_never_recreates_a_disabled_session() {

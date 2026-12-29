@@ -406,6 +406,8 @@ pub struct DesktopNetworkStats {
 pub enum RemoteDesktopEvent {
     NetworkStats(DesktopNetworkStats),
     Cursor(VncCursor),
+    /// IronRDP draws the pointer into the framebuffer or explicitly hides it.
+    RdpPointerHidden(bool),
     MonitorLayout(Vec<DesktopMonitor>),
     ClipboardFiles(Vec<RemoteClipboardFile>),
     ClipboardUpload(ClipboardUploadProgress),

@@ -31,6 +31,7 @@ flate2.workspace = true
 futures.workspace = true
 hmac.workspace = true
 http-auth = { version = "0.1.10", default-features = false, features = ["digest-scheme"] }
+hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 ironrdp-connector = { version = "0.12.0" }
 ironrdp-session = { version = "0.13.0" }
 ironrdp-pdu = { version = "0.11.0" }

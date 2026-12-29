@@ -755,19 +755,6 @@ pub fn merge_settings_json(
         }
     }
 
-    // Legacy autoCloseOnExit migration guard:
-    // Never glue a local migration flag onto a legacy remote `autoCloseOnExit: true`.
-    let local_opts_in = payload_opts_into_auto_close_json(Some(local_val));
-    let remote_opts_in = payload_opts_into_auto_close_json(Some(remote_val));
-    if let Some(Value::Object(ts)) = merged.get_mut("terminalSettings") {
-        if ts.get("autoCloseOnExit").and_then(Value::as_bool) == Some(true)
-            && !local_opts_in
-            && !remote_opts_in
-        {
-            ts.insert("autoCloseOnExit".into(), Value::Bool(false));
-        }
-    }
-
     // Deduplicate global SFTP bookmarks by path (IDs are random per device)
     if let Some(Value::Array(bms)) = merged.get_mut("sftpGlobalBookmarks") {
         let mut seen_paths = BTreeSet::new();
@@ -808,4 +795,3 @@ pub(super) fn entity_slice_with_legacy<'a, T>(
         slice
     }
 }
-

@@ -22,7 +22,12 @@ impl SettingsRuntime {
         let latest = Self::open_in_dir(self.root_dir.clone())?;
         self.envelope.settings.app_lock_enabled = latest.envelope.settings.app_lock_enabled;
         self.envelope.app_lock_verifier = latest.envelope.app_lock_verifier.clone();
-        for name in ["appLockTimeoutMinutes", "appLockTimeout"] {
+        for name in [
+            "appLockTimeoutMinutes",
+            "appLockTimeout",
+            "systemUnlockEnabled",
+            "systemUnlockAutoPromptEnabled",
+        ] {
             if let Some(v) = latest.settings().extras.get(name) {
                 self.envelope.settings.extras.insert(name.into(), v.clone());
             } else {
@@ -63,6 +68,71 @@ impl SettingsRuntime {
                 .is_some_and(|v| self.crypto.verify_app_lock(password, v))
     }
 
+    fn update_lock(
+        &mut self,
+        update: impl FnOnce(&mut SettingsDiskEnvelope) -> Result<(), DomainError>,
+    ) -> Result<(), DomainError> {
+        let Some(path) = netcatty_domain::FileVaultStore::desktop_lock_path(&self.root_dir) else {
+            return self.try_update_envelope(update).map(|_| ());
+        };
+        let _guard = self.lock_settings()?;
+        let mut next = self.envelope.clone();
+        let original = desktop_lock::load(&path, &mut next)?;
+        update(&mut next)?;
+        desktop_lock::save(&path, &original, &next)?;
+        self.envelope = next;
+        Ok(())
+    }
+
+    pub(crate) fn set_lock_timeout(&mut self, minutes: u32) -> Result<(), DomainError> {
+        self.update_lock(|env| {
+            env.settings
+                .extras
+                .insert("appLockTimeoutMinutes".into(), minutes.into());
+            env.settings.extras.remove("appLockTimeout");
+            Ok(())
+        })
+    }
+
+    pub(crate) fn set_system_unlock(
+        &mut self,
+        enabled: bool,
+        auto: bool,
+    ) -> Result<(), DomainError> {
+        let expected = self.app_lock_verifier().cloned();
+        let was_enabled = self
+            .settings()
+            .extras
+            .get("systemUnlockEnabled")
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        self.update_lock(|env| {
+            if !env.settings.app_lock_enabled
+                || expected.is_none()
+                || env.app_lock_verifier != expected
+                || (env
+                    .settings
+                    .extras
+                    .get("systemUnlockEnabled")
+                    .and_then(|v| v.as_bool())
+                    == Some(true))
+                    != was_enabled
+            {
+                return Err(DomainError::Validation(
+                    "App Lock changed in another window.".into(),
+                ));
+            }
+            env.settings
+                .extras
+                .insert("systemUnlockEnabled".into(), enabled.into());
+            env.settings.extras.insert(
+                "systemUnlockAutoPromptEnabled".into(),
+                (enabled && auto).into(),
+            );
+            Ok(())
+        })
+    }
+
     fn update_lock_password(
         &mut self,
         current: Option<&str>,
@@ -84,13 +154,13 @@ impl SettingsRuntime {
             _ => {
                 return Err(DomainError::Validation(
                     "Current master password is incorrect.".into(),
-                ))
+                ));
             }
         }
         let replacement = next
             .map(|p| self.crypto.create_app_lock_verifier(p, iterations))
             .transpose()?;
-        self.try_update_envelope(|envelope| {
+        self.update_lock(|envelope| {
             if envelope.app_lock_verifier != previous
                 || envelope.settings.app_lock_enabled != existing.settings().app_lock_enabled
             {
@@ -99,6 +169,11 @@ impl SettingsRuntime {
                 ));
             }
             envelope.settings.app_lock_enabled = replacement.is_some();
+            if replacement.is_none() || previous.is_none() {
+                for key in ["systemUnlockEnabled", "systemUnlockAutoPromptEnabled"] {
+                    envelope.settings.extras.insert(key.into(), false.into());
+                }
+            }
             envelope.app_lock_verifier = replacement;
             Ok(())
         })?;

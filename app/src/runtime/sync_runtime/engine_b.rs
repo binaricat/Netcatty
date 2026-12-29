@@ -74,7 +74,7 @@ impl SyncRuntime {
         if self.recovering_vault() || self.replica_status(key)?.0 || payload.convergent_sync.is_some() {
             return Err(DomainError::SyncBlocked("Finish recovery or review multi-device sync before restoring history.".into()));
         }
-        let local = vault.cloud_payload()?;
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if local.convergent_sync.is_some() {
             return Err(DomainError::SyncBlocked("Review multi-device sync before restoring history.".into()));
         }
@@ -96,7 +96,7 @@ impl SyncRuntime {
         } else {
             local.ai_sessions.clone()
         };
-        if vault.reopen()?.cloud_payload()? != local {
+        if vault.reopen()?.cloud_payload_with_chats(self.include_chat_history)? != local {
             return Err(DomainError::SyncBlocked(
                 "The local vault changed. Review recovery again.".into(),
             ));
@@ -105,7 +105,7 @@ impl SyncRuntime {
         self.set_gist_restore_pending(true)?;
         self.resolved_restore_slot = None;
         self.bump_security_generation();
-        vault.replace_payload(incoming)?;
+        vault.replace_payload_if_chats_unchanged(incoming, &local)?;
         Ok(backup)
     }
 
@@ -215,6 +215,15 @@ impl SyncRuntime {
         self.push_reviewed_payload(provider, local_payload, master_key, known_remote, condition, force_push, retry.as_ref(), false).await
     }
 
+    pub(super) fn unread_hosts(&self) -> Result<std::collections::HashSet<String>, DomainError> {
+        let Some(root) = self.state.checkpoints_dir.parent() else { return Ok(Default::default()) };
+        let (ids, ambiguous) = netcatty_domain::FileVaultStore::desktop_unread_hosts(root)?;
+        if ambiguous {
+            return Err(DomainError::SyncBlocked("Unrecognized host records cannot be matched safely.".into()));
+        }
+        Ok(ids)
+    }
+
     pub(super) async fn push_reviewed_payload(
         &mut self,
         provider: Arc<dyn CloudSyncService>,
@@ -240,6 +249,10 @@ impl SyncRuntime {
         }
         self.unlock_sync_base(master_key)?;
         let mut cloud_input = local_payload.clone();
+        // A failed local read is neither a replacement nor a deletion. Use this
+        // destination's actual row, never another provider's last observation.
+        let unread = self.unread_hosts()?;
+        retain_unread_hosts(&mut cloud_input.hosts, known_remote.map_or(&[], |r| r.hosts.as_slice()), &unread, |h| &h.id);
         if !self.include_chat_history {cloud_input.ai_sessions=None;}
         let empty_local=cloud_input.is_effectively_empty();
         let provider_base=self.legacy_base_for(provider.as_ref(),master_key)?;
@@ -369,6 +382,12 @@ impl SyncRuntime {
         if let (Some(preserved),Some(meta))=(cloud_chat_deletions,portable.sync_meta.as_mut()){
             meta.deletions.retain(|d|d.entity_type!=netcatty_domain::models::CloudSyncPayloadEntityKey::AiSessions);
             meta.deletions.extend(preserved);
+        }
+        if let Some(meta) = portable.sync_meta.as_mut().filter(|_| !unread.is_empty()) {
+            use netcatty_domain::models::CloudSyncPayloadEntityKey::Hosts;
+            meta.deletions.retain(|d| d.entity_type != Hosts || !unread.contains(&d.id));
+            meta.deletions.extend(known_remote.and_then(|r| r.sync_meta.as_ref()).into_iter()
+                .flat_map(|m| &m.deletions).filter(|d| d.entity_type == Hosts && unread.contains(&d.id)).cloned());
         }
         let encrypt_meta = EncryptMeta {
             version: next_ver,

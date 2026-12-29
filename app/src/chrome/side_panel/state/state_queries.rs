@@ -68,6 +68,8 @@ impl SidePanelState {
         }
         self.last_closed_needs_terminal_refocus = false;
         let prev_tab_id = std::mem::replace(&mut self.active_tab_id, next_tab_id);
+        // The system toolbar order and visibility belong to the profile, not the session.
+        let system_layout = self.system.tab_layout.take();
         let prev_system = std::mem::take(&mut self.system);
         let prev_ai = std::mem::take(&mut self.ai);
         let prev_sftp = std::mem::take(&mut self.sftp);
@@ -82,6 +84,7 @@ impl SidePanelState {
         if let Some(restored) = self.tab_system_states.remove(&self.active_tab_id) {
             self.system = restored;
         }
+        self.system.tab_layout = system_layout;
         self.ai = next_ai;
         if let Some(restored) = self.tab_sftp_states.remove(&self.active_tab_id) {
             self.sftp = restored;

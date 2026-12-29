@@ -594,8 +594,6 @@ impl SidePanelState {
                 self.browser.status_notice = None;
             }
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-            SidePanelAction::BrowserRecoverBookmarks => {}
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             SidePanelAction::BrowserImportBookmarksFile => {}
             SidePanelAction::BrowserNewBookmark => {
                 self.browser.add_bookmark_open = true;

@@ -417,13 +417,6 @@ impl Default for Host {
 }
 
 impl Host {
-    /// Old SSH records used the character-by-character path before it became optional.
-    pub fn fill_legacy_ssh_input_compatibility(&mut self) {
-        if self.protocol.as_ref().is_none_or(|protocol| protocol.as_str() == "ssh") {
-            self.ssh_input_compatibility.get_or_insert(true);
-        }
-    }
-
     /// Returns the 3-state proxy override state for this host (#15 #10).
     pub fn proxy_override_state(&self) -> FieldOverride<ProxySelection> {
         if self.direct_proxy == Some(true) {
@@ -558,7 +551,7 @@ pub fn sanitize_host(mut host: Host) -> Host {
     host.label = host.label.trim().to_string();
     host.hostname = host.hostname.trim().to_string();
     host.username = host.username.trim().to_string();
-    host.apply_local_host_defaults();
+    host.sanitize_icon_appearance();
     host.fill_legacy_serial_config();
     host
 }
@@ -666,49 +659,21 @@ pub struct GroupConfig {
     pub extras: BTreeMap<String, Value>,
 }
 
-fn migrate_terminal_font(family: &mut Option<String>, enabled: &mut Option<bool>) {
-    if crate::appearance::is_deprecated_primary_font_id(family.as_deref()) {
-        *family = None;
-        if *enabled == Some(true) {
-            *enabled = Some(false);
-        }
-    }
-}
-
-impl Host {
-    /// Local presentation defaults must not change the winning fields of a sync document.
-    pub fn apply_local_host_defaults(&mut self) {
-        migrate_terminal_font(&mut self.font_family, &mut self.font_family_override);
-        self.sanitize_icon_appearance();
-        self.fill_legacy_ssh_input_compatibility();
-    }
-}
-
 impl GroupConfig {
     pub fn sanitize_for_vault(&mut self) {
-        migrate_terminal_font(&mut self.font_family, &mut self.font_family_override);
-        if self.auth_method.is_none()
-            && self.password.as_deref().is_some_and(|p| !p.is_empty())
-            && self.identity_id.as_deref().is_none_or(str::is_empty)
-            && self.identity_file_id.as_deref().is_none_or(str::is_empty)
-            && self.identity_file_paths.as_ref().is_none_or(Vec::is_empty)
-        {
-            self.auth_method = Some(HostAuthMethod::Password);
-        }
         self.rdp_config = self.rdp_config.as_ref().and_then(crate::remote_desktop::sanitize_rdp_config);
         self.vnc_config = self.vnc_config.as_ref().and_then(crate::remote_desktop::sanitize_vnc_config);
-        self.extras.remove("singleChannelSsh");
     }
 }
 
 #[cfg(test)]
-mod vault_migration_tests {
+mod vault_field_tests {
     use super::*;
     use crate::models::SyncPayload;
     use serde_json::json;
 
     #[test]
-    fn vault_migration_restores_font_inheritance_and_preserves_custom_fonts() {
+    fn vault_keeps_font_overrides_and_does_not_infer_auth_fields() {
         for font in ["pingfang-sc", "comic-sans-ms", "microsoft-yahei", "custom"] {
             let raw = json!({
                 "hosts":[{"id":"a","hostname":"x","label":"x","username":"root",
@@ -717,18 +682,17 @@ mod vault_migration_tests {
                     "rdpConfig":{"username":"  a  "},"vncConfig":{},"singleChannelSsh":true,
                     "other":42,"password":"fixture"}]
             });
-            let expected = (font == "custom").then_some(font);
             let vault: SyncPayload = serde_json::from_value(raw.clone()).unwrap();
             let host = &vault.hosts[0];
             let group = &vault.group_configs[0];
-            assert_eq!(host.font_family.as_deref(), expected);
-            assert_eq!(group.font_family.as_deref(), expected);
-            assert_eq!(host.font_family_override, Some(expected.is_some()));
+            assert_eq!(host.font_family.as_deref(), Some(font));
+            assert_eq!(group.font_family.as_deref(), Some(font));
+            assert_eq!(host.font_family_override, Some(true));
             assert_eq!(group.font_family_override, host.font_family_override);
-            assert_eq!(group.auth_method, Some(HostAuthMethod::Password));
+            assert!(group.auth_method.is_none());
             assert_eq!(group.rdp_config.as_ref().unwrap().username.as_deref(), Some("a"));
             assert!(group.vnc_config.is_none());
-            assert!(!group.extras.contains_key("singleChannelSsh"));
+            assert_eq!(group.extras["singleChannelSsh"], true);
             assert_eq!(group.extras["other"], 42);
 
             let mut wire = raw;
@@ -742,12 +706,13 @@ mod vault_migration_tests {
     }
 
     #[test]
-    fn vault_migration_leaves_unset_flags_and_key_auth_alone() {
+    fn vault_leaves_unset_flags_and_key_auth_alone() {
         let mut group: GroupConfig = serde_json::from_value(json!({
             "path":"team","fontFamily":"pingfang-sc","identityFileId":"user-key","password":"fixture"
         })).unwrap();
         group.sanitize_for_vault();
-        assert!(group.font_family.is_none() && group.font_family_override.is_none());
+        assert_eq!(group.font_family.as_deref(), Some("pingfang-sc"));
+        assert!(group.font_family_override.is_none());
         assert!(group.auth_method.is_none());
         let once = group.clone();
         group.sanitize_for_vault();

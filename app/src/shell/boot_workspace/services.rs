@@ -1,22 +1,13 @@
 use super::*;
 
 impl NetcattyShell {
-    #[cfg(any(
-        all(target_os = "macos", not(all(test, feature = "ui-tests"))),
-        all(any(windows, target_os = "linux"), not(feature = "ui-tests"))
-    ))]
+    #[cfg(all(target_os = "macos", not(all(test, feature = "ui-tests"))))]
     pub(crate) fn finish_upgrade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vault_runtime.is_none() || self.settings_runtime.is_none() { return; }
         #[cfg(not(feature = "ui-tests"))]
         cx.spawn_in(window, async move |owner, cx| {
             let result = cx.background_executor().spawn(async {
-                crate::upgrade_startup::commit(
-                    #[cfg(target_os = "macos")]
-                    crate::upgrade_macos::commit_healthy,
-                    #[cfg(any(windows, target_os = "linux"))]
-                    || netcatty_domain::FileVaultStore::default_isolated()
-                        .and_then(|store| store.confirm_desktop_import()).map_err(|e| e.to_string()),
-                )
+                crate::upgrade_startup::commit(crate::upgrade_macos::commit_healthy)
             }).await;
             if result.is_err() { crate::upgrade_failed(); }
             let _ = owner.update_in(cx, |shell, window, cx| shell.start_verified_services(window, cx));
@@ -29,10 +20,7 @@ impl NetcattyShell {
         }
     }
 
-    #[cfg(any(
-        all(target_os = "macos", not(all(test, feature = "ui-tests"))),
-        all(any(windows, target_os = "linux"), not(feature = "ui-tests"))
-    ))]
+    #[cfg(all(target_os = "macos", not(all(test, feature = "ui-tests"))))]
     fn start_verified_services(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_window_services(window, cx);
         self.start_saved_forwards(cx);

@@ -39,7 +39,7 @@ pub(super) fn render_file_row<V: 'static>(
     };
     let fg = if highlighted { tokens.accent_foreground } else { tokens.foreground };
     let muted = if highlighted && !is_tree { fg.alpha(0.85) } else { muted };
-    let list = !is_tree && side != SftpPaneSide::Sidebar;
+    let list = !is_tree;
     let compact = tab.density == SftpListDensity::Compact;
     let (icon_size, gap, font) = match (list, compact) {
         (true, false) => (28., 12., 14.),
@@ -321,7 +321,7 @@ pub(super) fn render_file_row<V: 'static>(
                 ),
         )
         // Modified column
-        .when(side != SftpPaneSide::Sidebar && column_visibility.modified, |el| el.child(
+        .when(column_visibility.modified, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Modified)
                 .truncate()
                 .text_size(px(12.0))
@@ -329,7 +329,7 @@ pub(super) fn render_file_row<V: 'static>(
                 .child(if !parent_entry { entry.modified_label.clone() } else if is_tree { String::new() } else { "--".into() }),
         ))
         // Size column
-        .when(side == SftpPaneSide::Sidebar || column_visibility.size, |el| el.child(
+        .when(column_visibility.size, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Size)
                 .flex()
                 .justify_end()
@@ -347,7 +347,7 @@ pub(super) fn render_file_row<V: 'static>(
         // end-aligned flex child can clip the beginning of a long owner or
         // file type instead of ellipsizing the end.
         // Kind column
-        .when(side != SftpPaneSide::Sidebar && column_visibility.file_type, |el| el.child(
+        .when(column_visibility.file_type, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Type)
                 .text_right()
                 .truncate()
@@ -364,7 +364,7 @@ pub(super) fn render_file_row<V: 'static>(
                 }),
         ))
         // Owner column
-        .when(side != SftpPaneSide::Sidebar && column_visibility.owner, |el| el.child(
+        .when(column_visibility.owner, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Owner)
                 .text_right()
                 .truncate()
@@ -373,4 +373,3 @@ pub(super) fn render_file_row<V: 'static>(
                 .child(if parent_entry { String::new() } else { entry.owner_label().to_owned() }),
         ))
 }
-

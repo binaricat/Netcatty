@@ -80,7 +80,7 @@ fn matches_all_original_csv_export_suite_calls() {
 }
 
 #[test]
-fn imports_default_new_ssh_hosts_off_and_legacy_vault_hosts_on() {
+fn imports_default_new_ssh_hosts_off_and_preserve_missing_vault_flags() {
     let json = r#"{"hosts":[
         {"id":"legacy","label":"Legacy","hostname":"legacy.invalid"},
         {"id":"standard","label":"Standard","hostname":"standard.invalid","protocol":"ssh","sshInputCompatibility":false},
@@ -88,7 +88,7 @@ fn imports_default_new_ssh_hosts_off_and_legacy_vault_hosts_on() {
         {"id":"malformed","label":"Malformed","hostname":"malformed.invalid","protocol":"ssh","sshInputCompatibility":"true"}
     ]}"#;
     let legacy = NetcattyJsonImporter.import_str(json).unwrap();
-    assert_eq!(legacy.hosts[0].ssh_input_compatibility, Some(true));
+    assert_eq!(legacy.hosts[0].ssh_input_compatibility, None);
     assert_eq!(legacy.hosts[1].ssh_input_compatibility, Some(false));
     assert_eq!(legacy.hosts[2].ssh_input_compatibility, None);
     assert_eq!(legacy.hosts[3].ssh_input_compatibility, Some(false));

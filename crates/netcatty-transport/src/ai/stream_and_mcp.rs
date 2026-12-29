@@ -3,6 +3,7 @@ use super::*;
 pub(super) async fn stream_single_llm_step(
     client: &Client,
     req: &AiTurnRequest,
+    sampling: ChatSampling,
     rounds: &[ToolRound],
     tx: &async_channel::Sender<AiStreamChunk>,
     cancel: &CancellationToken,
@@ -39,7 +40,7 @@ pub(super) async fn stream_single_llm_step(
                     redacted = AiTurnRequest { messages: model_visible.clone(), ..req.clone() };
                     &redacted
                 };
-                (format!("{base}/responses"),responses::body(prepared,config,rounds,omit_images))
+                (format!("{base}/responses"),responses::body(prepared,config,rounds,omit_images,sampling.top_p))
             }else{
             let mut msgs = Vec::new();
             if let Some(ref sys) = req.system_prompt {
@@ -68,11 +69,19 @@ pub(super) async fn stream_single_llm_step(
             if !req.tools.is_empty() {
                 payload["tools"] = Value::Array(req.tools.iter().map(openai_tool_json).collect());
             }
-            if let Some(temp) = req.temperature {
-                payload["temperature"] = json!(temp);
+            let (reasoning, accepts_sampling) = responses::openai_capabilities(req, false);
+            if accepts_sampling {
+                if let Some(temp) = req.temperature.filter(|_| !req.model.starts_with("gpt-4o-search-preview") && !req.model.starts_with("gpt-4o-mini-search-preview")) {
+                    payload["temperature"] = json!(temp);
+                }
+                if let Some(p) = sampling.top_p { payload["top_p"] = json!(p); }
+            }
+            if !reasoning {
+                if let Some(v) = sampling.frequency_penalty { payload["frequency_penalty"] = json!(v); }
+                if let Some(v) = sampling.presence_penalty { payload["presence_penalty"] = json!(v); }
             }
             if let Some(mt) = req.max_tokens {
-                payload["max_tokens"] = json!(mt);
+                payload[if reasoning { "max_completion_tokens" } else { "max_tokens" }] = json!(mt);
             }
             (format!("{base}/chat/completions"), payload)
             }
@@ -125,6 +134,17 @@ pub(super) async fn stream_single_llm_step(
                         .collect(),
                 );
             }
+            use netcatty_domain::model_reasoning::Reasoning;
+            let thinking = matches!(req.reasoning, Some(Reasoning::AnthropicAdaptive(_) | Reasoning::AnthropicBudget(_)));
+            let rejects_sampling = ["claude-opus-4-7", "claude-opus-4-8", "claude-fable-5"]
+                .iter().any(|id| req.model.contains(id));
+            if !thinking && !rejects_sampling {
+                if let Some(t) = req.temperature { payload["temperature"] = json!(t.clamp(0., 1.)); }
+                // Claude gives temperature precedence. Other Messages-compatible models allow both.
+                if let Some(p) = sampling.top_p.filter(|_| req.temperature.is_none() || !req.model.contains("claude-")) {
+                    payload["top_p"] = json!(p);
+                }
+            }
             anthropic::apply_anthropic_prompt_cache(
                 &mut payload,
                 req.system_prompt.as_deref(),
@@ -143,10 +163,12 @@ pub(super) async fn stream_single_llm_step(
                 round.append_to(req.provider, &mut contents);
             }
             let mut payload = json!({ "contents": contents });
-            if title_request {
-                if let Some(tokens) = req.max_tokens {
-                    payload["generationConfig"]["maxOutputTokens"] = tokens.into();
-                }
+            if let Some(tokens) = req.max_tokens {
+                payload["generationConfig"]["maxOutputTokens"] = tokens.into();
+            }
+            for (key, value) in [("temperature", req.temperature.map(f64::from)), ("topP", sampling.top_p),
+                ("frequencyPenalty", sampling.frequency_penalty), ("presencePenalty", sampling.presence_penalty)] {
+                if let Some(v) = value { payload["generationConfig"][key] = json!(v); }
             }
             if !req.tools.is_empty() {
                 let tools: Vec<_> = req.tools.iter().map(|t| json!({"name":t.name,"description":t.description,"parameters":t.parameters_schema})).collect();
@@ -171,12 +193,6 @@ pub(super) async fn stream_single_llm_step(
             (AiProviderKind::OpenAi|AiProviderKind::OpenAiCompatible, Reasoning::OpenAi(effort))=>{
                 if req.responses_config.is_none() {
                 body["reasoning_effort"]=json!(effort);
-                let id=req.model.to_ascii_lowercase();
-                let recognized=id.starts_with("gpt-5")||["o1","o2","o3","o4"].iter().any(|prefix|id.starts_with(prefix));
-                if recognized {
-                    if let Some(max)=body.as_object_mut().unwrap().remove("max_tokens"){body["max_completion_tokens"]=max;}
-                    if effort!="none"{body.as_object_mut().unwrap().remove("temperature");}
-                }
                 }
             }
             (AiProviderKind::Anthropic,Reasoning::AnthropicDisabled)=>{body["thinking"]=json!({"type":"disabled"});}
@@ -685,6 +701,8 @@ pub(super) async fn mcp_jsonrpc_call(
             command, args, env, ..
         } => {
             let mut cmd = Command::new(command);
+            #[cfg(windows)]
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
             cmd.args(args)
                 .envs(env)
                 .kill_on_drop(true)
@@ -748,4 +766,3 @@ pub(super) async fn mcp_jsonrpc_call(
         }
     }
 }
-

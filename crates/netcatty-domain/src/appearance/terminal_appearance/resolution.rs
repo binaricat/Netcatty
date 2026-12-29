@@ -499,13 +499,6 @@ pub fn is_same_resolved_terminal_font(
         == resolve_terminal_font_family_id(b, navigator_platform)
 }
 
-pub fn is_deprecated_primary_font_id(font_id: Option<&str>) -> bool {
-    matches!(
-        font_id,
-        Some("pingfang-sc" | "microsoft-yahei" | "comic-sans-ms")
-    )
-}
-
 /// Origin of a zoom gesture, matching TerminalLayer's per-session font-size callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontZoomTarget {
@@ -549,4 +542,3 @@ pub fn font_zoom_target(
 pub fn is_saved_vault_host(host: Option<&Host>) -> bool {
     host.is_some_and(|h| !h.is_ephemeral())
 }
-

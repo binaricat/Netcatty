@@ -306,17 +306,17 @@ impl SettingsRuntime {
 impl SettingsRuntime {
     pub(crate) fn replace_ai_rules(
         &mut self,
-        expected: &[String],
+        expected: Option<&[String]>,
         next: &[String],
     ) -> Result<(), DomainError> {
         self.try_update_envelope(|env| {
-            if env.settings.ai.command_blocklist != expected {
+            if env.settings.ai.command_blocklist.as_deref() != expected {
                 return Err(DomainError::Storage("Command rules changed. Reopen settings before editing.".into()));
             }
-            env.settings.ai.command_blocklist = next.to_vec();
+            env.settings.ai.command_blocklist = Some(next.to_vec());
             Ok(())
         })?;
-        self.view_baseline.ai.command_blocklist = next.to_vec();
+        self.view_baseline.ai.command_blocklist = Some(next.to_vec());
         Ok(())
     }
 }

@@ -697,7 +697,7 @@ impl RenderOnce for NcTooltip {
             .items_center()
             .gap(px(8.0))
             .text_size(px(12.0))
-            .child(self.text)
+            .child(div().min_w_0().child(self.text))
             .when_some(self.shortcut, |this, key| {
                 this.child(
                     div()

@@ -128,8 +128,8 @@ class SelectTargetsTest(unittest.TestCase):
         self.assertIn("if: steps.snapshot.outputs.ready == 'true'", intel)
         self.assertIn("needs.select-targets.outputs.dependency_key", intel)
         order = ["actions/cache/restore@", "Compile Intel desktop", "Compile Intel recovery",
-                 "intel-handoff.py create", "bash scripts/packaging/intel-cache.sh",
-                 "actions/cache/save@"]
+                 "Save unsigned preview binaries", "intel-handoff.py create",
+                 "bash scripts/packaging/intel-cache.sh", "if: steps.snapshot.outputs.ready"]
         positions = [intel.index(part) for part in order]
         self.assertEqual(positions, sorted(positions))
 

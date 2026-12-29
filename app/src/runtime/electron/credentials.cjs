@@ -50,6 +50,11 @@ app
         netcatty_theme_v1: "dark",
         netcatty_ui_language_v1: "ar",
         netcatty_term_font_size_v1: "19|3|window",
+        netcatty_global_default_proxy_profile_v1: "proxy-one",
+        netcatty_custom_themes_v1: "[]",
+        netcatty_custom_css_v1: "",
+        netcatty_term_settings_v1: JSON.stringify({scrollback: 10000, rendererType: "auto"}),
+        netcatty_ai_providers_v1: JSON.stringify([{id:"one", providerId:"openai", name:"Synthetic", enabled:true}]),
         netcatty_side_panel_position: "bottom",
         netcatty_workspace_layout_preset_v1: JSON.stringify({
           version: 1,
@@ -65,8 +70,15 @@ app
         await win.webContents.executeJavaScript(
           "Object.entries(" + JSON.stringify(prefs) + ").forEach(([k,v]) => localStorage.setItem(k,v))"
         );
+      } else {
+        prefs.netcatty_ui_language_v1 = "en";
+        prefs.netcatty_side_panel_position = "right";
+        prefs.netcatty_local_vault_backup_max_count_v1 = "41";
+        delete prefs.netcatty_workspace_layout_preset_v1;
       }
-      assert.deepEqual(await win.webContents.executeJavaScript("({...localStorage})"), prefs);
+      const actual = await win.webContents.executeJavaScript("({...localStorage})");
+      delete actual.netcatty_settings_revision_v1;
+      assert.deepEqual(actual, prefs);
     } else if (mode === "seed-session" || mode === "seed-session-local" || mode === "check-session") {
       const key = "netcatty_session_restore_v1";
       let snapshot = fs.readFileSync(path.join(__dirname, "session-v1.json"), "utf8");
@@ -78,7 +90,11 @@ app
         }));
         payload.sessions[0].charset = "GBK";
         delete payload.sessions[1].protocol;
-        const hosts = [{ id: payload.sessions[1].hostId, label: "Shell", hostname: "localhost", protocol: "local", username: "" }];
+        const hosts = [{
+          id: payload.sessions[1].hostId, label: "Shell", hostname: "localhost", protocol: "local", username: "",
+          os: "macos", osOverride: "auto", port: 22, sshInputCompatibility: false,
+          localShell: "bin-bash", localShellArgs: ["-l"],
+        }];
         await win.webContents.executeJavaScript("localStorage.setItem('netcatty_hosts_v1'," + JSON.stringify(JSON.stringify(hosts)) + ")");
         payload.tabOrder = ["empty", "grid"];
         snapshot = JSON.stringify(payload);
@@ -88,7 +104,7 @@ app
           "localStorage.setItem(" + JSON.stringify(key) + "," + JSON.stringify(snapshot) + ")"
         );
       } else {
-        assert.equal(await win.webContents.executeJavaScript("localStorage.getItem(" + JSON.stringify(key) + ")"), snapshot);
+        assert.equal(await win.webContents.executeJavaScript("localStorage.getItem(" + JSON.stringify(key) + ")"), null);
       }
     } else if (mode === "seed-certs" || mode === "check-certs") {
       const name = "netcatty_known_remote_desktop_certs_v1";
@@ -231,19 +247,24 @@ app
       );
     } else if (mode === "check-system") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
-      assert.equal(saved.netcatty_auto_update_enabled_v1, "false");
+      assert.equal(saved.netcatty_ai_external_mcp_enabled_v1, "false");
+      assert.equal(saved.netcatty_ai_external_mcp_http_enabled_v1, "true");
+      assert.equal(saved.netcatty_ai_external_mcp_http_allow_custom_bind_v1, "false");
+      assert.equal(saved.netcatty_auto_update_enabled_v1, "true");
       assert.equal(saved.netcatty_update_last_check_v1, "1710000000123");
-      assert.equal(saved.netcatty_update_dismissed_version_v1, "1.8.4");
+      assert.equal(saved.netcatty_update_dismissed_version_v1, "1.9.0");
       assert.equal(JSON.parse(saved.netcatty_update_latest_release_v1).assets[0].url, "file:///fixture-only");
-      assert.equal(JSON.parse(saved.netcatty_snippet_var_values_v1).deploy.env, "本机测试");
-      assert.equal(JSON.parse(saved.netcatty_remote_desktop_ai_audit_v1).length, 3);
-      assert.equal(JSON.parse(saved.netcatty_window_opacity_v1).preferredOpacity, 0.62);
-      assert.equal(saved.netcatty_vault_notes_editor_mode_v1, "source");
-      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).defaultEditor, "custom");
-      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).terminalRequestsEnabled, false);
-      assert.equal(saved.netcatty_ai_command_timeout_v1, "43");
-      assert.equal(saved.netcatty_local_vault_backup_max_count_v1, "31.6");
-      assert.equal(saved.netcatty_ssh_debug_logs_enabled_v1, "true");
+      assert.equal(JSON.parse(saved.netcatty_snippet_var_values_v1).deploy.env, "new local");
+      assert.equal(saved.netcatty_remote_desktop_ai_audit_v1, undefined);
+      const opacity = JSON.parse(saved.netcatty_window_opacity_v1);
+      assert.equal(opacity.opacity, Math.fround(0.79));
+      assert.equal(opacity.preferredOpacity, Math.fround(0.79));
+      assert.equal(saved.netcatty_vault_notes_editor_mode_v1, "preview");
+      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).defaultEditor, "vscode");
+      assert.equal(JSON.parse(saved.netcatty_external_editor_v1).terminalRequestsEnabled, true);
+      assert.equal(saved.netcatty_ai_command_timeout_v1, "68");
+      assert.equal(saved.netcatty_local_vault_backup_max_count_v1, "41");
+      assert.equal(saved.netcatty_ssh_debug_logs_enabled_v1, "false");
       assert.equal(saved.netcatty_session_logs_dir_v1, path.join(root, "记录"));
       assert.equal(saved.netcatty_toggle_window_hotkey_v1, "⌃ + F8");
     } else if (mode === "seed" || mode === "seed-backup" || mode === "hold" || mode === "seed-ai") {
@@ -280,7 +301,14 @@ app
         netcatty_theme_v1: "dark",
         netcatty_unrelated_test: "kept",
       };
+      if (mode === "seed-backup") {
+        delete sample.netcatty_theme_v1;
+      }
       if (mode === "seed-ai") {
+        Object.assign(sample.netcatty_hosts_v1[0], {
+          sshInputCompatibility: false, singleChannelSsh: false,
+          fontFamily: "pingfang-sc", fontFamilyOverride: true,
+        });
         sample.netcatty_side_panel_position = "right";
         sample.netcatty_ai_providers_v1 = [{
           id: "primary", providerId: "openai", name: "Provider", enabled: true,
@@ -303,7 +331,19 @@ app
           "electron/bridges/vaultBackupBridge.cjs"));
         const service = bridge.createVaultBackupService({ app, safeStorage });
         const payload = {
-          settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 } },
+          settings: { theme: "light", terminalFontSize: 22, terminalSettings: { scrollback: 12345 },
+            externalMcpEnabled: true, netcatty_ai_external_mcp_http_enabled_v1: true,
+            external_mcp_stdio_profile: "168bd204-2850-4c72-87bc-314bf09906c3",
+            netcatty_ai_external_mcp_http_allow_custom_bind_v1: true,
+            cloudProviderConnections: { webdav: { config: { allowInsecure: true } } },
+            defaultProxyProfileId: "restored-proxy",
+            ai: { globalPermissionMode:"auto", commandBlocklist:[], toolIntegrationMode:"mcp",
+              providers: [{id:"restored", providerId:"openai", name:"Test", enabled:true}] } },
+          proxyProfiles: [{id:"restored-proxy", label:"Test", createdAt:1,
+            config:{type:"socks5", host:"proxy.invalid", port:1080}}],
+          browserBookmarks: [{id:"page", title:"Test", url:"https://example.org/", scope:"all-hosts",
+            icon:"globe", color:"#123456", order:0, createdAt:11, updatedAt:12}],
+          knownHosts: [{id:"trust", hostname:"host.invalid", port:2222, keyType:"ssh-ed25519", publicKey:"fixture", discoveredAt:20}],
           hosts: [{...sample.netcatty_hosts_v1[0], label: "恢复", password: "fixture-restored"}],
           keys: [{...sample.netcatty_keys_v1[0], privateKey: "restored-private", passphrase: "restored-phrase"}],
           notes: [{id: "n", title: "demo", content: "🐈", createdAt: 11, updatedAt: 12}],
@@ -339,6 +379,24 @@ app
       const file = path.join(root, "fixture-storage.sha256");
       if (mode === "snapshot-before-denial") fs.writeFileSync(file, digest, { flag: "wx" });
       else assert.equal(digest, fs.readFileSync(file, "utf8"));
+    } else if (mode === "check-protective-backup") {
+      const bridge = require(path.resolve(process.env.NETCATTY_TEST_ELECTRON_SOURCE,
+        "electron/bridges/vaultBackupBridge.cjs"));
+      const service = bridge.createVaultBackupService({ app, safeStorage });
+      const entries = await service.listBackups();
+      assert.equal(entries.length, 2);
+      const { payload } = await service.readBackup({ id: entries[0].id });
+      assert.equal(payload.hosts[0].password, "demo-口令-1");
+      assert.equal(payload.keys[0].passphrase, "test-passphrase");
+      assert.deepEqual(payload.knownHosts, []);
+      assert.deepEqual(payload.browserBookmarks, []);
+      assert.deepEqual(payload.settings.ai.providers, []);
+      for (const key of ["globalPermissionMode", "commandBlocklist", "toolIntegrationMode"]) {
+        assert.equal(Object.hasOwn(payload.settings.ai, key), false, key);
+      }
+      assert.equal(payload.settings.defaultProxyProfileId, "");
+      assert.equal(payload.settings.theme, "system");
+      assert.equal(payload.settings.terminalFontSize, 14);
     } else if (mode === "check-restored-backup") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
       const host = JSON.parse(saved.netcatty_hosts_v1)[0];
@@ -349,6 +407,11 @@ app
       assert.equal(JSON.parse(saved.netcatty_notes_v1)[0].content, "🐈");
     } else if (mode === "check-ai") {
       const saved = await win.webContents.executeJavaScript("({...localStorage})");
+      const [host] = JSON.parse(saved.netcatty_hosts_v1);
+      assert.equal(host.sshInputCompatibility, false);
+      assert.equal(host.singleChannelSsh, false);
+      assert.equal(host.fontFamily, "pingfang-sc");
+      assert.equal(host.fontFamilyOverride, true);
       assert.equal(saved.netcatty_side_panel_position, "bottom");
       const providers = JSON.parse(saved.netcatty_ai_providers_v1);
       const search = JSON.parse(saved.netcatty_ai_web_search_v1);
@@ -373,6 +436,7 @@ app
         keys = JSON.parse(saved.netcatty_keys_v1);
       assert.equal(hosts.length, Number(number));
       assert.equal(hosts[0].label, "更新后的主机名称 🐈");
+      assert.equal(hosts[0].sshInputCompatibility, undefined);
       assert.equal(hosts[0].future.nested, 15);
       assert.equal(open(hosts[0].password), "修改的密码-2");
       assert.equal(hosts[0].gpuiHostPassword, undefined);

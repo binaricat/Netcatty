@@ -71,11 +71,6 @@ impl VaultRuntime {
                         .map_err(|err| DomainError::Storage(err.to_string()))?;
                     stage(DEFAULT_KEY_PASSPHRASES.into(), Some(&json))?;
                 }
-                // The CSV import cache duplicates the default path entry.
-                // Retire its old copy instead of leaving two competing values.
-                for alias in &aliases {
-                    stage(slot(&path_key(alias)), None)?;
-                }
             }
             for key in latest.payload.keys.iter_mut().filter(|k| matches(k)) {
                 let updated = stage(format!("key:{}:passphrase", key.id), secret)?;

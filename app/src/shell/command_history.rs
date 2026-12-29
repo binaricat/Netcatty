@@ -408,13 +408,8 @@ impl NetcattyShell {
         let spec = manager.session_launch_spec(&sid);
         let companion = matches!(spec, Some(TerminalLaunchSpec::Mosh(_) | TerminalLaunchSpec::EternalTerminal(_)));
         let remote = companion || matches!(spec, Some(TerminalLaunchSpec::Ssh(_)));
-        let limited = host_id
-            .as_deref()
-            .or_else(|| self.active_work_tab().and_then(|t| t.host_id.as_deref()))
-            .and_then(|id| self.vault_runtime.as_ref()?.find_domain_host(id))
-            .is_some_and(|h| {
-                h.extras.get("singleChannelSsh").and_then(|v| v.as_bool()) == Some(true)
-            });
+        // Channel limits belong to this connection, not to saved host metadata.
+        let limited = matches!(spec, Some(TerminalLaunchSpec::Ssh(cfg)) if cfg.single_channel_ssh);
         let task = TokioRuntime::handle(cx).spawn(async move {
             if limited {
                 return Err("This connection permits only one SSH channel.".to_string());

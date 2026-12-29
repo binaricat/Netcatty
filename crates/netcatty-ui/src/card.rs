@@ -8,6 +8,7 @@
 mod help;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -152,7 +153,7 @@ impl RenderOnce for NcSectionCard {
                             .child(self.title.clone()),
                     )
                     .when_some(self.help_text.filter(|text| !text.is_empty()), |this, text| {
-                        this.child(help::Help { label: self.title, text, tokens: t })
+                        this.child(help::Help { label: self.title, text, tokens: t, row_left: None })
                     })
                     .when_some(self.header_action, |this, action| {
                         this.child(div().ml_auto().flex_shrink_0().child(action))
@@ -179,7 +180,10 @@ pub fn host_setting_row(
                 .debug_selector({let name = label.clone(); move || format!("host-setting-label-{name}")})
                 .font_weight(FontWeight::MEDIUM).text_color(ui.foreground).child(label.clone()))
             .when_some(hint.filter(|text| !text.is_empty()), |el, text| {
-                el.child(help::Help { label, text, tokens: *ui })
+                let left = std::rc::Rc::new(std::cell::Cell::default());
+                let measure = left.clone();
+                el.on_prepaint(move |bounds, _, _| measure.set(bounds.left()))
+                    .child(help::Help { label, text, tokens: *ui, row_left: Some(left) })
             }))
         .child(div().flex_shrink_0().child(control))
 }

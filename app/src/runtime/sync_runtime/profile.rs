@@ -161,21 +161,14 @@ impl SyncRuntime {
             return Err(DomainError::SyncBlocked("Review one provider in Sync settings after restoring history.".into()));
         }
         let replica = self.replica_status(&key)?.0;
-        let connections = if automatic.is_some() {
-            cloud_connections::automatic(settings, replica)
-        } else { cloud_connections::list(settings) };
+        let connections = cloud_connections::list(settings);
         let mut mirrors = mirrors(&self.plugin_host, connections, vault)?;
         if mirrors.is_empty() {
             return Err(DomainError::SyncBlocked(
                 "Connect a cloud provider first.".into(),
             ));
         }
-        self.include_chat_history = settings
-            .settings()
-            .extras
-            .get("syncPrefs")
-            .and_then(|p| p["chatHistory"].as_bool())
-            .unwrap_or(false);
+        self.include_chat_history = settings.sync_chat_history();
         if replica {
             for mirror in &mut mirrors {
                 stop::checkpoint()?;
@@ -245,7 +238,7 @@ impl SyncRuntime {
                 }
             }
             stop::checkpoint()?;
-            let before = vault.cloud_payload()?;
+            let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
             // An unchanged or unreachable first mirror says nothing about the others.
             // Once a change starts a sync, keep the existing downstream merge order.
             if inspect {
@@ -379,7 +372,7 @@ impl VaultRuntime {
         mut merged: SyncPayload,
         include_chats: bool,
     ) -> Result<(), DomainError> {
-        let latest = self.cloud_payload()?;
+        let latest = self.cloud_payload_with_chats(include_chats)?;
         if &latest != before {
             merged = merge_sync_payloads(
                 Some(before),
@@ -390,8 +383,8 @@ impl VaultRuntime {
                 },
             )
             .payload;
-            merged.known_hosts = latest.known_hosts;
-            merged.remote_desktop_certs = latest.remote_desktop_certs;
+            merged.known_hosts = latest.known_hosts.clone();
+            merged.remote_desktop_certs = latest.remote_desktop_certs.clone();
             retain_local_host_last_connected_at(&mut merged.hosts, &latest.hosts);
             merged.ai_sessions = if include_chats {
                 netcatty_domain::sync::restore_local_chat_data(
@@ -399,10 +392,10 @@ impl VaultRuntime {
                     merged.ai_sessions.as_deref(),
                 )
             } else {
-                latest.ai_sessions
+                latest.ai_sessions.clone()
             };
         }
-        self.replace_payload(merged)
+        self.replace_payload_if_chats_unchanged(merged, &latest)
     }
 }
 
@@ -479,11 +472,12 @@ impl SyncRuntime {
             return Ok(CloudInspection::Paused);
         }
         let replica = self.replica_status(&key)?.0;
-        let mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
+        let mirrors = mirrors(&self.plugin_host, cloud_connections::list(settings), vault)?;
         let Some(first) = mirrors.first() else {
             return Ok(CloudInspection::Paused);
         };
-        let local = vault.cloud_payload()?;
+        self.include_chat_history = settings.sync_chat_history();
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if let Some(dav) = mirrors.iter().find(|m| m.id == "webdav") {
             if (self.schedule.webdav_review_required || self.webdav_review(dav.provider.as_ref())?.is_some())
                 && (replica || mirrors.len() == 1 || !local.has_vault_entities())
@@ -594,14 +588,15 @@ impl SyncRuntime {
         let (key, password) = self
             .unlocked_credentials()
             .ok_or_else(|| DomainError::SyncBlocked("Unlock sync first.".into()))?;
-        let local = vault.cloud_payload()?;
+        self.include_chat_history = settings.sync_chat_history();
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if self.gist_restore_pending || self.replica_paused || local.has_vault_entities() {
             return Err(DomainError::SyncBlocked(
                 "The local vault changed. Review recovery again.".into(),
             ));
         }
         let replica = self.replica_status(&key)?.0;
-        let mut mirrors = mirrors(&self.plugin_host, cloud_connections::automatic(settings, replica), vault)?;
+        let mut mirrors = mirrors(&self.plugin_host, cloud_connections::list(settings), vault)?;
         let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
         if replica {
             let preview = self
@@ -618,12 +613,6 @@ impl SyncRuntime {
                     "The cloud vault changed. Review recovery again.".into(),
                 ));
             }
-            self.include_chat_history = settings
-                .settings()
-                .extras
-                .get("syncPrefs")
-                .and_then(|p| p["chatHistory"].as_bool())
-                .unwrap_or(false);
             let done = self
                 .sync_replica_with_strategy(
                     &providers,
@@ -669,13 +658,7 @@ impl SyncRuntime {
         }
         incoming.known_hosts = local.known_hosts.clone();
         incoming.remote_desktop_certs = local.remote_desktop_certs.clone();
-        incoming.ai_sessions = if settings
-            .settings()
-            .extras
-            .get("syncPrefs")
-            .and_then(|p| p["chatHistory"].as_bool())
-            == Some(true)
-        {
+        incoming.ai_sessions = if self.include_chat_history {
             netcatty_domain::sync::restore_local_chat_data(
                 local.ai_sessions.as_deref(),
                 incoming.ai_sessions.as_deref(),
@@ -683,7 +666,7 @@ impl SyncRuntime {
         } else {
             local.ai_sessions.clone()
         };
-        if vault.cloud_payload()? != local {
+        if vault.cloud_payload_with_chats(self.include_chat_history)? != local {
             return Err(DomainError::SyncBlocked(
                 "The local vault changed. Review recovery again.".into(),
             ));
@@ -699,7 +682,7 @@ impl SyncRuntime {
             true,
         )?;
         let (version, resource_id) = download.apply(self, &key, &first.credentials, |payload| {
-            vault.restore_empty_vault(payload)
+            vault.restore_empty_vault_if_chats_unchanged(payload, &local)
         })?;
         first.verified(
             settings,

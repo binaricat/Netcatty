@@ -289,6 +289,12 @@ impl NetcattyShell {
                     .global::<crate::chrome::top_tabs::shortcuts::NumberShortcuts>()
                     .slot(k)
                 {
+                    // A grabbed remote canvas owns the chord, including its key-up.
+                    if window.context_stack().iter().any(|ctx| {
+                        ctx.secondary().any(|entry| entry.key.as_ref() == "remote_desktop_capture")
+                    }) {
+                        return;
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                     view.switch_to_shortcut_slot(slot, window, cx);

@@ -285,10 +285,11 @@ fn base(command: &str) -> &str {
 
 fn by_saved_id(shells: &[LocalShellInfo], saved: &str) -> Option<usize> {
     shells.iter().position(|s| s.id == saved).or_else(|| {
-        // Early native profiles used local-<basename> before adopting the Electron IDs.
-        saved
-            .strip_prefix("local-")
-            .and_then(|old| shells.iter().position(|s| base(&s.path) == old))
+        // A path ID still identifies the same discovered shell when a second
+        // installation disappears. Never resolve it by basename alone.
+        shells.iter().position(|s| {
+            s.path.starts_with('/') && s.path.trim_start_matches('/').replace('/', "-") == saved
+        })
     })
 }
 
@@ -410,7 +411,7 @@ mod tests {
                 vec![],
                 true,
             ),
-            ("local-bash", "bin-bash", vec!["original"], false),
+            ("bin-bash", "bin-bash", vec!["original"], false),
         ] {
             let mut items = original.clone();
             apply_configured_shell(&mut items, name, &[], windows);
@@ -418,10 +419,14 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert_eq!(selected[0].id, id);
             assert_eq!(selected[0].args, expected);
-            if name != "local-bash" {
+            if name != "bin-bash" {
                 assert_eq!(selected[0].path, name);
             }
         }
+        let unique = [shell("bash", "/bin/bash")];
+        assert_eq!(by_saved_id(&unique, "bin-bash"), Some(0));
+        assert_eq!(by_saved_id(&unique, "usr-bin-bash"), None);
+        assert_eq!(by_saved_id(&unique, "local-bash"), None);
         let mut items = original;
         apply_configured_shell(&mut items, "/opt/bin/bash", &["--norc".into()], false);
         assert_eq!(items[3].args, ["--norc"]);
