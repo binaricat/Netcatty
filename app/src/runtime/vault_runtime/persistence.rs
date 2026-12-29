@@ -795,7 +795,7 @@ impl VaultRuntime {
         let old_secrets = self.proxy_password_keys();
         let mut old_host_secrets=Vec::new();
         let result = self.stage_desktop_passphrases(&mut payload, &mut old_host_secrets)
-            .and_then(|()| self.stage_host_payload_secrets(&mut payload,&mut old_host_secrets)).and_then(|()|self.protect_imported_proxy_passwords(&mut payload, &mut staged)).and_then(|()| {
+            .and_then(|()| self.stage_host_payload_secrets(&mut payload,&mut old_host_secrets,true)).and_then(|()|self.protect_imported_proxy_passwords(&mut payload, &mut staged)).and_then(|()| {
             let previous = std::mem::replace(&mut self.snapshot.payload, payload);
             let result = self.persist_window_checked_and_update(&self.snapshot, true, |latest| {
                 validate(&latest.payload)?;
