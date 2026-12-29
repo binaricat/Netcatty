@@ -265,12 +265,15 @@ mod windows_hello {
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Foundation::{HWND, LPARAM, RPC_E_CHANGED_MODE};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::System::WinRT::{
         IUserConsentVerifierInterop, RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use windows::core::{HSTRING, Result, factory};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    use windows::core::{BOOL, HSTRING, Result, factory};
 
     struct Apartment(bool);
 
@@ -333,6 +336,39 @@ mod windows_hello {
         normalize_system_auth_unlock_result(false, Some(raw_error))
     }
 
+    fn is_current_process_window(hwnd: HWND) -> bool {
+        let mut process_id = 0;
+        !hwnd.is_invalid()
+            && unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process_id)) } != 0
+            && process_id == unsafe { GetCurrentProcessId() }
+    }
+
+    fn netcatty_window() -> Option<HWND> {
+        let foreground = unsafe { GetForegroundWindow() };
+        if is_current_process_window(foreground) {
+            return Some(foreground);
+        }
+
+        unsafe extern "system" fn find_visible_window(hwnd: HWND, param: LPARAM) -> BOOL {
+            if is_current_process_window(hwnd) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                // EnumWindows invokes this callback synchronously with our result slot.
+                unsafe { *(param.0 as *mut Option<HWND>) = Some(hwnd) };
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+
+        let mut window: Option<HWND> = None;
+        // Stopping enumeration after finding a window also returns an error.
+        let _ = unsafe {
+            EnumWindows(
+                Some(find_visible_window),
+                LPARAM(&mut window as *mut Option<HWND> as isize),
+            )
+        };
+        window
+    }
+
     pub(super) fn request_unlock(reason: &str) -> SystemAuthUnlockResult {
         verification_result((|| {
             let _apartment = Apartment::initialize()?;
@@ -341,19 +377,18 @@ mod windows_hello {
             } else {
                 reason
             });
-            // The provider runs on a blocking worker and has no GPUI Window reference.
-            let hwnd = unsafe { GetForegroundWindow() };
-            let has_window = !hwnd.is_invalid();
-            let operation = if has_window {
+            // A delayed background unlock may run while another app is in the foreground.
+            let hwnd = netcatty_window();
+            let operation = if let Some(hwnd) = hwnd {
                 factory::<UserConsentVerifier, IUserConsentVerifierInterop>().and_then(|interop| {
-                    // The foreground HWND is borrowed only for this request.
+                    // Only a window owned by this process may parent the prompt.
                     unsafe { interop.RequestVerificationForWindowAsync(hwnd, &message) }
                 })
             } else {
                 UserConsentVerifier::RequestVerificationAsync(&message)
             };
             let result = operation.and_then(|operation| operation.join());
-            if has_window {
+            if hwnd.is_some() {
                 // Older Windows versions may lack interop; also handle async interop errors.
                 result.or_else(|_| UserConsentVerifier::RequestVerificationAsync(&message)?.join())
             } else {
