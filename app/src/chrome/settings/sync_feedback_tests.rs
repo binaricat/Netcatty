@@ -4,6 +4,12 @@ use super::*;
 fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
     for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
         let m = Messages::for_locale(locale);
+        let local = netcatty_domain::DomainError::Storage(
+            "Cannot safely read or update the Netcatty desktop profile.".into(),
+        );
+        let shown = failure(&local.to_string(), m);
+        assert_eq!(shown, m.text("cloudSync.localProfileError"));
+        assert_eq!(failure(&shown, m), shown);
         for (raw, key) in [
             ("Cloud GET HTTP 403", "cloudSync.task.forbidden"),
             (
