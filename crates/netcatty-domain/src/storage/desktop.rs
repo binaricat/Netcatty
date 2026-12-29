@@ -332,7 +332,7 @@ impl Desktop {
             *doc = store.read_json(&fs::read(path).map_err(|_| invalid())?)?;
             return Ok(());
         }
-        if self.read_history(doc)? {
+        if self.read_history(doc)? | indexed_db::seed(self, self, doc, false)? | browser::seed(&self.root, doc) {
             // Persist only native history before attaching any shared records.
             // The atomic rename is also the import marker; no second database
             // commit or contact with the original storage is required.
@@ -570,6 +570,13 @@ impl FileVaultStore {
         if let Some(path) = UNATTACHED.get() {
             if path != &local { return Err(invalid()); }
             return db::require_unattached(&local);
+        }
+        // The updater can launch us before Chromium closes Local Storage.
+        // Wait on that lock alone and never reopen LOCK after attachment:
+        // closing another descriptor drops our process's POSIX lock.
+        #[cfg(any(windows, target_os = "linux"))]
+        if local.join("Local Storage/leveldb/LOCK").try_exists().map_err(|_| invalid())? {
+            indexed_db::wait_for_handoff(&local, false).map_err(|_| invalid())?;
         }
         let attached = Self::connect_profile(local.clone(), local.clone(), choose_shared, || {
             (Arc::new(KeyringSecretStore::with_service(format!("{ELECTRON_NAME} Safe Storage"))),

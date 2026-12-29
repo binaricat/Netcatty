@@ -5,7 +5,6 @@ const LIVE: &str = "netcatty_ai_sessions_v1";
 const CHUNKS: &str = "netcatty_ai_sessions_overflow_v1";
 const DISK: &str = "netcatty_ai_sessions_disk_overflow_v1";
 
-#[cfg(target_os="macos")]
 pub(in super::super) fn has_legacy(
     reader: &db::Startup<'_>,
     root: &Path,

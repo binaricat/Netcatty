@@ -55,7 +55,7 @@ fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
         }
     }
     let mut settings = SettingsRuntime::open_default()?;
-    let mut vault = VaultRuntime::open_default()?;
+    let vault = VaultRuntime::open_default()?;
     if crate::upgrade_pending() {
         settings.adopt_history_selections(vault.snapshot())?;
     }

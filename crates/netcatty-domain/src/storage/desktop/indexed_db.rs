@@ -16,7 +16,6 @@ mod encode;
 pub(super) mod live;
 mod level;
 mod legacy;
-#[cfg(target_os="macos")]
 pub(super) use legacy::has_legacy;
 #[cfg(test)]
 mod tests;
@@ -534,7 +533,6 @@ pub(super) fn exists(root: &Path) -> bool {
     root.join(PATH).join("CURRENT").is_file()
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), DomainError> {
     use seed::Reader;
     let recovery = data.read("netcatty_ai_sessions_idb_recovery_v1")?;

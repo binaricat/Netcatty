@@ -183,7 +183,7 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>, same_file::Handle);
+pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<()>);
 impl Db {
     pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
         let path = root.join("Local Storage/leveldb");
@@ -210,7 +210,7 @@ impl Db {
             DomainError::Storage(
                 "Close the other Netcatty window and check the original profile.".into(),
             )
-        })?, directory);
+        })?, directory, Mutex::new(()));
         if fresh {
             let mut batch = Writebatch::new();
             batch.put(Key(b"VERSION".to_vec()), b"1");
@@ -239,6 +239,8 @@ impl Db {
         self.raw(key(name))?.map(|bytes| decode(&bytes)).transpose()
     }
     pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
+        // A batch alone does not serialize the read-modify-write of the origin byte count.
+        let _writer = self.2.lock().map_err(|_| invalid())?;
         let mut batch = Writebatch::new();
         let mut delta = 0i64;
         let mut changed = false;
