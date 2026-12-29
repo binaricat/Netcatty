@@ -133,7 +133,8 @@ fn check_help(
     let tooltip = ui
         .debug_bounds(popup)
         .expect("hover opens the login-method help");
-    assert!((tooltip.bottom() - trigger.top() + px(4.)).abs() <= px(0.5));
+    assert!(tooltip.right() < trigger.left());
+    assert!((tooltip.center().y - trigger.center().y).abs() <= px(1.));
     assert!(tooltip.size.width <= px(260.));
     ui.simulate_mouse_move(tooltip.center(), None, Default::default());
     frame(&mut ui);
@@ -145,10 +146,11 @@ fn check_help(
     ui.simulate_mouse_move(second_bounds.center(), None, Default::default());
     frame(&mut ui);
     assert!(ui.debug_bounds(popup).is_none());
-    assert!(
-        ui.debug_bounds(second_popup).is_some(),
-        "neighbor uses the open tooltip delay"
-    );
+    let hint = ui.debug_bounds(second_popup).expect("neighbor uses the open tooltip delay");
+    if language == "zh-CN" {
+        assert!(hint.size.height > px(40.), "the MFA explanation needs multiple lines");
+        assert!(hint.right() <= ui.debug_bounds("host-aside-login-method").unwrap().left());
+    }
     ui.simulate_mouse_move(trigger.center(), None, Default::default());
     frame(&mut ui);
     assert!(ui.debug_bounds(popup).is_some());

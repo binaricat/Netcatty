@@ -1,12 +1,14 @@
 use super::*;
 use gpui_kit::base::{
-    ElementExt as _,
     animation::cubic_bezier,
-    motion::{Transition, transition},
+    motion::{transition, Transition},
+    ElementExt as _,
 };
 use std::{cell::Cell, collections::HashMap, time::Duration};
 
 const HINT_DELAY: Duration = Duration::from_millis(300);
+const HINT_WIDTH: f32 = 260.;
+const TRIGGER_SIZE: f32 = 20.;
 
 /// A window's open hint shares its delay with neighboring triggers.
 #[derive(Default)]
@@ -65,7 +67,15 @@ impl HelpState {
 
     fn under_pointer(&self, pointer: Point<Pixels>) -> bool {
         let popup = self.popup.get();
-        // Permit travel between the trigger and a tooltip placed above or below.
+        // Permit travel across the label and the gap to a side hint.
+        if popup.right() <= self.bounds.left() {
+            return popup.contains(&pointer)
+                || Bounds::from_corners(
+                    point(popup.right(), self.bounds.top()),
+                    self.bounds.bottom_right(),
+                )
+                .contains(&pointer);
+        }
         let gap = Bounds::from_corners(
             point(self.bounds.left(), popup.bottom().min(self.bounds.bottom())),
             point(self.bounds.right(), popup.top().max(self.bounds.top())),
@@ -93,6 +103,7 @@ pub(super) struct Help {
     pub label: SharedString,
     pub text: SharedString,
     pub tokens: UiTokens,
+    pub row_left: Option<std::rc::Rc<Cell<Pixels>>>,
 }
 
 impl RenderOnce for Help {
@@ -148,7 +159,7 @@ impl RenderOnce for Help {
             .tab_index(0)
             .relative()
             .top(px(-1.))
-            .size(px(20.))
+            .size(px(TRIGGER_SIZE))
             .flex_shrink_0()
             .rounded_full()
             .flex()
@@ -182,7 +193,14 @@ impl RenderOnce for Help {
                 state.update(cx, |s, cx| s.hide(cx))
             })
             .child(Icon::new(IconName::CircleQuestionMark).size(px(13.)))
-            .on_prepaint(move |bounds, w, cx| {
+            .on_prepaint(move |mut bounds, w, cx| {
+                if let Some(left) = self
+                    .row_left
+                    .map(|x| x.get())
+                    .filter(|x| *x >= px(HINT_WIDTH + 8.))
+                {
+                    bounds = Bounds::from_corners(point(left, bounds.top()), bounds.bottom_right());
+                }
                 let offset = w.element_offset();
                 let old = measure.read(cx);
                 if old.bounds != bounds || old.scroll_offset != offset {
@@ -215,7 +233,8 @@ fn help_popup(
         .role(Role::Tooltip)
         .aria_label(text.clone())
         .debug_selector(move || format!("{id}-text"))
-        .max_w(px(260.))
+        .max_w(px(HINT_WIDTH))
+        .whitespace_normal()
         .line_height(px(19.5))
         .relative()
         .occlude()
@@ -238,13 +257,18 @@ fn help_popup(
             .absolute()
             .inset_0(),
         );
-    deferred(
+    // Stay clear of adjacent controls and their help triggers when the row has room.
+    let placement = if target.size.width > px(TRIGGER_SIZE) {
+        anchored()
+            .anchor(Anchor::RightCenter)
+            .attach(target, Anchor::LeftCenter)
+            .offset(point(px(-4.), px(0.)))
+    } else {
         anchored()
             .anchor(Anchor::BottomCenter)
             .attach(target, Anchor::TopCenter)
             .offset(point(px(0.), px(-4.)))
-            .snap_to_window_with_margin(px(4.))
-            .child(content),
-    )
-    .with_priority(crate::overlay::Z_CONTEXT_MENU)
+    };
+    deferred(placement.snap_to_window_with_margin(px(4.)).child(content))
+        .with_priority(crate::overlay::Z_CONTEXT_MENU)
 }
