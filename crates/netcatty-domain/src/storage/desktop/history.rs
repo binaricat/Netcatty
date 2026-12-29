@@ -114,8 +114,13 @@ impl FileVaultStore {
             }
         }
         changes.extend(previous.into_keys().map(|id| (id, None)));
+        let changed = !changes.is_empty();
         tx.commit_with(changes, || finish(snapshot).map_err(|_| ()))
-            .map_err(|_| invalid())
+            .map_err(|_| invalid())?;
+        if changed {
+            *data.vault_modified.lock().unwrap() = Some(std::time::SystemTime::now());
+        }
+        Ok(())
     }
 }
 

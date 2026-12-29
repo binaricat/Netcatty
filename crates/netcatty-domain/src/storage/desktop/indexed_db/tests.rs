@@ -555,13 +555,17 @@ fn live_chat_edits_and_clear_override_legacy_chunks_after_reopen() {
         snapshot.payload.ai_sessions = Some(vec![old_chat("current", 5)]);
         Ok(true)
     }).unwrap();
+    assert!(store.vault_modified().is_some());
     drop(store);
     let store = reopen();
     assert_eq!(store.read_chats().unwrap(), [old_chat("current", 5)]);
+    store.edit_chats_if_changed(|_| Ok(true)).unwrap();
+    assert!(store.vault_modified().is_none());
     store.edit_chats_if_changed(|snapshot| {
         snapshot.payload.ai_sessions = Some(vec![]);
         Ok(true)
     }).unwrap();
+    assert!(store.vault_modified().is_some());
     drop(store);
     assert!(reopen().read_chats().unwrap().is_empty());
 }
