@@ -11,6 +11,19 @@ pub const COMBOBOX_RENDER_LIMIT_STEP: usize = 120;
 pub const COMBOBOX_EXPAND_THRESHOLD_PX: f32 = 80.0;
 pub const COMBOBOX_RESET_THRESHOLD_PX: f32 = 40.0;
 
+// Wrap the action and value together so a long translated action doesn't
+// squeeze the candidate into a column only a few characters wide.
+pub(super) fn create_option_text(label: &str, value: &str, t: &UiTokens) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_color(t.foreground)
+        .child(StyledText::new(format!("{label} {value}")).with_highlights([(
+            0..label.len(),
+            HighlightStyle { color: Some(t.muted_foreground), ..Default::default() },
+        )]))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NcComboboxOption {
     pub value: SharedString,
@@ -821,8 +834,11 @@ impl RenderOnce for NcCombobox {
                                 }
                             })
                             .child(Icon::new(IconName::Plus).size(px(16.0)))
-                            .child(div().text_color(t.muted_foreground).child(self.create_text))
-                            .child(div().text_color(t.foreground).child(candidate.clone()))
+                            // Leave room for matching options in the 280px popover.
+                            .child(create_option_text(&self.create_text, &candidate, &t)
+                                .id((self.id.clone(), "create-text"))
+                                .max_h(px(160.))
+                                .overflow_y_scroll())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if let Some(cb) = &create_cb {
@@ -976,4 +992,3 @@ impl RenderOnce for NcCombobox {
             .when_some(popover, |this, pop| this.child(pop))
     }
 }
-
