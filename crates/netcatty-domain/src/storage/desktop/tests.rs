@@ -117,6 +117,22 @@ impl Drop for Fixture {
 
 #[cfg(feature = "desktop-fixtures")]
 #[test]
+fn only_an_empty_global_bookmark_array_marks_a_clear() {
+    for raw in [None, Some("null"), Some("[{}]"), Some("[ ]")] {
+        let mut records = vec![("netcatty_sftp_local_bookmarks_v1", "[]")];
+        if let Some(value) = raw {
+            records.push(("netcatty_sftp_global_bookmarks_v1", value));
+        }
+        let f = Fixture::new(&records);
+        fs::write(f.0.join("fixture-only"), b"Netcatty").unwrap();
+        let _store = FileVaultStore::desktop_fixture(&f.0, f.0.clone(), true).unwrap();
+        let fields = FileVaultStore::desktop_explicit_preferences(&f.0).unwrap();
+        assert_eq!(fields.contains("sftpGlobalBookmarks"), raw == Some("[ ]"), "{raw:?}");
+    }
+}
+
+#[cfg(feature = "desktop-fixtures")]
+#[test]
 fn installed_agent_edits_preserve_unexposed_fields_and_do_not_activate_manual_paths() {
     let path = std::env::temp_dir().join("fixture-cli");
     let raw = json!([

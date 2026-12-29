@@ -171,6 +171,12 @@ impl FileVaultStore {
                 if let Ok(Value::Object(fields)) = serde_json::from_str(&raw) {
                     present.extend(fields.keys().map(|name| format!("terminalSettings/{name}")));
                 }
+            } else if field == "sftpGlobalBookmarks" {
+                // Nonempty bookmarks export as non-defaults. A malformed list
+                // filtered down to zero entries must not become a cloud clear.
+                if matches!(serde_json::from_str(&raw), Ok(Value::Array(rows)) if rows.is_empty()) {
+                    present.insert(field.into());
+                }
             } else {
                 present.insert(field.into());
             }
