@@ -45,7 +45,9 @@ DESKTOP
 ln -s usr/share/applications/netcatty.desktop "$app/netcatty.desktop"
 image="$base-$arch.AppImage"
 # -noappend can truncate an existing output even when -offset is set.
-mksquashfs "$app" "$tools/filesystem" -noappend -all-root -comp zstd
+compression=(-comp zstd)
+if [[ ${QUICK_PREVIEW:-false} == true ]]; then compression+=(-Xcompression-level 3); fi
+mksquashfs "$app" "$tools/filesystem" -noappend -all-root "${compression[@]}"
 cat "$tools/runtime" "$tools/filesystem" > "$image"
 readelf -h "$image"
 chmod +x "$image"
