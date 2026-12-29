@@ -65,8 +65,15 @@ app
         await win.webContents.executeJavaScript(
           "Object.entries(" + JSON.stringify(prefs) + ").forEach(([k,v]) => localStorage.setItem(k,v))"
         );
+      } else {
+        prefs.netcatty_ui_language_v1 = "en";
+        prefs.netcatty_side_panel_position = "right";
+        prefs.netcatty_local_vault_backup_max_count_v1 = "41";
+        delete prefs.netcatty_workspace_layout_preset_v1;
       }
-      assert.deepEqual(await win.webContents.executeJavaScript("({...localStorage})"), prefs);
+      const actual = await win.webContents.executeJavaScript("({...localStorage})");
+      delete actual.netcatty_settings_revision_v1;
+      assert.deepEqual(actual, prefs);
     } else if (mode === "seed-session" || mode === "seed-session-local" || mode === "check-session") {
       const key = "netcatty_session_restore_v1";
       let snapshot = fs.readFileSync(path.join(__dirname, "session-v1.json"), "utf8");

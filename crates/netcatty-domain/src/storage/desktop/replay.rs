@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const LOGS: &str = "netcatty_connection_logs_v1";
 const REV: &str = "netcatty_connection_log_terminal_data_rev_v1";
-const LEGACY: &str = "netcatty_connection_log_terminal_data_v1";
 const MARKER: &str = "gpuiTerminalDataBlob";
 
 struct Logs {
@@ -16,14 +15,8 @@ struct Logs {
 
 impl Desktop {
     fn replay_metadata(&self) -> Result<Logs, DomainError> {
-        // An unreadable revision still marks the old Local Storage map as stale.
         let reader = self as &dyn seed::Reader;
         let rev = reader.read(REV)?;
-        let legacy = if rev.is_none() {
-            reader.json::<Value>(LEGACY)?
-        } else {
-            None
-        };
         let revision = rev
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .unwrap_or_default();
@@ -61,12 +54,6 @@ impl Desktop {
                 if ids.contains(log.id.as_str()) {
                     log.extras.insert(MARKER.into(), Value::Bool(true));
                     log.terminal_data = None;
-                } else if log.terminal_data.as_deref().unwrap_or_default().is_empty() {
-                    log.terminal_data = legacy
-                        .as_ref()
-                        .and_then(|v| v.get(&log.id))
-                        .and_then(Value::as_str)
-                        .map(Into::into);
                 }
                 visible.push(serde_json::to_value(log).map_err(|_| invalid())?);
             }
@@ -117,7 +104,7 @@ impl Desktop {
         if changes.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let mut current = FileVaultStore::desktop_replays(&self.root).ok_or_else(invalid)??;
+        let mut current = self.replays()?;
         let mut ids: BTreeSet<_> = current.keys().cloned().collect();
         let mut undo = BTreeMap::new();
         for (id, data) in &changes {
@@ -137,9 +124,7 @@ impl Desktop {
             .max(chrono::Utc::now().timestamp_millis());
         let stamp = json!({"rev":rev,"nonce":uuid::Uuid::new_v4().to_string(),"ids":ids});
         updates.push((REV, Some(stamp.to_string())));
-        if !changes.is_empty() && !FileVaultStore::save_desktop_replays(&self.root, &changes)? {
-            return Err(invalid());
-        }
+        self.save_replays(&changes)?;
         Ok(undo)
     }
 }

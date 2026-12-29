@@ -210,6 +210,7 @@ pub(super) fn manifest_name(current: &[u8]) -> Result<&str> {
     Ok(name)
 }
 
+#[cfg(test)]
 pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     snapshot(source).map(|(rows, _)| rows)
 }

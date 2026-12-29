@@ -15,12 +15,11 @@ unsafe extern "system" { fn GetACP() -> u32; }
 
 
 // A missing CURRENT can mean an interrupted upgrade, not a fresh install.
-pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> {
+pub(super) fn installed(root: &Path) -> Result<bool, DomainError> {
     let dir = root.join("Local Storage/leveldb");
     if dir.join("CURRENT").try_exists().map_err(|_| invalid())? {
         return Ok(true);
     }
-    require_unattached(local)?;
     match fs::read_dir(dir) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -31,31 +30,6 @@ pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> 
         _ => return Err(invalid()),
     }
     Ok(false)
-}
-
-pub(super) fn require_unattached(local: &Path) -> Result<(), DomainError> {
-    if attached(local)? {
-        return Err(DomainError::MissingDesktopProfile);
-    }
-    Ok(())
-}
-
-pub(super) fn attached(local: &Path) -> Result<bool, DomainError> {
-    let mut found = false;
-    for name in ["desktop-state.json", "desktop-state.pending", "desktop-selected"] {
-        match fs::symlink_metadata(local.join(name)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Ok(meta) if name == "desktop-selected" => {
-                if !meta.is_file() || meta.len() != 9 || fs::read(local.join(name)).map_err(|_| invalid())? != b"electron\n" {
-                    return Err(invalid());
-                }
-                found = true;
-            }
-            Ok(meta) if meta.is_file() => found = true,
-            _ => return Err(invalid()),
-        }
-    }
-    Ok(found)
 }
 
 struct Key(Vec<u8>);
@@ -198,7 +172,7 @@ impl Db {
         if !_name.is_ascii() && unsafe { GetACP() } != 65001 {
             return Err(invalid());
         }
-        let fresh = !installed(root, root)?;
+        let fresh = !installed(root)?;
         if fresh {
             fs::create_dir_all(&path).map_err(|_| invalid())?;
         }

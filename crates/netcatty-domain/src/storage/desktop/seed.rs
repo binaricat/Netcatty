@@ -178,19 +178,6 @@ fn shell_row(row: &Value) -> bool {
 }
 
 impl Desktop {
-    #[cfg(all(test, any(windows, target_os = "linux")))]
-    pub(super) fn recover_history(
-        &self,
-        doc: &mut Value,
-        partial: &mut bool,
-    ) -> Result<(), DomainError> {
-        let db = Recovery(&self.db, std::cell::Cell::from_mut(partial));
-        self.local_history(&db, doc)?;
-        indexed_db::seed(self, &db, doc, false)?;
-        browser::seed(&self.root, doc);
-        Ok(())
-    }
-
     pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
         doc["connectionLogs"] = self.read_replay_logs()?;
         let mut found = doc["connectionLogs"].as_array().is_some_and(|rows| !rows.is_empty());
@@ -201,62 +188,6 @@ impl Desktop {
         found |= !rows.is_empty();
         doc["shellHistory"] = Value::Array(rows);
         Ok(completions::seed(self, doc)? || found)
-    }
-
-    #[cfg(all(test, any(windows, target_os = "linux")))]
-    fn local_history(&self, db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
-        let mut found = false;
-        for &(name, field) in electron::HISTORY {
-            doc[field] = json!([]);
-            let Some(raw) = db.read(name)? else {
-                continue;
-            };
-            let Ok(original) = serde_json::from_str::<Vec<Value>>(&raw) else {
-                db.malformed();
-                continue;
-            };
-            found = true;
-            let mut rows = original;
-            let count = rows.len();
-            rows.retain_mut(|row| {
-                if field == "shellHistory" { return shell_row(row); }
-                if !row["id"].as_str().is_some_and(|id| !id.trim().is_empty()) { return false; }
-                normalize_recording_refs(row);
-                if crate::models::ConnectionLog::deserialize(&*row).is_ok() { return true; }
-                db.malformed();
-                repair_log(row)
-            });
-            if rows.len() != count {
-                db.malformed();
-            }
-            if field == "connectionLogs" {
-                // Older releases stored a separate id -> terminal output map in
-                // localStorage. Never apply a stale map after IndexedDB migration.
-                if db
-                    .read("netcatty_connection_log_terminal_data_rev_v1")?
-                    .is_none()
-                {
-                    if let Some(replay) =
-                        db.json::<Value>("netcatty_connection_log_terminal_data_v1")?
-                    {
-                        for row in &mut rows {
-                            if row["terminalData"].as_str().is_some_and(|s| !s.is_empty()) {
-                                continue;
-                            }
-                            if let Some(text) = row["id"]
-                                .as_str()
-                                .and_then(|id| replay.get(id))
-                                .and_then(Value::as_str)
-                            {
-                                row["terminalData"] = text.into();
-                            }
-                        }
-                    }
-                }
-            }
-            doc[field] = Value::Array(rows);
-        }
-        Ok(completions::seed(db, doc)? || found)
     }
 
     pub(super) fn stage_history(
@@ -306,6 +237,7 @@ impl FileVaultStore {
         Self::standalone_preferences(&Recovery(db, std::cell::Cell::from_mut(partial)), local)
     }
 
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn standalone_preferences(
         db: &dyn Reader,
         local: &Path,

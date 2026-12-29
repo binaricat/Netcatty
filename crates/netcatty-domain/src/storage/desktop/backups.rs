@@ -234,7 +234,6 @@ impl Desktop {
 
     pub(in crate::storage) fn restore_snapshot(
         &self,
-        store: &FileVaultStore,
         candidate: &mut VaultSnapshot,
     ) -> Result<(), DomainError> {
         let mut doc = serde_json::to_value(&*candidate).map_err(|_| invalid())?;
@@ -247,7 +246,7 @@ impl Desktop {
             }
         }
         let normalized = serde_json::from_value(doc.clone()).map_err(|_| invalid())?;
-        self.commit(store, doc, Some(restored))?;
+        self.commit(doc, Some(restored))?;
         *candidate = normalized;
         Ok(())
     }

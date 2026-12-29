@@ -438,7 +438,7 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
         assert_eq!(serde_json::from_str::<Value>(&data.db.read("netcatty_hosts_v1").unwrap().unwrap()).unwrap(), expected);
         snapshot.payload.hosts[0].id = "bad".into();
         assert!(store.save_snapshot(&snapshot).is_err());
-        data.restore_snapshot(&store, &mut backup).unwrap();
+        data.restore_snapshot(&mut backup).unwrap();
         let mut view = data.view.lock().unwrap();
         assert_eq!(view["ai"]["providers"].as_array().unwrap().len(), 1);
         let mut updates = vec![];
@@ -485,35 +485,26 @@ fn shared_upload_requires_a_complete_projection_of_the_active_profile() {
     assert!(!FileVaultStore::desktop_import_incomplete(&local));
     assert!(!FileVaultStore::desktop_import_incomplete(&local.join("unrelated")));
     drop(store);
-    assert!(FileVaultStore::desktop_import_incomplete(&local));
+    assert!(!FileVaultStore::desktop_import_incomplete(&local));
 }
 
 #[test]
 fn incomplete_desktop_never_falls_back_to_an_empty_vault() {
     let f = Fixture::new(&[("netcatty_hosts_v1", "[]")]);
-    let local = f.0.join("native");
-    assert!(db::installed(&f.0, &local).unwrap());
+    assert!(db::installed(&f.0).unwrap());
     fs::remove_file(f.0.join("Local Storage/leveldb/CURRENT")).unwrap();
-    assert!(db::installed(&f.0, &local).is_err());
+    assert!(db::installed(&f.0).is_err());
     let missing = f.0.join("missing");
-    assert!(!db::installed(&missing, &local).unwrap());
-    fs::create_dir(&local).unwrap();
-    for name in ["desktop-state.pending", "desktop-state.json"] {
-        let path = local.join(name);
-        fs::write(&path, b"preserve").unwrap();
-        assert!(db::installed(&missing, &local).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"preserve");
-        fs::remove_file(path).unwrap();
-    }
+    assert!(!db::installed(&missing).unwrap());
 }
 
 #[test]
-fn desktop_session_invalid_or_empty_snapshot_alone_does_not_select_a_vault() {
+fn desktop_session_invalid_or_empty_snapshot_alone_does_not_block_the_profile() {
     for raw in ["1", "{", r#"{"version":1,"activeTabId":"vault","tabOrder":[],"sessions":[],"workspaces":[]}"#] {
         let f = Fixture::new(&[(SESSION_RESTORE, raw)]);
         let memory = Arc::new(MemorySecretStore::default());
-        assert!(Desktop::open(f.0.clone(), &f.0.join("native"), memory.clone(), memory)
-            .unwrap().is_none());
+        assert!(Desktop::open(f.0.clone(), &f.0, memory.clone(), memory)
+            .unwrap().is_some());
     }
 }
 
@@ -553,7 +544,7 @@ fn panels_reorder_keeps_opaque_fields_and_rejects_conflicts() {
         serde_json::to_vec(&native).unwrap(),
     )
     .unwrap();
-    assert!(f.store().load_snapshot().is_err());
+    assert_eq!(json!(f.store().load_snapshot().unwrap().payload.monitor_panels), expected);
     assert_eq!(read(), expected);
     assert_eq!(
         fs::read(f.0.join("native/desktop-state.json")).unwrap(),
@@ -562,7 +553,7 @@ fn panels_reorder_keeps_opaque_fields_and_rejects_conflicts() {
 }
 
 #[test]
-fn seed_history_and_preferences_without_rewriting_or_reimporting_cleared_history() {
+fn clearing_history_preserves_unreadable_rows_and_ignores_retired_replay_map() {
     let history = r#"[{"id":"cmd","hostId":"h","hostLabel":"host","command":"ls","sessionId":"s","timestamp":1},{}]"#;
     let f = Fixture::new(&[
         ("netcatty_shell_history_v1", history),
@@ -595,16 +586,13 @@ fn seed_history_and_preferences_without_rewriting_or_reimporting_cleared_history
         assert_eq!(data.shell_history.len(), 1);
         assert_eq!(data.shell_history[0].command, "ls");
         assert!(data.connection_logs[0].saved);
-        assert_eq!(
-            data.connection_logs[0].terminal_data.as_deref(),
-            Some("output")
-        );
+        assert!(data.connection_logs[0].terminal_data.is_none());
         data.shell_history.clear();
         data.connection_logs.clear();
         store.save_snapshot(&data).unwrap();
         assert_eq!(
             db.read("netcatty_shell_history_v1").unwrap().as_deref(),
-            Some(history)
+            Some("[{}]")
         );
     }
     let data = f.store().load_snapshot().unwrap();
@@ -727,7 +715,7 @@ fn missing_desktop_managed_ssh_key_never_publishes_stale_sidecar_paths() {
 }
 
 #[test]
-fn preference_only_profile_seeds_without_attaching_or_keeping_a_database_lock() {
+fn preference_only_profile_reads_original_keys_without_creating_another_vault() {
     let fixture = Fixture::new(&[
         ("netcatty_theme_v1", "dark"),
         ("netcatty_ui_language_v1", "ar"),
@@ -738,17 +726,12 @@ fn preference_only_profile_seeds_without_attaching_or_keeping_a_database_lock() 
         (crate::side_panel::preset::PRESET_KEY, "{broken"),
     ]);
     let local = fixture.0.join("native");
-    let seed = PreferenceSeed::new();
     let memory = Arc::new(MemorySecretStore::default());
-    let open = |slot: &PreferenceSeed| {
-        Desktop::open_with_seed(
-            fixture.0.clone(), &local, memory.clone(), memory.clone(), slot, || panic!("preferences only"),
-        ).unwrap()
-    };
-    assert!(open(&seed).is_none());
-    let (profile, initial) = seed.get().unwrap();
-    assert_eq!(profile, &local);
-    assert_eq!(initial.local_ui[RETENTION], 100);
+    let data = Desktop::mount(fixture.0.clone(), memory.clone(), memory).unwrap();
+    let mut initial = SettingsDiskEnvelope::default();
+    FileVaultStore::seed_from_db(data.as_ref(), &mut initial).unwrap();
+    assert_eq!(FileVaultStore::read_retention(data.as_ref()).unwrap(), Some(100));
+    drop(data);
     assert!(!initial.local_ui.contains_key(crate::side_panel::SIDE_PANEL_POSITION_KEY));
     assert!(!initial.local_ui.contains_key(crate::side_panel::preset::PRESET_KEY));
     assert_eq!(initial.settings.theme, "dark");
@@ -760,16 +743,6 @@ fn preference_only_profile_seeds_without_attaching_or_keeping_a_database_lock() 
         assert_eq!(db.read("unrelated").unwrap().as_deref(), Some("opaque"));
         assert!(db.read("netcatty_hosts_v1").unwrap().is_none());
     }
-    fs::create_dir_all(local.join(BACKUPS_DIR_NAME)).unwrap();
-    let existing = PreferenceSeed::new();
-    assert!(open(&existing).is_none());
-    assert!(!existing.get().unwrap().1.local_ui.contains_key(RETENTION));
-    let path = local.join(SETTINGS_FILE_NAME);
-    fs::write(&path, "existing").unwrap();
-    let occupied = PreferenceSeed::new();
-    assert!(open(&occupied).is_none());
-    assert!(occupied.get().is_none());
-    assert_eq!(fs::read_to_string(path).unwrap(), "existing");
 }
 
 #[test]
@@ -927,7 +900,7 @@ fn installed_bookmarks_round_trip_the_electron_file_only() {
 }
 
 #[test]
-fn browser_bookmark_seed_keeps_site_art_out_of_sync_and_honors_later_deletion() {
+fn browser_bookmarks_exclude_site_art_and_protect_ambiguous_ids() {
     let mut f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
     f.0 = f.0.canonicalize().unwrap(); // The protected reader disallows symlinks, including macOS /var.
     let bookmarks = f.0.join("host-browser-bookmarks.json");
@@ -949,41 +922,10 @@ fn browser_bookmark_seed_keeps_site_art_out_of_sync_and_honors_later_deletion() 
     assert!(items[1].host_id.is_none());
     assert!(!serde_json::to_string(items).unwrap().contains("siteIcon"));
     items.clear();
-    store.save_snapshot(&snapshot).unwrap();
+    assert!(store.save_snapshot(&snapshot).is_err());
     drop(store);
-    assert!(f.store().load_snapshot().unwrap().payload.browser_bookmarks.unwrap().is_empty());
+    assert_eq!(f.store().load_snapshot().unwrap().payload.browser_bookmarks.unwrap().len(), 2);
     assert_eq!(fs::read_to_string(bookmarks).unwrap(), records);
-}
-
-#[test]
-fn standalone_browser_bookmarks_only_seed_a_fresh_unlocked_profile() {
-    let dir = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
-    fs::create_dir(&dir).unwrap();
-    let fixture = Fixture(dir);
-    let source = fixture.0.join("source");
-    let local = fixture.0.join("local");
-    fs::create_dir(&source).unwrap();
-    let bookmarks = source.join("host-browser-bookmarks.json");
-    let original = r#"[{"id":"one","scope":"all-hosts","url":"https://docs.test/"}]"#;
-    fs::write(&bookmarks, original).unwrap();
-    fs::write(source.join("host-browser-site-icons.json"),r##"[{"hostId":"h","origin":"https://docs.test","glyph":"文","color":"#123456"}]"##).unwrap();
-    browser::remember_source(&source, &local);
-    let lock = source.join("app-lock-settings.json");
-    fs::write(&lock,r#"{"enabled":true}"#).unwrap();
-    assert!(browser::standalone(&source, &local, VaultSnapshot::default()).unwrap().is_none());
-    fs::remove_file(lock).unwrap();
-    let store = FileVaultStore::with_dir(local.clone());
-    let mut initial = VaultSnapshot::default();
-    initial.payload.snippets = serde_json::from_value(json!([{"id":"1","label":"Sample","command":"fixture","tags":[]}])).unwrap();
-    let seeded = store.initialize_if_absent(initial.clone()).unwrap();
-    assert_eq!(seeded.payload.snippets.len(), initial.payload.snippets.len());
-    assert_eq!(seeded.payload.browser_bookmarks.unwrap()[0].id,"one");
-    assert_eq!(FileVaultStore::browser_site_icons(&local,"h")["https://docs.test"].glyph, "文");
-    assert!(!source.join("Local Storage").exists());
-    assert_eq!(fs::read_to_string(&bookmarks).unwrap(), original);
-    store.edit_snapshot(|s| { s.payload.browser_bookmarks = Some(vec![]);Ok(()) }).unwrap();
-    assert!(store.initialize_if_absent(initial.clone()).unwrap().payload.browser_bookmarks.unwrap().is_empty());
-    assert!(browser::standalone(&source, &local, initial).unwrap().is_none());
 }
 
 #[test]
@@ -1017,7 +959,8 @@ fn completion_history_import_is_local_and_clearing_survives_reopen() {
     let store = f.store();
     let data = store.load_snapshot().unwrap();
     assert!(data.completion_history_cleared && data.completion_history.is_empty());
-    assert_eq!(store.desktop.as_ref().unwrap().db.read("netcatty:commandHistory").unwrap(), Some(raw));
+    let stored = store.desktop.as_ref().unwrap().db.read("netcatty:commandHistory").unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), json!({"version":1,"clearGeneration":1,"entries":[]}));
 }
 
 #[test]

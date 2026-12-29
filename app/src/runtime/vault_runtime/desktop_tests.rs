@@ -753,7 +753,7 @@ fn desktop_session_only_profile_shares_changes_and_respects_clear_and_disable() 
             assert_eq!(first, settings().load_session_restore().unwrap());
             settings().save_session_restore(Some("vault"), &[]).unwrap();
             assert!(settings().load_session_restore().unwrap().tabs.is_empty());
-            settings().clear_session_restore().unwrap();
+            assert!(FileVaultStore::desktop_session_restore(local.path()).unwrap().is_none());
         } else {
             assert!(first.tabs.is_empty());
             settings().update_settings(|s| {
@@ -767,15 +767,15 @@ fn desktop_session_only_profile_shares_changes_and_respects_clear_and_disable() 
 
 #[test]
 #[ignore = "requires disposable Electron with mock keychain"]
-fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
+fn desktop_preferences_only_edits_use_the_shared_profile() {
     use crate::runtime::settings_runtime::SettingsRuntime;
     let profile = tempfile::tempdir().unwrap();
-    let local = tempfile::tempdir().unwrap();
+    let local = &profile;
     let unrelated = tempfile::tempdir().unwrap();
     fs::write(profile.path().join("fixture-only"), "Netcatty").unwrap();
     run(profile.path(), "seed-preferences-only", 0);
-    FileVaultStore::desktop_preferences_fixture(profile.path(), local.path()).unwrap();
-    assert!(!FileVaultStore::desktop_profile_attached(local.path()));
+    let store = FileVaultStore::desktop_fixture(profile.path(), profile.path().into(), true).unwrap();
+    assert!(FileVaultStore::desktop_profile_attached(local.path()));
     let mut other = netcatty_domain::SettingsDiskEnvelope::default();
     other.settings.ui_language = "fr".into();
     FileVaultStore::seed_desktop_preferences(unrelated.path(), &mut other).unwrap();
@@ -788,7 +788,7 @@ fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
     assert_eq!(settings.settings().terminal_font_size, 19.);
     assert_eq!(settings.panel_position().unwrap().as_deref(), Some("bottom"));
     assert_eq!(settings.panel_preset().unwrap().unwrap().focused_pane_id, "b");
-    let vault = VaultRuntime::open_in_dir(local.path().into(), true).unwrap();
+    let vault = VaultRuntime::open_with_store(store, Arc::new(MemorySecretStore::default())).unwrap();
     assert_eq!(vault.local_backup_retention(), 32);
     settings.set_panel_position("right").unwrap();
     settings.save_panel_preset(None).unwrap();
@@ -801,6 +801,7 @@ fn desktop_preferences_only_seed_is_local_and_never_creates_a_shared_vault() {
     vault.set_local_backup_retention(41).unwrap();
     assert_eq!(vault.local_backup_retention(), 41);
     assert!(!local.path().join("desktop-state.json").exists());
+    drop(vault);
     run(profile.path(), "check-preferences-only", 0);
 }
 

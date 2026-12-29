@@ -53,7 +53,8 @@ impl SettingsRuntime {
             // therefore rebuild from live panes rather than patching a stale base.
             self.session_base.lock().take();
             return netcatty_domain::FileVaultStore::save_desktop_session_restore(
-                &self.root_dir, Some(desktop_session::encode(&snapshot).to_string()),
+                &self.root_dir,
+                (!snapshot.tabs.is_empty()).then(|| desktop_session::encode(&snapshot).to_string()),
             );
         }
         let path = self.root_dir.join(SESSION_RESTORE_FILE_NAME);

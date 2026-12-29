@@ -32,7 +32,7 @@ mod hosts;
 mod sftp;
 mod shortcuts;
 mod terminal;
-use crate::models::{SETTINGS_FILE_NAME, SettingsDiskEnvelope};
+use crate::models::SettingsDiskEnvelope;
 use db::Db;
 use fields::Fields;
 
@@ -53,7 +53,6 @@ const REMOTE_AUDIT: &str = "netcatty_remote_desktop_ai_audit_v1";
 const SHARED_FOLDERS: &str = "netcatty_remote_desktop_shared_folders_v1";
 const REMOTE_CERTS: &str = "netcatty_known_remote_desktop_certs_v1";
 const RETENTION: &str = "netcatty_local_vault_backup_max_count_v1";
-const REVISION: &str = "netcatty_native_revision_v1";
 const APPLY_IN_PROGRESS: &str = "netcatty_vault_apply_in_progress_v1";
 
 // Match readInterruptedVaultApply in Electron. The source DB is locked for
@@ -80,15 +79,7 @@ fn names() -> impl Iterator<Item = (&'static str, &'static str)> {
         // Local profile only. Never include paths in portable vault collections.
         .chain([("netcatty_managed_sources_v1", "managedSources")])
 }
-// A preferences-only profile must not become a shared vault, lock Chromium
-// for the lifetime of the process, or give native saves a path back to it.
-type PreferenceSeed = OnceLock<(PathBuf, Box<SettingsDiskEnvelope>)>;
-static INITIAL_SETTINGS: PreferenceSeed = OnceLock::new();
-
 static ACTIVE: OnceLock<(PathBuf, Arc<Desktop>)> = OnceLock::new();
-// Only a successful installed-profile connection may record this proof.
-// The absence of ACTIVE alone could mean connection was never attempted.
-static UNATTACHED: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(all(target_os="macos", feature = "desktop-fixtures"))]
 static FIXTURES: Mutex<BTreeMap<PathBuf, std::sync::Weak<Desktop>>> = Mutex::new(BTreeMap::new());
 pub(super) fn active(root: &Path) -> Option<Arc<Desktop>> {
@@ -153,17 +144,16 @@ impl Desktop {
         keychain: Arc<dyn SecretStore>,
         other: Arc<dyn SecretStore>,
     ) -> Result<Option<Arc<Self>>, DomainError> {
-        Self::open_with_seed(root, local, keychain, other, &OnceLock::new(), || true)
+        let data = Self::mount(root, keychain, other)?;
+        fs::create_dir_all(local).map_err(|_| invalid())?;
+        Ok(Some(data))
     }
 
-    fn open_with_seed(
+    fn mount(
         root: PathBuf,
-        local: &Path,
         keychain: Arc<dyn SecretStore>,
         other: Arc<dyn SecretStore>,
-        seed: &PreferenceSeed,
-        choose_shared: impl FnOnce() -> bool,
-    ) -> Result<Option<Arc<Self>>, DomainError> {
+    ) -> Result<Arc<Self>, DomainError> {
         let db = Db::open(&root)?;
         let reader = db.startup()?;
         check_vault_apply(reader.read(APPLY_IN_PROGRESS)?)?;
@@ -182,50 +172,11 @@ impl Desktop {
                 source_hosts = Some(raw);
             }
         }
-        // A notes-only or snippets-only profile is a real vault too. Preferences
-        // alone are not a vault marker (Electron writes defaults on first start).
-        if root != local && view.as_object().is_none_or(|map| map.is_empty())
-            && ai.get("providers").is_none()
-            && ai.get("webSearchConfig").is_none()
-            && !reader.contains("netcatty_shell_history_v1")?
-            && !reader.contains(completions::HISTORY)?
-            && reader.read(completions::CLEARED)?.as_deref() != Some("true")
-            && reader.read(completions::LOCAL_SEEDED)?.as_deref() != Some("true")
-            && !reader.contains("netcatty_connection_logs_v1")?
-            && !reader.contains(REMOTE_CERTS)?
-            && !reader.contains(REMOTE_AUDIT)?
-            && !reader.contains(crate::models::SyncStorageKeys::MASTER_KEY_CONFIG)?
-            && !reader.read(SESSION_RESTORE)?
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .is_some_and(|v| v["version"] == 1 && v["activeTabId"].is_string()
-                    && v["tabOrder"].is_array() && v["sessions"].is_array()
-                    && v["workspaces"].is_array()
-                    && ["sessions", "workspaces"].iter().any(|key|
-                        v[*key].as_array().is_some_and(|rows| !rows.is_empty())))
-            && !indexed_db::exists(&root)
-        {
-            drop(reader);
-            // Read only supported preferences under the existing database lock.
-            // An existing native file always wins, even if it cannot be parsed.
-            if !local.join(SETTINGS_FILE_NAME).try_exists().map_err(|_| invalid())?
-                && !local.join("desktop-state.json").try_exists().map_err(|_| invalid())?
-            {
-                let initial = FileVaultStore::standalone_preferences(&db, local)?;
-                if seed.get_or_init(|| (local.to_owned(), initial)).0 != local { return Err(invalid()); }
-            }
-            return Ok(None);
-        }
         let mut unknown_proxy = false;
         let proxy = reader.projected(hosts::PROXY, &mut unknown_proxy)?;
         let proxy = proxy.as_deref().map(str::trim).filter(|s| unknown_proxy || !s.is_empty());
         partial |= unknown_proxy;
         drop(reader);
-        // Decide before opening any sealed field or publishing a shared handle.
-        let dual = root != local && !db::attached(local)?
-            && local.join(VAULT_FILE_NAME).try_exists().map_err(|_| invalid())?;
-        if dual && !choose_shared() {
-            return Ok(None);
-        }
         #[cfg(target_os = "macos")]
         let fields = Fields::new(keychain);
         #[cfg(not(target_os = "macos"))]
@@ -263,9 +214,7 @@ impl Desktop {
             view["managedSources"] = json!([]);
         }
         view["ai"] = ai;
-        if root == local {
-            browser::load_installed(&root, &mut view);
-        }
+        browser::load_installed(&root, &mut view);
         let data = Self {
             db,
             root,
@@ -281,12 +230,9 @@ impl Desktop {
             incomplete: (partial || host_loss).into(),
             incomplete_outside_hosts: partial.into(),
         };
-        fs::create_dir_all(local).map_err(|_| invalid())?;
-        if data.root != local { data.recover(local)?; }
-        Ok(Some(Arc::new(data)))
+        Ok(Arc::new(data))
     }
-    pub(super) fn installed_doc(&self, root: &Path) -> Result<Option<Value>, DomainError> {
-        if self.root != root { return Ok(None); }
+    pub(super) fn installed_doc(&self) -> Result<Value, DomainError> {
         let mut doc = serde_json::to_value(VaultSnapshot::default()).map_err(|_| invalid())?;
         for (name, field) in LOCAL_METADATA {
             if let Some(raw) = self.db.read(name)? {
@@ -295,28 +241,7 @@ impl Desktop {
         }
         self.read_history(&mut doc)?;
         self.attach(&mut doc)?;
-        Ok(Some(doc))
-    }
-    pub(super) fn seed_history(
-        &self,
-        store: &FileVaultStore,
-        doc: &mut Value,
-    ) -> Result<(), DomainError> {
-        // Serialize first initialization with every desktop save, even if another
-        // window read a missing file just before the first importer finished.
-        let _guard = self.view.lock().map_err(|_| invalid())?;
-        let path = store.vault_file_path();
-        if path.try_exists().map_err(|_| invalid())? {
-            *doc = store.read_json(&fs::read(path).map_err(|_| invalid())?)?;
-            return Ok(());
-        }
-        if self.read_history(doc)? | indexed_db::seed(self, self, doc, false)? | browser::seed(&self.root, doc) {
-            // Persist only native history before attaching any shared records.
-            // The atomic rename is also the import marker; no second database
-            // commit or contact with the original storage is required.
-            FileVaultStore::write_atomic(&path, &store.native_bytes(doc.clone())?)?;
-        }
-        Ok(())
+        Ok(doc)
     }
     pub(super) fn attach(&self, doc: &mut Value) -> Result<(), DomainError> {
         let view = self.view.lock().map_err(|_| invalid())?;
@@ -350,28 +275,11 @@ impl Desktop {
         doc.as_object_mut().ok_or_else(invalid)?.remove("manualRecoveryIds");
         Ok(())
     }
-    // A sidecar contains only native state (history, synchronization metadata,
-    // etc.). The atomic LevelDB batch chooses which pending revision is live.
-    fn recover(&self, local: &Path) -> Result<(), DomainError> {
-        let pending = local.join("desktop-state.pending");
-        if !pending.try_exists().map_err(|_| invalid())? {
-            return Ok(());
-        }
-        let data = fs::read(&pending).map_err(|_| invalid())?;
-        if self.db.read(REVISION)? == Some(format!("{:x}", Sha256::digest(&data))) {
-            fs::rename(pending, local.join("desktop-state.json")).map_err(|_| invalid())?;
-        } else {
-            fs::remove_file(pending).map_err(|_| invalid())?;
-        }
-        Ok(())
-    }
-    pub(super) fn save(&self, store: &FileVaultStore, doc: Value) -> Result<(), DomainError> {
-        self.commit(store, doc, None)
+    pub(super) fn save(&self, doc: Value) -> Result<(), DomainError> {
+        self.commit(doc, None)
     }
 
-    fn commit(&self, store: &FileVaultStore, mut doc: Value, restored: Option<records::Slots>) -> Result<(), DomainError> {
-        let installed = self.root == store.root_dir();
-        if !installed { self.recover(store.root_dir())?; }
+    fn commit(&self, mut doc: Value, restored: Option<records::Slots>) -> Result<(), DomainError> {
         let mut current = self.view.lock().map_err(|_| invalid())?;
         doc.as_object_mut().ok_or_else(invalid)?.remove("recoveryHosts");
         doc.as_object_mut().ok_or_else(invalid)?.remove("manualRecoveryIds");
@@ -428,49 +336,39 @@ impl Desktop {
             }
         }
         let changed = !updates.is_empty();
-        if installed {
-            let preferences = self.incoming_preferences(&mut doc["payload"]["settings"])?;
-            for &(name, field) in LOCAL_METADATA {
-                updates.push((name, doc.get(field).map(Value::to_string)));
-            }
-            let chats = doc["payload"].get_mut("aiSessions").map(Value::take)
-                .map(serde_json::from_value::<Vec<Value>>).transpose().map_err(|_| invalid())?;
-            if chats.is_some() {
-                if let Some(meta) = doc["payload"].get("syncMeta") {
-                    updates.push((crate::models::SyncStorageKeys::LOCAL_SYNC_META, Some(meta.to_string())));
-                }
-            }
-            let bookmarks = doc["payload"]["browserBookmarks"].take();
-            browser::commit(&self.root, &current, &mut next, bookmarks, || {
-                let mut seeded = Vec::new();
-                let undo = self.stage_history(&mut doc, &mut updates, &mut seeded)?;
-                let mut updates: Vec<(&str, _)> = updates;
-                updates.extend(preferences.iter().map(|(key, value)| (key.as_str(), value.clone())));
-                updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
-                let result = match chats {
-                    Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), |snapshot| {
-                        snapshot.payload.ai_sessions = Some(rows);
-                        Ok(true)
-                    }, |_| self.db.commit(&updates)),
-                    None => self.db.commit(&updates),
-                };
-                if let Err(error) = result {
-                    if !undo.is_empty() {
-                        FileVaultStore::save_desktop_replays(&self.root, &undo)?;
-                    }
-                    return Err(error);
-                }
-                Ok(())
-            })?;
-        } else {
-            let bytes = store.native_bytes(doc)?;
-            let pending = store.root_dir().join("desktop-state.pending");
-            FileVaultStore::write_atomic(&pending, &bytes)?;
-            updates.push((REVISION, Some(format!("{:x}", Sha256::digest(&bytes)))));
-            self.db.commit(&updates)?;
-            // The pending file is recoverable once the batch has committed.
-            let _ = fs::rename(pending, store.vault_file_path());
+        let preferences = self.incoming_preferences(&mut doc["payload"]["settings"])?;
+        for &(name, field) in LOCAL_METADATA {
+            updates.push((name, doc.get(field).map(Value::to_string)));
         }
+        let chats = doc["payload"].get_mut("aiSessions").map(Value::take)
+            .map(serde_json::from_value::<Vec<Value>>).transpose().map_err(|_| invalid())?;
+        if chats.is_some() {
+            if let Some(meta) = doc["payload"].get("syncMeta") {
+                updates.push((crate::models::SyncStorageKeys::LOCAL_SYNC_META, Some(meta.to_string())));
+            }
+        }
+        let bookmarks = doc["payload"]["browserBookmarks"].take();
+        browser::commit(&self.root, &current, &mut next, bookmarks, || {
+            let mut seeded = Vec::new();
+            let undo = self.stage_history(&mut doc, &mut updates, &mut seeded)?;
+            let mut updates: Vec<(&str, _)> = updates;
+            updates.extend(preferences.iter().map(|(key, value)| (key.as_str(), value.clone())));
+            updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
+            let result = match chats {
+                Some(rows) => FileVaultStore::commit_chats(self, VaultSnapshot::default(), |snapshot| {
+                    snapshot.payload.ai_sessions = Some(rows);
+                    Ok(true)
+                }, |_| self.db.commit(&updates)),
+                None => self.db.commit(&updates),
+            };
+            if let Err(error) = result {
+                if !undo.is_empty() {
+                    self.save_replays(&undo)?;
+                }
+                return Err(error);
+            }
+            Ok(())
+        })?;
         if let Some(restored) = restored {
             *slots = restored;
         }
@@ -501,7 +399,7 @@ impl FileVaultStore {
         browser::lock_record(root)
     }
 
-    pub fn connect_installed_desktop(choose_shared: impl FnOnce() -> bool) -> Result<(), DomainError> {
+    pub fn connect_installed_desktop() -> Result<(), DomainError> {
         let local = crate::profile_directory::profile_directory().ok_or_else(invalid)?;
         // Settings or update validation may have failed after LevelDB was
         // attached. Reuse its exclusive handle only for the same database.
@@ -512,10 +410,6 @@ impl FileVaultStore {
             check_vault_apply(data.db.startup()?.read(APPLY_IN_PROGRESS)?)?;
             return Ok(());
         }
-        if let Some(path) = UNATTACHED.get() {
-            if path != &local { return Err(invalid()); }
-            return db::require_unattached(&local);
-        }
         // The updater can launch us before Chromium closes Local Storage.
         // Wait on that lock alone and never reopen LOCK after attachment:
         // closing another descriptor drops our process's POSIX lock.
@@ -523,42 +417,12 @@ impl FileVaultStore {
         if local.join("Local Storage/leveldb/LOCK").try_exists().map_err(|_| invalid())? {
             indexed_db::wait_for_handoff(&local, false).map_err(|_| invalid())?;
         }
-        let attached = Self::connect_profile(local.clone(), local.clone(), choose_shared, || {
-            (Arc::new(KeyringSecretStore::with_service(format!("{ELECTRON_NAME} Safe Storage"))),
-             Arc::new(ProfileSecrets::current("vault")))
-        })?;
-        if !attached {
-            db::require_unattached(&local)?;
-            UNATTACHED.set(local).map_err(|_| invalid())?;
-        }
-        Ok(())
-    }
-
-    fn connect_profile(
-        root: PathBuf,
-        local: PathBuf,
-        choose_shared: impl FnOnce() -> bool,
-        stores: impl FnOnce() -> (Arc<dyn SecretStore>, Arc<dyn SecretStore>),
-    ) -> Result<bool, DomainError> {
-        if root != local && !db::installed(&root, &local)? {
-            browser::remember_source(&root, &local);
-            return Ok(false);
-        }
-        let (system, other) = stores();
-        let attached = if let Some(data) = Desktop::open_with_seed(root.clone(), &local, system, other, &INITIAL_SETTINGS, choose_shared)? {
-            // A read-only session may never write a history sidecar. Remember
-            // attachment without manufacturing history or touching either vault.
-            if root != local && !db::attached(&local)? {
-                Self::write_atomic(&local.join("desktop-selected"), b"electron\n")?;
-            }
-            ACTIVE.set((local.clone(), data)).map_err(|_| invalid())?;
-            true
-        } else {
-            db::require_unattached(&local)?;
-            browser::remember_source(&root, &local);
-            false
-        };
-        Ok(attached)
+        let data = Desktop::mount(
+            local.clone(),
+            Arc::new(KeyringSecretStore::with_service(format!("{ELECTRON_NAME} Safe Storage"))),
+            Arc::new(ProfileSecrets::current("vault")),
+        )?;
+        ACTIVE.set((local, data)).map_err(|_| invalid())
     }
 
     /// Only identifiable host rows can be excluded from a cloud edit. Backups
@@ -575,13 +439,10 @@ impl FileVaultStore {
         if let Some(data) = active(root) {
             return data.incomplete.load(std::sync::atomic::Ordering::Acquire);
         }
-        db::require_unattached(root).is_err()
-            || (crate::profile_directory::profile_directory().as_deref() == Some(root)
-                && UNATTACHED.get().map(PathBuf::as_path) != Some(root))
+        crate::profile_directory::profile_directory().as_deref() == Some(root)
     }
 
-    /// Seed the native settings file from Electron once. Never rewrite the
-    /// full terminal settings blob, which can contain unknown desktop fields.
+    /// Read the active profile without publishing a second settings file.
     pub fn seed_desktop_preferences(
         root: &Path,
         initial: &mut crate::models::SettingsDiskEnvelope,
@@ -590,11 +451,6 @@ impl FileVaultStore {
             initial.revision = data.db.read("netcatty_settings_revision_v1")?.and_then(|s| s.parse().ok()).unwrap_or(0);
             if let Some(count) = Self::read_retention(data.as_ref())? { initial.local_ui.insert(RETENTION.into(), count.into()); }
             return Self::seed_from_db(data.as_ref(), initial);
-        }
-        if let Some((local, seed)) = INITIAL_SETTINGS.get().filter(|(path, _)| path == root) {
-            if !local.join(SETTINGS_FILE_NAME).try_exists().map_err(|_| invalid())? {
-                initial.clone_from(seed);
-            }
         }
         Ok(())
     }
@@ -733,32 +589,13 @@ impl FileVaultStore {
 #[cfg(all(target_os="macos", feature = "desktop-fixtures"))]
 impl FileVaultStore {
     pub fn connect_update_fixture(root: &Path, local: &Path, values: Option<&[(&str, &str)]>) -> Result<(), DomainError> {
-        Self::connect_choice_fixture(root, local, values, || panic!("unexpected vault choice"))
-    }
-
-    pub fn connect_choice_fixture(
-        root: &Path, local: &Path, values: Option<&[(&str, &str)]>, choose_shared: impl FnOnce() -> bool,
-    ) -> Result<(), DomainError> {
         assert_eq!(fs::read(root.join("fixture-only")).unwrap(), b"Netcatty");
         if let Some(values) = values {
             db::install_fixture(root, values);
         }
-        Self::connect_profile(root.into(), local.into(), choose_shared, || {
-            let memory = Arc::new(MemorySecretStore::default());
-            (memory.clone(), memory)
-        }).map(|_| ())
-    }
-
-    /// Exercise the installed-profile fallback without consulting a system keychain.
-    pub fn desktop_preferences_fixture(root: &Path, local: &Path) -> Result<(), DomainError> {
-        if fs::read(root.join("fixture-only")).map_err(|_| invalid())? != b"Netcatty" {
-            return Err(invalid());
-        }
         let memory = Arc::new(MemorySecretStore::default());
-        if Desktop::open_with_seed(root.into(), local, memory.clone(), memory, &INITIAL_SETTINGS, || false)?.is_some() {
-            return Err(invalid());
-        }
-        Ok(())
+        let data = Desktop::mount(root.into(), memory.clone(), memory)?;
+        ACTIVE.set((local.into(), data)).map_err(|_| invalid())
     }
 
     /// Test-only constructor. Use the same fake Keychain as Electron's test switch.

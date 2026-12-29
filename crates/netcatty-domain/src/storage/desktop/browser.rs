@@ -39,10 +39,6 @@ fn source_bytes(root: &Path, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-pub(super) fn has_bookmarks(root: &Path) -> bool {
-    indexed_db::open(&root.join(BOOKMARKS)).is_ok()
-}
-
 pub(super) fn load_installed(root: &Path, view: &mut Value) {
     let Some(bytes) = source_bytes(root, BOOKMARKS) else { return };
     let Ok(raw) = serde_json::from_slice::<Vec<Value>>(&bytes) else { return };
@@ -105,14 +101,6 @@ pub(super) fn commit(
     Ok(())
 }
 
-pub(super) fn seed(root: &Path, doc: &mut Value) -> bool {
-    let Some(records) = rows(root, BOOKMARKS).filter(|items| items.len() <= 1000) else {
-        return false;
-    };
-    doc["payload"]["browserBookmarks"] = json!(parse_bookmarks(&records));
-    true
-}
-
 fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
     let mut seen = HashSet::new();
     records
@@ -160,26 +148,8 @@ fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
 
 mod site_cache;
 
-#[cfg(target_os = "macos")]
-fn seed_icons(source: &Path, target: &Path) {
-    if !matches!(unlocked(source), Ok(true)) {
-        return;
-    }
-    let icons: Vec<_> = site_cache::site_icons(source).collect();
-    if icons.is_empty() || !matches!(unlocked(source), Ok(true)) {
-        return;
-    }
-    let stage = target.join(format!(".browser-icons-{}", Uuid::new_v4()));
-    if let Ok(bytes) = serde_json::to_vec(&icons) {
-        if FileVaultStore::write_atomic(&stage, &bytes).is_ok() {
-            let _ = fs::hard_link(&stage, target.join(ICONS));
-            let _ = fs::remove_file(stage);
-        }
-    }
-}
-
-// A second, independent profile cannot safely inherit an active source lock.
 // Unknown lock states must not be treated as an unlocked source.
+#[cfg(any(target_os = "linux", windows))]
 pub(super) fn unlocked(root: &Path) -> Result<bool, DomainError> {
     Ok(lock_record(root)?["enabled"] == false)
 }
@@ -204,62 +174,4 @@ fn read_lock_record(path: &Path) -> Result<Value, DomainError> {
         return Err(invalid());
     }
     serde_json::from_slice(&buf).map_err(|_| invalid())
-}
-
-// A JSON-only browser profile must not attach or create a Chromium database.
-// Use the ordinary initial snapshot (including the built-in snippet catalog).
-#[cfg(target_os = "macos")]
-pub(super) fn standalone(
-    source: &Path,
-    local: &Path,
-    mut initial: VaultSnapshot,
-) -> Result<Option<VaultSnapshot>, DomainError> {
-    for name in [VAULT_FILE_NAME, "desktop-state.json", SETTINGS_FILE_NAME] {
-        match fs::symlink_metadata(local.join(name)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            _ => return Ok(None),
-        }
-    }
-    if !has_bookmarks(source) || !unlocked(source)? {
-        return Ok(None);
-    }
-    let mut doc = json!({"payload": {}});
-    if !seed(source, &mut doc) || !unlocked(source)? {
-        return Ok(None);
-    }
-    initial.payload.browser_bookmarks = Some(
-        serde_json::from_value(doc["payload"]["browserBookmarks"].take()).map_err(|_| invalid())?,
-    );
-    Ok(Some(initial))
-}
-
-static STANDALONE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-
-pub(super) fn remember_source(source: &Path, local: &Path) {
-    if has_bookmarks(source)
-        && !local.join(SETTINGS_FILE_NAME).exists()
-        && !local.join(VAULT_FILE_NAME).exists()
-    {
-        let _ = STANDALONE.set((source.to_owned(), local.to_owned()));
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl FileVaultStore {
-    pub(in crate::storage) fn seed_standalone_browser(
-        &self,
-        initial: VaultSnapshot,
-    ) -> Result<VaultSnapshot, DomainError> {
-        let Some((source, local)) = STANDALONE.get().filter(|(_, path)| path == self.root_dir())
-        else {
-            return Ok(initial);
-        };
-        // The settings window may have initialized preferences after the
-        // startup check. Never overwrite them or a concurrently created vault.
-        if let Some(snapshot) = standalone(source, local, initial.clone())? {
-            seed_icons(source, local);
-            return Ok(snapshot);
-        }
-        Ok(initial)
-    }
 }

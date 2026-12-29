@@ -32,32 +32,18 @@ impl FileVaultStore {
     }
     pub(super) fn current_doc(&self) -> Result<Value, DomainError> {
         if let Some(data) = &self.desktop {
-            if let Some(doc) = data.installed_doc(self.root_dir())? {
-                return Ok(doc);
-            }
+            return data.installed_doc();
         }
-        let (doc, _fresh) = match fs::read(self.vault_file_path()) {
-            Ok(bytes) => (self.read_json(&bytes)?, false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let initial = serde_json::to_value(VaultSnapshot::default())
-                    .map_err(|e| DomainError::Storage(e.to_string()))?;
-                (initial, true)
-            }
-            Err(e) => return Err(DomainError::Storage(e.to_string())),
-        };
-        if let Some(data) = &self.desktop {
-            let mut doc = doc;
-            if _fresh {
-                data.seed_history(self, &mut doc)?;
-            }
-            data.attach(&mut doc)?;
-            return Ok(doc);
+        match fs::read(self.vault_file_path()) {
+            Ok(bytes) => self.read_json(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::to_value(VaultSnapshot::default())
+                .map_err(|e| DomainError::Storage(e.to_string())),
+            Err(e) => Err(DomainError::Storage(e.to_string())),
         }
-        Ok(doc)
     }
     pub(super) fn write_json(&self, json: Value) -> Result<(), DomainError> {
         if let Some(data) = &self.desktop {
-            return data.save(self, json);
+            return data.save(json);
         }
         Self::write_atomic(&self.vault_file_path(), &self.native_bytes(json)?)
     }

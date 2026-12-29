@@ -215,7 +215,7 @@ impl FileVaultStore {
         }
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         if let Some(data) = &self.desktop {
-            data.restore_snapshot(self, &mut candidate)?;
+            data.restore_snapshot(&mut candidate)?;
         } else {
             self.write_snapshot(&candidate)?;
         }

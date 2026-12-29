@@ -20,7 +20,7 @@ fn check(authorized: Option<Recheck>) -> Result<Route, netcatty_domain::DomainEr
     if authorized.is_none() && FileVaultStore::desktop_password_required()? {
         return Ok(Route::Locked);
     }
-    FileVaultStore::connect_installed_desktop(|| false)?;
+    FileVaultStore::connect_installed_desktop()?;
     // The Chromium writer may have held the database while the lock changed.
     if let Some(recheck) = authorized {
         recheck()?;
@@ -46,7 +46,7 @@ fn check() -> Result<Route, crate::upgrade_macos::LaunchFailure> {
 
 fn open_profile() -> Result<Prepared, netcatty_domain::DomainError> {
     #[cfg(target_os = "macos")]
-    FileVaultStore::connect_installed_desktop(|| false)?;
+    FileVaultStore::connect_installed_desktop()?;
     let settings = SettingsRuntime::open_default()?;
     let vault = VaultRuntime::open_default()?;
     Ok(Prepared(Some((vault, settings))))

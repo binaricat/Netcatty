@@ -1,7 +1,7 @@
 //! Access chat and replay records only when their consumers request them.
 use super::*;
-use indexed_db::live::{CHATS, REPLAYS, Transaction};
 use crate::models::SyncStorageKeys;
+use indexed_db::live::{CHATS, REPLAYS, Transaction};
 
 fn excluded(data: &Desktop) -> Result<std::collections::BTreeSet<String>, DomainError> {
     let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
@@ -21,8 +21,13 @@ impl FileVaultStore {
     pub fn attach_chats(&self, payload: &mut SyncPayload) -> Result<(), DomainError> {
         if let Some(data) = &self.desktop {
             payload.ai_sessions = Some(self.read_chats()?);
-            payload.sync_meta = data.db.read(SyncStorageKeys::LOCAL_SYNC_META)?
-                .as_deref().map(serde_json::from_str).transpose().map_err(|_| invalid())?;
+            payload.sync_meta = data
+                .db
+                .read(SyncStorageKeys::LOCAL_SYNC_META)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| invalid())?;
         }
         Ok(())
     }
@@ -60,13 +65,22 @@ impl FileVaultStore {
         let _lock = self.write_lock()?;
         let mut snapshot = VaultSnapshot::default();
         let raw = data.db.read(SyncStorageKeys::LOCAL_SYNC_META)?;
-        snapshot.payload.sync_meta = raw.as_deref().map(serde_json::from_str).transpose().map_err(|_| invalid())?;
+        snapshot.payload.sync_meta = raw
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| invalid())?;
         let before = snapshot.payload.sync_meta.clone();
         Self::commit_chats(data, snapshot, edit, |snapshot| {
             if snapshot.payload.sync_meta == before {
                 return Ok(());
             }
-            let meta = snapshot.payload.sync_meta.map(|m| serde_json::to_string(&m)).transpose().map_err(|_| invalid())?;
+            let meta = snapshot
+                .payload
+                .sync_meta
+                .map(|m| serde_json::to_string(&m))
+                .transpose()
+                .map_err(|_| invalid())?;
             data.db.commit(&[(SyncStorageKeys::LOCAL_SYNC_META, meta)])
         })
     }
@@ -100,34 +114,36 @@ impl FileVaultStore {
             }
         }
         changes.extend(previous.into_keys().map(|id| (id, None)));
-        tx.commit_with(changes, || finish(snapshot).map_err(|_| ())).map_err(|_| invalid())
+        tx.commit_with(changes, || finish(snapshot).map_err(|_| ()))
+            .map_err(|_| invalid())
     }
+}
 
-    pub fn desktop_replays(root: &Path) -> Option<Result<BTreeMap<String, String>, DomainError>> {
-        let data = active(root)?;
-        Some((|| {
-            if !data
-                .root
-                .join(indexed_db::PATH)
-                .try_exists()
-                .map_err(|_| invalid())?
-            {
-                return Ok(BTreeMap::new());
-            }
-            Transaction::open(&data.root, REPLAYS, false)
-                .and_then(|mut tx| tx.read(&Default::default()))
-                .map_err(|_| invalid())?
-                .into_iter()
-                .map(|row| {
-                    Ok((
-                        row["id"].as_str().ok_or_else(invalid)?.to_owned(),
-                        row["data"].as_str().ok_or_else(invalid)?.to_owned(),
-                    ))
-                })
-                .collect()
-        })())
+impl Desktop {
+    pub(super) fn replays(&self) -> Result<BTreeMap<String, String>, DomainError> {
+        if !self
+            .root
+            .join(indexed_db::PATH)
+            .try_exists()
+            .map_err(|_| invalid())?
+        {
+            return Ok(BTreeMap::new());
+        }
+        Transaction::open(&self.root, REPLAYS, false)
+            .and_then(|mut tx| tx.read(&Default::default()))
+            .map_err(|_| invalid())?
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    row["id"].as_str().ok_or_else(invalid)?.to_owned(),
+                    row["data"].as_str().ok_or_else(invalid)?.to_owned(),
+                ))
+            })
+            .collect()
     }
+}
 
+impl FileVaultStore {
     pub fn desktop_replay(root: &Path, id: &str) -> Option<Result<Option<String>, DomainError>> {
         let data = active(root)?;
         Some((|| {
@@ -146,14 +162,13 @@ impl FileVaultStore {
                 .transpose()
         })())
     }
+}
 
-    pub fn save_desktop_replays(
-        root: &Path,
+impl Desktop {
+    pub(super) fn save_replays(
+        &self,
         changes: &BTreeMap<String, Option<String>>,
-    ) -> Result<bool, DomainError> {
-        let Some(data) = active(root) else {
-            return Ok(false);
-        };
+    ) -> Result<(), DomainError> {
         if !changes.is_empty() {
             let batch = changes
                 .iter()
@@ -164,10 +179,10 @@ impl FileVaultStore {
                     )
                 })
                 .collect();
-            Transaction::open(&data.root, REPLAYS, true)
+            Transaction::open(&self.root, REPLAYS, true)
                 .and_then(|tx| tx.commit(batch))
                 .map_err(|_| invalid())?;
         }
-        Ok(true)
+        Ok(())
     }
 }

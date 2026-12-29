@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt;
 pub(super) use super::windows_io::open;
 #[cfg(windows)]
 use super::windows_io::{lock_database, wait_for_database, check_directory};
+#[cfg(test)]
 mod attachments;
 mod blink;
 mod encode;
@@ -20,6 +21,7 @@ mod tests;
 
 type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
+#[cfg(test)]
 const MAX_ROW: usize = 8 << 20;
 // A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
 // aggregate read, inflated-byte and node limits across all databases.
@@ -385,12 +387,14 @@ impl Decoder<'_> {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Imported {
     report: crate::models::DesktopHistoryImport,
     chats: Option<Vec<Value>>,
     replay: BTreeMap<String, String>,
 }
+#[cfg(test)]
 impl Imported {
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
         let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", false)?;
@@ -499,80 +503,4 @@ impl Imported {
         }
         Ok(output)
     }
-
-    fn attach(mut self, doc: &mut Value) {
-        if let Some(chats) = self.chats {
-            if doc["payload"]["aiSessions"].is_null() {
-                doc["payload"]["aiSessions"] = Value::Array(chats);
-            }
-        }
-        if self.report != Default::default() {
-            doc["desktopHistoryImport"] = serde_json::json!(self.report);
-        }
-        if let Some(logs) = doc["connectionLogs"].as_array_mut() {
-            for log in logs {
-                if log["terminalData"].as_str().is_some_and(|v| !v.is_empty()) {
-                    continue;
-                }
-                if let Some(data) = log["id"].as_str().and_then(|id| self.replay.remove(id)) {
-                    log["terminalData"] = data.into();
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn exists(root: &Path) -> bool {
-    root.join(PATH).join("CURRENT").is_file()
-}
-
-
-pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value, deferred: bool) -> std::result::Result<bool, DomainError> {
-    let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    if db.recovering() && blocked(recovery.as_deref()).is_err() {
-        db.malformed();
-    }
-    let read = if deferred || exists(&data.root) {
-        Imported::read(&data.root, recovery.as_deref())
-    } else {
-        Ok(Imported::default())
-    };
-    let Ok(mut items) = read else {
-        eprintln!(
-            "Skipped Netcatty chat and replay import: unsupported, busy or invalid IndexedDB. Original files were not changed."
-        );
-        #[cfg(any(target_os="linux",windows))]
-        return Err(invalid());
-        #[cfg(target_os="macos")]
-        {
-            if deferred { return Err(invalid()); }
-            db.malformed();
-            return Ok(false);
-        }
-    };
-    if !items.report.selections.is_empty()
-        && db.read("netcatty_ai_active_session_map_v1")?.is_some()
-    {
-        items.report.selections.clear();
-    }
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
-        eprintln!(
-            "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
-            items.report.skipped_chats, items.report.skipped_replays
-        );
-        // Only individual records from a validated database are recoverable.
-        // Never downgrade an error opening or reading the database above.
-        db.malformed();
-        #[cfg(any(target_os = "linux", windows))]
-        if !db.recovering() {
-            return Err(invalid());
-        }
-    }
-    let recognized =
-        items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;
-    // Return a separate chat list for the caller to merge by ID. Never clear
-    // the current list on a failed read or overwrite chats created meanwhile.
-    if deferred { doc["payload"]["aiSessions"] = Value::Null; }
-    items.attach(doc);
-    Ok(recognized)
 }

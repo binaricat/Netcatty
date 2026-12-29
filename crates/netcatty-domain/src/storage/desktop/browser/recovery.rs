@@ -135,40 +135,17 @@ impl FileVaultStore {
             .join(ELECTRON_NAME))
     }
 
-    // current_doc may seed history and write a sidecar. A preview must not.
     fn bookmark_target(&self) -> Result<(Option<[u8; 32]>, Value), DomainError> {
         if let Some(desktop) = &self.desktop {
-            if let Some(doc) = desktop.installed_doc(self.root_dir())? {
-                let bytes = serde_json::to_vec(&doc["payload"]["browserBookmarks"]).map_err(|_| changed())?;
-                return Ok((Some(Sha256::digest(bytes).into()), doc));
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if db::attached(self.root_dir())? != self.shares_desktop() {
-            return Err(changed());
-        }
-        #[cfg(target_os = "macos")]
-        if self
-            .root_dir()
-            .join("desktop-state.pending")
-            .try_exists()
-            .map_err(|_| changed())?
-        {
-            return Err(changed());
+            let doc = desktop.installed_doc()?;
+            let bytes = serde_json::to_vec(&doc["payload"]["browserBookmarks"]).map_err(|_| changed())?;
+            return Ok((Some(Sha256::digest(bytes).into()), doc));
         }
         match fs::read(self.vault_file_path()) {
             Ok(bytes) => Ok((
                 Some(Sha256::digest(&bytes).into()),
                 serde_json::from_slice(&bytes).map_err(|_| changed())?,
             )),
-            #[cfg(target_os = "macos")]
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.shares_desktop() => {
-                let mut doc = json!(VaultSnapshot::default());
-                if self.device.is_some() {
-                    electron::pack(&mut doc)?;
-                }
-                Ok((None, doc))
-            }
             _ => Err(changed()),
         }
     }

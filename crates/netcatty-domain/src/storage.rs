@@ -92,7 +92,6 @@ impl FileVaultStore {
     }
 
     pub fn vault_file_path(&self) -> PathBuf {
-        if self.shares_desktop(){return self.root_dir.join("desktop-state.json")}
         self.root_dir.join(VAULT_FILE_NAME)
     }
 
@@ -101,8 +100,6 @@ impl FileVaultStore {
         if self.shares_desktop() || self.vault_file_path().exists() {
             return self.load_snapshot();
         }
-        #[cfg(target_os="macos")]
-        let initial = self.seed_standalone_browser(initial)?;
         self.write_snapshot(&initial)?;
         Ok(initial)
     }

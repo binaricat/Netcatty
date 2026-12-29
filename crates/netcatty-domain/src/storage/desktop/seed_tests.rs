@@ -101,7 +101,7 @@ fn undecodable_chromium_value_is_isolated_only_for_snapshot_recovery() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn recovery_preserves_replay_and_valid_history_siblings() {
+fn live_history_preserves_valid_siblings_of_malformed_records() {
     let fixture = SeedFixture::new(&[
         ("netcatty_connection_logs_v1", r#"[false,{
             "id":"log","hostId":"h","hostLabel":"host","hostname":"host.invalid",
@@ -112,20 +112,17 @@ fn recovery_preserves_replay_and_valid_history_siblings() {
         }]"#),
         ("netcatty_connection_log_terminal_data_v1", r#"{"log":"replay"}"#),
         ("netcatty_shell_history_v1", r#"[{}, {"id":"s","command":"ls","hostId":"h","hostLabel":"host","sessionId":"t","timestamp":1}]"#),
-        ("netcatty_ai_sessions_v1", r#"[null,{"id":"chat","title":"kept","scope":{"type":"global"},"agentId":"agent","updatedAt":1,"messages":[]}]"#),
     ]);
     let secrets = Arc::new(ProfileSecrets::current("test"));
     let data = Desktop::open(fixture.0.clone(), &fixture.0, secrets.clone(), secrets).unwrap().unwrap();
     let mut doc = serde_json::to_value(VaultSnapshot::default()).unwrap();
-    let mut partial = false;
-    data.recover_history(&mut doc, &mut partial).unwrap();
-    assert!(partial);
-    assert_eq!(doc["payload"]["aiSessions"][0]["id"], "chat");
+    data.read_history(&mut doc).unwrap();
+    assert!(data.incomplete.load(std::sync::atomic::Ordering::Acquire));
     let snapshot: VaultSnapshot = serde_json::from_value(doc).unwrap();
     assert_eq!(snapshot.shell_history.len(), 1);
     assert_eq!(snapshot.connection_logs.len(), 1);
     let log = &snapshot.connection_logs[0];
-    assert_eq!(log.terminal_data.as_deref(), Some("replay"));
+    assert!(log.terminal_data.is_none());
     assert_eq!(log.remote_desktop_meta.as_ref().unwrap().security_label.as_deref(), Some("TLS"));
     assert_eq!(log.remote_desktop_events.as_ref().unwrap().len(), 1);
 }
