@@ -628,3 +628,36 @@ fn desktop_mcp_http_requires_explicit_device_grants_and_valid_bind() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_label_edits_preserve_unread_passwords_without_exposing_them() {
+    let key = "netcatty_hosts_v1";
+    let passwords = ["synthetic-plain", "enc:v1:broken", "enc:v1:djEweHh4eHh4eHh4eHh4eHh4eA=="];
+    let hosts: Vec<_> = passwords.iter().enumerate().map(|(i, value)| json!({
+        "id":format!("h{i}"), "label":"before", "hostname":"fixture.invalid",
+        "authMethod":"password", "savePassword":true, "password":value
+    })).collect();
+    let fixture = SeedFixture::new(&[(key, &json!(hosts).to_string())]);
+    let secrets = Arc::new(MemorySecretStore::default());
+    let data = Desktop::mount(fixture.0.clone(), secrets.clone(), secrets).unwrap();
+    let mut doc = data.installed_doc().unwrap();
+    let rows = doc["payload"]["hosts"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), hosts.len());
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        assert!(row["password"].is_null());
+        assert!(!matches!(data.get_secret(&format!("host:password:{id}")), Ok(Some(_))));
+        row["label"] = "after".into();
+    }
+    data.save(doc).unwrap();
+    drop(data);
+    let saved: Vec<Value> = serde_json::from_str(&fixture.db().read(key).unwrap().unwrap()).unwrap();
+    assert_eq!(saved.len(), hosts.len());
+    for original in hosts {
+        let row = saved.iter().find(|r| r["id"] == original["id"]).unwrap();
+        assert_eq!(row["label"], "after");
+        assert!(row["password"] == original["password"]);
+        assert!(row.get("gpuiHostPassword").is_none());
+    }
+}
