@@ -1,14 +1,6 @@
 use super::*;
 
-/// Canonical `(host, port, key_type)` key matching OpenSSH `known_hosts` semantics.
-pub fn normalize_known_host_key(hostname: &str, port: u16, key_type: &str) -> (String, u16, String) {
-    let trimmed = hostname.trim().trim_start_matches('[').trim_end_matches(']');
-    (
-        trimmed.to_ascii_lowercase(),
-        port,
-        key_type.trim().to_ascii_lowercase(),
-    )
-}
+pub use netcatty_domain::credentials::normalize_known_host_key;
 
 /// Format an OpenSSH-style host identifier (`host` for port 22, `[host]:port` otherwise).
 pub fn format_known_host_id(hostname: &str, port: u16) -> String {

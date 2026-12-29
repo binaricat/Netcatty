@@ -383,8 +383,21 @@ mod tests {
             order: None,
             extras: BTreeMap::new(),
         };
-        let merged = upsert_known_host(&[kh], incoming);
-        assert_eq!(merged.len(), 1);
+        let mut history = kh.clone();
+        history.id = "history".into();
+        history.hostname = "[prod.example.com]".into();
+        history.key_type = "SSH-ED25519".into();
+        history.public_key = "different".into();
+        history.fingerprint = None;
+        let mut unrelated = history.clone();
+        unrelated.id = "other-port".into();
+        unrelated.port = 22;
+        let merged = upsert_known_host(&[kh, history, unrelated], incoming.clone());
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[1].id, "history");
+        assert_eq!(merged[1].public_key, incoming.public_key);
+        assert_eq!(merged[1].fingerprint, incoming.fingerprint);
+        assert_eq!(merged[2].public_key, "different");
         assert_eq!(merged[0].id, "kh-1000-abc");
         assert_eq!(merged[0].discovered_at, 1000);
         assert_eq!(merged[0].converted_to_host_id.as_deref(), Some("host-1"));
