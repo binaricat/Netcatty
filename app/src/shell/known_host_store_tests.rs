@@ -3,6 +3,36 @@ use crate::shell::ui_test_support::{click, window};
 use gpui_kit::test::TestWindowExt;
 use netcatty_domain::models::{Host, HostAuthMethod};
 use std::time::{Duration, Instant};
+
+#[::core::prelude::v1::test]
+fn only_consistent_history_populates_ssh_trust() {
+    let store = TrustedHostKeys {
+        records: Default::default(),
+        saved: async_channel::unbounded().0,
+    };
+    let pin = |id: &str, hostname: &str, public_key: &str| KnownHost {
+        id: id.into(), hostname: hostname.into(), port: 2222, key_type: "ssh-ed25519".into(),
+        public_key: public_key.into(), fingerprint: None, discovered_at: 1,
+        last_seen: None, converted_to_host_id: None, order: None, extras: Default::default(),
+    };
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    let first = pin("1", "Host", key);
+    let second = pin("2", "host", key);
+    let conflict = pin("3", "[HOST]", other);
+    store.load(&[first.clone(), second.clone(), pin("4", "(hashed)", other)]);
+    assert_eq!(store.records_for_reuse().len(), 1);
+    assert_eq!(store.lookup("host", 2222, "ssh-ed25519").unwrap().public_key_openssh, key);
+    for rows in [[&first, &conflict, &second], [&conflict, &second, &first]] {
+        store.load(&rows.map(Clone::clone));
+        assert!(store.lookup_by_host_port("host", 2222).is_empty());
+    }
+    let mut inconsistent = conflict;
+    inconsistent.fingerprint = Some(netcatty_domain::credentials::fingerprint_from_public_key(Some(key)));
+    store.load(&[inconsistent]);
+    assert!(store.records_for_reuse().is_empty());
+}
+
 fn wait(
     ui: &mut VisualTestContext,
     desc: &str,

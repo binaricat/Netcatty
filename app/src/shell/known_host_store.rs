@@ -53,9 +53,15 @@ impl TrustedHostKeys {
         cache
     }
     pub(super) fn load(&self, hosts: &[KnownHost]) {
+        use netcatty_transport::ssh::system_known_hosts::{fingerprint_from_public_key, get_known_host_fingerprint};
         let mut records = self.records.write();
         records.clear();
+        let mut ambiguous = std::collections::HashSet::new();
         for h in hosts {
+            let key = normalize_known_host_key(&h.hostname, h.port, &h.key_type);
+            if key.0.is_empty() || key.0 == "(hashed)" || ambiguous.contains(&key) {
+                continue;
+            }
             let mut record = KnownHostRecord {
                 hostname: h.hostname.clone(),
                 port: h.port,
@@ -63,10 +69,21 @@ impl TrustedHostKeys {
                 fingerprint_sha256: h.fingerprint.clone().unwrap_or_default(),
                 public_key_openssh: h.public_key.clone(),
             };
-            let fp = netcatty_transport::ssh::system_known_hosts::get_known_host_fingerprint(&record);
-            if !fp.is_empty() {
-                record.fingerprint_sha256 = format!("SHA256:{fp}");
-                records.insert(normalize_known_host_key(&h.hostname, h.port, &h.key_type), record);
+            let fp = get_known_host_fingerprint(&record);
+            record.fingerprint_sha256 = format!("SHA256:{fp}");
+            // Never let insertion order resolve conflicting history, including
+            // a third matching row after two disagreeing ones.
+            if fp.is_empty() || fp != fingerprint_from_public_key(&h.public_key)
+                || records.get(&key).is_some_and(|prior| {
+                    prior.fingerprint_sha256 != record.fingerprint_sha256
+                        || prior.public_key_openssh.split_whitespace().take(2)
+                            .ne(h.public_key.split_whitespace().take(2))
+                })
+            {
+                records.remove(&key);
+                ambiguous.insert(key);
+            } else {
+                records.entry(key).or_insert(record);
             }
         }
     }

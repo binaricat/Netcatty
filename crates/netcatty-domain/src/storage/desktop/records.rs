@@ -431,13 +431,8 @@ pub(super) fn select(fields: &Fields, view: &mut Value, proxy: Option<&str>) -> 
         }
         *value = Value::Array(accepted);
     }
-    if let Some(pins) = view.get_mut("knownHosts").and_then(Value::as_array_mut) {
-        let selector = |pin: &Value| (pin["hostname"].as_str().unwrap().trim().to_lowercase(),
-            pin["port"].as_u64().unwrap(), pin["keyType"].as_str().unwrap().to_owned());
-        let mut seen = HashSet::new();
-        let conflicts: HashSet<_> = pins.iter().map(selector).filter(|k| !seen.insert(k.clone())).collect();
-        pins.retain(|pin| !conflicts.contains(&selector(pin)));
-    }
+    // Known-host rows are local history. The SSH store resolves trust using
+    // the same normalized selectors as lookup, independently of record IDs.
     let keys = view["keys"].as_array().into_iter().flatten()
         .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect::<HashSet<_>>();
     let known_key = |id: &Value| id.is_null() || id == "" || id.as_str().is_some_and(|s| keys.contains(s));
