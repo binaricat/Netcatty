@@ -97,6 +97,7 @@ pub(super) fn submit_prompt_or_command(
 
     // 2. Append user message and resolve real configured provider + model
     let tool_integration_mode;
+    let tls_exception_base;
     let request_and_assistant_id = {
         let mut rt = runtime_arc.lock();
         // Check before appending the user row. History and transport both use that row.
@@ -511,6 +512,7 @@ pub(super) fn submit_prompt_or_command(
         }
 
         let resolved_provider = rt.active_provider().cloned();
+        tls_exception_base = resolved_provider.as_ref().and_then(|p| p.config.tls_exception_base());
         let active_model = rt.active_model_id();
 
         let assistant_id = format!("ai-msg-{}", uuid::Uuid::new_v4());
@@ -781,6 +783,7 @@ pub(super) fn submit_prompt_or_command(
                     outputs,
                     jobs,
                     Some(steer_rx),
+                    tls_exception_base,
                 )
                 .await
             }

@@ -74,6 +74,7 @@ async fn fetch(
     style: ProviderStyle,
     base: String,
 ) -> Result<Vec<FetchedModel>, String> {
+    let skip_tls = config.tls_exception_base().as_deref() == Some(base.as_str());
     let (api_key, headers) = tokio::task::spawn_blocking(move || {
         let decrypt = |raw: &str| {
             decrypt_secret_field(raw)
@@ -91,7 +92,7 @@ async fn fetch(
     .map_err(|e| e.to_string())??;
     let headers =
         tab_ai::build_model_discovery_headers(style, api_key.as_deref(), &headers, Some(&base));
-    let mut rows = tab_ai::fetch_discovered_models(url, headers, style, config.skip_tls_verify).await?;
+    let mut rows = tab_ai::fetch_discovered_models(url, headers, style, skip_tls).await?;
     for row in &mut rows {
         if row.name.as_deref() == Some("") {
             row.name = None;

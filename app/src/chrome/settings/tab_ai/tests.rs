@@ -252,6 +252,26 @@ fn model_list_keyboard_moves_across_non_models_endpoints() {
 }
 
 #[test]
+fn tls_exception_requires_the_selected_custom_provider() {
+    let mut p = ProviderConfig::from_preset("private".into(), AiProviderId::OpenAi);
+    p.base_url = Some("https://localhost:8443/private".into());
+    assert_eq!(p.tls_exception_base(), None);
+    p.skip_tls_verify = true;
+    let saved = ProviderConfig::from_json(&p.to_json()).unwrap();
+    assert_eq!(saved.tls_exception_base(), p.base_url);
+    let mut other = ProviderConfig::from_preset("other".into(), AiProviderId::OpenAi);
+    other.base_url = p.base_url.clone();
+    assert_eq!(other.tls_exception_base(), None);
+    for base in ["", "http://localhost:8443", "https://api.openai.com:443/alternate", "https://api.anthropic.com/v1", "https://ollama.com/v1"] {
+        p.base_url = Some(base.into());
+        assert_eq!(p.tls_exception_base(), None, "{base}");
+    }
+    p.provider_id = AiProviderId::OpencodeGo;
+    p.base_url = Some("https://localhost:8443".into());
+    assert_eq!(p.tls_exception_base(), None);
+}
+
+#[test]
 fn keyboard_selects_the_filtered_suggestion_not_the_raw_fetch_row() {
     let mut editor = ProviderEditorSession {
         instance: uuid::Uuid::new_v4(), fetch_ticket: 0, key_unread: false,
@@ -262,7 +282,7 @@ fn keyboard_selects_the_filtered_suggestion_not_the_raw_fetch_row() {
         openai_api: OpenAiApiFormat::Chat,
         icon_id: String::new(),
         icon_data_url: String::new(),
-        skip_tls_verify: false,
+        tls_base: None,
         model_context_windows: BTreeMap::new(),
         reasoning_effort: String::new(),
         header_rows: Vec::new(),

@@ -496,7 +496,7 @@ pub(super) fn append_provider_config_tail(
                 .debug_selector(|| "ai-provider-skip-tls-row".into())
                 .role(Role::CheckBox)
                 .aria_label(messages.text("ai.providers.skipTLSVerify"))
-                .aria_toggled(ed.skip_tls_verify.into())
+                .aria_toggled(ed.tls_base.is_some().into())
                 .focusable()
                 .tab_index(0)
                 .cursor_pointer()
@@ -504,19 +504,19 @@ pub(super) fn append_provider_config_tail(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .capture_key_down(cx.listener(|_, e: &KeyDownEvent, w, cx| {
+                .capture_key_down(cx.listener(move |_, e: &KeyDownEvent, w, cx| {
                     if e.keystroke.key == "space" {
                         w.prevent_default();
                         cx.stop_propagation();
-                        toggle_tls(cx);
+                        toggle_tls(input_owner, cx);
                     }
                 }))
-                .on_click(cx.listener(|_this, _, _, cx| {
-                    toggle_tls(cx);
+                .on_click(cx.listener(move |_this, _, _, cx| {
+                    toggle_tls(input_owner, cx);
                 }))
                 .child(NcCheckbox::new(
                     "ai-provider-skip-tls",
-                    ed.skip_tls_verify,
+                    ed.tls_base.is_some(),
                     &ui,
                 ))
                 .child(
@@ -730,10 +730,12 @@ pub(super) fn append_provider_config_tail(
     form.into_any_element()
 }
 
-fn toggle_tls(cx: &mut Context<SettingsWindowView>) {
+fn toggle_tls(input_owner: gpui_kit::WindowId, cx: &mut Context<SettingsWindowView>) {
+    let base = UiInputRegistry::value(input_owner, "settings.ai.provider.base_url", cx);
     with_ai_store(cx.entity_id(), |store| {
         if let Some(e) = store.editor.as_mut() {
-            e.skip_tls_verify = !e.skip_tls_verify;
+            e.tls_base = (e.tls_base.is_none() && custom_tls_base(e.preset_id, &base))
+                .then(|| base.trim().to_owned());
         }
     });
     cx.notify();

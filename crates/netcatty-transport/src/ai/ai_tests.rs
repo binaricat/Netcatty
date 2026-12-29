@@ -1013,6 +1013,7 @@ mod tool_protocol_tests {
                 None,
                 None,
                 Some(steer_rx),
+                None,
             )
             .await
             .unwrap();
