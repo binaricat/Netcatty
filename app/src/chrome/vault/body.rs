@@ -420,6 +420,7 @@ pub fn render_vault_view<V: 'static>(
                                             tokens,
                                             &props.subpages.known_hosts,
                                             props.viewport_width,
+                                            grid_cols,
                                             move |v, a, w, cx| {
                                                 cb(
                                                     v,
