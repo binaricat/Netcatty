@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
 
 #[derive(Debug)]
@@ -54,10 +54,12 @@ fn validate(file: &File) -> Result<Metadata, Error> {
     Ok(meta)
 }
 
-fn open_directory(path: &Path) -> Result<File, Error> {
+// Keep the grant and every traversal pinned. Only handles returned to the
+// guest may share deletion: xrdp can keep mkdir's handle open across rmdir.
+fn open_directory(path: &Path, share: u32) -> Result<File, Error> {
     let file = OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(translate)?;
@@ -129,7 +131,7 @@ impl RestrictedShare {
         for component in path.components() {
             if let Component::Normal(name) = component {
                 pinned.path.push(name);
-                pinned.handles.push(open_directory(&pinned.path)?);
+                pinned.handles.push(open_directory(&pinned.path, FILE_SHARE_READ)?);
             }
         }
         if pinned.handles.is_empty() {
@@ -152,7 +154,7 @@ impl RestrictedShare {
         };
         for part in parts {
             current.path.push(part);
-            current.handles.push(open_directory(&current.path)?);
+            current.handles.push(open_directory(&current.path, FILE_SHARE_READ)?);
         }
         Ok(current)
     }
@@ -176,7 +178,7 @@ impl RestrictedShare {
         }
         let leaf = self.leaf(raw)?;
         std::fs::create_dir(&leaf.path).map_err(translate)?;
-        open_directory(&leaf.path)
+        open_directory(&leaf.path, FILE_SHARE_READ | FILE_SHARE_DELETE)
     }
 
     pub(super) fn open_file(&self, raw: &str, access: super::OpenMode) -> Result<File, Error> {
@@ -186,7 +188,11 @@ impl RestrictedShare {
             return Err(Error::Denied);
         }
         let leaf = self.leaf(raw)?;
-        let file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        if matches!(access, OpenMode::WriteAttributes) {
+            options.access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES);
+        }
+        let file = options
             .read(matches!(access, OpenMode::Read | OpenMode::ReadWrite | OpenMode::CreateReadWrite))
             .write(write)
             .create_new(matches!(access, OpenMode::Create | OpenMode::CreateReadWrite))
@@ -201,7 +207,7 @@ impl RestrictedShare {
     }
     pub(super) fn open_dir(&self, raw: &str) -> Result<File, Error> {
         let pinned = self.pin(&segments(raw)?)?;
-        open_directory(&pinned.path)
+        open_directory(&pinned.path, FILE_SHARE_READ | FILE_SHARE_DELETE)
     }
     pub(super) fn entries(&self, raw: &str) -> Result<ReadDir, Error> {
         let pinned = self.pin(&segments(raw)?)?;

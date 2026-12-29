@@ -76,6 +76,9 @@ impl Session {
         let mode = match (readable, writable) {
             (true, true) => OpenMode::ReadWrite,
             (false, true) => OpenMode::Write,
+            // xrdp opens a separate metadata-only handle for utime.
+            #[cfg(windows)]
+            (false, false) if access.contains(A::FILE_WRITE_ATTRIBUTES) => OpenMode::WriteAttributes,
             _ => OpenMode::Read,
         };
         let share = &drive.share;
