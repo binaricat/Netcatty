@@ -59,6 +59,7 @@ jobs:
             !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test }}
       dependency_key: ${{ steps.deps.outputs.key }}
       version: ${{ steps.deps.outputs.version }}
+      builder_month: ${{ steps.deps.outputs.builder_month }}
       # Official releases write Rust library objects as they compile, before signing.
       write_r2: >-
         ${{ github.repository == 'binaricat/Netcatty' &&
@@ -83,6 +84,7 @@ jobs:
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "builder_month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
           key=$(python3 scripts/packaging/dependency_key.py)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - id: guard
@@ -147,20 +149,47 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
-      - if: runner.os == 'Linux'
+      # The image contains only the pinned EL8 base and distribution tools.
+      # Refresh each month for system updates even if the Dockerfile is unchanged.
+      - name: Restore Linux builder
+        if: runner.os == 'Linux'
+        id: builder
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/el8.tar
+          key: builder-${{ matrix.target }}-${{ needs.select-targets.outputs.builder_month }}-${{ hashFiles('scripts/packaging/linux-builder.Dockerfile') }}
+      - name: Prepare Linux builder and packaging tools
+        if: runner.os == 'Linux'
+        env:
+          BUILDER_CACHED: ${{ steps.builder.outputs.cache-hit }}
         run: |
           case "$TARGET_ID:$RUNNER_ARCH:$(uname -m)" in
             linux-x64:X64:x86_64|linux-arm64:ARM64:aarch64) ;;
             *) echo 'Linux package requires a matching native runner' >&2; exit 1 ;;
           esac
           # Compilation runs inside EL8. The host only stages and packages the payload.
-          docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile &
+          if [[ "$BUILDER_CACHED" == true ]]; then
+            docker load -i "$RUNNER_TEMP/el8.tar" &
+          else
+            docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile &
+          fi
           builder=$!
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends cpio squashfs-tools libasound2t64 libfontconfig1 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxrender1 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libwayland-client0 libvulkan1 libdbus-1-3 libudev1
           wait "$builder"
           test "$(bash scripts/packaging/linux-builder.sh uname -m)" = "$(uname -m)"
           echo 'LINUX_ABI=el8-' >> "$GITHUB_ENV"
+      - name: Export fresh Linux builder
+        id: export-builder
+        if: runner.os == 'Linux' && steps.builder.outputs.cache-hit != 'true' && env.RELEASE_BUILD != 'true'
+        continue-on-error: true
+        run: docker save -o "$RUNNER_TEMP/el8.tar" netcatty-builder:el8
+      - name: Cache Linux builder
+        if: steps.export-builder.outcome == 'success'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/el8.tar
+          key: ${{ steps.builder.outputs.cache-primary-key }}
       - if: runner.os == 'macOS'
         run: |
           command -v nasm || brew install nasm
