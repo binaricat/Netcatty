@@ -1040,6 +1040,73 @@ pub(super) struct LoopbackTimer;
 impl gpui::Global for LoopbackTimer {}
 
 #[::core::prelude::v1::test]
+fn chat_sync_reads_saved_drive_before_opt_in_without_crdt() {
+    use super::ui_test_support::{scroll_click, wait};
+    use crate::runtime::cloud_connections::{self, Connection, SyncProviderCredentials};
+    use crate::runtime::sync_runtime::tests::read_only_snapshots;
+    use netcatty_domain::crypto::{CryptoService, EncryptMeta, WebCryptoCompatibleCrypto};
+    use netcatty_domain::models::SyncPayload;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, shell, mut main) = window(dir.path());
+    app.background_executor.allow_parking();
+    let io = tokio::runtime::Runtime::new().unwrap();
+    let key = main.update(|_, cx| shell.read(cx).sync_runtime.try_lock().unwrap().unlock_master_key("fixture").unwrap());
+    let payload = SyncPayload {
+        ai_sessions: Some(vec![serde_json::json!({"id":"peer","title":"Peer","createdAt":1,"updatedAt":2,"messages":[]})]),
+        ..Default::default()
+    };
+    let file = WebCryptoCompatibleCrypto.encrypt_sync_payload(&payload, &key, EncryptMeta {
+        version: 1, updated_at: 2, device_id: "peer".into(), device_name: None,
+        app_version: "fixture".into(), sync_schema_version: None,
+    }).unwrap();
+    let path = "/v1.0/me/drive/special/approot:/vault.json";
+    let (base, server) = io.block_on(read_only_snapshots(vec![
+        (path, "not a snapshot".into()), (path, serde_json::to_string(&file).unwrap()),
+    ]));
+    let handle = main.update(|w, cx| shell.update(cx, |s, cx| {
+        let settings = s.settings_runtime.as_mut().unwrap();
+        settings.update_settings(|s| {
+            s.extras.insert("syncPrefs".into(), serde_json::json!({"autoSyncEnabled":true}));
+        }).unwrap();
+        cloud_connections::remember(settings, s.vault_runtime.as_ref().unwrap(), "onedrive", &SyncProviderCredentials {
+            drive_loopback_port: url::Url::parse(&base).unwrap().port(),
+            onedrive_access_token: "fixture".into(), onedrive_folder_or_file: "vault.json".into(),
+            ..Default::default()
+        }, Connection { name: "OneDrive".into(), ..Default::default() }).unwrap();
+        s.open_settings(w, cx);
+        s.settings_window(cx).unwrap()
+    }));
+    let view = main.update(|_, cx| handle.update(cx, |root, _, cx| {
+        root.downcast::<gpui_kit::base::Root>().unwrap().read(cx).view().clone()
+            .downcast::<crate::chrome::settings::SettingsWindowView>().unwrap()
+    }).unwrap());
+    let mut ui = VisualTestContext::from_window(handle, &app);
+    ui.update(|w, cx| w.render_frame(cx));
+    click(&mut ui, "settings-tab-sync");
+    scroll_click(&mut ui, "sync-subtab-seg-status");
+    let enabled = || SettingsRuntime::open_in_dir(dir.path().into()).unwrap().settings().extras["syncPrefs"]["chatHistory"].as_bool().unwrap_or(false);
+    assert!(!enabled());
+    ui.update(|_, cx| {
+        let state = &view.read(cx).state;
+        assert!(state.sync_auto_enabled && !state.sync_convergent_enabled && !state.sync_chat_history);
+    });
+    scroll_click(&mut ui, "sync-chat-history");
+    wait(&mut ui, "failed read", |ui| ui.update(|_, cx| view.read(cx).state.sync_last_status != "Ready"));
+    ui.update(|_, cx| assert_eq!(view.read(cx).state.sync_last_status,
+        crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.invalidResponse")));
+    assert!(!enabled());
+    scroll_click(&mut ui, "sync-chat-history");
+    wait(&mut ui, "saved Drive credentials should allow opt-in", |ui| ui.update(|_, cx| view.read(cx).state.sync_chat_history));
+    assert!(server.is_finished() && enabled());
+    io.block_on(server).unwrap();
+    let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    assert_eq!(vault.payload().ai_sessions.as_ref().unwrap()[0]["id"], "peer");
+    scroll_click(&mut ui, "sync-chat-history");
+    assert!(!enabled());
+}
+
+#[::core::prelude::v1::test]
 fn drive_background_and_manual_sync_share_the_applied_revision_after_reopen() {
     use crate::runtime::cloud_connections::{self, Connection, SyncProviderCredentials};
     use crate::runtime::sync_runtime::{tests::read_only_snapshots, SyncRuntime};

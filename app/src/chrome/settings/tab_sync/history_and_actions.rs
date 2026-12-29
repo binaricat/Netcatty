@@ -268,7 +268,10 @@ pub(super) fn render_sync_status_and_backups(
                     messages.text("cloudSync.aiSessions.compatibility")
                 ),
                 4.,
-            ))
+            ).when(view.state.sync_chat_loading, |row| {
+                row.child(div().text_size(px(12.)).text_color(tokens.primary)
+                    .child(messages.text("cloudSync.aiSessions.checking")))
+            }))
             .child(
                 render_toggle(
                     "sync-chat-history",
@@ -279,7 +282,8 @@ pub(super) fn render_sync_status_and_backups(
                     },
                     cx,
                 )
-                .size(NcSwitchSize::Standard),
+                .size(NcSwitchSize::Standard)
+                .disabled(view.state.sync_chat_loading),
             )
             .at_setting("sync-ai-sessions", view, cx),
     ];

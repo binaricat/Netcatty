@@ -3,11 +3,17 @@ use super::*;
 use crate::runtime::{
     cloud_connections,
     settings_runtime::SettingsRuntime,
-    vault_runtime::{chat_sessions::ChatSessionStore, VaultRuntime},
+    vault_runtime::chat_sessions::ChatSessionStore,
 };
 use netcatty_domain::DomainError;
 
 impl SettingsWindowView {
+    fn chat_sync_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        crate::chrome::overlays::toast_error(message.clone(), None);
+        self.state.sync_last_status = message;
+        cx.notify();
+    }
+
     pub(super) fn toggle_chat_sync(&mut self, cx: &mut Context<Self>) {
         if self.state.sync_chat_loading {
             return;
@@ -19,50 +25,40 @@ impl SettingsWindowView {
             cx.notify();
             return;
         }
-        let connected_ids: Vec<String> = self
-            .state
-            .sync_providers
-            .iter()
-            .filter(|p| p.connected)
-            .map(|p| p.id.clone())
-            .collect();
-        if connected_ids.is_empty() {
-            self.state.sync_chat_history = true;
-            self.state.sync_prefs_dirty_keys.insert("chatHistory");
-            self.persist_settings(cx);
-            cx.notify();
-            return;
-        }
-        let (Some(password), Some(vault), Some(settings)) = (
-            self.sync_credentials().map(|(_, password)| password),
-            self.vault_runtime.as_ref(),
-            self.settings_runtime.as_ref(),
-        ) else {
-            self.state.sync_last_status =
-                crate::chrome::i18n::Messages::current(cx).text("cloudSync.unlock.empty").into();
-            cx.notify();
+        let messages = crate::chrome::i18n::Messages::current(cx);
+        let (Some(vault), Some(settings)) = (&self.vault_runtime, &self.settings_runtime) else {
+            self.chat_sync_failed(messages.text("cloudSync.provider.vaultUnavailable").into(), cx);
             return;
         };
-        let Ok(generation) = self.sync_runtime.try_lock().map(|rt| rt.security_generation()) else {
+        let sync = self.sync_runtime.clone();
+        let Ok(runtime) = sync.try_lock() else {
+            self.chat_sync_failed(messages.text("cloudSync.task.busy").into(), cx);
             return;
+        };
+        let Some((_, password)) = runtime.unlocked_credentials() else {
+            self.chat_sync_failed(messages.text("cloudSync.unlock.empty").into(), cx);
+            return;
+        };
+        let generation = runtime.security_generation();
+        drop(runtime);
+        // Reuse the profile's credential store, including its OS keyring or test store.
+        let disk_vault = match vault.reopen() {
+            Ok(vault) => vault,
+            Err(error) => {
+                self.chat_sync_failed(super::sync_feedback::failure(&error.to_string(), messages), cx);
+                return;
+            }
         };
         self.state.sync_chat_loading = true;
         let profile_dir = settings.root_dir().to_owned();
-        let vault_dir = vault.root_dir().to_owned();
-        let sync = self.sync_runtime.clone();
         let task = TokioRuntime::spawn(cx, async move {
             let mut remotes = Vec::new();
             let mut runtime = sync.lock().await;
             runtime.assert_security_generation(generation)?;
             runtime.require_unpaused_sync()?;
-            let mut disk_settings = SettingsRuntime::open_in_dir(profile_dir.clone())?;
-            let disk_vault = VaultRuntime::open_in_dir(vault_dir.clone(), true)?;
-            let mut connections = cloud_connections::list(&disk_settings);
-
-            for id in connected_ids {
-                let Some(mut connection) = connections.remove(&id) else {
-                    continue;
-                };
+            let mut disk_settings = SettingsRuntime::open_in_dir(profile_dir)?;
+            // The provider cards may still be restoring their credentials asynchronously.
+            for (id, mut connection) in cloud_connections::list(&disk_settings) {
                 let Some(mut creds) = disk_vault.cloud_credentials::<SyncProviderCredentials>(
                     &connection.credential_slot,
                 )?
@@ -133,7 +129,7 @@ impl SettingsWindowView {
                 }
             }
             let strategy = runtime.state().strategy;
-            let store = ChatSessionStore::new(vault_dir);
+            let store = ChatSessionStore::new(disk_vault.root_dir().to_owned());
             store.merge_cloud_histories(
                 &remotes,
                 netcatty_domain::sync::is_preserve_deletions_strategy(strategy),
@@ -162,6 +158,7 @@ impl SettingsWindowView {
                 match result {
                     Ok(()) => {
                         view.state.sync_chat_history = true;
+                        view.state.sync_last_status = "Ready".into();
                         if let Some(root) = view
                             .settings_runtime
                             .as_ref()
@@ -173,10 +170,9 @@ impl SettingsWindowView {
                         }
                     }
                     Err(error) => {
-                        view.state.sync_last_status = super::sync_feedback::failure(
-                            &error,
-                            crate::chrome::i18n::Messages::current(cx),
-                        )
+                        let messages = crate::chrome::i18n::Messages::current(cx);
+                        let reason = super::sync_feedback::failure(&error, messages);
+                        view.chat_sync_failed(reason, cx);
                     }
                 }
                 cx.notify();

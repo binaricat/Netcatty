@@ -27,7 +27,11 @@ fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
                 "invalid password or tampered ciphertext",
                 "cloudSync.conflict.decryptFailed",
             ),
-            ("unrecognized server failure", "cloudSync.sync.failed"),
+            ("OneDrive session expired, please reconnect.", "cloudSync.task.sessionExpired"),
+            ("OneDrive token refresh failed: temporarily_unavailable", "cloudSync.task.refreshFailed"),
+            ("Drive push failed: HTTP 507", "cloudSync.task.quota"),
+            ("storage error: protocol error: expected value at line 1 column 1", "cloudSync.task.invalidResponse"),
+            ("unrecognized server failure", "cloudSync.task.unknown"),
         ] {
             let shown = failure(
                 &format!("{raw} https://demo:private@test.invalid/?token=private\n<x>"),

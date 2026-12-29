@@ -74,7 +74,10 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         Some(403) => "cloudSync.task.forbidden",
         Some(404) => "cloudSync.task.missing",
         Some(429) => "cloudSync.task.rateLimit",
+        Some(507) => "cloudSync.task.quota",
         Some(500..=599) => "cloudSync.task.service",
+        _ if has(&["onedrive session expired"]) => "cloudSync.task.sessionExpired",
+        _ if has(&["onedrive token refresh failed"]) => "cloudSync.task.refreshFailed",
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",
         _ if message.contains(SAVE_FAILED) => "cloudSync.provider.saveFailed",
         _ if message.contains(FAILED) => "cloudSync.provider.pluginFailed",
@@ -150,7 +153,10 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         {
             "cloudSync.task.network"
         }
-        _ => "cloudSync.sync.failed",
+        _ if has(&["protocol error:", "error decoding response body"]) => {
+            "cloudSync.task.invalidResponse"
+        }
+        _ => "cloudSync.task.unknown",
     };
     match code {
         Some(code) => format!("{} (HTTP {code})", m.text(key)),
