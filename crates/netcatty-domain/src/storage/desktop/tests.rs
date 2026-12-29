@@ -842,6 +842,28 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
     assert_eq!(kept.payload.port_forwarding_rules.len(), 1);
     assert_eq!(kept.payload.ai_sessions.unwrap().len(), 1);
     assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("original"));
+
+    let host = json!({"id":"h","label":"mixed","hostname":"example.invalid","password":"restored",
+        "protocols":[{"protocol":"ssh","port":2222,"enabled":true}],
+        "environmentVariables":[{"name":"LANG","value":"C"}]});
+    let forward = |id: &str, port: u16, start: bool, reconnect: bool| json!({
+        "id":id,"label":id,"type":"local","localPort":port,"bindAddress":"127.0.0.1",
+        "createdAt":1,"hostId":"h","remoteHost":"db.invalid","remotePort":5432,
+        "autoStart":start,"autoReconnect":reconnect
+    });
+    restore(json!({"hosts":[host],"portForwardingRules":[
+        forward("launch", 7001, true, false), forward("manual", 7002, false, true)
+    ]}));
+    let saved = store.load_snapshot().unwrap().payload;
+    assert_eq!(store.desktop.as_ref().unwrap().get_secret("host:password:h").unwrap().as_deref(), Some("restored"));
+    let restored = serde_json::to_value(&saved.hosts[0]).unwrap();
+    assert_eq!(restored["protocols"], host["protocols"]);
+    assert_eq!(restored["environmentVariables"], host["environmentVariables"]);
+    let rules = saved.port_forwarding_rules.iter()
+        .map(|r| (r.id.as_str(), r.auto_start, r.auto_reconnect))
+        .collect::<Vec<_>>();
+    assert_eq!(rules, [("launch", Some(true), Some(false)), ("manual", Some(false), Some(true))]);
+
     let cleared = restore(json!({"hosts":[{"id":"h","label":"restored","hostname":"example.invalid"}],
         "knownHosts":[],"portForwardingRules":[],"aiSessions":[],"remoteDesktopCerts":[]}));
     assert_eq!(cleared.payload.hosts[0].last_connected_at, Some(83));
