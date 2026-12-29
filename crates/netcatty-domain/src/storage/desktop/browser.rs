@@ -43,18 +43,80 @@ pub(super) fn has_bookmarks(root: &Path) -> bool {
     indexed_db::open(&root.join(BOOKMARKS)).is_ok()
 }
 
+pub(super) fn load_installed(root: &Path, view: &mut Value) {
+    let Some(bytes) = source_bytes(root, BOOKMARKS) else { return };
+    let Ok(raw) = serde_json::from_slice::<Vec<Value>>(&bytes) else { return };
+    if raw.len() > 1000 { return; }
+    let rows = parse_bookmarks(&raw);
+    // A lossy projection can be displayed, but must never replace its source.
+    if stable_ids(&raw, &rows) {
+        view["bookmarkRevision"] = format!("{:x}", Sha256::digest(bytes)).into();
+    }
+    view["browserBookmarks"] = json!(rows);
+}
+
+fn stable_ids(raw: &[Value], rows: &[crate::BrowserBookmark]) -> bool {
+    raw.len() == rows.len() && rows.iter().zip(raw).all(|(b, r)| r["id"] == b.id)
+}
+
+pub(super) fn commit(
+    root: &Path, current: &Value, next: &mut Value, rows: Value,
+    save_rest: impl FnOnce() -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let before = &current["browserBookmarks"];
+    // An omitted optional sync collection is not an explicit clear.
+    if rows.is_null() || rows == *before {
+        for key in ["browserBookmarks", "bookmarkRevision"] {
+            if let Some(value) = current.get(key) { next[key] = value.clone(); }
+        }
+        return save_rest();
+    }
+    let path = root.join(BOOKMARKS);
+    let mut encoded = rows.clone();
+    let original = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && before.is_null() => None,
+        Ok(_) => {
+            let bytes = source_bytes(root, BOOKMARKS).ok_or_else(invalid)?;
+            if current["bookmarkRevision"] != format!("{:x}", Sha256::digest(&bytes)) {
+                return Err(invalid());
+            }
+            let raw = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            records::preserve(&raw, before, "browserBookmarks", &mut encoded)?;
+            Some(bytes)
+        }
+        _ => return Err(invalid()),
+    };
+    let items = encoded.as_array().ok_or_else(invalid)?;
+    if items.len() > 1000 || !stable_ids(items, &parse_bookmarks(items)) {
+        return Err(invalid());
+    }
+    let bytes = serde_json::to_vec(&encoded).map_err(|_| invalid())?;
+    if bytes.len() as u64 > LIMIT { return Err(invalid()); }
+    FileVaultStore::write_atomic(&path, &bytes)?;
+    if let Err(error) = save_rest() {
+        match original {
+            Some(old) => FileVaultStore::write_atomic(&path, &old)?,
+            None => fs::remove_file(path).map_err(|_| invalid())?,
+        }
+        return Err(error);
+    }
+    next["browserBookmarks"] = rows;
+    next["bookmarkRevision"] = format!("{:x}", Sha256::digest(bytes)).into();
+    Ok(())
+}
+
 pub(super) fn seed(root: &Path, doc: &mut Value) -> bool {
     let Some(records) = rows(root, BOOKMARKS).filter(|items| items.len() <= 1000) else {
         return false;
     };
-    doc["payload"]["browserBookmarks"] = json!(parse_bookmarks(records));
+    doc["payload"]["browserBookmarks"] = json!(parse_bookmarks(&records));
     true
 }
 
-fn parse_bookmarks(records: Vec<Value>) -> Vec<crate::BrowserBookmark> {
+fn parse_bookmarks(records: &[Value]) -> Vec<crate::BrowserBookmark> {
     let mut seen = HashSet::new();
     records
-        .into_iter()
+        .iter()
         .filter_map(|raw| {
             let now = chrono::Utc::now().timestamp_millis();
             let mut row = new_browser_bookmark(

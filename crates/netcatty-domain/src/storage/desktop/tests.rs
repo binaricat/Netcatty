@@ -806,6 +806,66 @@ fn partial_electron_restore_preserves_absent_collections_but_clears_explicit_arr
 }
 
 #[test]
+fn installed_bookmarks_round_trip_the_electron_file_only() {
+    let f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
+    let root = f.0.canonicalize().unwrap();
+    let open = || {
+        let memory = Arc::new(MemorySecretStore::default());
+        FileVaultStore {
+            desktop: Desktop::open(root.clone(), &root, memory.clone(), memory).unwrap(),
+            root_dir: root.clone(),
+            device: None,
+        }
+    };
+    let path = root.join("host-browser-bookmarks.json");
+    let mut raw = json!([
+        {"id":"one","scope":"host","hostId":"a","title":"Before","url":"https://one.test/","order":9,"createdAt":11,"updatedAt":13,"iconDataUrl":null,"future":{"a":1}},
+        {"id":"two","scope":"all-hosts","url":"https://two.test/","order":2,"createdAt":7,"updatedAt":8}
+    ]);
+    let bytes = serde_json::to_vec_pretty(&raw).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let store = open();
+    store.edit_snapshot(|s| { s.payload.browser_bookmarks = None; Ok(()) }).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let mut failed = store.current_doc().unwrap();
+    failed["payload"]["browserBookmarks"] = json!([]);
+    failed["shellHistory"] = json!(false);
+    assert!(store.write_json(failed).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    store.edit_snapshot(|s| {
+        s.payload.browser_bookmarks.as_mut().unwrap()[0].title = "After".into();
+        Ok(())
+    }).unwrap();
+    raw[0]["title"] = "After".into();
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), raw);
+    let file = root.join("extra.json");
+    fs::write(&file, r#"[{"id":"three","scope":"all-hosts","url":"https://three.test/"}]"#).unwrap();
+    let plan = store.preview_browser_bookmarks_from_file(&file).unwrap();
+    assert_eq!(store.append_browser_bookmarks(plan).unwrap().len(), 3);
+    assert!(!store.vault_file_path().exists());
+    drop(store);
+    let store = open();
+    store.edit_snapshot(|s| {
+        let rows = s.payload.browser_bookmarks.as_mut().unwrap();
+        assert_eq!(rows[2].url, "https://three.test/");
+        rows.clear();
+        Ok(())
+    }).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"[]");
+    drop(store);
+    let store = open();
+    assert_eq!(store.load_snapshot().unwrap().payload.browser_bookmarks, Some(vec![]));
+    fs::write(&path, &bytes).unwrap();
+    assert!(store.edit_snapshot(|s| {
+        s.payload.browser_bookmarks = Some(serde_json::from_value(json!([{
+            "id":"new","scope":"all-hosts","title":"New","url":"https://new.test/","icon":"N","color":"#112233","order":0,"createdAt":1,"updatedAt":1
+        }])).unwrap());
+        Ok(())
+    }).is_err());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn browser_bookmark_seed_keeps_site_art_out_of_sync_and_honors_later_deletion() {
     let mut f = Fixture::new(&[("netcatty_notes_v1", "[]")]);
     f.0 = f.0.canonicalize().unwrap(); // The protected reader disallows symlinks, including macOS /var.

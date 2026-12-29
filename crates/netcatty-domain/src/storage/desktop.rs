@@ -289,6 +289,9 @@ impl Desktop {
             view["managedSources"] = json!([]);
         }
         view["ai"] = ai;
+        if root == local {
+            browser::load_installed(&root, &mut view);
+        }
         let data = Self {
             db,
             root,
@@ -315,7 +318,6 @@ impl Desktop {
             }
         }
         self.read_history(&mut doc)?;
-        browser::seed(&self.root, &mut doc);
         self.attach(&mut doc)?;
         Ok(Some(doc))
     }
@@ -364,6 +366,9 @@ impl Desktop {
             if let Some(rows) = view.get(field) {
                 payload.insert(field.into(), rows.clone());
             }
+        }
+        if let Some(rows) = view.get("browserBookmarks") {
+            payload.insert("browserBookmarks".into(), rows.clone());
         }
         doc.as_object_mut().ok_or_else(invalid)?.remove("recoveryHosts");
         doc.as_object_mut().ok_or_else(invalid)?.remove("manualRecoveryIds");
@@ -519,13 +524,17 @@ impl Desktop {
             for &(name, field) in LOCAL_METADATA {
                 updates.push((name, doc.get(field).map(Value::to_string)));
             }
-            let undo = self.stage_history(&mut doc, &mut updates)?;
-            if let Err(error) = self.db.commit(&updates) {
-                if !undo.is_empty() {
-                    FileVaultStore::save_desktop_replays(&self.root, &undo)?;
+            let bookmarks = doc["payload"]["browserBookmarks"].take();
+            browser::commit(&self.root, &current, &mut next, bookmarks, || {
+                let undo = self.stage_history(&mut doc, &mut updates)?;
+                if let Err(error) = self.db.commit(&updates) {
+                    if !undo.is_empty() {
+                        FileVaultStore::save_desktop_replays(&self.root, &undo)?;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
+                Ok(())
+            })?;
         } else {
             let bytes = store.native_bytes(doc)?;
             let pending = store.root_dir().join("desktop-state.pending");

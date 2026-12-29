@@ -137,6 +137,12 @@ impl FileVaultStore {
 
     // current_doc may seed history and write a sidecar. A preview must not.
     fn bookmark_target(&self) -> Result<(Option<[u8; 32]>, Value), DomainError> {
+        if let Some(desktop) = &self.desktop {
+            if let Some(doc) = desktop.installed_doc(self.root_dir())? {
+                let bytes = serde_json::to_vec(&doc["payload"]["browserBookmarks"]).map_err(|_| changed())?;
+                return Ok((Some(Sha256::digest(bytes).into()), doc));
+            }
+        }
         #[cfg(target_os = "macos")]
         if db::attached(self.root_dir())? != self.shares_desktop() {
             return Err(changed());
@@ -221,7 +227,7 @@ impl FileVaultStore {
             return Err(changed());
         }
         #[cfg(target_os = "macos")]
-        if let Some(d) = &self.desktop {
+        if let Some(d) = self.desktop.as_ref().filter(|d| d.root != self.root_dir()) {
             d.attach(&mut doc)?;
         }
         let existing: Option<Vec<BrowserBookmark>> =
@@ -258,7 +264,7 @@ impl FileVaultStore {
                             .as_str()
                             .is_some_and(|h| h.encode_utf16().count() <= 256)))
         });
-        let parsed = parse_bookmarks(records);
+        let parsed = parse_bookmarks(&records);
         let mut additions = Vec::new();
         let mut missing_hosts = 0;
         for b in &parsed {
@@ -312,8 +318,6 @@ impl FileVaultStore {
                 return Err(changed());
             }
         }
-        // Bookmarks stay in payload in both native formats. Preserve sealed
-        // fields and unknown keys, and never route this write through LevelDB.
         let rows = &mut doc["payload"]["browserBookmarks"];
         if rows.is_null() {
             *rows = json!([]);
@@ -322,7 +326,6 @@ impl FileVaultStore {
             .ok_or_else(changed)?
             .extend(plan.additions.iter().map(|b| json!(b)));
         let result = serde_json::from_value(rows.clone()).map_err(|_| changed())?;
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(|_| changed())?;
         let current = if let Some(path) = &plan.file {
             read_bookmarks_file(path)?
         } else {
@@ -335,7 +338,12 @@ impl FileVaultStore {
         if digest != plan.digest {
             return Err(changed());
         }
-        Self::write_atomic(&plan.target, &bytes)?;
+        if self.desktop.as_ref().is_some_and(|d| d.root == self.root_dir()) {
+            self.write_json(doc)?;
+        } else {
+            let bytes = serde_json::to_vec_pretty(&doc).map_err(|_| changed())?;
+            Self::write_atomic(&plan.target, &bytes)?;
+        }
         Ok(result)
     }
 }
