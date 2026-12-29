@@ -28,7 +28,18 @@ impl Files {
         ensure(n >= 2 && string(&mut link)? == MIME)?;
         varint(&mut link)?;
         ensure(link.is_empty())?;
-        self.retired.push(path(level, key[1], n));
+        // A damaged duplicate link must not turn an edit into deletion of
+        // another session's file. Only retire a uniquely referenced wrapper.
+        let shared = rows.iter().any(|(other, bytes)| {
+            if other == key || other.get(1) != Some(&key[1]) || other.get(3) != Some(&3) {
+                return false;
+            }
+            let mut raw = bytes.as_slice();
+            byte(&mut raw).is_err() || varint(&mut raw).is_ok_and(|number| number == n)
+        });
+        if !shared {
+            self.retired.push(path(level, key[1], n));
+        }
         Ok(())
     }
 

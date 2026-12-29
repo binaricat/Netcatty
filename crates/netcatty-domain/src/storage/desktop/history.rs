@@ -137,13 +137,13 @@ impl FileVaultStore {
     ) -> Result<(), DomainError> {
         let blocked = excluded(data)?;
         let mut tx = Transaction::open(&data.root, CHATS, true).map_err(|_| invalid())?;
-        let only =
-            scope.and_then(|(id, cap)| (!cap.is_some_and(|n| tx.count() >= n)).then_some(id));
+        let only = scope.and_then(|(id, cap)| cap.is_none_or(|n| tx.count() < n).then_some(id));
         let rows = tx.select(&blocked, only, None).map_err(|_| invalid())?;
         // A deep copy here doubles the resident size of every image in the vault.
         let mut previous = BTreeMap::new();
         for row in &rows {
-            previous.insert(row["id"].as_str().unwrap().to_owned(), fingerprint(row)?);
+            let digest = if only.is_none() { Some(fingerprint(row)?) } else { None };
+            previous.insert(row["id"].as_str().unwrap().to_owned(), digest);
         }
         snapshot.payload.ai_sessions = Some(rows);
         if !edit(&mut snapshot)? {
@@ -159,9 +159,12 @@ impl FileVaultStore {
             {
                 return Err(invalid());
             }
-            if previous.remove(&id) != Some(fingerprint(&row)?) {
-                changes.insert(id, Some(row));
+            if let Some(Some(before)) = previous.remove(&id) {
+                if before == fingerprint(&row)? {
+                    continue;
+                }
             }
+            changes.insert(id, Some(row));
         }
         changes.extend(previous.into_keys().map(|id| (id, None)));
         let changed = !changes.is_empty();

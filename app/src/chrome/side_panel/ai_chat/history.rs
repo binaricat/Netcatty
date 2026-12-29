@@ -759,6 +759,7 @@ impl LiveAiPanelRuntime {
                     // A deletion during streaming must reach the save conflict path.
                     Arc::make_mut(&mut self.sessions).extend(previous.into_values().filter(|old| {
                         self.background_replies.contains_key(&old.id)
+                            || unavailable.contains(&old.id)
                             || (self.active_session_id.as_ref() == Some(&old.id) && self.reply.cancel.is_some())
                     }));
                 }

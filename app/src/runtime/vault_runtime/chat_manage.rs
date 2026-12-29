@@ -97,7 +97,7 @@ impl ChatSessionStore {
         let ids: HashSet<_> = ids.iter().map(String::as_str).collect();
         for id in &ids { self.cancel_opening_title(id); }
         let time = chrono::Utc::now().timestamp_millis();
-        self.edit_chats(|vault| {
+        let remove = |vault: &mut super::VaultSnapshot| {
             let mut removed = Vec::new();
             let Some(rows) = vault.payload.ai_sessions.as_mut() else {
                 return Ok(());
@@ -142,7 +142,12 @@ impl ChatSessionStore {
                     device_id: meta.device_id.clone(),
                 }));
             Ok(())
-        })?;
+        };
+        if ids.len() == 1 {
+            self.0.edit_chat(ids.iter().next().unwrap(), None, remove)?;
+        } else {
+            self.edit_chats(remove)?;
+        }
         crate::shell::ai_context::jobs::delete_chats(self.0.root_dir(), ids.iter().copied());
         netcatty_transport::ai::ToolOutputProfile::delete_chats(self.0.root_dir(), ids);
         Ok(())

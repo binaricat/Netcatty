@@ -13,6 +13,7 @@ pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
+    chat_cost: BTreeMap<String, (usize, usize)>,
     log: level::Journal,
     table: Option<(u8, u8)>,
     name: (&'static str, &'static str),
@@ -58,6 +59,7 @@ impl Transaction {
         Ok(Self {
             source,
             rows,
+            chat_cost: BTreeMap::new(),
             log,
             table,
             name,
@@ -98,12 +100,29 @@ impl Transaction {
             };
             let id = string(&mut tail)?;
             ensure(tail.is_empty() && !id.is_empty())?;
-            if excluded.contains(&id) || only.is_some_and(|wanted| wanted != id) {
+            if excluded.contains(&id) {
+                continue;
+            }
+            let selected = only.is_none_or(|wanted| wanted == id);
+            let account = self.writable && self.name == CHATS;
+            if !selected && !account {
                 continue;
             }
             let max = if self.name == CHATS { MAX_CHAT } else { MAX_VALUE };
             let field = if self.name == BLOBS { "key" } else { "id" };
-            match decoder.decode(key, value, max) {
+            // The wrapper length cannot tell us the Snappy expansion, reference
+            // cost or node count. Measure untouched records one at a time and
+            // never include them in the editable set or infer their deletion.
+            let (bytes, nodes, external) = (decoder.limit, decoder.nodes, decoder.source.external);
+            let decoded = decoder.decode(key, value, max);
+            if account {
+                let size = (bytes - decoder.limit).max(external - decoder.source.external);
+                self.chat_cost.insert(id.clone(), (size, nodes - decoder.nodes));
+            }
+            if !selected {
+                continue;
+            }
+            match decoded {
                 Ok(row) if row[field].as_str() == Some(&id) => records.push(row),
                 _ => unavailable.as_deref_mut().ok_or(())?.push(id),
             }
@@ -139,6 +158,13 @@ impl Transaction {
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         let generator = vec![0, db, 0, 0, 5];
         let mut files = chat_blobs::Files::default();
+        let (mut remaining, mut nodes) = (MAX_CHATS, 500_000usize);
+        for (id, (size, count)) in self.chat_cost {
+            if !changes.contains_key(&id) {
+                remaining = remaining.checked_sub(size).ok_or(())?;
+                nodes = nodes.checked_sub(count).ok_or(())?;
+            }
+        }
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -162,7 +188,8 @@ impl Transaction {
                 version += 1;
                 let mut bytes = Vec::new();
                 put_int(&mut bytes, version as usize);
-                let wire = encode::encode(&row)?;
+                let wire = encode::encode(&row, &mut nodes)?;
+                remaining = remaining.checked_sub(wire.len()).ok_or(())?;
                 drop(row);
                 if self.name == CHATS && wire.len() >= 64 * 1024 {
                     link = Some(files.stage(&self.source.path, db, self.rows.get(&generator), &wire, &mut bytes)?);
