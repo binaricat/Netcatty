@@ -168,7 +168,7 @@ pub fn render_proxies_view<V: 'static>(input_owner: gpui_kit::WindowId,
                             div()
                                 .px(px(16.0))
                                 .pt(px(16.0))
-                                .pb(px(12.0))
+                                .when(state.list_mode, |header| header.pb(px(12.)))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -407,7 +407,7 @@ pub fn render_proxies_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                         .on_mouse_down(MouseButton::Right, on_right_click)
                                         .on_click(on_left_click)
                                         .child(
-                                            NcSoftCard::vault_item(&ui)
+                                            NcSoftCard::new(&ui)
                                                 .grid_hover_lift(format!("proxy-lift-{}", p.id))
                                                 .p(12.0)
                                                 .gap(0.0)
@@ -472,6 +472,8 @@ pub fn render_proxies_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                     .track_scroll(&scroll)
                                     .size_full()
                                     .px(px(16.0))
+                                    // Keep the first card's hover lift inside the list clip.
+                                    .when(is_grid, |list| list.pt(px(12.)))
                                     .pb(px(if is_grid { 4.0 } else { 12.0 })),
                                 )
                                 .child(

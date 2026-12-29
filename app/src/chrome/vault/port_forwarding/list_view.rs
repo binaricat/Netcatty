@@ -646,15 +646,12 @@ pub fn render_port_forwarding_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                                 .relative()
                                                 .left(offset.x)
                                                 .top(offset.y)
-                                                .rounded(px(RADIUS_XL))
-                                                .shadow(ui.soft_card_shadow())
                                                 .child(
-                                                    NcSoftCard::vault_item(&ui)
+                                                    NcSoftCard::new(&ui)
                                                         .grid_hover_lift(format!("pf-row-lift-{}", rule.id))
-                                                        // 44px badge + padding and stroke = 68px grid slot.
-                                                        .p(11.0)
+                                                        .p(12.0)
                                                         .gap(0.0)
-                                                        .child(div().w_full().px(px(1.)).child(inner)),
+                                                        .child(inner),
                                                 ),
                                         )
                                         .into_any_element()
@@ -693,7 +690,7 @@ pub fn render_port_forwarding_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                     div()
                                         .px(px(12.0))
                                         .pt(px(12.0))
-                                        .pb(px(12.0))
+                                        .when(!is_grid, |header| header.pb(px(12.)))
                                         .flex()
                                         .flex_row()
                                         .items_center()
@@ -757,6 +754,8 @@ pub fn render_port_forwarding_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                             .track_scroll(&scroll)
                                             .size_full()
                                             .px(px(12.0))
+                                            // Keep the first card's hover lift inside the list clip.
+                                            .when(is_grid, |list| list.pt(px(12.)))
                                             .pb(px(if is_grid { 4.0 } else { 12.0 })),
                                         )
                                         .child(
