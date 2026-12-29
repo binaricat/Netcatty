@@ -87,11 +87,24 @@ try:
     assert rect[0:2] == (0,0)
     snap('start')
     if phase == 'existing':
-        click(320, 195, True)
+        click(580, 245, True)
         snap('menu')
+        key(c.VK_END)
+        snap('last')
+        key(c.VK_RETURN)
+        snap('confirm')
         key(c.VK_ESCAPE)
-    click(rect[2]-310, 65)
+        click(450, 249)
+    else:
+        click(903, 65)
     snap('editor')
+    win32api.SetCursorPos((825, 454))
+    time.sleep(.3)
+    for _ in range(4):
+        check()
+        win32api.mouse_event(c.MOUSEEVENTF_WHEEL,0,0,-120)
+        time.sleep(.25)
+    snap('lower')
     key(c.VK_ESCAPE)
     gui.PostMessage(window, c.WM_SYSCOMMAND, c.SC_CLOSE, 0)
     try:
