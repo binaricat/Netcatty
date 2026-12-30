@@ -110,7 +110,8 @@ pub(crate) fn viewport(
             p.slot.get() == slot && *p.tab.borrow() == panel.active_tab_id && !p.hidden.get()
         })
     })?;
-    let origin = panel.viewport_bounds.lock().as_ref()?.origin;
+    // The layout pass clears viewport_bounds before render. Use the frame
+    // committed by set_frame after prepaint, at the time of the input event.
     let focus = page
         .focus
         .borrow_mut()
@@ -132,6 +133,7 @@ pub(crate) fn viewport(
         .id("host-webkit-input")
         .absolute()
         .inset_0()
+        .size_full()
         .overflow_hidden()
         .track_focus(&focus)
         .children(frame)
@@ -140,11 +142,16 @@ pub(crate) fn viewport(
             unsafe {
                 (down.site.gtk.gtk_widget_grab_focus)(down.view);
             }
-            down.pointer(4, e.position - origin, e.modifiers, button(e.button));
+            down.pointer(
+                4,
+                e.position - down.origin.get(),
+                e.modifiers,
+                button(e.button),
+            );
             if matches!(e.click_count, 2 | 3) {
                 down.pointer(
                     3 + e.click_count as i32,
-                    e.position - origin,
+                    e.position - down.origin.get(),
                     e.modifiers,
                     button(e.button),
                 );
@@ -154,13 +161,13 @@ pub(crate) fn viewport(
         .on_mouse_move(move |e, _, _| {
             motion.pointer(
                 3,
-                e.position - origin,
+                e.position - motion.origin.get(),
                 e.modifiers,
                 e.pressed_button.map(button).unwrap_or(0),
             )
         })
         .on_scroll(move |e, _, cx| {
-            let pos = e.position - origin;
+            let pos = e.position - scroll.origin.get();
             let delta = e.delta.pixel_delta(px(40.));
             scroll.event(31, |ptr| unsafe {
                 let s = &mut *ptr.cast::<gtk::Scroll>();
@@ -181,7 +188,7 @@ pub(crate) fn viewport(
     for b in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
         let up = page.clone();
         el = el.on_mouse_up(b, move |e, _, cx| {
-            up.pointer(7, e.position - origin, e.modifiers, button(b));
+            up.pointer(7, e.position - up.origin.get(), e.modifiers, button(b));
             cx.stop_propagation();
         });
     }

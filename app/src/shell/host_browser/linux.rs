@@ -35,6 +35,7 @@ struct Page {
     view: Ptr,
     dirty: Cell<bool>,
     hidden: Cell<bool>,
+    origin: Cell<gpui_kit::Point<gpui_kit::Pixels>>,
     scale: Cell<f64>,
     zoom: Cell<f64>,
     error: RefCell<Option<String>>,
@@ -189,6 +190,7 @@ impl Page {
             view,
             dirty: Cell::new(true),
             hidden: Cell::new(true),
+            origin: Default::default(),
             scale: Cell::new(1.),
             zoom: Cell::new(1.),
             error: Default::default(),
@@ -343,8 +345,10 @@ impl NativeHostBrowser {
                 ^ w.scale_factor().to_bits() as usize,
         )
     }
-    pub(super) fn set_frame(&self, _: f64, _: f64, w: f64, h: f64) {
+    pub(super) fn set_frame(&self, x: f64, y: f64, w: f64, h: f64) {
         if let Ok(p) = &self.0 {
+            use gpui_kit::{point, px};
+            p.origin.set(point(px(x as f32), px(y as f32)));
             unsafe {
                 let g = p.site.gtk;
                 let zoom = p.scale.get() / (g.gtk_widget_get_scale_factor)(p.window) as f64;
