@@ -39,7 +39,7 @@ impl NetcattyShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.app_locked || !self.is_workspace_add_target(workspace_id, cx) {
+        if self.app_locked || !self.can_append_session_target(workspace_id, cx) {
             return false;
         }
         self.show_workspace_picker(
@@ -103,7 +103,7 @@ impl NetcattyShell {
                             s.create_workspace_targets(local, &hosts, cx)
                         }
                         WorkspacePickerMode::Append(id) => {
-                            if !s.is_workspace_add_target(&id, cx) {
+                            if !s.can_append_session_target(&id, cx) {
                                 s.close_workspace_add_picker(window, cx);
                                 return;
                             }

@@ -58,7 +58,8 @@ fn workspace_append_shortcut_preserves_pty_input_and_focus_sidebar_target() {
     });
     assert!(ui.debug_bounds("workspace-add-picker").is_none());
 
-    ui.update(|_, cx| shell.update(cx, |s, cx| s.on_split_action(true, cx)));
+    // Ctrl+Shift+N opens the add-session picker directly on a standalone terminal tab;
+    // cancelling keeps it a standalone session without promoting it to a workspace.
     let open_and_close = |ui: &mut VisualTestContext, chord: &str| {
         focus_terminal(ui);
         ui.simulate_keystrokes(chord);
@@ -70,7 +71,11 @@ fn workspace_append_shortcut_preserves_pty_input_and_focus_sidebar_target() {
             ui.debug_bounds("workspace-add-picker").is_none()
         });
     };
-    open_and_close(&mut ui, "ctrl-n");
+    open_and_close(&mut ui, "ctrl-shift-n");
+    assert!(ui.update(|_, cx| !shell.read(cx).is_workspace_add_target(&shell.read(cx).active_tab_id, cx)));
+
+    ui.update(|_, cx| shell.update(cx, |s, cx| s.on_split_action(true, cx)));
+    open_and_close(&mut ui, "ctrl-shift-n");
 
     let refresh = |ui: &mut VisualTestContext| {
         ui.update(|_, cx| shell.update(cx, |s, cx| s.sync_settings_from_disk(cx)));
@@ -79,17 +84,17 @@ fn workspace_append_shortcut_preserves_pty_input_and_focus_sidebar_target() {
         .update_settings(|s| {
             s.custom_key_bindings.insert(
                 "sftp-new-folder".into(),
-                serde_json::from_value(serde_json::json!({"pc":"Ctrl + N"})).unwrap(),
+                serde_json::from_value(serde_json::json!({"pc":"Ctrl + Shift + N"})).unwrap(),
             );
         })
         .unwrap();
     refresh(&mut ui);
-    open_and_close(&mut ui, "ctrl-n");
+    open_and_close(&mut ui, "ctrl-shift-n");
     settings
         .update_settings(|s| {
             s.custom_key_bindings.insert(
                 "open-settings".into(),
-                serde_json::from_value(serde_json::json!({"extra":[{"pc":"Ctrl + N"}]})).unwrap(),
+                serde_json::from_value(serde_json::json!({"extra":[{"pc":"Ctrl + Shift + N"}]})).unwrap(),
             );
         })
         .unwrap();
@@ -97,7 +102,7 @@ fn workspace_append_shortcut_preserves_pty_input_and_focus_sidebar_target() {
     ui.update(|_, cx| {
         let bindings = cx.global::<netcatty_terminal::input::font_zoom::Bindings>();
         assert_eq!(
-            bindings.application_action(&Keystroke::parse("ctrl-n").unwrap()),
+            bindings.application_action(&Keystroke::parse("ctrl-shift-n").unwrap()),
             Some("open-settings")
         );
     });
@@ -348,7 +353,16 @@ fn new_workspace_and_quick_switch_use_the_effective_keys_and_input_scope() {
         Some("Ctrl+Y".into())
     );
     focus_pane(&mut ui);
-    ui.simulate_keystrokes("ctrl-j ctrl-shift-i ctrl-i");
+    ui.simulate_keystrokes("ctrl-j ctrl-shift-i");
+    wait(&mut ui, "shifted append opens the picker on a standalone terminal", |u| {
+        u.debug_bounds("workspace-add-picker").is_some()
+    });
+    click(&mut ui, "workspace-add-cancel");
+    wait(&mut ui, "append picker closes", |u| {
+        u.debug_bounds("workspace-add-picker").is_none()
+    });
+    focus_pane(&mut ui);
+    ui.simulate_keystrokes("ctrl-i");
     wait(
         &mut ui,
         "plain Ctrl reaches the standalone PTY without a control byte from shifted append",

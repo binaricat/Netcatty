@@ -30,7 +30,7 @@ impl Render for NetcattyShell {
                 // while their action still applies to that tab.
                 let active = self.active_tab_id == menu.tab_id;
                 match &mut menu.kind {
-                    TopTabContextKind::Session { is_active }
+                    TopTabContextKind::Session { is_active, .. }
                     | TopTabContextKind::Workspace { is_active } => *is_active = active,
                     TopTabContextKind::Editor { detached, is_active, busy } => {
                         *is_active = active;

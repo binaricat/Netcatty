@@ -305,7 +305,7 @@ fn tab_menu_shortcuts_follow_target_placement_and_current_scheme() {
         });
     };
     configure(&mut ui, "pc", serde_json::json!({}));
-    hints(&mut ui, WORKSPACE, Some("Ctrl+N"), Some("Ctrl+W"));
+    hints(&mut ui, WORKSPACE, Some("Ctrl+Shift+N"), Some("Ctrl+W"));
     hints(&mut ui, SESSION, None, None);
     // The active tab can change while the original menu remains mounted.
     menu(&mut ui, WORKSPACE);
@@ -325,7 +325,7 @@ fn tab_menu_shortcuts_follow_target_placement_and_current_scheme() {
     ui.simulate_click(point(px(20.), px(620.)), Modifiers::default());
     hints(&mut ui, EDITOR, None, None);
     click(&mut ui, SESSION);
-    hints(&mut ui, SESSION, None, Some("Ctrl+W"));
+    hints(&mut ui, SESSION, Some("Ctrl+Shift+N"), Some("Ctrl+W"));
     hints(&mut ui, WORKSPACE, None, None);
     click(&mut ui, EDITOR);
     hints(&mut ui, EDITOR, None, Some("Ctrl+W"));
@@ -347,7 +347,7 @@ fn tab_menu_shortcuts_follow_target_placement_and_current_scheme() {
     hints(&mut ui, EDITOR, None, None);
     click(&mut ui, WORKSPACE);
     configure(&mut ui, "mac", serde_json::json!({}));
-    hints(&mut ui, WORKSPACE, Some("⌘N"), Some("⌘W"));
+    hints(&mut ui, WORKSPACE, Some("⇧⌘N"), Some("⌘W"));
     let overrides = serde_json::json!({
         "add-session-to-workspace":{"pc":"Shift + Ctrl + Y","mac":"⌘ + Ctrl + Alt + Y"},
         "close-tab":{"pc":"Disabled","mac":"Disabled","extra":[{"pc":"Ctrl + F4","mac":"⌘ + ⌥ + Z"},{"pc":"F9","mac":"F10"}]}
