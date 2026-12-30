@@ -24,7 +24,11 @@ pub fn agent_command(program: impl AsRef<std::path::Path>) -> std::io::Result<to
             package.to_owned(),
         ];
         return roots.into_iter()
-            .map(|root| root.join("vendor").join(target).join("codex/codex.exe"))
+            .flat_map(|root| {
+                let vendor = root.join("vendor").join(target);
+                // npm 0.180.0 uses bin; older releases such as 0.120.0 use codex.
+                [vendor.join("bin/codex.exe"), vendor.join("codex/codex.exe")]
+            })
             .find(|exe| exe.is_absolute() && exe.is_file())
             .map(tokio::process::Command::new)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Codex native package not found"));
@@ -177,15 +181,22 @@ mod tests {
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, []).unwrap();
         assert!(agent_command(&entry).is_err());
-        let binary = scope.join(if cfg!(target_arch = "aarch64") {
-            "codex-win32-arm64/vendor/aarch64-pc-windows-msvc/codex/codex.exe"
+        let vendor = if cfg!(target_arch = "aarch64") {
+            "codex-win32-arm64/vendor/aarch64-pc-windows-msvc"
         } else {
-            "codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe"
-        });
-        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::write(&binary, []).unwrap();
-        let cmd = agent_command(&entry).unwrap();
-        assert_eq!(std::path::Path::new(cmd.as_std().get_program()), binary);
+            "codex-win32-x64/vendor/x86_64-pc-windows-msvc"
+        };
+        let nested = scope.join("codex/node_modules/@openai").join(vendor);
+        for binary in [
+            scope.join(vendor).join("codex/codex.exe"),
+            nested.join("codex/codex.exe"),
+            nested.join("bin/codex.exe"),
+        ] {
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(&binary, []).unwrap();
+            let cmd = agent_command(&entry).unwrap();
+            assert_eq!(std::path::Path::new(cmd.as_std().get_program()), binary);
+        }
     }
 
     #[test]
