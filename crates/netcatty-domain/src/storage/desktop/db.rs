@@ -213,8 +213,12 @@ impl Db {
         Ok(db)
     }
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    pub(super) fn key_request_pending(&self) -> Result<bool, DomainError> {
+        Ok(self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() == Some(b"pending"))
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(super) fn finish_key_request(&self, root: &Path, provision: impl FnOnce() -> Result<(), DomainError>) -> Result<(), DomainError> {
-        if self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() != Some(b"pending") {
+        if !self.key_request_pending()? {
             return Ok(());
         }
         // Electron may have taken ownership since the last unsuccessful attempt.
@@ -303,6 +307,8 @@ mod tests {
             if existing { store.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap(); }
             let mount = || Desktop::mount(root.clone(), store.clone(), Arc::new(MemorySecretStore::default())).unwrap();
             let desktop = mount();
+            assert_eq!(desktop.fields.protection_available(true), existing.then_some(true));
+            assert!(desktop.db.key_request_pending().unwrap());
             assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_some(), existing);
             let sealed = desktop.fields.seal("fixture").unwrap();
             assert!(sealed.starts_with("enc:v1:"));
@@ -310,6 +316,7 @@ mod tests {
             assert_eq!(mount().fields.open(&sealed).unwrap(), "fixture");
             if existing { assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().unwrap(), "original"); }
             store.delete_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap();
+            assert_eq!(mount().fields.protection_available(true), Some(false));
             assert!(mount().fields.seal("replacement").is_err());
             assert!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_none());
             fs::remove_dir_all(root).unwrap();

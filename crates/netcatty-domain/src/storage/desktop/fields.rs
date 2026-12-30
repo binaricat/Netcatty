@@ -26,6 +26,20 @@ impl Fields {
         if !refresh {
             return self.key.try_lock().ok()?.as_ref().map(|_|true);
         }
+        // An unclaimed first write is not a lost key. Refresh never provisions it.
+        if let Ok(request) = self.request.lock() {
+            if let Some((root, db)) = request.as_ref() {
+                if db.key_request_pending().unwrap_or(false)
+                    && !root.join("Local State").try_exists().unwrap_or(true)
+                {
+                    return match self.store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT) {
+                        Ok(None) => None,
+                        Ok(Some(value)) => Some(!Zeroizing::new(value).is_empty()),
+                        Err(_) => Some(false),
+                    };
+                }
+            }
+        }
         Some(self.verify_key(true).is_ok())
     }
     pub(super) fn verify_key(&self, refresh: bool) -> Result<(), DomainError> {
