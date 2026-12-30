@@ -1,4 +1,6 @@
 //! Windows notification-area item, owned by the main window's UI thread.
+// The tray verifier also loads this file via #[path], outside the app module tree.
+#[path = "windows/visibility.rs"]
 pub(super) mod visibility;
 
 use std::{cell::Cell, io::Cursor, mem::size_of};
