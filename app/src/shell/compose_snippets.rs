@@ -347,9 +347,8 @@ impl NetcattyShell {
                 let rt = runtime.clone();
                 std::sync::Arc::new(move |_sid: &str, secret: &str| {
                     let rec = rec.clone();
-                    let s = secret.to_string();
                     tokio::task::block_in_place(|| {
-                        rt.block_on(rec.before_write(s.as_bytes(), Some((s.clone(), "******".into()))))
+                        rt.block_on(rec.before_write(secret.as_bytes(), &[(secret.to_owned(), "******".into())]))
                     });
                 })
                     as std::sync::Arc<dyn Fn(&str, &str) + Send + Sync>

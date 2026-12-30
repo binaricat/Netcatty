@@ -374,12 +374,12 @@ impl AttemptSessionLog {
 
     /// Only the write worker calls this after selecting a live transport and accepting a write.
     /// Register before the transport can echo it; ordinary keystrokes never enter the log.
-    pub(crate) async fn before_write(&self, sent: &[u8], rewrite: Option<(String, String)>) {
+    pub(crate) async fn before_write(&self, sent: &[u8], rewrites: &[(String, String)]) {
         const MARKER: &[u8] = b"__NETCATTY_SUDO_";
         let sudo = sent
             .windows(MARKER.len())
             .any(|part| part.eq_ignore_ascii_case(MARKER));
-        if !sudo && rewrite.is_none() {
+        if !sudo && rewrites.is_empty() {
             return;
         }
         let writers = self.owner.writers.lock().await;
@@ -389,7 +389,7 @@ impl AttemptSessionLog {
                     log.echo.register_sudo_input(text);
                 }
             }
-            if let Some((actual, display)) = rewrite.as_ref() {
+            for (actual, display) in rewrites {
                 log.echo.register_command(actual.clone(), display.clone());
             }
         }
@@ -402,7 +402,7 @@ impl AttemptSessionLog {
                     }
                 }
             }
-            if let Some((actual, display)) = rewrite.as_ref() {
+            for (actual, display) in rewrites {
                 if let Err(e) = input
                     .register_command(actual.clone(), display.clone())
                     .await
@@ -575,7 +575,7 @@ mod tests {
         log.start(selected(&next), options()).await.unwrap();
         log.before_write(
             b"wrapped invocation",
-            Some(("wrapped invocation".into(), "clean".into())),
+            &[("wrapped invocation".into(), "clean".into())],
         )
         .await;
         log.decode(Some(b"wrapped invo"), 5).await;

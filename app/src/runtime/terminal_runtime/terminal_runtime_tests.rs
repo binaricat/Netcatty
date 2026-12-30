@@ -508,10 +508,14 @@ mod tests {
             recording.decode(Some(b"draft\r\n"), 11).await;
             assert!(adapter.write_compose(Bytes::from_static(b"private-run\r"), true).recv().await.unwrap());
             recording.decode(Some(b"private-run\r\n"), 12).await;
+            let block = Bytes::from_static(b"\x1b[200~private-first\nprivate-second\x1b[201~\r");
+            assert!(adapter.write_compose(block, true).recv().await.unwrap());
+            recording.decode(Some(b"private-first\r\nprivate-se"), 13).await;
+            recording.decode(Some(b"cond\r\n"), 14).await;
         });
         let history = recording.finish_history();
         assert!(!history.contains("private-"));
-        assert!(history.contains("[sensitive]"));
+        assert_eq!(history.matches("[sensitive]").count(), 4);
 
         // Enabling local_echo via TransportEvent::TelnetEchoMode updates the flag and emits to UI.
         rt.block_on(async {
@@ -563,7 +567,7 @@ mod tests {
         assert!(logged.contains("ls\x08 \x08\r\n"));
         assert!(!logged.contains("secret"));
         assert!(!logged.contains("private-"));
-        assert_eq!(logged.matches("[sensitive]").count(), 2);
+        assert_eq!(logged.matches("[sensitive]").count(), 4);
 
         // Turning local_echo off suppresses subsequent LocalEcho events.
         rt.block_on(async {

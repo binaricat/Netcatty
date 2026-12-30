@@ -368,7 +368,7 @@ pub(super) enum AdapterCommand {
         paced_version: Option<u64>,
         bytes: Bytes,
         per_character: bool,
-        rewrite: Option<(String, String)>,
+        rewrites: Vec<(String, String)>,
         local_echo: Option<(String, bool)>,
         startup: bool,
         on_written: Option<InputWritten>,
@@ -457,4 +457,3 @@ impl SerialInput {
         }
     }
 }
-
