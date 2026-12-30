@@ -312,7 +312,7 @@ impl Desktop {
                 ] {
                     edit(name, &a[field], &b[field])?;
                 }
-            } else if key.starts_with("netcatty_") || key == preferences::LOG_APPLICATION || (cfg!(unix) && key == chat::CLIENT_PROFILE) {
+            } else if key.starts_with("netcatty_") || key == preferences::LOG_APPLICATION || key == chat::CLIENT_PROFILE {
                 edit(key, a, b)?;
             }
         }

@@ -88,7 +88,6 @@ fn manual_path(row: &Value) -> Option<&str> {
 }
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
-    #[cfg(unix)]
     if let Some(id) = db.read(CLIENT_PROFILE)? {
         initial.local_ui.insert(CLIENT_PROFILE.into(), id.into());
     }

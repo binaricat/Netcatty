@@ -917,7 +917,7 @@
   "ai.toolSettings.showSecret": "顯示金鑰",
   "ai.toolSettings.unsaved": "有未儲存的變更",
   "ai.toolSettings.viewPrompt": "查看接入提示詞",
-  "ai.toolSettings.localClient": "複製的 stdio 設定包含私密權杖，請妥善保管。服務重新啟動或權杖輪替後需重新複製。本機 CLI 使用相同的兩個環境變數。",
+  "ai.toolSettings.localClient": "stdio 設定不含權杖，只需複製一次。常開模式下，重新啟動 Netcatty 後可用相同設定重新連線。",
   "ai.toolSettings.viewSkills": "查看 CLI 指引",
   "ai.userSkills.description": "開啟 Netcatty 的 Skills 資料夾以新增你自己的技能目錄。Netcatty 會自動掃描這些 skills，預設只注入輕量索引，只有在請求明顯命中某個 skill 時才展開正文。",
   "ai.userSkills.empty": "暫未發現使用者 skills。開啟資料夾後可新增包含 SKILL.md 的技能目錄。",

@@ -48,7 +48,7 @@ async fn local_stdio_lifecycle_and_invalid_bearer() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 "#;
-    client.stdio(&input[..], &mut output).await.unwrap();
+    client.stdio(&input[..], &mut output, &[]).await.unwrap();
     let replies = String::from_utf8(output)
         .unwrap()
         .lines()

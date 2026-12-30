@@ -4911,7 +4911,7 @@
   "ai.toolSettings.ruleSummary": "نطاقات IP إضافية: {cidrs} · أنماط مخصصة: {patterns}",
   "ai.toolSettings.configurePrivacy": "تكوين الخصوصية",
   "ai.toolSettings.unsaved": "تغييرات غير محفوظة",
-  "ai.toolSettings.localClient": "تحتوي إعدادات stdio المنسوخة على رمز سري. احتفظ به بأمان وأعد النسخ بعد إعادة تشغيل الخادم أو تغيير الرمز. تستخدم أداة سطر الأوامر المحلية متغيري البيئة نفسيهما.",
+  "ai.toolSettings.localClient": "انسخ إعدادات stdio مرة واحدة. لا تحتوي على رمز سري. في وضع التشغيل الدائم، يمكنك إعادة الاتصال بالإعدادات نفسها بعد إعادة تشغيل Netcatty.",
   "ai.toolSettings.viewSkills": "عرض إرشادات CLI",
   "ai.toolSettings.viewPrompt": "عرض موجِّه الإعداد",
   "ai.toolSettings.behavior": "سلوك MCP",

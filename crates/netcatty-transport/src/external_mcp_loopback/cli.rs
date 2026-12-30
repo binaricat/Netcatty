@@ -39,6 +39,10 @@ impl Client {
         })
     }
 
+    fn matches_endpoint(&self, port: u16, token: &str) -> bool {
+        self.token.as_str() == token && self.url == format!("http://127.0.0.1:{port}/mcp")
+    }
+
     async fn close(&mut self) {
         if let Some(sid) = self.sid.take() {
             let _ = self
@@ -106,7 +110,10 @@ impl Client {
         &mut self,
         mut input: impl BufRead,
         mut output: impl Write,
+        args: &[String],
     ) -> Result<(), String> {
+        let profile = !args.is_empty();
+        let mut initialization = None;
         loop {
             let mut line = Vec::new();
             if input
@@ -126,7 +133,29 @@ impl Client {
             }
             let msg: Value =
                 serde_json::from_slice(&line).map_err(|_| "Invalid JSON-RPC request")?;
-            let result = self.send(&msg).await;
+            let result = async {
+                if profile {
+                    // A client can keep its stdio child alive across a desktop restart.
+                    // Establish a fresh session before dispatch; never replay a tool call.
+                    let (port, token) = connection(true, args).await?;
+                    if !self.matches_endpoint(port, &token) {
+                        let mut next = Client::new(port, token)?;
+                        if let Some(init) = &initialization {
+                            next.send(init).await?;
+                            next.send(
+                                &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                            )
+                            .await?;
+                        }
+                        *self = next;
+                    }
+                }
+                self.send(&msg).await
+            }
+            .await;
+            if profile && msg["method"] == "initialize" && result.is_ok() {
+                initialization = Some(msg.clone());
+            }
             if msg.get("id").is_none() {
                 continue;
             }
@@ -571,14 +600,11 @@ pub fn run(stdio: bool, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let command = if stdio { None } else { Some(parse(args)?) };
-    let (port, token) = connection(stdio, args)?;
-    let mut client = Client::new(port, token)?;
-    run_client(command, &mut client)
+    run_client(command, args)
 }
 
-fn connection(stdio: bool, args: &[String]) -> Result<(u16, String), String> {
+async fn connection(stdio: bool, args: &[String]) -> Result<(u16, String), String> {
     if stdio && !args.is_empty() {
-        #[cfg(unix)]
         if let [flag, id] = args {
             if flag == "--client-profile" {
                 if std::env::var_os("NETCATTY_MCP_BEARER_TOKEN").is_some()
@@ -586,8 +612,10 @@ fn connection(stdio: bool, args: &[String]) -> Result<(u16, String), String> {
                 {
                     return Err("Conflicting MCP connection settings".into());
                 }
-                return super::discovery::resolve(id)
-                    .map_err(|_| "Netcatty client profile unavailable".into());
+                let endpoint = super::discovery::resolve(id);
+                #[cfg(windows)]
+                let endpoint = endpoint.await;
+                return endpoint.map_err(|_| "Netcatty client profile unavailable".into());
             }
         }
         return Err("Invalid stdio arguments".into());
@@ -601,12 +629,19 @@ fn connection(stdio: bool, args: &[String]) -> Result<(u16, String), String> {
     Ok((port, token))
 }
 
-fn run_client(command: Option<Command>, client: &mut Client) -> Result<(), String> {
+fn run_client(command: Option<Command>, args: &[String]) -> Result<(), String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
         .block_on(async {
+            let (port, token) = connection(command.is_none(), args).await?;
+            let mut client = Client::new(port, token)?;
+            let profile_args = if cfg!(windows) && command.is_none() {
+                args
+            } else {
+                &[]
+            };
             let result = if let Some((name, args, format)) = command {
                 client.execute(&name, args).await.and_then(|v| {
                     let rendered = format.render(&name, v);
@@ -616,9 +651,18 @@ fn run_client(command: Option<Command>, client: &mut Client) -> Result<(), Strin
                         .map_err(|_| "CLI output unavailable".to_owned())
                 })
             } else {
-                client.stdio(io::stdin().lock(), io::stdout().lock()).await
+                client
+                    .stdio(io::stdin().lock(), io::stdout().lock(), profile_args)
+                    .await
             };
-            client.close().await;
+            // Never send a stale session DELETE to a recycled port after desktop exit.
+            if profile_args.is_empty()
+                || connection(true, profile_args)
+                    .await
+                    .is_ok_and(|(port, token)| client.matches_endpoint(port, &token))
+            {
+                client.close().await;
+            }
             result
         })
 }
