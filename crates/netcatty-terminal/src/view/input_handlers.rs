@@ -329,7 +329,11 @@ impl TerminalView {
         let mods=event.keystroke.modifiers;
         let win32_epoch = self.session.read(cx).engine.win32_epoch();
         let enhanced_keyboard=win32_epoch.is_none() && config.kitty_keyboard_protocol && mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL);
-        if self.password_assist_key(&event.keystroke,cx) {window.prevent_default();cx.stop_propagation();return;}
+        if self.password_assist_key(&event.keystroke, event.is_held, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if !enhanced_keyboard && self.handle_completion_key(event, window, cx) {window.prevent_default();cx.stop_propagation();return;}
 
         let key_phase = if event.is_held { crate::input::kitty::KeyPhase::Repeat } else { crate::input::kitty::KeyPhase::Press };
