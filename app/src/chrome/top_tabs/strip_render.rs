@@ -88,8 +88,8 @@ pub fn render_top_tabs<V: 'static>(
             "plugin-application-menu", IconName::Puzzle, utility_icon_px, muted_fg, hover_bg, open, toggle, cx,
         )
     });
-    let plugin_width = if plugin_menu.is_some() { UTILITY_BUTTON_SIZE + 2. } else { 0. };
-    let overflow = compute_top_tabs_overflow(
+    let plugin_width = if plugin_menu.is_some() { sizing.utility_button_size() + 2. } else { 0. };
+    let overflow = compute_top_tabs_overflow_for(
         viewport_width - plugin_width - frame.width,
         left_padding,
         root_tabs_compact,
@@ -100,6 +100,7 @@ pub fn render_top_tabs<V: 'static>(
         order.len(),
         scroll_offset_x,
         scroll_max_x,
+        sizing,
     );
 
     let drag_out = drag_pending.clone();

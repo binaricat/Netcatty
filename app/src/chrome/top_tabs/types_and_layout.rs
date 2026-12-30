@@ -505,7 +505,8 @@ pub const TOP_TABS_FADE_WIDTH_PX: f32 = 36.0;
 pub const TOP_TABS_MAC_RIGHT_SHIM_PX: f32 = 8.0;
 /// Width of the `TopTabOverflowMenu` trigger (`w-5` = 20px in `TopTabOverflowMenu.tsx:51`).
 pub(super) const OVERFLOW_TRIGGER_WIDTH_PX: f32 = 20.0;
-/// Right utility cluster width: 6 buttons × 28px + 5 × 2px gaps = 178px.
+/// Right utility cluster width at default sizing: 6 buttons × 28px + 5 × 2px gaps = 178px.
+#[allow(dead_code)]
 pub(super) const RIGHT_UTILITY_CLUSTER_WIDTH_PX: f32 = 178.0;
 /// Width of each Linux/Windows window caption button (`2.5rem` = 40px in `index.css`).
 pub(super) const WINDOW_CONTROL_WIDTH: f32 = 40.0;
@@ -520,7 +521,7 @@ pub struct TopTabsOverflowLayout {
 
 /// Pure layout computation determining whether open work tabs overflow the scroll viewport,
 /// always preserving the permanent `>= 20px` drag-handle gap before `#top-tabs-transfers`.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn compute_top_tabs_overflow(
     viewport_width: f32,
     left_padding: f32,
@@ -533,18 +534,51 @@ pub fn compute_top_tabs_overflow(
     scroll_offset_x: f32,
     scroll_max_x: f32,
 ) -> TopTabsOverflowLayout {
+    compute_top_tabs_overflow_for(
+        viewport_width,
+        left_padding,
+        root_tabs_compact,
+        show_sftp_tab,
+        show_host_tree_chrome,
+        gutter_w,
+        show_window_controls,
+        tab_count,
+        scroll_offset_x,
+        scroll_max_x,
+        netcatty_ui::chrome_sizing::UiChromeSizing::default(),
+    )
+}
+
+/// Pure layout computation with dynamic chrome sizing so enlarged tabs and utility
+/// buttons never oscillate around the Add/overflow threshold.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_top_tabs_overflow_for(
+    viewport_width: f32,
+    left_padding: f32,
+    root_tabs_compact: bool,
+    show_sftp_tab: bool,
+    show_host_tree_chrome: bool,
+    gutter_w: f32,
+    show_window_controls: bool,
+    tab_count: usize,
+    scroll_offset_x: f32,
+    scroll_max_x: f32,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
+) -> TopTabsOverflowLayout {
+    let utility_btn_w = sizing.utility_button_size();
     let root_count = if show_sftp_tab { 2.0 } else { 1.0 };
     let root_w = root_count * if root_tabs_compact {
-        COMPACT_ROOT_TAB_WIDTH
+        COMPACT_ROOT_TAB_WIDTH.max(utility_btn_w)
     } else {
-        EXPANDED_ROOT_TABS_WIDTH / 2.0
+        (EXPANDED_ROOT_TABS_WIDTH / 2.0) + (sizing.root_tab_label_max_width() - 72.0).max(0.0)
     };
     let host_tree_btn_w = if show_host_tree_chrome {
-        UTILITY_BUTTON_SIZE
+        utility_btn_w
     } else {
         0.0
     };
-    let right_chrome_w = RIGHT_UTILITY_CLUSTER_WIDTH_PX
+    let right_utility_cluster_w = 6.0 * utility_btn_w + 5.0 * 2.0;
+    let right_chrome_w = right_utility_cluster_w
         + if show_window_controls {
             10.0 + WINDOW_CONTROL_WIDTH * 3.0
         } else {
@@ -560,7 +594,8 @@ pub fn compute_top_tabs_overflow(
         .max(0.0);
     // Estimate tabs + "+" button width at minimum tab width so overflow activates cleanly
     // even on frame 1 before `ScrollHandle::max_offset` settles.
-    let estimated_content_w = (tab_count as f32) * TOP_TAB_MIN_WIDTH + UTILITY_BUTTON_SIZE;
+    let tab_min_w = TOP_TAB_MIN_WIDTH + sizing.tab_extra_width();
+    let estimated_content_w = (tab_count as f32) * tab_min_w + utility_btn_w;
     let scrolled_left_px = (-scroll_offset_x).max(0.0);
     let max_x = scroll_max_x.max(0.0);
     let has_overflow = max_x > 1.0 || (tab_count > 0 && estimated_content_w > available);
