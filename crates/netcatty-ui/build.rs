@@ -8,6 +8,7 @@ const LOCALES: &[(&str, &str)] = &[
     ("AR", "ar"),
     ("EN", "en"),
     ("ES", "es"),
+    ("KO", "ko"),
     ("RU", "ru"),
     ("ZH_CN", "zh-CN"),
     ("ZH_TW", "zh-TW"),
