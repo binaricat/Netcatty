@@ -15,6 +15,15 @@ pub(super) fn selected_slugs(row: &serde_json::Value) -> Vec<String> {
 }
 
 impl LiveAiPanelRuntime {
+    pub(super) fn blank_draft_busy(&self, window: gpui_kit::WindowId, key: &str, cx: &App) -> bool {
+        let Some(draft) = self.parked_drafts.get(&(self.scope.id(), None)) else {
+            return false;
+        };
+        !draft.files.is_empty()
+            || !draft.skills.is_empty()
+            || !UiInputRegistry::value(window, &format!("{key}.draft.{}", draft.generation), cx).is_empty()
+    }
+
     pub(super) fn invalidate_draft(&mut self) {
         self.next_draft_generation += 1;
         self.draft_generation = self.next_draft_generation;

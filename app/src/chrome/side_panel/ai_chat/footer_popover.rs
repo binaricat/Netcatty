@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn render_footer_popover(
     submit:ComposerSubmit,
     active_popover: Option<ActivePopover>,
-    has_mentionable_notes: bool,
+    state: &AiChatPanelState,
     providers_view: bool,
     providers: &[ConfiguredProvider],
     active_provider: Option<&ConfiguredProvider>,
@@ -23,12 +23,13 @@ pub(super) fn render_footer_popover(
         let input_owner = window.window_handle().window_id();
     let t = *ui;
     let active = active_popover?;
+    let has_mentionable_notes = state.has_mentionable_notes;
     let close_rt = rt_arc.clone();
 
     match active {
         ActivePopover::Agent => None,
         ActivePopover::HistoryFiles | ActivePopover::Manager=>None,
-        ActivePopover::Export => Some(export::menu(rt_arc,&t,window,cx)),
+        ActivePopover::Export => Some(export::menu(rt_arc, state, agent, composer_key, &t, window, cx)),
         // Official ComposerModelPicker.tsx (`w-[260px]`, providers subview + searchable models + pin + custom model)
         ActivePopover::Model => {
             let labels=netcatty_ui::i18n::Messages::current(cx);

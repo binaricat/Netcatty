@@ -269,12 +269,12 @@ fn header_exports_a_restored_system_only_chat_and_disables_an_empty_draft() {
         let header = ui.debug_bounds("ai-header-export").unwrap();
         let heading = ui.debug_bounds("ai-export-heading").unwrap();
         assert_eq!(menu.size.width, px(160.));
-        assert!((menu.size.height - px(131.5)).abs() <= px(1.));
+        assert!((menu.size.height - px(163.)).abs() <= px(1.));
         assert!((menu.top() - header.bottom() - px(6.)).abs() <= px(1.));
         assert!((menu.right() - header.right()).abs() <= px(1.));
         assert_eq!(heading.size.height, px(23.));
         let mut top = heading.bottom();
-        for id in ["ai-export-md", "ai-export-json", "ai-export-txt"] {
+        for id in ["ai-export-md", "ai-export-json", "ai-export-txt", "ai-handoff"] {
             let row = ui.debug_bounds(id).unwrap();
             assert!((row.top() - top).abs() <= px(1.));
             assert!((row.size.height - px(31.5)).abs() <= px(1.));
@@ -295,7 +295,7 @@ fn header_exports_a_restored_system_only_chat_and_disables_an_empty_draft() {
         (short_menu.bottom() - header.top() + px(6.)).abs() <= px(1.),
         "short menu {short_menu:?}, trigger {header:?}"
     );
-    assert!(short_menu.top() >= px(7.) && short_menu.size.height < px(131.5));
+    assert!(short_menu.top() >= px(7.) && short_menu.size.height < px(163.));
     click(&mut ui, "ai-header-export");
     assert!(ui.debug_bounds("ai-export-menu").is_none());
     app.simulate_window_resize(handle, viewport);

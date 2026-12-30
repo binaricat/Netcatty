@@ -429,6 +429,10 @@ impl LiveAiPanelRuntime {
         let id = self.visible_agent_id(agent).to_owned();
         self.selected_agent_id = Some(id);
         self.sync_active_session_snapshot(agent);
+        self.open_blank_after_snapshot();
+    }
+
+    pub(super) fn open_blank_after_snapshot(&mut self) {
         self.leave_chat();
 
         self.active_session_id = None;global_manager::remember(self);

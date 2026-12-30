@@ -29,6 +29,7 @@ mod image_preview;
 mod markdown_link;
 pub(crate) mod table_files;
 mod export;
+mod handoff;
 mod conversation;
 mod poll_selection;
 mod delivered_files;
