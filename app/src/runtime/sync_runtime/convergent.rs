@@ -376,6 +376,138 @@ impl SyncRuntime {
         vault.replace_payload_if_chats_unchanged(next, before)
     }
 
+    pub(super) fn without_chat_fields(value: &Value) -> Value {
+        let mut next = value.clone();
+        if let Some(obj) = next.as_object_mut() {
+            obj.remove("aiSessions");
+            if let Some(deletions) = obj
+                .get_mut("syncMeta")
+                .and_then(Value::as_object_mut)
+                .and_then(|meta| meta.get_mut("deletions"))
+                .and_then(Value::as_array_mut)
+            {
+                deletions.retain(|entry| {
+                    entry.get("entityType").and_then(Value::as_str) != Some("aiSessions")
+                });
+            }
+        }
+        next
+    }
+
+    /// Apply a verified convergent cloud document while preserving concurrent
+    /// live Agent chat writes via canonical 3-way merge (`sync_start_local` ->
+    /// `current_disk` + `outgoing`). Retries briefly if an Agent appends again
+    /// during the commit window, while strictly rejecting any non-chat vault edit.
+    pub(super) fn apply_replica_payload_merging_live_chats(
+        &self,
+        vault: &mut VaultRuntime,
+        sync_start_local: &SyncPayload,
+        sync_start_non_chat: &Value,
+        latest_on_disk: &SyncPayload,
+        raw: &Value,
+        key: &DerivedMasterKey,
+        preserve_deletions: bool,
+    ) -> Result<(), DomainError> {
+        let checkpoint = create_recovery_checkpoint(latest_on_disk, &key.raw_key, stamp())?;
+        self.persist_checkpoint_file(&checkpoint)?;
+        let outgoing_payload: SyncPayload =
+            serde_json::from_value(strip(raw.clone())).map_err(storage)?;
+        let mut base_stripped = sync_start_local.clone();
+        base_stripped.ai_sessions = base_stripped
+            .ai_sessions
+            .as_deref()
+            .map(netcatty_domain::sync::strip_ai_session_payload_for_sync);
+
+        let mut current = latest_on_disk.clone();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                current = vault.cloud_payload_with_chats(self.include_chat_history)?;
+                let current_local = self.migration_local(&current)?;
+                if !legacy::same_cloud_content(
+                    &Self::without_chat_fields(&current_local),
+                    sync_start_non_chat,
+                ) {
+                    return Err(blocked(
+                        "Local data changed during sync. Retry to include the newer edits.",
+                    ));
+                }
+            }
+            let mut next = outgoing_payload.clone();
+            next.known_hosts = current.known_hosts.clone();
+            next.remote_desktop_certs = current.remote_desktop_certs.clone();
+            retain_local_host_last_connected_at(&mut next.hosts, &current.hosts);
+            if self.include_chat_history {
+                let mut current_stripped = current.clone();
+                current_stripped.ai_sessions = current_stripped
+                    .ai_sessions
+                    .as_deref()
+                    .map(netcatty_domain::sync::strip_ai_session_payload_for_sync);
+                let merged_chats = merge_sync_payloads(
+                    Some(&base_stripped),
+                    &current_stripped,
+                    &outgoing_payload,
+                    MergeSyncPayloadsOptions { preserve_deletions },
+                )
+                .payload;
+                next.ai_sessions = netcatty_domain::sync::restore_local_chat_data(
+                    current.ai_sessions.as_deref(),
+                    merged_chats.ai_sessions.as_deref(),
+                );
+                let surviving_ids: std::collections::HashSet<&str> = next
+                    .ai_sessions
+                    .iter()
+                    .flatten()
+                    .filter_map(|row| row.get("id").and_then(Value::as_str))
+                    .collect();
+                let mut chat_deletions = Vec::new();
+                let mut seen_deleted = std::collections::HashSet::new();
+                for source in [&current.sync_meta, &outgoing_payload.sync_meta] {
+                    if let Some(meta) = source {
+                        for record in &meta.deletions {
+                            if record.entity_type == CloudSyncPayloadEntityKey::AiSessions
+                                && !surviving_ids.contains(record.id.as_str())
+                                && seen_deleted.insert(record.id.clone())
+                            {
+                                chat_deletions.push(record.clone());
+                            }
+                        }
+                    }
+                }
+                if !chat_deletions.is_empty() {
+                    let meta = next.sync_meta.get_or_insert_with(|| {
+                        current.sync_meta.clone().unwrap_or_else(|| {
+                            netcatty_domain::models::SyncReliabilityMeta {
+                                schema_version: 1,
+                                generated_at: stamp(),
+                                device_id: Some(self.state.device_id.clone()),
+                                base_synced_at: None,
+                                local_changed: true,
+                                deletions: Vec::new(),
+                                change_summary: Default::default(),
+                            }
+                        })
+                    });
+                    meta.deletions
+                        .retain(|d| d.entity_type != CloudSyncPayloadEntityKey::AiSessions);
+                    meta.deletions.extend(chat_deletions);
+                } else if let Some(meta) = &mut next.sync_meta {
+                    meta.deletions
+                        .retain(|d| d.entity_type != CloudSyncPayloadEntityKey::AiSessions);
+                }
+            } else {
+                next.ai_sessions = current.ai_sessions.clone();
+            }
+            match vault.replace_payload_if_chats_unchanged(next, &current) {
+                Ok(()) => return Ok(()),
+                Err(DomainError::SyncBlocked(_)) if attempt + 1 < 4 => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(blocked(
+            "Local chat history kept changing during sync commit. Retry to include the newer edits.",
+        ))
+    }
+
     pub(crate) fn initialize_replica(
         &mut self,
         prepared: &Prepared,

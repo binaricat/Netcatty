@@ -170,13 +170,38 @@ impl SyncRuntime {
         }
         self.include_chat_history = settings.sync_chat_history();
         if replica {
+            let can_isolate = mirrors.len() > 1;
+            let mut active_ids = Vec::with_capacity(mirrors.len());
+            let mut first_refresh_error: Option<DomainError> = None;
             for mirror in &mut mirrors {
                 stop::checkpoint()?;
-                mirror.refresh_if_needed(settings, vault, false).await?;
-                stop::checkpoint()?;
+                match mirror.refresh_if_needed(settings, vault, false).await {
+                    Ok(_) => {
+                        stop::checkpoint()?;
+                        active_ids.push(mirror.id.clone());
+                    }
+                    Err(error) if can_isolate && !matches!(error, DomainError::SyncStopped) => {
+                        progress
+                            .checked
+                            .insert(mirror.id.clone(), Some(error.to_string()));
+                        if first_refresh_error.is_none() {
+                            first_refresh_error = Some(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
-            let verified = match self
+            if active_ids.is_empty() {
+                if let Some(error) = first_refresh_error {
+                    return Err(error);
+                }
+            }
+            let providers: convergent::Providers = mirrors
+                .iter()
+                .filter(|m| active_ids.contains(&m.id))
+                .map(|m| m.provider.clone())
+                .collect();
+            let mut verified = match self
                 .sync_replica(&providers, vault, &password, &key)
                 .await
             {
@@ -184,12 +209,18 @@ impl SyncRuntime {
                 Err(error) if cloud_connections::is_oauth_unauthorized_error(&error.to_string()) => {
                     let mut any_refreshed = false;
                     for mirror in &mut mirrors {
-                        if mirror.refresh_if_needed(settings, vault, true).await? {
+                        if active_ids.contains(&mirror.id)
+                            && mirror.refresh_if_needed(settings, vault, true).await?
+                        {
                             any_refreshed = true;
                         }
                     }
                     if any_refreshed {
-                        let providers = mirrors.iter().map(|m| m.provider.clone()).collect();
+                        let providers = mirrors
+                            .iter()
+                            .filter(|m| active_ids.contains(&m.id))
+                            .map(|m| m.provider.clone())
+                            .collect();
                         self.sync_replica(&providers, vault, &password, &key).await?
                     } else {
                         return Err(error);
@@ -197,8 +228,49 @@ impl SyncRuntime {
                 }
                 Err(error) => return Err(error),
             };
+            // If one provider in a multi-provider batch failed with an expired OAuth token
+            // while others succeeded, refresh that provider once and retry so it catches up.
+            let oauth_failed_keys: Vec<String> = self
+                .last_failed_providers
+                .iter()
+                .filter(|(_, err)| cloud_connections::is_oauth_unauthorized_error(err))
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !oauth_failed_keys.is_empty() {
+                let mut any_refreshed = false;
+                for mirror in &mut mirrors {
+                    if oauth_failed_keys.iter().any(|id| {
+                        id == cloud_key_rotation::provider_key(mirror.provider.as_ref())
+                    }) {
+                        if let Ok(true) = mirror.refresh_if_needed(settings, vault, true).await {
+                            any_refreshed = true;
+                        }
+                    }
+                }
+                if any_refreshed {
+                    let providers = mirrors
+                        .iter()
+                        .filter(|m| active_ids.contains(&m.id))
+                        .map(|m| m.provider.clone())
+                        .collect();
+                    if let Ok(retried) =
+                        self.sync_replica(&providers, vault, &password, &key).await
+                    {
+                        verified = retried;
+                    }
+                }
+            }
             progress.applied |= verified.iter().any(|result| result.local_applied);
             progress.uploaded |= verified.iter().any(|result| result.resource_id.is_some());
+            for (failed_key, failed_err) in &self.last_failed_providers {
+                if let Some(mirror) = mirrors.iter().find(|m| {
+                    cloud_key_rotation::provider_key(m.provider.as_ref()) == failed_key.as_str()
+                }) {
+                    progress
+                        .checked
+                        .insert(mirror.id.clone(), Some(failed_err.clone()));
+                }
+            }
             for result in verified {
                 if let Some(mirror) = mirrors
                     .iter_mut()

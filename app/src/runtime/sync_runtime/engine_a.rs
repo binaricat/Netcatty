@@ -113,6 +113,7 @@ impl SyncRuntime {
                     checkpoint_generation: persisted.checkpoint_generation,
                     pending_key_updates: persisted.pending_key_updates,
                     remote_anchors: persisted.remote_anchors,
+                    last_failed_providers: BTreeMap::new(),
                     history: history::load(&checkpoints_dir),
                     state: SyncRuntimeState {
                         device_id: persisted.device_id,
@@ -161,6 +162,7 @@ impl SyncRuntime {
             checkpoint_generation: None,
             pending_key_updates: BTreeMap::new(),
             remote_anchors: BTreeMap::new(),
+            last_failed_providers: BTreeMap::new(),
             history: Vec::new(),
             state: SyncRuntimeState {
                 device_id: generate_device_id(),
@@ -272,6 +274,10 @@ impl SyncRuntime {
 
     pub fn state(&self) -> &SyncRuntimeState {
         &self.state
+    }
+
+    pub(crate) fn last_failed_providers(&self) -> &BTreeMap<String, String> {
+        &self.last_failed_providers
     }
 
     pub(super) fn observe_webdav_snapshot(&mut self, meta: &SyncFileMeta, matches_base: bool) {

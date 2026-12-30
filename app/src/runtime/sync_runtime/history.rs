@@ -69,24 +69,64 @@ impl SyncRuntime {
         reviewed: Option<&WebDavReview>,
     ) -> Result<String, netcatty_transport::types::TransportError> {
         use netcatty_transport::types::TransportError;
+        let io = |e: DomainError| TransportError::Io(e.to_string());
+        let _publication = self.publication_guard().map_err(io)?;
+        let (result, review_update) = self
+            .push_checked_under_guard(provider, wire, condition, reviewed)
+            .await;
+        if let Some(required) = review_update {
+            self.schedule.webdav_review_required = required;
+        }
+        result
+    }
+
+    /// Execute a single checked provider upload assuming the caller already holds
+    /// `publication_guard()`. Takes `&self` so multi-provider batches can push
+    /// concurrently and apply any returned `webdav_review_required` state update
+    /// once the batch finishes.
+    pub(super) async fn push_checked_under_guard(
+        &self,
+        provider: &dyn CloudSyncService,
+        wire: &TransportSyncedFile,
+        condition: Option<&WebDavCondition>,
+        reviewed: Option<&WebDavReview>,
+    ) -> (
+        Result<String, netcatty_transport::types::TransportError>,
+        Option<bool>,
+    ) {
+        use netcatty_transport::types::TransportError;
         if self.state.checkpoints_dir.parent().is_some_and(netcatty_domain::FileVaultStore::desktop_sync_incomplete) {
-            return Err(TransportError::Protocol("Cloud uploads paused to protect records not yet verified on this device.".into()));
+            return (
+                Err(TransportError::Protocol("Cloud uploads paused to protect records not yet verified on this device.".into())),
+                None,
+            );
         }
         // Reserve the pause before sending. A 412 must not need a second disk write.
         let io = |e: DomainError| TransportError::Io(e.to_string());
-        let _publication = self.publication_guard().map_err(io)?;
         let mut reservation = None;
         let creating = condition.is_some_and(WebDavCondition::is_create);
         let retry = creating && reviewed.is_some_and(WebDavReview::failed_create_probe);
         if let Some(path) = self.review_path(provider) {
-            let _lock = self.state_lock().map_err(io)?;
-            if WebDavReview::read(path.clone()).map_err(io)?.as_ref() != reviewed {
-                return Err(TransportError::Protocol("Review the WebDAV conflict in Sync settings.".into()));
+            let _lock = match self.state_lock().map_err(io) {
+                Ok(lock) => lock,
+                Err(err) => return (Err(err), None),
+            };
+            match WebDavReview::read(path.clone()).map_err(io) {
+                Ok(existing) if existing.as_ref() == reviewed => {}
+                Ok(_) => {
+                    return (
+                        Err(TransportError::Protocol("Review the WebDAV conflict in Sync settings.".into())),
+                        None,
+                    );
+                }
+                Err(err) => return (Err(err), None),
             }
             // Consume a manual retry before sending, so a crash cannot replay it.
             if reviewed.is_none() || retry {
                 let generation = uuid::Uuid::new_v4().as_bytes().to_vec();
-                key_rotation::atomic_file(&path, &generation).map_err(io)?;
+                if let Err(err) = key_rotation::atomic_file(&path, &generation).map_err(io) {
+                    return (Err(err), None);
+                }
                 reservation = Some(WebDavReview { path, generation });
             }
         }
@@ -108,29 +148,38 @@ impl SyncRuntime {
                 None => reviewed,
             };
             if let Some(previous) = previous {
-                let _lock = self.state_lock().map_err(io)?;
-                if WebDavReview::read(previous.path.clone()).map_err(io)?.as_ref() == Some(previous) {
-                    let generation = if failed_probe {
-                        [WebDavReview::CREATE_PROBE, &previous.generation].concat()
-                    } else {
-                        uuid::Uuid::new_v4().as_bytes().to_vec()
-                    };
-                    key_rotation::atomic_file(&previous.path, &generation).map_err(io)?;
+                let _lock = match self.state_lock().map_err(io) {
+                    Ok(lock) => lock,
+                    Err(err) => return (Err(err), is_webdav.then_some(true)),
+                };
+                match WebDavReview::read(previous.path.clone()).map_err(io) {
+                    Ok(existing) if existing.as_ref() == Some(previous) => {
+                        let generation = if failed_probe {
+                            [WebDavReview::CREATE_PROBE, &previous.generation].concat()
+                        } else {
+                            uuid::Uuid::new_v4().as_bytes().to_vec()
+                        };
+                        if let Err(err) = key_rotation::atomic_file(&previous.path, &generation).map_err(io) {
+                            return (Err(err), is_webdav.then_some(true));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => return (Err(err), is_webdav.then_some(true)),
                 }
             }
-            if is_webdav {
-                // A subsequent automatic round (including after restart) must not silently adopt a new validator.
-                self.schedule.webdav_review_required = true;
-            }
-            return result;
+            // A subsequent automatic round (including after restart) must not silently adopt a new validator.
+            return (result, is_webdav.then_some(true));
         }
+        let mut review_update = None;
         if let Some(reservation) = reservation {
-            reservation.complete(self).map_err(io)?;
+            if let Err(err) = reservation.complete(self).map_err(io) {
+                return (Err(err), None);
+            }
             if retry && result.is_ok() {
-                self.schedule.webdav_review_required = false;
+                review_update = Some(false);
             }
         }
-        result
+        (result, review_update)
     }
 
     pub(super) async fn push_with_history(
