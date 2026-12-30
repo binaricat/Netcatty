@@ -8,8 +8,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
-        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+        LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+        ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE,
     },
     Security::{
         Authorization::{
@@ -135,10 +136,19 @@ impl Server {
         loop {
             // SAFETY: this thread owns the synchronous pipe handle. A client can
             // connect between bind and this call (ERROR_PIPE_CONNECTED).
-            if unsafe { ConnectNamedPipe(self.0.as_raw_handle(), null_mut()) } == 0
-                && io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32)
-            {
-                return Err(io::Error::last_os_error());
+            if unsafe { ConnectNamedPipe(self.0.as_raw_handle(), null_mut()) } == 0 {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error().map(|code| code as u32) {
+                    Some(ERROR_PIPE_CONNECTED) => {}
+                    Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => {
+                        // SAFETY: reset our pipe after a client exits before accept.
+                        unsafe {
+                            DisconnectNamedPipe(self.0.as_raw_handle());
+                        }
+                        continue;
+                    }
+                    _ => return Err(error),
+                }
             }
             match read_frame(&mut self.0) {
                 Ok(intents) => {
@@ -234,6 +244,23 @@ mod tests {
         let profile = u64::from(std::process::id());
         let server = Server::bind(profile).unwrap();
         assert!(Server::bind(profile).is_err());
+        // Connect and exit before the listener calls ConnectNamedPipe.
+        let (name, _) = identity(profile).unwrap();
+        // SAFETY: name is terminated and the successful handle is owned below.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                null_mut(),
+            )
+        };
+        assert_ne!(handle, INVALID_HANDLE_VALUE);
+        // SAFETY: take sole ownership and close the client before listening.
+        drop(unsafe { File::from_raw_handle(handle) });
         let (tx, rx) = async_channel::bounded(2);
         std::thread::spawn(move || server.listen(tx).unwrap());
         for _ in 0..2 {
