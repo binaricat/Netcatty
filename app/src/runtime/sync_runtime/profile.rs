@@ -201,7 +201,7 @@ impl SyncRuntime {
                 .filter(|m| active_ids.contains(&m.id))
                 .map(|m| m.provider.clone())
                 .collect();
-            let mut verified = match self
+            let verified = match self
                 .sync_replica(&providers, vault, &password, &key)
                 .await
             {
@@ -228,14 +228,29 @@ impl SyncRuntime {
                 }
                 Err(error) => return Err(error),
             };
+            let first_round_failed = self.last_failed_providers.clone();
+            progress.applied |= verified.iter().any(|result| result.local_applied);
+            progress.uploaded |= verified.iter().any(|result| result.resource_id.is_some());
+            for result in verified {
+                if let Some(mirror) = mirrors
+                    .iter_mut()
+                    .find(|m| cloud_key_rotation::provider_key(m.provider.as_ref()) == result.id)
+                {
+                    mirror.verified(settings, vault, result).inspect_err(|error| {
+                        progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
+                    })?;
+                    progress.checked.insert(mirror.id.clone(), None);
+                }
+            }
             // If one provider in a multi-provider batch failed with an expired OAuth token
-            // while others succeeded, refresh that provider once and retry so it catches up.
-            let oauth_failed_keys: Vec<String> = self
-                .last_failed_providers
+            // while others succeeded, refresh that provider once and run a catch-up round,
+            // accumulating progress from both rounds and propagating any fatal errors.
+            let oauth_failed_keys: Vec<String> = first_round_failed
                 .iter()
                 .filter(|(_, err)| cloud_connections::is_oauth_unauthorized_error(err))
                 .map(|(id, _)| id.clone())
                 .collect();
+            let mut remaining_failures = first_round_failed;
             if !oauth_failed_keys.is_empty() {
                 let mut any_refreshed = false;
                 for mirror in &mut mirrors {
@@ -253,33 +268,45 @@ impl SyncRuntime {
                         .filter(|m| active_ids.contains(&m.id))
                         .map(|m| m.provider.clone())
                         .collect();
-                    if let Ok(retried) =
-                        self.sync_replica(&providers, vault, &password, &key).await
-                    {
-                        verified = retried;
+                    match self.sync_replica(&providers, vault, &password, &key).await {
+                        Ok(retried) => {
+                            progress.applied |= retried.iter().any(|result| result.local_applied);
+                            progress.uploaded |=
+                                retried.iter().any(|result| result.resource_id.is_some());
+                            remaining_failures = self.last_failed_providers.clone();
+                            for result in retried {
+                                if let Some(mirror) = mirrors.iter_mut().find(|m| {
+                                    cloud_key_rotation::provider_key(m.provider.as_ref())
+                                        == result.id
+                                }) {
+                                    mirror.verified(settings, vault, result).inspect_err(
+                                        |error| {
+                                            progress
+                                                .checked
+                                                .insert(mirror.id.clone(), Some(error.to_string()));
+                                        },
+                                    )?;
+                                    progress.checked.insert(mirror.id.clone(), None);
+                                }
+                            }
+                        }
+                        Err(retry_error) if matches!(retry_error, DomainError::Storage(_)) => {
+                            for failed_key in &oauth_failed_keys {
+                                remaining_failures
+                                    .insert(failed_key.clone(), retry_error.to_string());
+                            }
+                        }
+                        Err(fatal_error) => return Err(fatal_error),
                     }
                 }
             }
-            progress.applied |= verified.iter().any(|result| result.local_applied);
-            progress.uploaded |= verified.iter().any(|result| result.resource_id.is_some());
-            for (failed_key, failed_err) in &self.last_failed_providers {
+            for (failed_key, failed_err) in &remaining_failures {
                 if let Some(mirror) = mirrors.iter().find(|m| {
                     cloud_key_rotation::provider_key(m.provider.as_ref()) == failed_key.as_str()
                 }) {
                     progress
                         .checked
                         .insert(mirror.id.clone(), Some(failed_err.clone()));
-                }
-            }
-            for result in verified {
-                if let Some(mirror) = mirrors
-                    .iter_mut()
-                    .find(|m| cloud_key_rotation::provider_key(m.provider.as_ref()) == result.id)
-                {
-                    mirror.verified(settings, vault, result).inspect_err(|error| {
-                        progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
-                    })?;
-                    progress.checked.insert(mirror.id.clone(), None);
                 }
             }
             return Ok(());

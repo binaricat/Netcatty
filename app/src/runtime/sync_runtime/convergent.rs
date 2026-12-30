@@ -432,6 +432,9 @@ impl SyncRuntime {
                     ));
                 }
             }
+            if self.include_chat_history {
+                Self::check_chat_snapshot_allows_live_append_against(sync_start_local, &current)?;
+            }
             let mut next = outgoing_payload.clone();
             next.known_hosts = current.known_hosts.clone();
             next.remote_desktop_certs = current.remote_desktop_certs.clone();

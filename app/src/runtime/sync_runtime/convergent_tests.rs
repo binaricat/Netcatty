@@ -1321,7 +1321,78 @@ async fn concurrent_chat_deletion_or_non_chat_vault_edit_still_blocks_sync() {
         Err(DomainError::SyncBlocked(_))
     ));
 
-    // Case 2: a concurrent non-chat vault edit mid-sync must still block local commit.
+    // Case 2: deleting a chat session mid-sync during a pure download-only round (no local upload)
+    // must also block at local commit so the remote edit cannot resurrect the deleted chat.
+    // First converge rt cleanly so rt has zero local edits before the peer pushes an update.
+    rt.sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
+    let dir_remote = tempdir().unwrap();
+    let mut peer = SyncRuntime::new(dir_remote.path().join("checkpoints"));
+    let mut peer_vault = VaultRuntime::open_in_dir(dir_remote.path().into(), true).unwrap();
+    let peer_key = peer.unlock_master_key(pass).unwrap();
+    peer.include_chat_history = true;
+    let peer_plan = peer
+        .prepare_migration(&providers, &peer_vault.cloud_payload().unwrap(), pass, &peer_key)
+        .await
+        .unwrap();
+    peer.initialize_replica(&peer_plan, &mut peer_vault, &peer_key)
+        .unwrap();
+    peer.sync_replica(&providers, &mut peer_vault, pass, &peer_key)
+        .await
+        .unwrap();
+    let mut remote_chat_edit = peer_vault.cloud_payload().unwrap();
+    let target_session = remote_chat_edit
+        .ai_sessions
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == "session-1")
+        .unwrap();
+    target_session["updatedAt"] = serde_json::json!(99);
+    target_session["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "m-remote-edit",
+            "role": "assistant",
+            "timestamp": 99,
+            "content": "remote reply to deleted chat"
+        }));
+    peer_vault.replace_payload(remote_chat_edit).unwrap();
+    peer.sync_replica(&providers, &mut peer_vault, pass, &peer_key)
+        .await
+        .unwrap();
+
+    let root_for_dl_delete = dir.path().to_path_buf();
+    let hooked_dl_delete: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
+        inner: service.clone(),
+        on_pull: SyncMutex::new(Some(Box::new(move || {
+            crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(root_for_dl_delete)
+                .remove_chats(&["session-1".into()])
+                .unwrap();
+        }))),
+    });
+    assert!(matches!(
+        rt.sync_replica(&vec![hooked_dl_delete], &mut vault, pass, &key)
+            .await,
+        Err(DomainError::SyncBlocked(_))
+    ));
+    let after_blocked_dl = vault.reopen().unwrap().cloud_payload().unwrap();
+    assert!(
+        !after_blocked_dl
+            .ai_sessions
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "session-1"),
+        "deleted session-1 must not be resurrected by a blocked download-only round"
+    );
+
+    // Case 3: a concurrent non-chat vault edit mid-sync must still block local commit.
+    // Re-converge cleanly so Case 3 isolates the non-chat vault change check.
+    rt.sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
     let root_for_vault = dir.path().to_path_buf();
     let hooked_vault: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
         inner: service,

@@ -235,23 +235,18 @@ impl SyncRuntime {
         Ok(())
     }
 
-    /// Variant of `check_chat_snapshot` used during normal convergent sync rounds:
-    /// allows monotonic live Agent edits (new sessions, appended messages, title/status updates)
-    /// to proceed so active Agents do not starve cloud sync, while still blocking concurrent
-    /// local session deletions or history resets so a stale cloud push cannot resurrect deleted chats.
-    pub(super) fn check_chat_snapshot_allows_live_append(&self, original: &SyncPayload) -> Result<(), DomainError> {
-        use netcatty_domain::FileVaultStore;
-        if !self.include_chat_history {
-            return Ok(());
-        }
-        let root = self.state.checkpoints_dir.parent()
-            .ok_or_else(|| DomainError::Storage("The vault is unavailable".into()))?;
-        let current = FileVaultStore::with_dir(root.into()).load_snapshot_with_chats()?.payload;
+    /// Pure comparison used both before upload and at local commit / commit retries
+    /// so destructive chat edits (session deletions, new deletion tombstones, or
+    /// `historyReset` mutations) are always blocked rather than resurrected.
+    pub(super) fn check_chat_snapshot_allows_live_append_against(
+        original: &SyncPayload,
+        current: &SyncPayload,
+    ) -> Result<(), DomainError> {
         fn deletions(payload: &SyncPayload) -> impl Iterator<Item = &netcatty_domain::models::SyncDeletionRecord> {
             payload.sync_meta.iter().flat_map(|meta| &meta.deletions)
                 .filter(|d| d.entity_type == CloudSyncPayloadEntityKey::AiSessions)
         }
-        if deletions(&current).ne(deletions(original)) {
+        if deletions(current).ne(deletions(original)) {
             return Err(DomainError::SyncBlocked("Local chat history changed during sync. No stale snapshot was sent.".into()));
         }
         let current_by_id: std::collections::HashMap<&str, &serde_json::Value> = current
@@ -272,6 +267,21 @@ impl SyncRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Variant of `check_chat_snapshot` used during normal convergent sync rounds:
+    /// allows monotonic live Agent edits (new sessions, appended messages, title/status updates)
+    /// to proceed so active Agents do not starve cloud sync, while still blocking concurrent
+    /// local session deletions or history resets so a stale cloud push cannot resurrect deleted chats.
+    pub(super) fn check_chat_snapshot_allows_live_append(&self, original: &SyncPayload) -> Result<(), DomainError> {
+        use netcatty_domain::FileVaultStore;
+        if !self.include_chat_history {
+            return Ok(());
+        }
+        let root = self.state.checkpoints_dir.parent()
+            .ok_or_else(|| DomainError::Storage("The vault is unavailable".into()))?;
+        let current = FileVaultStore::with_dir(root.into()).load_snapshot_with_chats()?.payload;
+        Self::check_chat_snapshot_allows_live_append_against(original, &current)
     }
 
     pub(super) fn unread_hosts(&self) -> Result<std::collections::HashSet<String>, DomainError> {

@@ -468,6 +468,9 @@ impl SyncRuntime {
             } else if !strict_local_check
                 && legacy::same_cloud_content(&Self::without_chat_fields(&latest_local), &local_non_chat)
             {
+                if self.include_chat_history {
+                    Self::check_chat_snapshot_allows_live_append_against(&before, &latest)?;
+                }
                 true
             } else {
                 return Err(blocked(
