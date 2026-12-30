@@ -128,18 +128,23 @@ fn short_window_ai_provider_dialog_scrolls_to_custom_provider() {
     ui.update(|w,cx| w.render_frame(cx));
     assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
     ui.simulate_input("Discard draft");
-    let name = ui.update(|w, cx| {
+    let (name, draft) = ui.update(|w, cx| {
         let field = UiInputRegistry::input(w.window_handle().window_id(), "settings.ai.provider.name", cx).unwrap();
+        assert!(field.focus_handle(cx).is_focused(w));
+        let draft = field.read(cx).value().to_string();
         field.update(cx, |input, cx| {
             input.replace_and_mark_text_in_range(None, "zh", Some(2..2), w, cx);
             assert!(input.is_composing());
         });
-        field
+        (field, draft)
     });
     ui.simulate_keystrokes("escape");
     ui.run_until_parked();
     assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
-    ui.update(|w, cx| name.update(cx, |input, cx| input.unmark_text(w, cx)));
+    ui.update(|_, cx| {
+        assert!(!name.read(cx).is_composing());
+        assert_eq!(name.read(cx).value().to_string(), draft);
+    });
     ui.simulate_keystrokes("escape");
     ui.run_until_parked();
     assert!(ui.debug_bounds("ai-provider-save").is_none());

@@ -541,7 +541,18 @@ pub(super) fn render_providers_subtab(
     container.when_some(editing, |container, (provider, scroll)| {
         let (form, actions) = render_provider_config_form(view, &provider, window, cx);
         let scope = cx.focus_handle();
-        let body = div().track_focus(&scope).child(form);
+        let body = div().track_focus(&scope)
+            // Input's Escape action clears the mark before key-down reaches the dialog.
+            .capture_action(|_: &gpui_kit::component::input::Escape, w, cx| {
+                use gpui_kit::component::WindowExt as _;
+                if let Some(field) = w.focused_input(cx).and_then(|f| f.as_input().cloned())
+                    .filter(|field| field.read(cx).is_composing())
+                {
+                    field.update(cx, |input, cx| input.replace_text_in_range(None, "", w, cx));
+                    cx.stop_propagation();
+                }
+            })
+            .child(form);
         let footer = cx.focus_handle();
         let actions = actions.track_focus(&footer);
         let close = view.select_trigger("ai-provider-close", cx);
