@@ -56,7 +56,18 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
     cx: &mut Context<V>,
 ) -> gpui_kit::Stateful<Div> {
     let on_dismiss_notice = on_action.clone();
-    let mut corner_button = None;
+    let restore_tree = !sidebar && !show_tree;
+    // Keep the lower slot even when there is no selected note or scroll handle.
+    let mut buttons = Vec::new();
+    if restore_tree {
+        let dispatch = notes_action_callback(cx, on_action.clone());
+        buttons.push(scroll::floating_button(
+            "note-tree-toggle", labels.text("notes.layout.showTree"), IconName::PanelLeftOpen, ui,
+            move |w, cx| dispatch(NotesAction::ToggleTree, w, cx),
+        ).into_any_element());
+    }
+    let corner = |buttons: Vec<AnyElement>| div().absolute().right(px(20.)).bottom(px(20.))
+        .flex().flex_col_reverse().gap(px(8.)).children(buttons);
     root
         // 2. Right Note Workspace (`NotesManager.tsx:1861-2131`)
         .when(!sidebar || !show_tree, |root| root.child(
@@ -415,6 +426,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                             initial_markdown: note.markdown.clone(),
                                             mode: active_mode,
                                             scroll_inset: effect.overlap,
+                                            reserve_corner: restore_tree,
                                             tokens: ui,
                                             font_size_px: state.editor_font_size_px,
                                             code_font_size_px: state.code_font_size_px,
@@ -427,6 +439,8 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                         NoteEditorMode::Source => div()
                                             .map(|el| source_input(el, body_key.clone(), cx))
                                             .id("note-source-canvas").debug_selector(|| "note-source-canvas".into())
+                                            // Source has no trailing scroll space. Keep its scrollbar clear too.
+                                            .when(restore_tree, |el| el.pr(px(64.)))
                                             .flex_1()
                                             .min_h_0()
                                             .min_w_0()
@@ -450,16 +464,13 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                             )
                                             .into_any_element(),
                                     };
-                                    // In centered mode use the empty margin instead of covering text.
-                                    // With an outline, keep the button inside the document pane.
-                                    let mut button = scroll.as_ref().filter(|_| !sidebar && distance > px(0.))
-                                        .map(|s| s.button(ui, labels.text("notes.backToTop")).into_any_element());
-                                    if !show_outline {
-                                        corner_button = button.take();
+                                    if let Some(s) = scroll.as_ref().filter(|_| !sidebar && distance > px(0.)) {
+                                        buttons.push(s.button(ui, labels.text("notes.backToTop")).into_any_element());
                                     }
                                     div().relative().flex_1().min_h_0().min_w_0().h_full().flex().flex_col()
                                         .child(document)
-                                        .children(button)
+                                        // Use the workspace margin unless the outline owns it.
+                                        .when(show_outline && !buttons.is_empty(), |el| el.child(corner(std::mem::take(&mut buttons))))
                                         // A resize or caret reveal can change the offset during layout.
                                         .when_some(scroll.filter(|_| !sidebar), |el, s| el.child(canvas(move |_, w, cx| {
                                             if s.distance(cx) != distance {
@@ -766,7 +777,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                     )
                 }),
         ))
-        .children(corner_button)
+        .when(!buttons.is_empty(), |root| root.child(corner(buttons)))
 }
 
 // NoteSourceEditor replaces the active selection with two spaces even for Shift+Tab.
