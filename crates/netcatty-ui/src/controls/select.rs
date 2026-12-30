@@ -420,11 +420,11 @@ impl RenderOnce for NcSelectPopover {
                         .gap(px(8.0))
                         .when(grouped, |row| row.h(px(32.)))
                         .when(wrap, |row| row.flex_shrink_0())
-                        .when(is_selected && !settings_style, |this| this.bg(t.accent.alpha(0.65)))
-                        .when(is_active && (!is_selected || settings_style), |this| this.bg(t.accent))
+                        .when(is_selected && !settings_style, |this| this.bg(t.list_item_active_bg()))
+                        .when(is_active && (!is_selected || settings_style), |this| this.bg(t.list_item_active_bg()))
                         .when(is_disabled, |this| this.opacity(0.5).cursor_default())
                         .when(!is_disabled, |this| {
-                            this.cursor_pointer().hover(move |s| s.bg(t.accent))
+                            this.cursor_pointer().hover(move |s| s.bg(t.list_item_hover_bg()))
                         })
                         .child(
                             div()

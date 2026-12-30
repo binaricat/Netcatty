@@ -61,7 +61,7 @@ pub(super) fn render_footer_popover(
                         .w_full()
                         .px(px(10.0))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                        .hover(move |s| s.bg(t.list_item_hover_bg()))
                         .on_click(move |_, _, cx| {
                             let mut p = back_rt.lock();
                             if no_preview {
@@ -109,7 +109,8 @@ pub(super) fn render_footer_popover(
                             .w_full()
                             .px(px(10.0))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                            .when(is_bound, |d| d.bg(t.list_item_active_bg()))
+                            .when(!is_bound, |d| d.hover(move |s| s.bg(t.list_item_hover_bg())))
                             .on_click(move |_, _, cx| {
                                 let mut g = rt_sel.lock();
                                 g.preview_provider = Some(pid.clone());
@@ -282,7 +283,7 @@ pub(super) fn render_footer_popover(
                         .px(px(10.0))
                         .rounded(px(RADIUS_SM))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                        .hover(move |s| s.bg(t.list_item_hover_bg()))
                         .on_click(move |_, _, cx| {
                             sw_rt.lock().model_picker_providers_view = true;
                             cx.refresh_windows();
@@ -481,7 +482,8 @@ pub(super) fn render_footer_popover(
                         .py(px(6.0))
                         .rounded(px(RADIUS_SM))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                        .when(is_selected, |d| d.bg(t.list_item_active_bg()))
+                        .when(!is_selected, |d| d.hover(move |s| s.bg(t.list_item_hover_bg())))
                         .on_click(move |_, _, cx| {
                             let mut g = rt_sel.lock();
                             if !is_selected {
@@ -571,7 +573,8 @@ pub(super) fn render_footer_popover(
                         .py(px(6.0))
                         .rounded(px(RADIUS_SM))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                        .when(selected, |d| d.bg(t.list_item_active_bg()))
+                        .when(!selected, |d| d.hover(move |s| s.bg(t.list_item_hover_bg())))
                         .on_click(move |_, w, cx| {
                             rt_sel.lock().close_popovers();
                             d(SidePanelAction::AiSetPermissionMode(mode), w, cx);
@@ -732,7 +735,7 @@ fn render_model_list_entry(
                 .id("sp-ai-model-custom").focusable().tab_index(0).role(Role::Button)
                 .aria_label(custom_label.clone()).debug_selector(|| "ai-model-custom".into())
                 .h(px(32.0)).w_full().px(px(10.0)).rounded(px(RADIUS_SM)).cursor_pointer()
-                .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                .hover(move |s| s.bg(t.list_item_hover_bg()))
                 .on_click(move |_, w, cx| {
                     UiInputRegistry::set_value(&custom_search, "", w, cx);
                     rt_c.lock().select_provider_model(pid.clone(), custom_id.clone());
@@ -765,8 +768,9 @@ fn render_model_list_entry(
                 .debug_selector(move || format!("ai-model-{id_prefix}-{idx}"))
                 .focusable().tab_index(0).role(Role::ListBoxOption)
                 .aria_selected(is_selected).aria_label(name.clone())
-                .h(px(32.0)).w_full().pl(px(10.0)).pr(px(28.0)).cursor_pointer()
-                .hover(move |s| s.bg(t.muted.alpha(0.30)))
+                .h(px(32.0)).w_full().pl(px(10.0)).pr(px(28.0)).rounded(px(RADIUS_SM)).cursor_pointer()
+                .when(is_selected, |d| d.bg(t.list_item_active_bg()))
+                .when(!is_selected, |d| d.hover(move |s| s.bg(t.list_item_hover_bg())))
                 .on_click(move |_, w, cx| {
                     UiInputRegistry::set_value(&row_search, "", w, cx);
                     rt_sel.lock().select_provider_model(pid.clone(), model_owned.clone());
@@ -855,7 +859,7 @@ pub(super) fn popover_action_row(
         .px(px(12.0))
         .py(px(6.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(t.muted.alpha(0.30)))
+        .hover(move |s| s.bg(t.list_item_hover_bg()))
         .on_click(move |_, w, cx| on_click(w, cx))
         .flex()
         .flex_row()

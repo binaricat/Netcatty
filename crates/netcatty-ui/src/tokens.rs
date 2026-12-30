@@ -208,6 +208,26 @@ impl UiTokens {
         }
     }
 
+    /// Readable hover background for interactive rows inside popovers, menus, and lists.
+    /// In dark mode, `muted`/`accent` sit only ~4% above `popover`, so low-alpha overlays
+    /// become nearly invisible; blending `foreground` guarantees clear separation on all dark palettes.
+    pub fn list_item_hover_bg(&self) -> Hsla {
+        if self.is_dark {
+            self.foreground.alpha(0.11)
+        } else {
+            self.accent.alpha(0.75)
+        }
+    }
+
+    /// Distinct highlight for keyboard-active or currently selected items in pickers, menus, and lists.
+    pub fn list_item_active_bg(&self) -> Hsla {
+        if self.is_dark {
+            self.primary.alpha(0.22)
+        } else {
+            self.primary.alpha(0.14)
+        }
+    }
+
     pub fn emerald(&self) -> Hsla {
         rgb(if self.is_dark { EMERALD_400 } else { EMERALD_500 }).into()
     }
@@ -432,5 +452,22 @@ mod tests {
             }
             assert_eq!(tokens.aside_shadow().len(), 2);
         }
+    }
+
+    #[test]
+    fn list_item_highlights_keep_visible_contrast_on_dark_and_light_surfaces() {
+        let dark = UiTokens::dark_midnight();
+        let dark_hover = dark.list_item_hover_bg();
+        let dark_active = dark.list_item_active_bg();
+        assert!(dark_hover.l > 0.8 && dark_hover.a >= 0.10);
+        assert!(dark_active.a >= 0.20);
+        assert_ne!(dark_hover, dark_active);
+
+        let light = UiTokens::light_snow();
+        let light_hover = light.list_item_hover_bg();
+        let light_active = light.list_item_active_bg();
+        assert!(light_hover.a > 0.5);
+        assert!(light_active.a >= 0.12);
+        assert_ne!(light_hover, light_active);
     }
 }
