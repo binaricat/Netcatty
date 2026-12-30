@@ -239,7 +239,7 @@ impl NetcattyTokens {
         if self.resolved_mode == ResolvedThemeMode::Dark {
             self.foreground.alpha(0.11)
         } else {
-            self.accent.alpha(0.75)
+            self.foreground.alpha(0.07)
         }
     }
 

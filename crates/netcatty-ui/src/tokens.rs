@@ -215,7 +215,7 @@ impl UiTokens {
         if self.is_dark {
             self.foreground.alpha(0.11)
         } else {
-            self.accent.alpha(0.75)
+            self.foreground.alpha(0.07)
         }
     }
 
@@ -466,7 +466,7 @@ mod tests {
         let light = UiTokens::light_snow();
         let light_hover = light.list_item_hover_bg();
         let light_active = light.list_item_active_bg();
-        assert!(light_hover.a > 0.5);
+        assert!(light_hover.l < 0.2 && (0.05..=0.10).contains(&light_hover.a));
         assert!(light_active.a >= 0.12);
         assert_ne!(light_hover, light_active);
     }
