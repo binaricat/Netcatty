@@ -934,6 +934,12 @@ pub(super) async fn try_auth_ssh_agent(
             .request_identities()
             .await
             .map_err(|e| TransportError::Auth(format!("SSH agent list failed: {e}")))?;
+        #[cfg(target_os = "macos")]
+        let identities = if agent_selection::load_keychain_identities(config, &path, &identities).await {
+            proxy.client_mut().request_identities().await.unwrap_or(identities)
+        } else {
+            identities
+        };
         if identities.is_empty() {
             return Ok(false);
         }

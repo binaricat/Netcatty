@@ -92,7 +92,7 @@ pub(super) fn transfer_children_toggle<V: 'static>(
         .focus_visible(move |s| s.bg(hover_bg).text_color(fg))
         .aria_expanded(expanded)
         .tooltip_show_delay(ROW_TOOLTIP_DELAY)
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label).build(w, cx))
         .flex_shrink_0()
         .flex()
         .flex_row()
@@ -478,7 +478,7 @@ fn render_transfer_child_row<V: 'static>(
                 .focus_visible(move |s| s.border_1().border_color(focus).text_color(fg))
                 .tooltip_show_delay(ROW_TOOLTIP_DELAY)
                 .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(resize).build(w, cx)
+                    netcatty_ui::controls::text_tooltip(resize).build(w, cx)
                 })
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     ResizeLayoutGlobal::begin_drag(

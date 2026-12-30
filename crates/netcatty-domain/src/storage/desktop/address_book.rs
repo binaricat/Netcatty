@@ -3,9 +3,7 @@
 //! Stripping just a proxy, jump host or login policy can change the destination.
 pub(super) mod forwards;
 mod routes;
-mod same_profile;
-#[cfg(any(windows, target_os = "linux"))]
-pub(super) use same_profile::metadata;
+pub(super) mod same_profile;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -22,8 +20,10 @@ pub struct DesktopImport {
     pub skipped_forwards: usize,
 }
 
-pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) {
-    for mut host in recovery_hosts(rows, &payload.hosts) {
+pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) -> Value {
+    let mut positions = json!({});
+    for (index, mut host) in recovery_hosts(rows, &payload.hosts) {
+        positions[&host.id] = index.into();
         let mut fields = host.extras.remove("recoveryFields").unwrap_or_default();
         host.proxy_profile_id = fields["proxyProfileId"].as_str().map(str::to_owned);
         host.host_chain = serde_json::from_value(fields["hostChain"].clone()).ok();
@@ -33,20 +33,21 @@ pub(super) fn project_unresolved(payload: &mut SyncPayload, rows: &[Value]) {
         }
         host.port = fields.get("port").map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0));
         host.extras.insert("gpuiUnverifiedHost".into(), true.into());
-        host.apply_local_host_defaults();
+        host.sanitize_icon_appearance();
         payload.hosts.push(host);
     }
     payload.refresh_desktop_routes();
+    positions
 }
 
 // The executable graph must never double as the list of visible hosts. Keep
 // untrusted route text in the editor only; never copy a credential or a slot.
-pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
+fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<(usize, Host)> {
     let active: HashSet<_> = accepted.iter().map(|h| h.id.as_str()).collect();
     let duplicates = routes::duplicates(rows);
     let mut reserved: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
     let mut drafts = Vec::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
         let mut id = text("id");
         if active.contains(id.as_str()) || (text("hostname").trim().is_empty() && text("label").trim().is_empty()) { continue; }
@@ -68,14 +69,13 @@ pub(super) fn recovery_hosts(rows: &[Value], accepted: &[Host]) -> Vec<Host> {
             ..Default::default()
         };
         host.extras.insert("recoveryFields".into(), Host::recovery_fields(row));
-        drafts.push(host);
+        drafts.push((index, host));
     }
     drafts
 }
 
 /// Apply only explicit corrections to the unique original, never construct a
 /// connection from the lossy display projection. Callers revalidate the graph.
-#[cfg(target_os = "macos")]
 pub(super) fn apply_repair(row: &mut Value, draft: &Host) -> bool {
     let Some(fields) = draft.extras.get("recoveryFields") else { return false };
     let mut original = Host::recovery_fields(row);
@@ -135,10 +135,8 @@ pub(super) fn valid_reference_path(path: &str) -> bool {
     !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
 }
 
-// The Electron Vault local-shell factory is a different connection type from
-// SSH to localhost. Same-account migration can preserve a known interactive
-// shell and the user's startup command. Network hosts and portable imports
-// cannot acquire a local launch target through this path.
+// The Vault local-shell factory is distinct from SSH to localhost. Only the
+// mounted profile can supply interactive local targets, never portable imports.
 fn local_shell(record: &Value, current_os: &str) -> bool {
     let Some(fields) = record.as_object() else {
         return false;
@@ -152,6 +150,9 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
     if !matches!(os, "windows" | "linux" | "macos") {
         return false;
     }
+    // The CSV host builder includes these network defaults even for local
+    // rows. They convey no command, credential or routing authority.
+    let csv_defaults = record["port"] == 22 && record["sshInputCompatibility"] == false;
     if !fields.iter().all(|(name, value)| {
         value.is_null()
             || match name.as_str() {
@@ -161,13 +162,12 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
                 }
                 "tags" | "createdAt" | "pinned" | "lastConnectedAt" | "order" => true,
                 "localShell" | "localShellArgs" | "localStartDir" => true,
-                // Electron v1.2.4 applies these fixed local-host UI normalization values
-                // after creation. They are not SSH credentials or routing policy.
+                "port" => value == 22,
+                "sshInputCompatibility" => value == false,
                 "authPolicyVersion" => value == 1,
-                // The old getHostOsSelection returns auto for a newly created
-                // Linux host, while Windows/macOS persist the matching OS.
-                "osOverride" => value == os || (os == "linux" && value == "auto"),
+                "osOverride" => value == os || ((os == "linux" || csv_defaults) && value == "auto"),
                 "distro" => value == "",
+                // Editing a local shell in the Vault preserves the CSV network defaults.
                 "startupCommand" => value.as_str().is_some_and(|cmd| {
                     cmd.is_empty() || (os == current_os && !cmd.contains('\0'))
                 }),
@@ -193,7 +193,8 @@ fn local_shell(record: &Value, current_os: &str) -> bool {
     let program = if os == "windows" {
         shell.strip_suffix(".exe").unwrap_or(shell)
     } else {
-        ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+        ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/",
+         "bin-", "usr-bin-", "usr-local-bin-", "opt-homebrew-bin-"]
             .iter().find_map(|prefix| shell.strip_prefix(prefix)).unwrap_or(shell)
     };
     let stock_args = match (os, program) {
@@ -350,7 +351,7 @@ fn under(path: &str, paths: &HashSet<String>) -> bool {
                 .any(|(i, _)| paths.contains(&path[..i])))
 }
 
-#[cfg(any(test, windows, target_os = "linux"))]
+#[cfg(test)]
 pub(super) fn transfer(
     payload: &mut SyncPayload,
     hosts: Vec<Value>,
@@ -517,7 +518,7 @@ fn transfer_checked(
         if repaired {
             repaired_hosts.insert(host.id.clone());
         }
-        host.apply_local_host_defaults();
+        host.sanitize_icon_appearance();
         imported.push(host);
     }
     routes::retain_complete(&mut imported, &mut candidates, &mut blocked);

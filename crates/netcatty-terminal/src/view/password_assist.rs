@@ -173,10 +173,19 @@ impl State {
         let typed = (!self.rejected)
             .then(|| self.typed.or_else(|| classify(&self.prefix)))
             .flatten();
+        let origin = self.start_line.take();
         *self = Self::default();
-        self.arm = typed
-            .filter(|kind| echoed.and_then(classify) == Some(*kind))
-            .map(|kind| (kind, Instant::now()));
+        let Some(kind) = typed else { return };
+        if echoed.and_then(classify) != Some(kind) {
+            // SSH may not have echoed even the first word yet. Keep only the
+            // original shell prompt until the submitted row can be checked.
+            if kind != Command::Sudo || !echoed.is_some_and(|s| "sudo".starts_with(s.trim_start())) {
+                return;
+            }
+            let Some(origin) = origin else { return };
+            self.start_line = Some(origin);
+        }
+        self.arm = Some((kind, Instant::now()));
     }
 }
 
@@ -247,7 +256,19 @@ impl TerminalView {
         if !self.assist_available(cx) || start.elapsed() > Duration::from_secs(10) {
             return None;
         }
-        let (line, x, y, row) = self.session.read(cx).engine.password_assist_line()?;
+        let engine = &self.session.read(cx).engine;
+        let (line, x, y, row) = engine.password_assist_line()?;
+        // A late echo must still match the original shell row immediately
+        // above an explicit sudo challenge, including at confirmation time.
+        if let Some((origin, prefix)) = &self.password_assist.start_line {
+            if row != *origin + 1 || !line.trim_start().starts_with("[sudo") {
+                return None;
+            }
+            let echo = engine.password_command_echo(*origin)?;
+            if classify(echo.strip_prefix(prefix)?) != Some(cmd) {
+                return None;
+            }
+        }
         if let Some(last) = self.password_assist.filled_row {
             if row <= last
                 || !self
@@ -293,7 +314,7 @@ impl TerminalView {
         }
         cx.notify();
     }
-    pub(super) fn password_assist_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(super) fn password_assist_key(&mut self, key: &Keystroke, is_held: bool, cx: &mut Context<Self>) -> bool {
         if self.password_assist.row.is_none() {
             return false;
         }
@@ -325,6 +346,8 @@ impl TerminalView {
                     (state.selected + if key.key == "down" { 1 } else { len - 1 }) % len;
                 state.scroll.scroll_to_item(state.selected);
             }
+            // The Enter that submitted the command may still be repeating.
+            ("enter", false) if is_held => return true,
             ("enter", false) if !state.options.is_empty() => {
                 let id = state.options[state.selected].0.clone();
                 self.confirm_password_choice(&id, cx);
@@ -354,8 +377,13 @@ impl TerminalView {
             return None;
         }
         let Some((x, y, row)) = self.active_password_line(cx) else {
+            let engine = &self.session.read(cx).engine;
+            // Before any echo arrives the original shell still looks idle.
+            let waiting_for_echo = self.password_assist.start_line.as_ref().is_some_and(|(origin, _)| {
+                engine.password_assist_line().is_some_and(|(_, _, _, row)| row == *origin)
+            });
             if self.password_assist.row.is_some()
-                || self.session.read(cx).engine.idle_prompt_visible()
+                || (!waiting_for_echo && engine.idle_prompt_visible())
             {
                 self.password_assist = State::default();
             }

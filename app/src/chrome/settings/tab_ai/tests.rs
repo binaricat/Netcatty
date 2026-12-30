@@ -4,6 +4,55 @@ use netcatty_domain::storage::MemorySecretStore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+#[cfg(windows)]
+#[test]
+fn windows_provider_uses_desktop_fields_in_both_directions() {
+    use netcatty_domain::FileVaultStore;
+    use std::fs;
+
+    // Profile resolution and the mounted desktop live for the entire process.
+    const CHILD: &str = "NETCATTY_TEST_PROVIDER_ROOT";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("resources")).unwrap();
+        fs::write(root.join("resources/netcatty-package"), b"").unwrap();
+        fs::create_dir(root.join("data")).unwrap();
+        let exe = root.join("provider-test.exe");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let status = Command::new(exe)
+            .arg("windows_provider_uses_desktop_fields_in_both_directions")
+            .env(CHILD, root).env_remove("PORTABLE_EXECUTABLE_DIR")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let data = std::path::PathBuf::from(root).join("data");
+    assert_eq!(netcatty_domain::profile_directory::profile_directory(), Some(data.clone()));
+    FileVaultStore::connect_installed_desktop().unwrap();
+    let desktop = FileVaultStore::with_dir(data).vault_secrets(std::sync::Arc::new(MemorySecretStore::default()));
+    let fields = desktop.credential_fields().unwrap();
+    let saved = fields.protect("first").unwrap();
+    assert_eq!(decrypt_secret_field(&saved).value.as_deref(), Some("first"));
+    let updated = encrypt_secret_field_with_store("second", default_credential_store().as_ref()).unwrap();
+    assert!(updated.starts_with(CREDENTIAL_ENC_PREFIX));
+    assert_eq!(fields.reveal(&updated).unwrap(), "second");
+}
+
+#[test]
+fn advanced_params_survive_provider_reload_without_filling_blanks() {
+    use crate::runtime::settings_runtime::SettingsRuntime;
+    for params in [json!({"topP":0.,"temperature":0.,"maxTokens":127,"frequencyPenalty":0.,"presencePenalty":-0.5}), json!({"topP":0.35})] {
+        let provider = ProviderConfig::from_json(&json!({"id":"example","providerId":"openai","advancedParams":params})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        SettingsRuntime::open_in_dir(dir.path().into()).unwrap()
+            .update_settings(|s| s.ai.providers = vec![provider.to_json()]).unwrap();
+        let reopened = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        let loaded = ProviderConfig::from_json(&reopened.settings().ai.providers[0]).unwrap();
+        assert_eq!(loaded.advanced_params.unwrap().to_json(), params);
+    }
+}
+
 struct FailingSecretStore;
 impl SecretStore for FailingSecretStore {
     fn set_secret(&self, _key: &str, _secret: &str) -> Result<(), netcatty_domain::DomainError> {
@@ -252,6 +301,26 @@ fn model_list_keyboard_moves_across_non_models_endpoints() {
 }
 
 #[test]
+fn tls_exception_requires_the_selected_custom_provider() {
+    let mut p = ProviderConfig::from_preset("private".into(), AiProviderId::OpenAi);
+    p.base_url = Some("https://localhost:8443/private".into());
+    assert_eq!(p.tls_exception_base(), None);
+    p.skip_tls_verify = true;
+    let saved = ProviderConfig::from_json(&p.to_json()).unwrap();
+    assert_eq!(saved.tls_exception_base(), p.base_url);
+    let mut other = ProviderConfig::from_preset("other".into(), AiProviderId::OpenAi);
+    other.base_url = p.base_url.clone();
+    assert_eq!(other.tls_exception_base(), None);
+    for base in ["", "http://localhost:8443", "https://api.openai.com:443/alternate", "https://api.anthropic.com/v1", "https://ollama.com/v1"] {
+        p.base_url = Some(base.into());
+        assert_eq!(p.tls_exception_base(), None, "{base}");
+    }
+    p.provider_id = AiProviderId::OpencodeGo;
+    p.base_url = Some("https://localhost:8443".into());
+    assert_eq!(p.tls_exception_base(), None);
+}
+
+#[test]
 fn keyboard_selects_the_filtered_suggestion_not_the_raw_fetch_row() {
     let mut editor = ProviderEditorSession {
         instance: uuid::Uuid::new_v4(), fetch_ticket: 0, key_unread: false,
@@ -262,7 +331,7 @@ fn keyboard_selects_the_filtered_suggestion_not_the_raw_fetch_row() {
         openai_api: OpenAiApiFormat::Chat,
         icon_id: String::new(),
         icon_data_url: String::new(),
-        skip_tls_verify: false,
+        tls_base: None,
         model_context_windows: BTreeMap::new(),
         reasoning_effort: String::new(),
         header_rows: Vec::new(),

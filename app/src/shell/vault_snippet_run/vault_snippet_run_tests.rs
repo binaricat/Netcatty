@@ -727,7 +727,7 @@ mod tests {
                         snippet_id: "snip-2".into(),
                         name: "Empty Script".into(),
                         command: "".into(),
-                        status: UiScriptRunStatus::Stopped,
+                        status: UiScriptRunStatus::Failed,
                         started_at: 2000,
                         ended_at: Some(5000),
                         operations: 1,

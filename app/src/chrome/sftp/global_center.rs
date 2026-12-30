@@ -229,10 +229,8 @@ fn row_text(id: String, text: String) -> Stateful<Div> {
         .child(text.clone())
         .tooltip(move |w, cx| {
             let text = text.clone();
-            gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                div()
-                    .max_w(px(384.))
-                    .whitespace_normal()
+            gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                netcatty_ui::controls::tooltip_content(window)
                     .debug_selector(|| "tc-row-text-tooltip".into())
                     .child(text.clone())
             }).build(w, cx)
@@ -573,7 +571,7 @@ pub fn render<'a, V: 'static>(
             .rounded(px(4.))
             .text_color(color)
             .hover(move |s| s.bg(hover))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(name).build(w, cx))
             .child(Icon::new(icon).size(px(13.)))
             .on_click(move |_, w, cx| {
                 let _ = owner.update(cx, |v, cx| cb(v, action.clone(), w, cx));

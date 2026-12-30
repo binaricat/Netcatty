@@ -104,7 +104,7 @@ where
 {
     let safety = netcatty_transport::ai::safety::check_command_safety(
         &req.command,
-        (!blocklist.is_empty()).then_some(blocklist),
+        Some(blocklist),
         None,
     );
     if safety.blocked {
@@ -216,10 +216,13 @@ mod tests {
     #[test]
     fn terminal_execute_bulk_preflight_all_or_nothing_and_fresh_approval() {
         let req = parse_bulk_request(
-            &json!({"command": "uname -a", "sessionIds": ["s1", "s2", "s3"]}),
+            &json!({"command": "echo reboot", "sessionIds": ["s1", "s2", "s3"]}),
             "terminal_execute",
         )
         .unwrap();
+        let defaults = netcatty_transport::ai::safety::default_command_blocklist();
+        assert!(preflight_bulk_targets(&req, &defaults, |_| Ok(())).is_err());
+        assert!(preflight_bulk_targets(&req, &[], |_| Ok(())).is_ok());
         let sent = AtomicUsize::new(0);
         let preflight = preflight_bulk_targets(&req, &[], |sid| {
             if sid == "s2" {

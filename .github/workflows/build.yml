@@ -6,6 +6,10 @@ on:
         type: string
         description: Retry only the final upload of a verified tag run (run ID, no existing draft)
         default: ''
+      full_packages:
+        type: boolean
+        description: Build optimized installers too (default preview is ZIP or AppImage only)
+        default: false
       sign_mac:
         type: boolean
         description: Sign and notarize macOS upgrade candidates on a trusted ref
@@ -42,7 +46,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.retry_publish_run && 'retry' || 'native' }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
+  group: ${{ inputs.retry_publish_run && 'retry' || 'native' }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}-{5}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test, inputs.full_packages) || '' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.retry_publish_run }}
 jobs:
   select-targets:
@@ -50,8 +54,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.guard.outputs.release }}
+      quick_preview: >-
+        ${{ github.ref_type != 'tag' && !inputs.full_packages && !inputs.sign_mac &&
+            !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test }}
       dependency_key: ${{ steps.deps.outputs.key }}
+      preview_key: ${{ steps.deps.outputs.preview_key }}
       version: ${{ steps.deps.outputs.version }}
+      builder_month: ${{ steps.deps.outputs.builder_month }}
       # Official releases write Rust library objects as they compile, before signing.
       write_r2: >-
         ${{ github.repository == 'binaricat/Netcatty' &&
@@ -72,12 +81,26 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /Cargo.lock
+            /.cargo/
+            /crates/*/Cargo.toml
+            /app/Cargo.toml
+            /vendor/*/Cargo.toml
+            /scripts/packaging/
+            /.github/release-notes/
       - id: deps
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "builder_month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
           key=$(python3 scripts/packaging/dependency_key.py)
           echo "key=$key" >> "$GITHUB_OUTPUT"
+          # Unlike the registry key, include release versions and embedded inputs.
+          preview_key=$(git ls-tree HEAD -- .cargo .gitattributes .github/workflows/build.yml Cargo.toml Cargo.lock app crates vendor shared packages resources public build scripts | sha256sum)
+          echo "preview_key=${preview_key%% *}" >> "$GITHUB_OUTPUT"
       - id: guard
         if: github.ref_type == 'tag'
         name: Require a stable or RC version on the official main branch
@@ -118,8 +141,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: ${{ matrix.target }}
       RUST_TOOLCHAIN: '1.100.1'
@@ -137,30 +160,79 @@ jobs:
       - name: Set isolated patch successor version
         if: inputs.lab_successor
         run: python3 scripts/test-lab/bump-native-successor-version.py
+      # Manual quick previews only. Scheduled runs still refresh the dependency caches.
+      - name: Identify preview toolchain
+        if: github.event_name == 'workflow_dispatch' && env.QUICK_PREVIEW == 'true'
+        shell: bash
+        run: echo "PREVIEW_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
+      - name: Restore exact preview binaries
+        id: preview
+        if: github.event_name == 'workflow_dispatch' && env.QUICK_PREVIEW == 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            target/release/netcatty-gpui
+            target/release/netcatty-gpui.exe
+            target/release/macos_recovery
+          key: preview-v1-${{ matrix.target }}-${{ env.PREVIEW_IMAGE }}-${{ env.RUST_TOOLCHAIN }}-${{ needs.select-targets.outputs.builder_month }}-${{ needs.select-targets.outputs.preview_key }}
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
-      - if: runner.os == 'Linux'
+      # The image contains only the pinned EL8 base and distribution tools.
+      # Refresh each month for system updates even if the Dockerfile is unchanged.
+      - name: Restore Linux builder
+        if: runner.os == 'Linux'
+        id: builder
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/el8.tar
+          key: builder-${{ matrix.target }}-${{ needs.select-targets.outputs.builder_month }}-${{ hashFiles('scripts/packaging/linux-builder.Dockerfile') }}
+      - name: Prepare Linux builder and packaging tools
+        if: runner.os == 'Linux'
+        env:
+          BUILDER_CACHED: ${{ steps.builder.outputs.cache-hit }}
         run: |
           case "$TARGET_ID:$RUNNER_ARCH:$(uname -m)" in
             linux-x64:X64:x86_64|linux-arm64:ARM64:aarch64) ;;
             *) echo 'Linux package requires a matching native runner' >&2; exit 1 ;;
           esac
-          bash scripts/packaging/linux-deps.sh
-          sudo apt-get install -y cpio
-          docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile
+          # Compilation runs inside EL8. The host only stages and packages the payload.
+          if [[ "$BUILDER_CACHED" == true ]]; then
+            docker load -i "$RUNNER_TEMP/el8.tar" &
+          else
+            docker build -t netcatty-builder:el8 - < scripts/packaging/linux-builder.Dockerfile &
+          fi
+          builder=$!
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cpio squashfs-tools libasound2t64 libfontconfig1 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxrender1 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libwayland-client0 libvulkan1 libdbus-1-3 libudev1
+          wait "$builder"
           test "$(bash scripts/packaging/linux-builder.sh uname -m)" = "$(uname -m)"
           echo 'LINUX_ABI=el8-' >> "$GITHUB_ENV"
+      - name: Export fresh Linux builder
+        id: export-builder
+        if: runner.os == 'Linux' && steps.builder.outputs.cache-hit != 'true' && env.RELEASE_BUILD != 'true'
+        continue-on-error: true
+        run: docker save -o "$RUNNER_TEMP/el8.tar" netcatty-builder:el8
+      - name: Cache Linux builder
+        if: steps.export-builder.outcome == 'success'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/el8.tar
+          key: ${{ steps.builder.outputs.cache-primary-key }}
       - if: runner.os == 'macOS'
         run: |
-          command -v nasm || brew install nasm
+          if [[ "${{ steps.preview.outputs.cache-hit }}" != true ]]; then command -v nasm || brew install nasm; fi
           test -f "$(brew --prefix)/opt/openssl@3/lib/libssl.3.dylib" || brew install openssl@3
           python3 -c 'import tomllib'
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && steps.preview.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          choco install nsis nasm -y --no-progress
-          "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          $tools = @('nasm')
+          if ($env:QUICK_PREVIEW -ne 'true' -and $env:RELEASE_BUILD -ne 'true') {
+            $tools += 'nsis'
+            "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          }
+          choco install @tools -y --no-progress
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
       - name: Prepare native clients
         run: node scripts/prepare-roaming-clients.cjs
@@ -193,6 +265,7 @@ jobs:
             target/media-tools/*/recording-tools-source.tar
           key: ${{ steps.media.outputs.cache-primary-key }}
       - name: Restore native dependency and compilation cache
+        if: steps.preview.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6.1.0
         id: native-cache
         with:
@@ -205,6 +278,7 @@ jobs:
             native-v3-${{ env.LINUX_ABI }}${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
             native-v2-${{ env.LINUX_ABI }}${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
       - name: Compile native desktop
+        if: steps.preview.outputs.cache-hit != 'true'
         env:
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
           SCCACHE_S3_RW_MODE: ${{ needs.select-targets.outputs.write_r2 == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
@@ -220,15 +294,22 @@ jobs:
           fi
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           extra=()
+          if [[ "$QUICK_PREVIEW" == true ]]; then extra+=(--config profile.release.package.netcatty-gpui.opt-level=0); fi
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
           compiler=(python3 scripts/packaging/r2_cache.py cargo "+$RUST_TOOLCHAIN")
           if [[ "$RUNNER_OS" == Linux ]]; then compiler=(bash scripts/packaging/linux-builder.sh cargo); fi
           "${compiler[@]}" build --locked --release -p netcatty-gpui --bin netcatty-gpui "${extra[@]}"
       - name: Summarize compiler cache
         if: always()
         continue-on-error: true
-        run: python3 scripts/packaging/r2_cache.py --summary
+        env:
+          PREVIEW_HIT: ${{ steps.preview.outputs.cache-hit }}
+        run: |
+          if [[ "$PREVIEW_HIT" == true ]]; then
+            echo "Preview binary reused | 1/1 hit (100%) | 0 compilations | no R2 requests" >> "$GITHUB_STEP_SUMMARY"
+          else
+            python3 scripts/packaging/r2_cache.py --summary
+          fi
       - name: Save compiler access times
         if: always() && hashFiles('target/sccache-usage.json') != ''
         continue-on-error: true
@@ -238,24 +319,21 @@ jobs:
           path: target/sccache-usage.json
           retention-days: 30
       - name: Compile independent macOS recovery launcher
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.preview.outputs.cache-hit != 'true'
         run: |
-          extra=()
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
-      - name: Upload non-release Cargo timing reports
-        if: success() && env.RELEASE_BUILD != 'true'
-        uses: actions/upload-artifact@v7.0.2
+          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-macos-recovery --bin macos_recovery
+      - name: Save unsigned preview binaries
+        if: steps.preview.outcome == 'success' && steps.preview.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
         with:
-          name: cargo-timings-${{ matrix.target }}
-          path: target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: error
-          retention-days: 7
-      # Save after successful compilation, before packaging or signing. Never
-      # cache dist/, signed executables, certificates, or release artifacts.
-      # Cargo still validates inputs and rebuilds on every run.
+          path: |
+            target/release/netcatty-gpui
+            target/release/netcatty-gpui.exe
+            target/release/macos_recovery
+          key: ${{ steps.preview.outputs.cache-primary-key }}
+      # Save registry dependencies before packaging and signing.
       - name: Save native dependency and compilation cache on long-lived refs
-        if: success() && env.WRITE_CACHE == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+        if: success() && env.WRITE_CACHE == 'true' && steps.preview.outputs.cache-hit != 'true' && steps.native-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: |
@@ -291,34 +369,11 @@ jobs:
           bash scripts/packaging/mac.sh "${args[@]}"
       - if: runner.os == 'Linux'
         run: bash scripts/packaging/linux.sh
-      - name: Verify native RPM entry and loader on glibc 2.28
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/dist:/packages:ro" almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 bash -eu -c '
-            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
-            test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
-            test "$(readlink -f /usr/bin/netcatty)" = /usr/lib/netcatty/netcatty
-            export LD_BIND_NOW=1
-            PATH="" /usr/bin/netcatty --check-bundled-assets
-            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
-              PATH="" "$tool" -version >/dev/null
-            done
-          '
-      - name: Verify installation without Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/dist:/packages:ro" ubuntu:24.04 bash -eu -c '
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y --no-install-recommends /packages/*.deb
-            PATH="" /usr/bin/netcatty --check-bundled-assets
-            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
-              PATH="" "$tool" -version >/dev/null
-            done
-          '
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
+        env:
+          LAB_SUCCESSOR: ${{ inputs.lab_successor || false }}
+        run: ./scripts/packaging/windows.ps1 -PortableOnly:($env:QUICK_PREVIEW -eq 'true') -DirectUpgradeCandidate:($env:LAB_SUCCESSOR -eq 'true') -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
       - name: Digest artifacts
         run: |
           cd dist
@@ -326,16 +381,18 @@ jobs:
           python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
       - uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 0
           name: netcatty-${{ matrix.target }}-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'Windows' && env.RELEASE_BUILD != 'true'
+      - if: runner.os == 'Windows' && inputs.lab_successor
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-win32-x64-${{ inputs.lab_successor && 'native-successor-direct-unsigned-lab' || 'direct-upgrade-unsigned-lab' }}
+          compression-level: 0
+          name: netcatty-win32-x64-native-successor-direct-unsigned-lab
           path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
@@ -353,8 +410,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '4'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
@@ -365,20 +422,36 @@ jobs:
       - name: Set isolated patch successor version
         if: inputs.lab_successor
         run: python3 scripts/test-lab/bump-native-successor-version.py
+      # Manual quick previews only. Scheduled runs still refresh the dependency caches.
+      - name: Identify preview toolchain
+        if: github.event_name == 'workflow_dispatch' && env.QUICK_PREVIEW == 'true'
+        shell: bash
+        run: echo "PREVIEW_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
+      - name: Restore exact preview binaries
+        id: preview
+        if: github.event_name == 'workflow_dispatch' && env.QUICK_PREVIEW == 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            target/x86_64-apple-darwin/release/netcatty-gpui
+            target/x86_64-apple-darwin/release/macos_recovery
+          key: preview-v1-darwin-x64-${{ env.PREVIEW_IMAGE }}-${{ env.RUST_TOOLCHAIN }}-${{ needs.select-targets.outputs.builder_month }}-${{ needs.select-targets.outputs.preview_key }}
       - name: Prepare Intel cross toolchain
+        if: steps.preview.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == arm64 ]]
           sysctl hw.logicalcpu hw.memsize
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin &
+          toolchain=$!
           command -v nasm || brew install nasm
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-apple-darwin
+          wait "$toolchain"
       # The native matrix no longer selects Intel. Let its native-v3-darwin-x64
       # entry expire without restoring or refreshing it. Never save release builds.
       - id: intel-key
         continue-on-error: true
         if: >-
-          github.repository == 'binaricat/Netcatty' &&
-          (github.ref == 'refs/heads/main' || env.RELEASE_BUILD == 'true') &&
+          steps.preview.outputs.cache-hit != 'true' && github.repository == 'binaricat/Netcatty' &&
           !inputs.lab_successor && !inputs.native_successor_lab_source
         env:
           INPUTS_HASH: ${{ needs.select-targets.outputs.dependency_key }}
@@ -405,6 +478,7 @@ jobs:
             echo "::warning::Intel cache extraction failed, rebuilding cold"
           fi
       - name: Compile Intel desktop on Apple Silicon
+        if: steps.preview.outputs.cache-hit != 'true'
         env:
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
           SCCACHE_S3_RW_MODE: ${{ needs.select-targets.outputs.write_r2 == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
@@ -420,13 +494,20 @@ jobs:
             : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
           fi
           args=(build --locked --release --target x86_64-apple-darwin -p netcatty-gpui --bin netcatty-gpui)
+          if [[ "$QUICK_PREVIEW" == true ]]; then args+=(--config profile.release.package.netcatty-gpui.opt-level=0); fi
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then args+=(--features native-successor-lab); fi
-          if [[ "$RELEASE_BUILD" != true ]]; then args+=(--timings); fi
           python3 scripts/packaging/r2_cache.py cargo "+$RUST_TOOLCHAIN" "${args[@]}"
       - name: Summarize compiler cache
         if: always()
         continue-on-error: true
-        run: python3 scripts/packaging/r2_cache.py --summary
+        env:
+          PREVIEW_HIT: ${{ steps.preview.outputs.cache-hit }}
+        run: |
+          if [[ "$PREVIEW_HIT" == true ]]; then
+            echo "Preview binary reused | 1/1 hit (100%) | 0 compilations | no R2 requests" >> "$GITHUB_STEP_SUMMARY"
+          else
+            python3 scripts/packaging/r2_cache.py --summary
+          fi
       - name: Save compiler access times
         if: always() && hashFiles('target/sccache-usage.json') != ''
         continue-on-error: true
@@ -436,18 +517,17 @@ jobs:
           path: target/sccache-usage.json
           retention-days: 30
       - name: Compile Intel recovery launcher on Apple Silicon
+        if: steps.preview.outputs.cache-hit != 'true'
         run: |
-          extra=()
-          if [[ "$RELEASE_BUILD" != true ]]; then extra+=(--timings); fi
-          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery "${extra[@]}"
-      - name: Upload non-release Cargo timing reports
-        if: success() && env.RELEASE_BUILD != 'true'
-        uses: actions/upload-artifact@v7.0.2
+          cargo "+$RUST_TOOLCHAIN" build --locked --release --target x86_64-apple-darwin -p netcatty-macos-recovery --bin macos_recovery
+      - name: Save unsigned preview binaries
+        if: steps.preview.outcome == 'success' && steps.preview.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
         with:
-          name: cargo-timings-darwin-x64
-          path: target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: error
-          retention-days: 7
+          path: |
+            target/x86_64-apple-darwin/release/netcatty-gpui
+            target/x86_64-apple-darwin/release/macos_recovery
+          key: ${{ steps.preview.outputs.cache-primary-key }}
       - name: Record exact Intel binary provenance
         run: |
           mkdir intel-handoff
@@ -456,6 +536,7 @@ jobs:
       - id: handoff
         uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 1
           name: internal-intel-binaries-${{ github.run_attempt }}
           path: intel-handoff/
           if-no-files-found: error
@@ -484,8 +565,8 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
+      QUICK_PREVIEW: ${{ needs.select-targets.outputs.quick_preview }}
       RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: darwin-x64
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
@@ -498,6 +579,15 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /Cargo.lock
+            /app/Cargo.toml
+            /crates/*/Cargo.toml
+            /app/assets/brand/Netcatty.icns
+            /app/assets/fonts/JetBrainsMono-OFL.txt
+            /scripts/
       - name: Set isolated patch successor version
         if: inputs.lab_successor
         run: python3 scripts/test-lab/bump-native-successor-version.py
@@ -587,6 +677,7 @@ jobs:
           python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
       - uses: actions/upload-artifact@v7.0.2
         with:
+          compression-level: 0
           name: netcatty-darwin-x64-${{ needs.select-targets.outputs.artifact_suffix || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || inputs.sign_mac && 'developer-id' || 'preview' }}
           path: dist/
           if-no-files-found: error

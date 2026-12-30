@@ -67,6 +67,12 @@ pub(super) fn probe_agent_command(
     agent.probe_request += 1;
     let request = agent.probe_request;
     let key = agent.managed_key().to_owned();
+    if delay_ms > 0 && view.settings_runtime.as_ref()
+        .and_then(|sr| sr.local_ui::<Value>("electronAgentPathDrafts"))
+        .is_some_and(|drafts| drafts.get(&key).is_some()) {
+        agent.detected_status = "Not found".into();
+        return;
+    }
     let id = id.to_owned();
     let paths = crate::chrome::side_panel::ai_chat::agent_discovery::SearchPaths::current(cx);
     if delay_ms == 0 {
@@ -137,18 +143,6 @@ pub(super) fn probe_agent_command(
                 None => "Not found".into(),
             };
             cx.notify();
-            if delay_ms == 0 && (!manual || result.is_some()) {
-                if let Some(sr) = view.settings_runtime.as_mut() {
-                    if sr.local_ui::<Value>("electronAgentPathDrafts").is_some_and(|d| d.get(&key).is_some()) {
-                        if let Err(error) = sr.update_local_ui::<Value>("electronAgentPathDrafts", |drafts| {
-                            if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
-                        }) {
-                            crate::chrome::overlays::toast_error(error.to_string(), None);
-                            return;
-                        }
-                    }
-                }
-            }
             if result.is_none() && ((manual && delay_ms == 0) || agent.source.is_none()) {
                 return;
             }
@@ -188,8 +182,13 @@ pub(super) fn probe_agent_command(
             }));
             apply(&mut row);
             if let Some(sr) = view.settings_runtime.as_mut().filter(|_| Some(&row) != agent.source.as_ref()) {
-                let result = sr.update_settings(|settings| {
-                    let rows = settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
+                let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
+                    if delay_ms == 0 {
+                        if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
+                    } else if drafts.get(&key).is_some() {
+                        return;
+                    }
+                    let rows = env.settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
                     if let Some(rows) = rows.as_array_mut() {
                         if let Some(current) = rows.iter_mut().find(|item| item["id"] == row["id"]) {
                             apply(current);
@@ -223,14 +222,22 @@ fn persist_agent_runtime(
     runtime: impl Into<Value>,
 ) -> Result<Value, String> {
     let mut updated = None;
-    sr.update_settings(|settings| {
-        if let Some(current) = settings.ai.extras.get_mut("externalAgents")
+    sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
+        let Some(current) = env.settings.ai.extras.get_mut("externalAgents")
             .and_then(Value::as_array_mut)
-            .and_then(|rows| rows.iter_mut().find(|r| r["id"] == row["id"] && r["command"] == row["command"]))
-        {
-            current[field] = runtime.into();
-            updated = Some(current.clone());
-        }
+            .and_then(|rows| rows.iter_mut().find(|r| r["id"] == row["id"])) else { return };
+        if current["commandSource"] != row["commandSource"] { return; }
+        let matches = match current["commandSource"].as_str() {
+            Some("manual") if current["command"] == "" =>
+                current["sdkBackend"].as_str().is_some_and(|key| drafts[key] == row["command"]),
+            Some("auto") if current["command"] == current["sdkBackend"] => true,
+            _ => current["command"] == row["command"],
+        };
+        if !matches { return; }
+        current[field] = runtime.into();
+        let mut checked = current.clone();
+        checked["command"] = row["command"].clone();
+        updated = Some(checked);
     }).map_err(|error| error.to_string())?;
     updated.ok_or_else(|| "The CLI changed. Check the executable again.".into())
 }

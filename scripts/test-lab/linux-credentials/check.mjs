@@ -14,8 +14,8 @@ const retryOnly=process.argv[2]==='candidate-retry'
 const totpLab=process.argv[2]==='candidate-totp'
 const lockLab=process.argv[2]==='app-lock'
 const lockedImport=['candidate-locked-import','candidate-locked-interrupt'].includes(process.argv[2])
-const downgrade=process.argv[2]==='candidate-downgrade' || lockLab || lockedImport || totpLab
-assert(kde || swap || history || retryOnly || downgrade || ['baseline','candidate','candidate-kde','candidate-revoke'].includes(process.argv[2]))
+const skipNativeRead=lockLab || lockedImport || totpLab
+assert(kde || swap || history || retryOnly || skipNativeRead || ['baseline','candidate','candidate-kde','candidate-revoke'].includes(process.argv[2]))
 if(process.argv[2]==='candidate-kde') Object.assign(process.env,{XDG_CURRENT_DESKTOP:'KDE',KDE_SESSION_VERSION:'5',KDE_FULL_SESSION:'true'})
 assert(fs.readFileSync('/proc/1/comm','utf8').trim()==='bash')
 assert(process.env.DBUS_SESSION_BUS_ADDRESS?.startsWith('unix:path=/tmp/'))
@@ -85,27 +85,6 @@ async function fixture(mode, expected, saved, provider) {
         atob(c.uri.slice(7)).slice(0,3)!=='v11' || await netcatty.credentialsDecrypt(c.uri)!==expected[i+5]) return false
     }
     return true
-  }
-  if(mode==='downgrade') {
-    const hosts=JSON.parse(localStorage.getItem(name('hosts')))
-    const identities=JSON.parse(localStorage.getItem(name('identities')))
-    const target=hosts.find(h=>h.id==='target'), svc=hosts.find(h=>h.id==='service')
-    const key=read('keys'), proxy=read('proxy_profiles')
-    if(hosts.find(h=>h.id==='added')?.futureField?.label!=='保留🔒') return false
-    if(hosts.length!==4 || identities.length!==2 || target.hostChain.hostIds.join()!=='jump' ||
-      target.identityFileId!==key.id || svc.proxyProfileId!==proxy.id || svc.identityId!=='i' ||
-      hosts.find(h=>h.id==='jump').label!=='Edited relay' || hosts.find(h=>h.id==='added').hostname!=='added.invalid') return false
-    const original=[key.privateKey,key.passphrase,identities.find(i=>i.id==='i').password,proxy.config.password]
-    for(const [i,v] of original.entries()) if(await netcatty.credentialsDecrypt(v)!==expected[i+1]) return false
-    const check=async (key,id,index)=>{
-      const row=JSON.parse(localStorage.getItem(name(key))).find(r=>r.id===id)
-      if(!row) return 'absent'
-      if(!row.password) return 'empty'
-      const value=await netcatty.credentialsDecrypt(row.password)
-      return value===saved[index]?'current':value===expected[0]?'original':'other'
-    }
-    return {passwords:[await check('hosts','jump',0),await check('hosts','added',1),await check('identities','added-identity',2)],
-      rules:JSON.parse(localStorage.getItem(name('port_forwarding'))), tunnels:await netcatty.listPortForwards()}
   }
   if(mode==='read-backup') {
     const list=await netcatty.listVaultBackups()
@@ -250,7 +229,7 @@ async function launch(name, success=false, extra={}) {
           rows.netcatty_identities_v1[0].password,rows.netcatty_proxy_profiles_v1[0].config.password]
         console.log('before edit: inline native envelopes',fields.filter(v=>v?.startsWith('enc:gpui:v1:')).length)
         if(totpLab) assert(rows.netcatty_hosts_v1.filter(h=>h.totp?.uri.startsWith('enc:gpui:v1:')).length===2)
-        if(!downgrade) readNative('before edit')
+        if(!skipNativeRead) readNative('before edit')
       }
       execFileSync('python3',['-B','/tmp/lab/edit.py',String(app.pid),name])
       break
@@ -277,7 +256,7 @@ async function launch(name, success=false, extra={}) {
     const identity=rows.netcatty_identities_v1[0]
     const proxy=rows.netcatty_proxy_profiles_v1[0]
     assert(identity.username==='svc' && key.id==='k' && proxy.id==='p')
-    if(!downgrade) readNative(name)
+    if(!skipNativeRead) readNative(name)
     assert(fs.existsSync(native+'/settings.json'))
   } else if(name==='target-missing') {
     assert.deepEqual(fs.readdirSync(native).sort(),['storage-key-id','storage-key.lock','vault.lock'])
@@ -305,16 +284,11 @@ if(totpLab) {
     execFileSync('/tmp/lab/read-native',['--totp'],{input:values.join('\0'),stdio:['pipe','ignore','ignore']})
     console.log(stage,'two protected TOTP records, policies, references and five credentials match')
   }
-  const output='Netcatty-Electron-Export', saved=snapshot(native)
-  assert(spawnSync('/tmp/lab/gpui',['--export-electron-vault'],{stdio:'ignore',timeout:30000}).status===0)
-  snapshot('.')
   for(const stage of ['first','cold']) {
-    const app=spawn('/tmp/lab/opt/Netcatty/netcatty',['--remote-debugging-port=9333','--password-store=gnome-libsecret',`--user-data-dir=${process.cwd()}/${output}`],{stdio:'ignore'})
-    assert(await evaluate(app,`(${fixture})('totp-read',${JSON.stringify(values)})`)===true)
+    assert.equal(await run("totp-read"),true)
     console.log(stage,'Electron protected TOTP records and references match')
   }
   assert.deepEqual(snapshot(source),before)
-  assert.deepEqual(snapshot(native),saved)
   snapshot('.')
   process.exit(0)
 }
@@ -371,135 +345,14 @@ if(lockLab) {
   settings.settings.appLockEnabled=true
   settings.appLockVerifier={version:1,algorithm:'PBKDF2-SHA256',iterations,salt:salt.toString('base64'),hash:pbkdf2Sync(local,salt,iterations,32,'sha256').toString('base64')}
   fs.writeFileSync(path,JSON.stringify(settings))
-  const refuse=()=>{
-    const before=snapshot(native), old=snapshot(source)
-    assert.equal(spawnSync('/tmp/lab/gpui',['--export-electron-vault'],{timeout:30000}).status,1)
-    assert.deepEqual(snapshot(native),before)
-    assert.deepEqual(snapshot(source),old)
-    assert(!fs.readdirSync('.').some(n=>n==='Netcatty-Electron-Export'||n.startsWith('.netcatty-export-')))
-  }
-  refuse()
   for(const stage of ['first','cold']) {
     const app=spawn('/tmp/lab/gpui',[],{stdio:'ignore'})
     const exit=once(app,'exit')
     execFileSync('python3',['-B','/tmp/lab/edit.py',String(app.pid),'app-lock'],{input:original+'\n'+local+'\n',timeout:60000,stdio:['pipe','inherit','inherit']})
     assert.equal((await exit)[0],0)
-    refuse()
     await check(false)
-    console.log(stage,'both gates visible; cross-password rejected; own password accepted; GPUI edited, Electron original; export refused, no copy')
+    console.log(stage,'both gates visible; cross-password rejected; own password accepted; GPUI edited, Electron original')
   }
-  process.exit(0)
-}
-if(downgrade) {
-  assert.equal(await run('valid'),true)
-  const before=snapshot(source)
-  const importedKeyEnvelope=await launch('retry',true)
-  extraMarkers.push(secret(),secret(),secret())
-  const edit=spawnSync('/tmp/lab/read-native',['linux_lab_downgrade','--ignored','--test-threads=1'],
-    {input:extraMarkers.join('\0'),encoding:'utf8',timeout:60000})
-  assert(edit.status===0 && edit.stdout.includes('1 passed'),'GPUI save and reopen failed')
-  assert.deepEqual(snapshot(source),before)
-  snapshot('.')
-  console.log('GPUI reopened all three passwords; Electron source unchanged')
-  const output='Netcatty-Electron-Export'
-  const vaultPath=native+'/vault.json'
-  const data=JSON.parse(fs.readFileSync(vaultPath))
-  data.localStorage.netcatty_hosts_v1.find(h=>h.id==='added').futureField={label:'保留🔒'}
-  const rules=data.localStorage.netcatty_port_forwarding_v1=['local','remote','dynamic'].map((type,i)=>({
-    id:`manual-${i}`,label:`手动 ${type}`,type,hostId:['target','service','added'][i],order:3-i,
-    bindAddress:'127.0.0.1',localPort:32001+i,createdAt:123+i,status:'inactive',autoStart:false,autoReconnect:false,
-    ...(i===2?{}:{remoteHost:'db.invalid',remotePort:5401+i})
-  }))
-  fs.writeFileSync(vaultPath,JSON.stringify(data))
-  const nativeBefore=snapshot(native)
-  const cmd=['/tmp/lab/gpui','--export-electron-vault']
-  const options={encoding:'utf8',timeout:30000}
-  const unknown=structuredClone(data)
-  unknown.localStorage.netcatty_future_v1=[{id:'only-copy'}]
-  const broken=structuredClone(data)
-  // Editing moves the key to a secret slot. Truncating its empty placeholder is a no-op.
-  const key=broken.localStorage.netcatty_keys_v1[0]
-  assert(key.gpuiKeyPrivateKey===true && key.privateKey==='')
-  assert(importedKeyEnvelope.startsWith('enc:gpui:v1:') && importedKeyEnvelope.length>20)
-  delete key.gpuiKeyPrivateKey
-  key.privateKey=importedKeyEnvelope.slice(0,-8)
-  const refused=[{autoStart:true},{autoReconnect:true},{autoStart:undefined},{autoReconnect:undefined},
-    {hostId:'missing'},{id:'manual-1'},{futurePolicy:true},{remotePort:0}].map(change=>{
-    const copy=structuredClone(data)
-    Object.assign(copy.localStorage.netcatty_port_forwarding_v1[0],change)
-    return copy
-  })
-  const running=['active','connecting','error'].map(status=>{
-    const copy=structuredClone(data)
-    copy.localStorage.netcatty_port_forwarding_v1[0].status=status
-    return copy
-  })
-  for(const [i,input] of [unknown,broken,...refused,...running].entries()) {
-    fs.writeFileSync(vaultPath,JSON.stringify(input))
-    const unsupported=snapshot(native)
-    assert.equal(spawnSync(cmd[0],cmd.slice(1),options).status,1,`export refusal case ${i}`)
-    assert.deepEqual(snapshot(native),unsupported)
-    assert(!fs.existsSync(output))
-  }
-  console.log('eight forwarding policy/reference failures and three non-inactive states refused')
-  fs.writeFileSync(vaultPath,JSON.stringify(data))
-  fs.symlinkSync(source,output)
-  assert.equal(spawnSync(cmd[0],cmd.slice(1),options).status,1)
-  assert.equal(fs.readlinkSync(output),source)
-  assert.deepEqual(snapshot(source),before)
-  fs.unlinkSync(output)
-  const blocked=spawnSync(cmd[0],cmd.slice(1),{...options,env:{...process.env,DBUS_SESSION_BUS_ADDRESS:'unix:path=/run/lab/absent'}})
-  assert.equal(blocked.status,1)
-  assert(!fs.existsSync(output))
-  const failed=spawnSync('strace',['-qq','-f','-e','trace=renameat2','-e','inject=renameat2:error=EIO:when=1',...cmd],options)
-  assert(failed.status===1 && failed.stderr.includes('INJECTED'),'expected atomic publication failure: '+failed.stderr.slice(0,350))
-  assert(!fs.existsSync(output) && !fs.readdirSync('.').some(n=>n.startsWith('.netcatty-export-')))
-  assert.deepEqual(snapshot(native),nativeBefore)
-  assert.deepEqual(snapshot(source),before)
-  console.log('unknown collection, damaged key, linked target, unavailable keyring and rename EIO refused without partial publication')
-  const race=spawn('strace',['-qq','-f','-e','trace=renameat2','-e','inject=renameat2:delay_enter=2s:when=1',...cmd],{stdio:'ignore'})
-  const exit=once(race,'exit')
-  while(race.exitCode===null && !fs.readdirSync('.').some(n=>n.startsWith('.netcatty-export-'))) await delay(10)
-  fs.mkdirSync(output)
-  const inode=fs.statSync(output).ino
-  assert.equal((await exit)[0],1)
-  assert.equal(fs.statSync(output).ino,inode)
-  fs.rmdirSync(output)
-  function checkPrivate(path) {
-    const stat=fs.lstatSync(path)
-    assert.equal(stat.uid,process.getuid())
-    assert(stat.isDirectory() || stat.isFile())
-    assert.equal(stat.mode & 0o777,stat.isDirectory()?0o700:0o600)
-    if(stat.isDirectory()) for(const child of fs.readdirSync(path)) checkPrivate(`${path}/${child}`)
-  }
-  const interrupted=spawnSync('strace',['-qq','-f','-e','trace=renameat2','-e','inject=renameat2:signal=SIGKILL:error=EIO:when=1',...cmd],options)
-  assert(interrupted.signal==='SIGKILL' && interrupted.stderr.includes('renameat2('),'missing publication interruption: '+interrupted.stderr.slice(0,300))
-  const stages=fs.readdirSync('.').filter(name=>name.startsWith('.netcatty-export-'))
-  assert.equal(stages.length,1)
-  checkPrivate(stages[0])
-  assert(fs.existsSync(stages[0]+'/Local Storage/leveldb/CURRENT'))
-  assert(!fs.existsSync(output))
-  assert.deepEqual(snapshot(native),nativeBefore)
-  assert.deepEqual(snapshot(source),before)
-  snapshot('.')
-  console.log('offline and interrupted publication kept both profiles unchanged')
-  const exported=spawnSync(cmd[0],cmd.slice(1),options)
-  assert.equal(exported.status,0,exported.stderr)
-  checkPrivate(output)
-  console.log('late target preserved; interrupted and published trees private')
-  const published=snapshot(output)
-  assert.equal(spawnSync(cmd[0],cmd.slice(1),options).status,1)
-  assert.deepEqual(snapshot(output),published)
-  for(const stage of ['first open','cold reopen']) {
-    const app=spawn('/tmp/lab/opt/Netcatty/netcatty',['--remote-debugging-port=9333','--password-store=gnome-libsecret',`--user-data-dir=${process.cwd()}/${output}`],{stdio:'ignore'})
-    const result=await evaluate(app,`(${fixture})('downgrade',${JSON.stringify(values)},${JSON.stringify(extraMarkers)})`)
-    assert.deepEqual(result,{passwords:['current','current','current'],rules,tunnels:[]})
-    console.log(stage,'three passwords current; local, remote and dynamic rules identical; zero tunnels')
-  }
-  assert.deepEqual(snapshot(source),before)
-  assert.deepEqual(snapshot(native),nativeBefore)
-  snapshot('.')
-  console.log('independent Electron vault verified; originals unchanged, overwrite refused, no cleartext markers')
   process.exit(0)
 }
 if(history) {

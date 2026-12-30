@@ -313,6 +313,7 @@ impl LiveChatMessage {
 
 #[derive(Debug, Clone)]
 struct LiveChatSession {
+    deferred: bool,
     source:Option<Arc<serde_json::Value>>,
     stored:Option<Arc<serde_json::Value>>,
     live_summary_digest: Option<[u8; 32]>,

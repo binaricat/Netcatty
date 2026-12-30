@@ -16,8 +16,6 @@ mod locked_import;
 mod linux_ssh;
 #[cfg(target_os = "macos")]
 mod mac_fonts;
-#[cfg(all(target_os = "macos", any(test, not(feature = "ui-tests"))))]
-mod mac_vault_choice;
 mod main_window;
 #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
 mod migration_recovery;
@@ -48,7 +46,6 @@ fn launch_failed(reason: upgrade_macos::LaunchFailure) -> ! {
             "Netcatty could not access its application files.\n\nNetcatty 无法访问本机应用文件。",
         LaunchFailure::UnverifiedBuild =>
             "Netcatty could not verify this copy as an official release. Please use an official download.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。",
-        LaunchFailure::MissingProfile => crate::mac_vault_choice::MISSING,
         LaunchFailure::InterruptedRestore =>
             "The previous vault restore was interrupted. Netcatty has preserved the original data.\n\n上次恢复资料库时意外中断。Netcatty 已保留原资料。",
         LaunchFailure::Storage =>
@@ -71,9 +68,9 @@ fn show_startup_error(message: &str) -> ! {
     std::process::exit(1)
 }
 
-#[cfg(not(feature = "ui-tests"))]
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
 fn upgrade_failed() -> ! {
-    show_startup_error("The update was interrupted. Netcatty has stopped to allow recovery. Keep the application and its recovery files.\n\n更新中断，Netcatty 已停止本次启动以便恢复。请保留应用和恢复文件。")
+    show_startup_error("Netcatty could not finish starting the updated application.\n\n更新后的 Netcatty 未能完成启动。")
 }
 
 use gpui_kit::*;
@@ -188,43 +185,6 @@ fn main() {
         eprintln!("Private lab build requires explicit --native-successor-lab");
         std::process::exit(2);
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    if std::env::args_os().skip(1).any(|arg| arg == "--preview-electron") {
-        if std::env::args_os().len() != 2 {
-            eprintln!("Use --preview-electron alone. No profile was opened.");
-            std::process::exit(2);
-        }
-        println!("Read only the current saved profile's Local Storage counts? [y/N]");
-        let mut answer = String::new();
-        if std::io::stdin().read_line(&mut answer).is_err() || !answer.trim().eq_ignore_ascii_case("y") {
-            println!("Cancelled. No profile was opened.");
-            return;
-        }
-        match netcatty_domain::FileVaultStore::preview_desktop_counts() {
-            Ok(Some([hosts, notes, snippets])) => {
-                println!("Local Storage: hosts: {hosts}, notes: {notes}, snippets: {snippets}. Counts do not guarantee recovery.");
-                println!("Keep both profiles. For hosts, export CSV without credentials from the previous app, then choose Import > CSV in the native vault.");
-                println!("For a listed backup, review Settings > Sync > Local Backup History. Restore can replace current data.");
-            }
-            Ok(None) => println!("No Local Storage database in the selected profile. Other profiles and backups were not scanned."),
-            Err(_) => {
-                eprintln!("Cannot safely preview. Close the previous app, check the profile lock and finish any pending restore before retrying. Keep both profiles.");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    #[cfg(target_os = "linux")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--export-electron-vault")) {
-        if std::env::args_os().len() == 2 {
-            if let Ok(path) = runtime::vault_runtime::VaultRuntime::export_electron_vault() {
-                println!("Vault only. Keep both original profiles. Open the previous version with --user-data-dir=\"{}\"", path.display());
-                return;
-            }
-        }
-        eprintln!("Vault export not confirmed. Keep both profiles. Close both apps, unlock Netcatty and the original keyring, and check for unsupported data or an existing ~/Netcatty-Electron-Export. Nothing will be overwritten.");
-        std::process::exit(1);
-    }
     #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--upgrade-window-probe")) {
         return upgrade_startup::probe::run();
@@ -331,10 +291,9 @@ fn main() {
             register_startup_fonts(cx);
 
             // The normal shell creates settings, vault data and runtime services.
-            // Keep that entire continuation behind the first-run transaction gate.
+            // Do not start them before the installed profile is authorized.
             let continue_boot = move |existing: Option<MainWindow>, pass: Option<zeroize::Zeroizing<String>>, cx: &mut App| {
-                let resumed = existing.is_some();
-                let start_hidden = start_hidden && !resumed && pass.is_none();
+                let start_hidden = start_hidden && existing.is_none() && pass.is_none();
                 #[cfg(windows)]
                 if let Some(launch) = &explorer { launch.init(cx); }
                 let (main, shell) = if let Some((main, shell)) = existing {
@@ -345,7 +304,7 @@ fn main() {
                 } else {
                     open_main_window(init_appearance(cx), start_hidden, cx).expect("Failed to open Netcatty window")
                 };
-                #[cfg(all(any(target_os = "macos", windows, target_os = "linux"), not(feature = "ui-tests")))]
+                #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
                 if upgrade_pending() {
                     let _ = main.update(cx, |_, window, cx| {
                         shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
@@ -378,7 +337,7 @@ fn main() {
                 }
                 #[cfg(windows)]
                 if let Some(launch) = explorer { launch.listen(&shell, cx); }
-                NetcattyShell::schedule_startup_landing(&shell, startup_request || resumed, cx);
+                NetcattyShell::schedule_startup_landing(&shell, startup_request, cx);
                 crate::shell::tray::install(main, shell, cx);
                 if start_hidden {
                     crate::shell::auto_launch::ensure_recoverable(cx);
@@ -395,7 +354,7 @@ fn main() {
                 }
             };
             #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
-            migration_recovery::start(continue_boot, cx);
+            migration_recovery::start(continue_boot, start_hidden, cx);
             #[cfg(not(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests"))))]
             continue_boot(None, None, cx);
         });
@@ -435,6 +394,8 @@ fn open_main_window(
 
 fn shell_window_options(title: &str, bounds: WindowBounds, minimum: Size<Pixels>, window_background: WindowBackgroundAppearance) -> WindowOptions {
     WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(title.to_owned().into()),

@@ -244,6 +244,14 @@ fn port_forward_menu_dynamic_filter_and_fixed_edit_type_in_list() {
     ui.run_until_parked();
     ui.update(|w, cx| w.render_frame(cx));
     assert!(ui.debug_bounds("pf-row-pf0").is_none());
+    click(&mut ui, "pf-row-pf2");
+    click(&mut ui, "pf-aside-cancel");
+    ui.update(|_, cx| {
+        let reopened = shell.read(cx).vault_runtime.as_ref().unwrap().reopen().unwrap();
+        let rules = &reopened.payload().port_forwarding_rules;
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|rule| rule.order.is_none()));
+    });
     let position = ui.debug_bounds("pf-row-pf2").unwrap().center();
     ui.simulate_mouse_down(position, MouseButton::Right, Default::default());
     ui.simulate_mouse_up(position, MouseButton::Right, Default::default());
@@ -416,7 +424,15 @@ fn port_forward_summary_hover_tracks_the_relay_and_dismisses() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
-        shell.update(cx, seed);
+        shell.update(cx, |s, cx| {
+            seed(s, cx);
+            let vault = s.vault_runtime.as_mut().unwrap();
+            let mut data = vault.payload().clone();
+            data.hosts[0].label = "RemoteHost".repeat(19) + "END";
+            vault.replace_payload(data).unwrap();
+            s.refresh_named_rows();
+            s.refresh_forward_hosts();
+        });
         w.render_frame(cx);
         w.render_frame(cx);
     });
@@ -432,7 +448,11 @@ fn port_forward_summary_hover_tracks_the_relay_and_dismisses() {
     ui.update(|w, cx| w.render_frame(cx));
     let tip = ui.debug_bounds("pf-relay-tooltip").expect("relay details on hover");
     assert!(tip.size.width <= px(320.));
-    assert!(ui.debug_bounds("pf-relay-address").is_some());
+    let address = ui.debug_bounds("pf-relay-address").unwrap();
+    let description = ui.debug_bounds("pf-relay-description").unwrap();
+    assert!(address.top() > tip.top() + px(64.), "{address:?} {tip:?}");
+    assert!(address.bottom() <= description.top() && description.bottom() <= tip.bottom(),
+        "{address:?} {description:?} {tip:?}");
     ui.simulate_mouse_move(point(px(1.), px(1.)), None, Default::default());
     ui.run_until_parked();
     ui.update(|w, cx| w.render_frame(cx));

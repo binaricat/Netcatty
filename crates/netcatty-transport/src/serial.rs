@@ -583,13 +583,25 @@ impl TerminalTransport for SerialTransport {
     }
 
     async fn close(&self) -> Result<(), TransportError> {
+        self.stop();
+        Ok(())
+    }
+}
+
+impl SerialTransport {
+    fn stop(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.paste_interrupt.send_modify(|gen| *gen = gen.wrapping_add(1));
         let _ = self
             .events_tx
             .try_send(TransportEvent::Status(SessionStatus::Disconnected));
         self.events_tx.close();
-        Ok(())
+    }
+}
+
+impl Drop for SerialTransport {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

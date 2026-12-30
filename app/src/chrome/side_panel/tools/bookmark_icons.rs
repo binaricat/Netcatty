@@ -1,7 +1,6 @@
 use super::*;
 use crate::chrome::side_panel::state::{BookmarkIconChoice, BookmarkIconDraft};
 use gpui_kit::base::A11yDisabledExt;
-use gpui_kit::component::tooltip::Tooltip;
 
 const COLORS: [&str; 8] = [
     "#247969", "#2563eb", "#7c3aed", "#c026d3", "#e11d48", "#ea580c", "#ca8a04", "#64748b",
@@ -352,7 +351,7 @@ fn text_controls(
         })
         .relative()
         .cursor_pointer()
-        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tip).build(w, cx))
         .child(custom_color)
         .child(
             div()
@@ -453,7 +452,7 @@ fn image_controls(
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(filename.clone())
-                            .tooltip(move |w, cx| Tooltip::new(filename.clone()).build(w, cx)),
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(filename.clone()).build(w, cx)),
                     )
                     .child(button(
                         chooser
@@ -473,7 +472,7 @@ fn image_controls(
                     .debug_selector(move || editor.selector("hb-icon-remove"))
                     .role(Role::Button)
                     .aria_label(remove)
-                    .tooltip(move |w, cx| Tooltip::new(remove).build(w, cx))
+                    .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(remove).build(w, cx))
                     .size(px(28.))
                     .flex_shrink_0()
                     .rounded(px(6.))

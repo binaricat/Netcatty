@@ -315,7 +315,7 @@ pub(super) fn start(
         let Some(store) = panel.history_store.clone() else {
             return;
         };
-        if !store.read().is_ok_and(|rows| rows.iter().find(|r| r["id"] == stored["id"]) == Some(stored.as_ref())) {
+        if !stored["id"].as_str().is_some_and(|id| store.read_one(id).is_ok_and(|row| row.as_ref() == Some(stored.as_ref()))) {
             panel.panel_command_note = Some("Chat changed. Reopen History before summarizing.".into());
             drop(panel);
             cx.refresh_windows();

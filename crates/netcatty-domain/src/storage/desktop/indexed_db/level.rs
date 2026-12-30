@@ -46,6 +46,7 @@ fn log(data: &[u8], mut handle: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
 #[derive(Default)]
 struct Manifest {
     comparator: bool,
+    last: u64,
     wal: Option<usize>,
     previous: usize,
     tables: BTreeMap<usize, usize>,
@@ -60,7 +61,8 @@ impl Manifest {
                     self.comparator = true;
                 }
                 2 => self.wal = Some(varint(&mut bytes)?),
-                3 | 4 => {
+                4 => self.last = varint(&mut bytes)? as u64,
+                3 => {
                     varint(&mut bytes)?;
                 }
                 5 => {
@@ -89,7 +91,8 @@ impl Manifest {
 
 #[derive(Default)]
 struct Records {
-    rows: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+    rows: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>, bool)>,
+    final_log: bool,
     count: usize,
     decoded: usize,
 }
@@ -100,7 +103,7 @@ impl Records {
         self.decoded += key.len() + value.map_or(0, <[u8]>::len);
         ensure(self.decoded <= MAX_TOTAL)?;
         ensure(self.count <= 250_000 && key.len() <= 8192 && seq < (1 << 56))?;
-        if let Some((prev, data)) = self.rows.get(key) {
+        if let Some((prev, data, _)) = self.rows.get(key) {
             if *prev > seq {
                 return Ok(());
             }
@@ -109,7 +112,7 @@ impl Records {
             }
         }
         self.rows
-            .insert(key.to_vec(), (seq, value.map(<[u8]>::to_vec)));
+            .insert(key.to_vec(), (seq, value.map(<[u8]>::to_vec), self.final_log));
         Ok(())
     }
     fn batch(&mut self, mut data: &[u8]) -> Result<()> {
@@ -197,14 +200,36 @@ fn table(bytes: &[u8], rows: &mut Records, remaining: &mut usize) -> Result<()> 
     })
 }
 
-pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
-    let current = source.read("CURRENT", 128)?;
-    let name = std::str::from_utf8(&current)
+pub(super) fn manifest_name(current: &[u8]) -> Result<&str> {
+    let name = std::str::from_utf8(current)
         .map_err(|_| ())?
         .strip_suffix('\n')
         .ok_or(())?;
     let number = name.strip_prefix("MANIFEST-").ok_or(())?;
     ensure(!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))?;
+    Ok(name)
+}
+
+#[cfg(test)]
+pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    snapshot(source).map(|(rows, _)| rows)
+}
+
+#[derive(Default)]
+pub(super) struct Journal {
+    pub(super) name: String,
+    pub(super) length: usize,
+    pub(super) last: u64,
+    pub(super) base_count: usize,
+    pub(super) base_bytes: usize,
+    pub(super) count: usize,
+    pub(super) decoded: usize,
+    pub(super) keys: Vec<(u64, Vec<u8>)>,
+}
+
+pub(super) fn snapshot(source: &mut Source) -> Result<(Rows, Journal)> {
+    let current = source.read("CURRENT", 128)?;
+    let name = manifest_name(&current)?;
     let mut manifest = Manifest::default();
     log(&source.read(name, 4 << 20)?, |edit| manifest.edit(edit, source.comparator))?;
     ensure(manifest.comparator)?;
@@ -236,16 +261,29 @@ pub(super) fn live(source: &mut Source) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
             && (wal == 0 || logs.contains(&wal))
             && (manifest.previous == 0 || logs.contains(&manifest.previous)),
     )?;
+    let mut journal = Journal { last: manifest.last, ..Default::default() };
+    let newest = logs.last().copied().ok_or(())?;
     for num in logs {
-        log(
-            &source.read(&format!("{num:06}.log"), MAX_TOTAL)?,
-            |batch| rows.batch(batch),
-        )?;
+        if num == newest {
+            rows.final_log = true;
+            journal.base_count = rows.count;
+            journal.base_bytes = rows.decoded;
+        }
+        journal.name = format!("{num:06}.log");
+        let bytes = source.read(&journal.name, MAX_TOTAL)?;
+        journal.length = bytes.len();
+        log(&bytes, |batch| rows.batch(batch))?;
     }
     ensure(source.read("CURRENT", 128)? == current)?;
-    Ok(rows
-        .rows
-        .into_iter()
-        .filter_map(|(k, (_, v))| v.map(|v| (k, v)))
-        .collect())
+    journal.count = rows.count;
+    journal.decoded = rows.decoded;
+    let mut live = Rows::new();
+    for (key, (seq, value, final_log)) in rows.rows {
+        journal.last = journal.last.max(seq);
+        if final_log {
+            journal.keys.push((seq, key.clone()));
+        }
+        if let Some(value) = value { live.insert(key, value); }
+    }
+    Ok((live, journal))
 }

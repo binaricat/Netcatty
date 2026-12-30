@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                     else:
                         out.write("\n[features]\nnew = []\n")
                 self.assertNotEqual(before, self.key("2.0.1"))
+
+    def test_preview_reuse_requires_matching_build_inputs(self):
+        build = (Path(__file__).resolve().parents[2] / ".github/workflows/build.yml").read_text()
+        paths = build.split("git ls-tree HEAD -- ", 1)[1].split(" |", 1)[0].split()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root).strip()
+
+        def snapshot():
+            git("add", ".")
+            return git("ls-tree", git("write-tree").decode(), "--", *paths)
+
+        git("init", "-q")
+        self.key("2.0.1-rc.1")
+        previous = snapshot()
+        self.write("docs/guide.md", "new guide")
+        self.assertEqual(previous, snapshot())
+        self.key("2.0.1-rc.2")
+        current = snapshot()
+        self.assertNotEqual(previous, current)
+        for path in ("app/src/main.rs", "crates/netcatty-macos-recovery/src/main.rs", "app/assets/icon.svg",
+                     "shared/contextKeys.cjs", "packages/sponsors/initial.json",
+                     "scripts/packaging/linux-builder.sh", ".github/workflows/build.yml"):
+            with self.subTest(path=path):
+                self.write(path, "new input")
+                previous, current = current, snapshot()
+                self.assertNotEqual(previous, current)
 
     def test_package_triggers_and_warning_policy(self):
         root = Path(__file__).resolve().parents[2]

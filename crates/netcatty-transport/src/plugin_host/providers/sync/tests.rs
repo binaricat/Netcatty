@@ -182,6 +182,46 @@ async fn fixture(
 }
 
 #[tokio::test]
+async fn permission_modes_survive_restart_and_clear_only_the_installed_source() {
+    let (root, host, provider) = fixture("ask").await;
+    drop(provider);
+    drop(host);
+    let path = root.path().join("profile");
+    let db = rusqlite::Connection::open(path.join("plugins.sqlite")).unwrap();
+    // Desktop privateOwner(LOCAL_SOURCE, ID) and privateOwner(OFFICIAL_SOURCE, ID).
+    let local = format!("permission:source:25bf8e1a2393f1108d37029b3df5593236c755742ec93465bbafa9b290bddcf6:{ID}:provider.sync");
+    let official = format!("permission:source:6896191a14f6c66534bac457f50996b9330cd702cb6dbaae4c08d1d213e93d98:{ID}:provider.sync");
+    let read = |key: &str| db.query_row("SELECT value_json FROM plugin_host_preferences WHERE key=?", [key], |r| r.get::<_, String>(0));
+    assert_eq!(read(&local).unwrap(), "\"ask\"");
+    db.execute("INSERT INTO plugin_host_preferences VALUES(?, ?, 1)", [&official[..], "\"allow\""]).unwrap();
+    // Worker activation must enforce the mode before Settings ever lists packages.
+    let cold = Arc::new(DefaultPluginHostService::new(path.clone()));
+    let item = cold.providers("sync", "en").unwrap().pop().unwrap();
+    let session = cold.sync_session(&item).await.unwrap();
+    assert!(cold.permission_snapshot(ID, "1.0.0").unwrap().policies.iter()
+        .any(|p| p.permission == "provider.sync" && p.mode == "ask"));
+    drop(session);
+    drop(cold);
+    let host = DefaultPluginHostService::new(path);
+    host.list_installed().await.unwrap();
+    let snapshot = || host.permission_snapshot(ID, "1.0.0").unwrap();
+    let before = snapshot();
+    assert!(before.policies.iter().any(|p| p.permission == "provider.sync" && p.mode == "ask"));
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(host.set_permission_mode(ID, "provider.sync", "allow", &before.policy_revision).is_err());
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(snapshot(), before);
+    mode(&host, "deny");
+    assert!(host.set_permission_mode(ID, "provider.sync", "allow", &before.policy_revision).is_err());
+    host.uninstall_package(ID, false).await.unwrap();
+    assert_eq!(read(&local).unwrap(), "\"deny\"");
+    host.install_ncpkg(&root.path().join("bucket.ncpkg")).await.unwrap();
+    host.uninstall_package(ID, true).await.unwrap();
+    assert!(matches!(read(&local), Err(rusqlite::Error::QueryReturnedNoRows)));
+    assert_eq!(read(&official).unwrap(), "\"allow\"");
+}
+
+#[tokio::test]
 async fn all_operations_use_same_worker_across_inline_and_streamed_round_trips() {
     let (_root, host, item) = fixture("allow").await;
     let session = host.sync_session(&item).await.unwrap();

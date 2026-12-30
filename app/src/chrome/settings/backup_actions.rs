@@ -93,9 +93,7 @@ impl SettingsWindowView {
         match cleared {
             Some(Ok(_)) => {
                 self.state.pending_clear_backups = false;
-                self.state
-                    .sync_backups
-                    .retain(|backup| backup.is_electron());
+                self.state.sync_backups.clear();
                 crate::chrome::overlays::toast_success(
                     m.text("cloudSync.localBackups.clearSuccess"),
                     None,

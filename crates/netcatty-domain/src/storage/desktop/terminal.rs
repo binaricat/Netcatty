@@ -1,6 +1,5 @@
-//! First-run, read-only adoption of Electron's TerminalSettings. Do not run
-//! desktop default migrations against cloud imports or subsequent native loads.
-#[cfg(any(target_os = "linux", windows, test))]
+//! Read terminal settings directly from the installed profile.
+#[cfg(test)]
 use super::Db;
 use super::{DomainError, seed::Reader};
 use crate::{
@@ -11,8 +10,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 const TERMINAL: &str = "netcatty_term_settings_v1";
-const EXIT_MIGRATED: &str = "netcatty_term_auto_close_exit_migrated_v1";
-const SHIFT_MIGRATED: &str = "netcatty_term_shift_enter_newline_migrated_v1";
 
 pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), DomainError> {
     let Some(raw) = db.read(TERMINAL)? else { return Ok(()) };
@@ -55,27 +52,13 @@ pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Do
                 *flag = safe.into();
             }
         }
-        if let Some(rules) = fields.get_mut("keywordHighlightRules").and_then(Value::as_array_mut) {
-            rules.retain(|rule| {
-                let keep = crate::models::KeywordHighlightRule::deserialize(rule).is_ok();
-                if !keep { db.malformed(); }
-                keep
-            });
-        }
     }
-    // Match settingsStateDefaults.ts. A legacy materialized default should
-    // change once, while a user who chose it again keeps the explicit choice.
-    if fields.get("autoCloseOnExit") == Some(&Value::Bool(true))
-        && db.read(EXIT_MIGRATED)?.as_deref() != Some("true")
-    {
-        fields.remove("autoCloseOnExit");
-    }
-    if matches!(
-        fields.get("shiftEnterNewlineText").and_then(Value::as_str),
-        Some("\\n" | "\n")
-    ) && db.read(SHIFT_MIGRATED)?.as_deref() != Some("true")
-    {
-        fields.remove("shiftEnterNewlineText");
+    if let Some(rules) = fields.get_mut("keywordHighlightRules").and_then(Value::as_array_mut) {
+        rules.retain(|rule| {
+            let keep = crate::models::KeywordHighlightRule::deserialize(rule).is_ok();
+            if !keep { db.malformed(); }
+            keep
+        });
     }
     for (key, min, max) in [
         ("hibernateHiddenTabsDelaySec", 5., 600.),
@@ -111,7 +94,6 @@ pub(super) fn seed(db: &dyn Reader, settings: &mut AppSettings) -> Result<(), Do
     };
     normalize(&mut prefs);
     settings.terminal_settings = prefs;
-    settings.auto_close_on_exit_default_migrated = true;
     Ok(())
 }
 
@@ -119,12 +101,14 @@ fn normalize(prefs: &mut TerminalSettings) {
     let images = ImageOptions::read(&prefs.extras);
     let middle = prefs.middle_click_action();
     prefs.middle_click_behavior = middle.into();
-    // Unknown origin fields stay in the original desktop blob. Only carry
-    // extensions consumed by native settings into the syncable preferences.
+    // Keep the renderer choice portable even though GPUI draws natively.
     prefs.extras.retain(|key, _| {
         matches!(
             key.as_str(),
             "contextChipsEnabled"
+                | "rendererType"
+                | "hibernateReplayChunkBytes"
+                | "hibernatePreferWasmSerialize"
                 | "linkBrowser"
                 | "rightClickLongPressMenu"
                 | "systemManagerProcessRefreshInterval"
@@ -247,11 +231,10 @@ pub(super) fn seed_toolbar(
 
 // Read just the selected host. Do not enumerate Electron storage or copy
 // host-specific keys to the synced settings blob during startup.
-#[cfg(target_os = "macos")]
 impl crate::FileVaultStore {
     pub fn desktop_network_device_tip_seen(root: &std::path::Path, id: &str) -> Result<bool, DomainError> {
         let Some(data) = super::active(root) else { return Ok(false) };
-        read_device_tip(&data.db,id)
+        read_device_tip(data.db.as_ref(), id)
     }
 
     pub fn desktop_terminal_encoding(
@@ -264,7 +247,7 @@ impl crate::FileVaultStore {
         let Some(data) = super::active(root) else {
             return Ok(None);
         };
-        read_encoding(&data.db, key)
+        read_encoding(data.db.as_ref(), key)
     }
 }
 
@@ -281,7 +264,7 @@ fn read_encoding(db: &dyn Reader, key: &str) -> Result<Option<String>, DomainErr
     }))
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(super) fn recover_host_preferences(
     db: &Db,
     hosts: &[crate::models::Host],
@@ -293,7 +276,7 @@ pub(super) fn recover_host_preferences(
 
 /// Snapshot adapters cannot consult Electron on the next attach. Read only
 /// keys for imported hosts, leaving the syncable host charset untouched.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(test)]
 pub(super) fn seed_host_preferences(
     db: &dyn Reader,
     hosts: &[crate::models::Host],

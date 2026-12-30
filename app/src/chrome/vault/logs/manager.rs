@@ -296,7 +296,7 @@ fn row(
             })
             .hover(move |s| s.text_color(color).bg(color.alpha(0.1)))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(labels.text(hint)).build(w, cx)
+                netcatty_ui::controls::text_tooltip(labels.text(hint)).build(w, cx)
             })
             .child(
                 match (star, log.starred) {

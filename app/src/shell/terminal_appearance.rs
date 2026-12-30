@@ -804,11 +804,14 @@ mod unit_tests {
         assert!(rules.iter().any(|r| r.id == "host-rule"));
 
         let compiled = netcatty_terminal::compile_highlight_rules(&rules);
-        let row = "FAULT detected";
+        let row = "FAULT 1.1.1.1 /r/r/r/r https://www.example.com, aa:bb:cc:dd:ee:ff fe80::1 '/a b' version 1.2.3.4";
         let map: Vec<usize> = (0..=row.len()).collect();
         let ansi = vec![false; row.len()];
         let spans = netcatty_terminal::match_keyword_highlights_on_row(row, &map, &ansi, &compiled);
-        assert!(spans.iter().any(|s| s.col_start == 0 && s.col_end == 5));
+        assert_eq!(
+            spans.iter().map(|s| &row[s.col_start..s.col_end]).collect::<Vec<_>>(),
+            ["FAULT", "1.1.1.1", "/r/r/r/r", "https://www.example.com", "aa:bb:cc:dd:ee:ff", "fe80::1", "/a b"]
+        );
     }
 }
 

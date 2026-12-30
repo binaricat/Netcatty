@@ -73,7 +73,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
         })
     };
     let utility_trigger = |kind, id: &'static str, title: &'static str| {
-        trigger(kind).id(id).tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+        trigger(kind).id(id).tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title).build(w, cx))
     };
     let tier = classify_network_quality_tier(telemetry.rtt_ms);
     let rtt_display = telemetry
@@ -171,7 +171,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                 .min_w_0()
                 .flex_shrink(1.0)
                 .overflow_hidden()
-                .tooltip(move |window, cx| Tooltip::new(identity_tooltip.clone()).build(window, cx))
+                .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(identity_tooltip.clone()).build(window, cx))
                 .child(
                     div()
                         .w(px(REMOTE_DESKTOP_TOOLBAR_STATUS_DOT_SIZE))
@@ -290,7 +290,8 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                             NcButtonSize::Xs
                         })
                         .icon(IconName::Keyboard).gap_px(px(8.))
-                        .text_colors(if session_ui.grab.desired() {tokens.primary}else{muted},fg).active(session_ui.grab.desired())
+                        .when(!session_ui.grab.desired(), |btn| btn.text_colors(muted, fg))
+                        .active(session_ui.grab.desired())
                         .disabled(grab_disabled)
                         .on_click(move |_, w, cx| {
                             // Keep subsequent keystrokes on the desktop after either toggle.
@@ -350,7 +351,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                     }
                     trigger(RemoteDesktopToolbarPopover::SpecialKeys)
                         .id("rd-send-keys-tip")
-                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx))
                         .child(btn)
                 })
                 // Display stays available even at the narrow breakpoint.
@@ -389,7 +390,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                     }
                     trigger(RemoteDesktopToolbarPopover::Display)
                         .id("rd-display-tip")
-                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx))
                         .child(btn)
                 })
                 // RDP-ONLY Active Monitor Switcher segmented pill (`All` / `1` / `2`...)
@@ -590,7 +591,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                     }
                     this.child(trigger(RemoteDesktopToolbarPopover::SharedFolders)
                         .id("rd-folder-tip")
-                        .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title).build(w, cx))
                         .child(btn))
                 })
                 // RDP-ONLY Audio popover trigger
@@ -689,7 +690,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                         .child(netcatty_ui::agent_icon::plain("catty",13.,tokens.primary.alpha(0.85)))
                         .when(!compact_labels,|d|d.child("Catty"))
                         .when(ai_state.ai_read_blocked,|d|d.child(Icon::new(IconName::ShieldAlert).size(px(11.)).text_color(rgb(AMBER_500))))
-                        .tooltip(move|w,cx|gpui_kit::component::tooltip::Tooltip::new(label.text("ai.vision.captureFullAndAsk")).build(w,cx))
+                        .tooltip(move|w,cx|netcatty_ui::controls::text_tooltip(label.text("ai.vision.captureFullAndAsk")).build(w,cx))
                         .when(!connected,|d|d.opacity(0.5))
                         .when(connected,|d| d.cursor_pointer().focusable().tab_index(0).hover(move|s|s.text_color(fg))
                             .on_click(cx.listener(move |view, _, w, cx|capture_ai(view,RemoteDesktopAction::AttachScreenToAi{session_id:sid_ai.clone(),crop:None},w,cx)))
@@ -716,7 +717,7 @@ pub(super) fn render_remote_desktop_toolbar<V: 'static>(
                                 .hover(|h| h.bg(rgb(ROSE_500).alpha(0.12)).text_color(rgb(ROSE_500)))
                                 .on_click(cx.listener(move |v,_,w,cx| cb(v,RemoteDesktopAction::ToggleRecording,w,cx))))
                         .when(!enabled,|b| b.opacity(0.5))
-                        .tooltip(move |w,cx| Tooltip::new(title.clone()).build(w,cx))
+                        .tooltip(move |w,cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w,cx))
                         .child(Icon::new(IconName::Circle).size(px(12.))))
                 })
                 .when(is_recording || stopping_recording, |bar| {

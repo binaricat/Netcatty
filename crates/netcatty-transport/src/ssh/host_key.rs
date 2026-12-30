@@ -1,14 +1,6 @@
 use super::*;
 
-/// Canonical `(host, port, key_type)` key matching OpenSSH `known_hosts` semantics.
-pub fn normalize_known_host_key(hostname: &str, port: u16, key_type: &str) -> (String, u16, String) {
-    let trimmed = hostname.trim().trim_start_matches('[').trim_end_matches(']');
-    (
-        trimmed.to_ascii_lowercase(),
-        port,
-        key_type.trim().to_ascii_lowercase(),
-    )
-}
+pub use netcatty_domain::credentials::normalize_known_host_key;
 
 /// Format an OpenSSH-style host identifier (`host` for port 22, `[host]:port` otherwise).
 pub fn format_known_host_id(hostname: &str, port: u16) -> String {
@@ -37,6 +29,10 @@ pub fn normalize_known_host_hostname(hostname: &str) -> String {
 pub trait HostKeyStore: Send + Sync {
     fn lookup(&self, hostname: &str, port: u16, key_type: &str) -> Option<KnownHostRecord>;
     fn save(&self, record: KnownHostRecord);
+    /// Conflicting local history cannot be trusted or treated as first contact.
+    fn has_conflict(&self, _hostname: &str, _port: u16, _key_type: &str) -> bool {
+        false
+    }
     fn records_for_reuse(&self) -> Vec<KnownHostRecord> {
         Vec::new()
     }
@@ -429,12 +425,20 @@ fn plan_with_defaults(config: &SshConnectConfig, discover: impl FnOnce() -> Vec<
             }
         }
         SshAuthMethod::Key | SshAuthMethod::Certificate => {
+            // Give an opted-in agent a chance before prompting for the file passphrase.
+            let agent_first = cfg!(target_os = "macos") && config.use_ssh_agent
+                && config.auth_method == SshAuthMethod::Key
+                && config.keys.iter().any(|key| key.private_key_path.is_some())
+                && config.add_keys_to_agent == Some(true) && config.use_keychain == Some(true);
+            if agent_first {
+                steps.push(AuthStep::SshAgent);
+            }
             for (idx,key) in config.keys.iter().enumerate() {
                 if key.private_key_pem.is_some() || key.private_key_path.is_some() {
                     steps.push(AuthStep::ConfiguredKey(idx));
                 }
             }
-            if config.use_ssh_agent {
+            if config.use_ssh_agent && !agent_first {
                 steps.push(AuthStep::SshAgent);
             }
         }
@@ -528,4 +532,3 @@ pub fn is_totp_prompt(prompt: &str) -> bool {
 // ---------------------------------------------------------------------------
 // russh Client Handler (HostKey Pinning, Disconnect Broadcast, Remote Forward)
 // ---------------------------------------------------------------------------
-

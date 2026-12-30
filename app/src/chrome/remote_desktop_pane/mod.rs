@@ -42,7 +42,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -60,7 +59,7 @@ use parking_lot::RwLock;
 use crate::chrome::distro_avatar::{AvatarSize, render_distro_badge};
 use crate::chrome::protocol_visuals::{
     AMBER_400, AMBER_500, BLUE_500, EMERALD_400, EMERALD_500, ROSE_500, SKY_400,
-    TEAL_500, render_protocol_badge, render_protocol_icon,
+    TEAL_500, protocol_colors, render_protocol_icon,
 };
 use crate::model::{HostEntry, HostProtocol, SessionStatus, TERMINAL_TOPBAR_HEIGHT, WorkTabItem};
 use crate::runtime::rdp_vnc_runtime::{DesktopSurface, PendingCertificatePrompt, RemoteDesktopSnapshot};

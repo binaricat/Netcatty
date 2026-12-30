@@ -106,36 +106,26 @@ pub(super) fn render_known_hosts_header<V: 'static>(
         );
     netcatty_ui::vault::vault_toolbar(ui.border)
         .id("kh-page-header")
-        // Left/middle: Real NcInput search + segmented tabs
+        // Let the toolbar wrap the tabs together with the other controls.
         .child(
             div()
+                .id("kh-search-box")
                 .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
+                .min_w(px(160.0))
+                .max_w(px(320.0))
                 .child(
-                    div()
-                        .id("kh-search-box")
-                        .flex_1()
-                        .min_w(px(160.0))
-                        .max_w(px(320.0))
-                        .child(
-                            VaultLiveInput::new(
-                                search_key,
-                                state.search_query.clone(),
-                                search_placeholder,
-                                &ui,
-                            )
-                            .size(NcInputSize::VaultSearch)
-                            .cleanable(true)
-                            .on_change(search_on_change),
-                        ),
-                )
-                .child(tabs),
+                    VaultLiveInput::new(
+                        search_key,
+                        state.search_query.clone(),
+                        search_placeholder,
+                        &ui,
+                    )
+                    .size(NcInputSize::VaultSearch)
+                    .cleanable(true)
+                    .on_change(search_on_change),
+                ),
         )
+        .child(tabs)
         // View Mode + Sort icon buttons (`KnownHostsManager.tsx:677-715`)
         .child(
             div()

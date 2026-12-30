@@ -722,7 +722,7 @@ pub(super) fn render_ssh_credential_picker_section<V: 'static>(input_owner: gpui
                         div()
                             .id("ssh-cred-local-browse-wrap")
                             .tooltip(|window, cx| {
-                                Tooltip::new(netcatty_ui::i18n::Messages::current(cx).text("hostDetails.credential.browseKeyFile")).build(window, cx)
+                                netcatty_ui::controls::text_tooltip(netcatty_ui::i18n::Messages::current(cx).text("hostDetails.credential.browseKeyFile")).build(window, cx)
                             })
                             .child(
                                 NcButton::new("ssh-cred-local-browse", ui)

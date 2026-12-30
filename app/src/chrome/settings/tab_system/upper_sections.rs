@@ -56,6 +56,7 @@ pub(in crate::chrome::settings) fn render_system_tab(
 
     let temp_dir_display = view.state.temp_dir_path.display().to_string();
     let app_lock_active = view.state.app_lock_enabled;
+    let has_password = view.settings_runtime.as_ref().is_some_and(|sr| sr.app_lock_verifier().is_some());
     let app_lock_timeout_str = view.state.app_lock_timeout_minutes.to_string();
 
     let root = div()
@@ -158,82 +159,36 @@ pub(in crate::chrome::settings) fn render_system_tab(
         .child(section_block(
             &tokens,
             messages.text("settings.appLock.title"),
-            setting_card(
-                &tokens,
-                {
-                    let mut rows = vec![
-                        setting_row(
-                            &tokens,
-                            messages.text("settings.appLock.enable"),
-                            Some(if app_lock_active {
-                                messages.text("settings.appLock.enabledStatus")
-                            } else {
-                                messages.text("settings.appLock.description")
-                            }),
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    NcBadge::new(
-                                        messages.text(if app_lock_active { "common.enabled" } else { "common.disabled" }),
-                                        &ui,
-                                    )
-                                    .variant(if app_lock_active {
-                                        NcBadgeVariant::Success
-                                    } else {
-                                        NcBadgeVariant::Secondary
-                                    }),
-                                )
-                                .when(!app_lock_active, |el| {
-                                    el.child(
-                                        NcButton::new("sys-applock-setup-btn", &ui)
-                                            .variant(NcButtonVariant::Default)
-                                            .size(NcButtonSize::Compact)
-                                            .icon(IconName::Lock)
-                                            .label(messages.text("settings.appLock.setupTitle"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                open_app_lock_dialog(
-                                                    this,
-                                                    AppLockDialogMode::Setup,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                })
-                                .when(app_lock_active, |el| {
-                                    el.child(
-                                        NcButton::new("sys-applock-change-btn", &ui)
-                                            .variant(NcButtonVariant::Outline)
-                                            .size(NcButtonSize::Compact)
-                                            .label(messages.text("settings.appLock.changePasswordTitle"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                open_app_lock_dialog(
-                                                    this,
-                                                    AppLockDialogMode::Change,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        NcButton::new("sys-applock-disable-btn", &ui)
-                                            .variant(NcButtonVariant::Destructive)
-                                            .size(NcButtonSize::Compact)
-                                            .label(messages.text("settings.appLock.disable"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                open_app_lock_dialog(
-                                                    this,
-                                                    AppLockDialogMode::Disable,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                }),
-                        ).at_setting("system-app-lock", view, cx),
+            div().flex().flex_col().gap(px(24.)).child(setting_card(&tokens, {
+                let mut rows = Vec::new();
+                if !has_password {
+                    rows.push(setting_row(
+                        &tokens,
+                        messages.text("settings.appLock.setupTitle"),
+                        Some(messages.text("settings.appLock.setupDescription")),
+                        NcButton::new("sys-applock-setup-btn", &ui)
+                            .size(NcButtonSize::Sm)
+                            .label(messages.text("settings.appLock.savePassword"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                open_app_lock_dialog(this, AppLockDialogMode::Setup, window, cx);
+                            })),
+                    ).at_setting("system-app-lock", view, cx));
+                } else {
+                    rows.push(setting_row(
+                        &tokens,
+                        messages.text("settings.appLock.manageTitle"),
+                        Some(messages.text(if app_lock_active {
+                            "settings.appLock.enabledStatus"
+                        } else {
+                            "settings.appLock.disabledStatus"
+                        })),
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if app_lock_active { ui.emerald() } else { tokens.muted_foreground })
+                            .child(messages.text(if app_lock_active { "common.enabled" } else { "common.disabled" })),
+                    ).at_setting("system-app-lock", view, cx));
+                    rows.push(
                         setting_row(
                             &tokens,
                             messages.text("settings.appLock.timeout"),
@@ -251,86 +206,76 @@ pub(in crate::chrome::settings) fn render_system_tab(
                                     ("30", messages.text("settings.appLock.timeout.30")),
                                     ("60", messages.text("settings.appLock.timeout.60")),
                                 ],
-                                150.0,
+                                144.0,
                                 |this, chosen, _, cx| {
                                     if let Some(mins) =
                                         app_lock_timeout_minutes_from_str(chosen.as_ref())
                                     {
+                                        let Some(sr) = this.settings_runtime.as_mut() else { return };
+                                        if let Err(error) = sr.set_lock_timeout(mins) {
+                                            crate::chrome::overlays::toast_error(error.to_string(), None);
+                                            return;
+                                        }
                                         this.state.app_lock_timeout_minutes = mins;
-                                        this.persist_settings(&*cx);
-                                        if let Some(sr)=this.settings_runtime.as_ref(){cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(sr.root_dir().into()));}
+                                        cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(sr.root_dir().into()));
                                     }
                                 },
                                 cx,
                             ),
                         ).at_setting("system-app-lock-timeout", view, cx),
-                    ];
-                    let bio_label = view
-                        .state
-                        .system_unlock_label
-                        .as_deref()
-                        .unwrap_or("Biometric unlock");
-                    if view.state.system_unlock_supported && view.state.system_unlock_available {
-                        let title=messages.format("settings.appLock.systemUnlock.label",&[("label",bio_label)]);
-                        let desc = if app_lock_active {
-                            messages.format("settings.appLock.systemUnlock.desc",&[("label",bio_label)])
+                    );
+                    let state = &view.state;
+                    if let Some(label) = state.system_unlock_label.as_deref().filter(|label| {
+                        !label.is_empty() && state.system_unlock_supported
+                            && (state.system_unlock_available || state.system_unlock_enabled)
+                    }) {
+                        let args = &[("label", label)];
+                        let desc = messages.format(if state.system_unlock_available {
+                            "settings.appLock.systemUnlock.desc"
                         } else {
-                            messages.text("settings.appLock.enableAfterPassword").to_string()
-                        };
+                            "settings.appLock.systemUnlock.unavailableDesc"
+                        }, args);
                         rows.push(setting_row(
                             &tokens,
-                            title,
+                            messages.format("settings.appLock.systemUnlock.label", args),
                             Some(desc.as_str()),
-                            div()
-                                .id("sys-system-unlock-wrap")
-                                .debug_selector(|| "sys-system-unlock-wrap".into())
-                                .when(!app_lock_active || view.state.system_unlock_busy, |el| el.opacity(0.5))
-                                .child(render_toggle(
-                                    "sys-system-unlock",
-                                    &tokens,
-                                    app_lock_active && view.state.system_unlock_enabled,
-                                    |this, _, cx| {
-                                        if this.state.app_lock_enabled {
-                                            this.toggle_system_unlock(cx);
-                                        }
-                                    },
-                                    cx,
-                                )),
+                            render_toggle("sys-system-unlock", &tokens, state.system_unlock_enabled,
+                                |this, _, cx| this.toggle_system_unlock(cx), cx)
+                                .disabled(state.system_unlock_busy || !app_lock_active),
                         ));
-                        if app_lock_active && view.state.system_unlock_enabled {
-                            let auto_desc = messages.format("settings.appLock.systemUnlock.autoPrompt.desc",&[("label",bio_label)]);
-                            rows.push(setting_row(
-                                &tokens,
-                                messages.format("settings.appLock.systemUnlock.autoPrompt.label",&[("label",bio_label)]),
-                                Some(auto_desc.as_str()),
-                                render_toggle(
-                                    "sys-system-unlock-auto-prompt",
-                                    &tokens,
-                                    view.state.system_unlock_auto_prompt_enabled,
-                                    |this, _, cx| {
-                                        this.toggle_system_unlock_auto_prompt(cx);
-                                    },
-                                    cx,
-                                ),
-                            ));
-                        }
-                    } else {
-                        let status_text = if view.state.system_unlock_supported {
-                            "Unavailable"
-                        } else {
-                            "Not supported"
-                        };
                         rows.push(setting_row(
                             &tokens,
-                            "Biometric unlock",
-                            Some("Touch ID or Windows Hello is not available on this platform."),
-                            div()
-                                .id("sys-system-unlock-unsupported")
-                                .debug_selector(|| "sys-system-unlock-unsupported".into())
-                                .child(
-                                    NcBadge::new(status_text, &ui)
-                                        .variant(NcBadgeVariant::Secondary),
-                                ),
+                            messages.format("settings.appLock.systemUnlock.autoPrompt.label", args),
+                            Some(&messages.format("settings.appLock.systemUnlock.autoPrompt.desc", args)),
+                            render_toggle("sys-system-unlock-auto-prompt", &tokens, state.system_unlock_auto_prompt_enabled,
+                                |this, _, cx| this.toggle_system_unlock_auto_prompt(cx), cx)
+                                .disabled(state.system_unlock_busy || !state.system_unlock_enabled || !state.system_unlock_available),
+                        ));
+                    }
+                    rows.push(setting_row(
+                        &tokens,
+                        messages.text("settings.appLock.changePasswordTitle"),
+                        Some(messages.text("settings.appLock.changePasswordDescription")),
+                        NcButton::new("sys-applock-change-btn", &ui)
+                            .variant(NcButtonVariant::Outline)
+                            .size(NcButtonSize::Sm)
+                            .label(messages.text("settings.appLock.replacePassword"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                open_app_lock_dialog(this, AppLockDialogMode::Change, window, cx);
+                            })),
+                    ));
+                    if app_lock_active {
+                        rows.push(setting_row(
+                            &tokens,
+                            messages.text("settings.appLock.disableTitle"),
+                            Some(messages.text("settings.appLock.disableDescription")),
+                            NcButton::new("sys-applock-disable-btn", &ui)
+                                .variant(NcButtonVariant::Destructive)
+                                .size(NcButtonSize::Sm)
+                                .label(messages.text("settings.appLock.disable"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    open_app_lock_dialog(this, AppLockDialogMode::Disable, window, cx);
+                                })),
                         ));
                     }
                     if let Some(ref err) = view.state.system_unlock_error {
@@ -340,7 +285,11 @@ pub(in crate::chrome::settings) fn render_system_tab(
                                 .py(px(6.0))
                                 .text_size(px(12.0))
                                 .text_color(tokens.destructive)
-                                .child(format!("Biometric unlock error: {err}"))
+                                .child(messages.text(match err.as_str() {
+                                    "locked" => "settings.appLock.systemUnlock.locked",
+                                    "incorrect" => "settings.appLock.validation.incorrect",
+                                    _ => "settings.appLock.systemUnlock.unavailable",
+                                }))
                                 .into_any_element(),
                         );
                     }
@@ -355,9 +304,10 @@ pub(in crate::chrome::settings) fn render_system_tab(
                                 .into_any_element(),
                         );
                     }
-                    rows
-                },
-            ),
+                }
+                rows
+            })).child(div().text_size(px(12.)).text_color(tokens.muted_foreground)
+                .child(messages.text("settings.appLock.localOnlyHint"))),
         ))
         .child(super::protection::section(view,cx).at_setting("system-credentials", view, cx))
         // Crash Logs (Electron SettingsSystemTab.tsx:996-1112, settings-307..309)
@@ -659,4 +609,3 @@ pub(in crate::chrome::settings) fn render_system_tab(
     ;
     attach_system_tab_lower_sections(root, view, &tokens, &ui, messages, window, &temp_dir_display, unregistered, cx)
 }
-

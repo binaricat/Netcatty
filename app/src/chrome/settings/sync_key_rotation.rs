@@ -66,7 +66,7 @@ impl SettingsWindowView {
             match self
                 .vault_runtime
                 .as_ref()
-                .map(|vault| vault.cloud_payload())
+                .map(|vault| vault.cloud_payload_with_chats(self.state.sync_chat_history))
                 .transpose()
             {
                 Ok(Some(payload)) => Some(payload),

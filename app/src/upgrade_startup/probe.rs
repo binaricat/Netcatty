@@ -3,7 +3,7 @@ use crate::runtime::settings_runtime::SettingsRuntime;
 use crate::*;
 use gpui_kit::test::TestWindowExt;
 use std::sync::OnceLock;
-use std::{env, fs, io::Write, os::unix::fs::PermissionsExt, process, time::Duration};
+use std::{env, fs, io::{Read, Write}, os::{fd::OwnedFd, unix::net::UnixStream}, process, time::Duration};
 static BASE: OnceLock<std::path::PathBuf> = OnceLock::new();
 static COMMITTED: OnceLock<std::time::Instant> = OnceLock::new();
 
@@ -66,7 +66,7 @@ fn serve(listener: &std::net::TcpListener, state: &std::path::Path, count: &mut 
         assert!(headers
             .iter()
             .any(|s| s.eq_ignore_ascii_case("Accept: application/vnd.github.v3+json")));
-        assert!(state.join("healthy").is_dir());
+        assert!(fs::read_to_string(state.join("events")).unwrap().contains("committed true false"));
         *count += 1;
         println!("{request} healthy=true count={count}");
         let body = r#"{"tag_name":"v1.0.0","assets":[]}"#;
@@ -84,9 +84,9 @@ pub(crate) fn event(name: &str) -> bool {
     let Some(base) = BASE.get() else {
         return false;
     };
-    let healthy = base.join(".netcatty-upgrade/healthy").is_dir();
+    let healthy = !super::pending();
     if name == "committed" {
-        assert!(healthy && !super::pending());
+        assert!(healthy);
         COMMITTED.set(std::time::Instant::now()).unwrap();
     }
     let mut out = fs::OpenOptions::new()
@@ -142,15 +142,9 @@ pub(crate) fn run() {
             .unwrap();
         let home = tmp.path().canonicalize().unwrap();
         let base = home.join("Library/Application Support");
-        let state = base.join(".netcatty-upgrade");
-        for name in ["netcatty", "netcatty-gpui"] {
-            for prefix in ["", ".netcatty-upgrade/prepared"] {
-                let dir = base.join(prefix).join(name);
-                fs::create_dir_all(&dir).unwrap();
-                fs::write(dir.join("sentinel"), name).unwrap();
-                fs::write(dir.join("latest"), format!("before-swap:{name}")).unwrap();
-            }
-        }
+        let profile = base.join("netcatty");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("sentinel"), "original").unwrap();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut cmd = process::Command::new(env::current_exe().unwrap());
@@ -165,7 +159,7 @@ pub(crate) fn run() {
             .current_dir(&home)
             .env("HOME", &home)
             .env("TMPDIR", home.join("tmp"))
-            .env("NETCATTY_UI_TEST_PROFILE", base.join("netcatty-gpui"))
+            .env("NETCATTY_UI_TEST_PROFILE", &profile)
             .args(["--upgrade-window-probe", case]);
         use std::os::unix::process::CommandExt;
         if system {
@@ -177,9 +171,15 @@ pub(crate) fn run() {
         cmd.process_group(0);
         let interactive = system || matches!(case, "exit" | "manual");
         let timeout = if case == "timeout" { 5 } else { 35 };
-        let (status, count) = run_worker(&mut cmd, &listener, &state, timeout, interactive);
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        if case == "commit" {
+            reader.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        cmd.stdin(OwnedFd::from(writer));
+        let (status, count) = run_worker(&mut cmd, &listener, &base, timeout, interactive);
+        cmd.stdin(process::Stdio::null());
         if interactive {
-            let disk = SettingsRuntime::open_in_dir(base.join("netcatty-gpui")).unwrap();
+            let disk = SettingsRuntime::open_in_dir(profile.clone()).unwrap();
             println!(
                 "{case}: automatic={} checked={}",
                 disk.automatic_updates(),
@@ -190,7 +190,6 @@ pub(crate) fn run() {
         }
         println!("{case}: HTTP requests={count}");
         assert_eq!(count, usize::from(matches!(case, "success" | "manual")) + usize::from(signed_run()));
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let events = fs::read_to_string(base.join("events")).unwrap();
         println!("{case} {status}: {events:?}");
         let success = matches!(case, "success" | "disable" | "exit" | "manual");
@@ -237,31 +236,19 @@ pub(crate) fn run() {
                 assert!(base.join("stalled").exists());
             }
         }
-        // Lose the supervisor as well: the next candidate must recover before opening.
-        if case == "timeout" {
-            assert_eq!(cmd.status().unwrap().code(), Some(1));
-            assert!(state.join("failed").is_dir());
-        }
-        let mut rollback = false;
-        upgrade_macos::after_exit(&base, || {
-            rollback = true;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(rollback, !success);
-        if !success {
-            assert_eq!(cmd.status().unwrap().code(), Some(1));
-            assert_eq!(fs::read_to_string(base.join("events")).unwrap(), events);
-        } else {
+        let mut response = [0];
+        assert_eq!(reader.read(&mut response).unwrap(), usize::from(success));
+        if success {
+            assert_eq!(response, *b"1");
             cmd.arg("reopen");
             if interrupted_run() {
                 cmd.env("NC_PROBE_RETRY", "1");
-                let (status, count) = run_worker(&mut cmd, &listener, &state, 35, true);
+                let (status, count) = run_worker(&mut cmd, &listener, &base, 35, true);
                 assert!(status.success());
                 assert_eq!(count, 1);
                 cmd.env_remove("NC_PROBE_RETRY");
             }
-            let (status, count) = run_worker(&mut cmd, &listener, &state, 35, interactive);
+            let (status, count) = run_worker(&mut cmd, &listener, &base, 35, interactive);
             assert_eq!(count, 0);
             assert!(status.success());
             if interrupted_run() {
@@ -276,33 +263,14 @@ pub(crate) fn run() {
                 .unwrap()
                 .contains("reopened true false\n"));
             if system || matches!(case, "manual" | "exit") {
-                let disk = SettingsRuntime::open_in_dir(base.join("netcatty-gpui")).unwrap();
+                let disk = SettingsRuntime::open_in_dir(profile.clone()).unwrap();
                 assert_eq!(disk.automatic_updates(), case != "manual");
                 assert_eq!(disk.last_release_check().is_some(), case != "exit");
             }
             println!("{case}: cold reopen verified");
         }
-        for name in ["netcatty", "netcatty-gpui"] {
-            let live = base.join(name);
-            assert_eq!(
-                fs::read_to_string(live.join("latest")).unwrap(),
-                format!("before-swap:{name}")
-            );
-            let candidate = if success {
-                live.clone()
-            } else {
-                assert!(!live.join("candidate-only").exists());
-                state.join(format!("failed/{name}.rejected"))
-            };
-            assert_eq!(
-                fs::read_to_string(candidate.join("candidate-only")).unwrap(),
-                format!("pending:{name}")
-            );
-            assert_eq!(
-                fs::read_to_string(base.join(name).join("sentinel")).unwrap(),
-                if success { "new" } else { name }
-            );
-        }
+        assert_eq!(fs::read_to_string(profile.join("sentinel")).unwrap(), "original");
+        assert!(!base.join(".netcatty-upgrade").exists());
     }
 }
 
@@ -318,29 +286,12 @@ fn child(case: String) {
     assert_eq!(dirs::data_dir().unwrap(), base);
     assert_eq!(
         env::var_os("NETCATTY_UI_TEST_PROFILE").unwrap(),
-        base.join("netcatty-gpui")
+        base.join("netcatty")
     );
     BASE.set(base.clone()).unwrap();
-    super::begin_or_exit(
-        || upgrade_macos::recover_before_open().map_err(|reason| format!("{reason:?}")),
-        upgrade_macos::is_pending,
-        upgrade_failed,
-    );
     let reopen = env::args().nth(3).as_deref() == Some("reopen");
+    if !reopen { super::begin(); }
     assert_eq!(super::pending(), !reopen);
-    for name in ["netcatty", "netcatty-gpui"] {
-        let live = base.join(name);
-        assert_eq!(
-            fs::read_to_string(live.join("latest")).unwrap(),
-            format!("before-swap:{name}")
-        );
-        if reopen {
-            assert_eq!(fs::read_to_string(live.join("sentinel")).unwrap(), "new");
-        } else {
-            fs::write(live.join("sentinel"), "pending").unwrap();
-            fs::write(live.join("candidate-only"), format!("pending:{name}")).unwrap();
-        }
-    }
     let system = env::var_os("NC_PROBE_SYSTEM_INPUT").is_some();
     let retry = reopen && interrupted_run() && env::var_os("NC_PROBE_RETRY").is_some();
     let visible = retry || (!reopen && (system || matches!(case.as_str(), "manual" | "exit")));
@@ -350,7 +301,7 @@ fn child(case: String) {
         signed::register();
     }
     if visible && !reopen {
-        SettingsRuntime::open_in_dir(base.join("netcatty-gpui")).unwrap().update_settings(|cfg| {
+        SettingsRuntime::open_in_dir(base.join("netcatty")).unwrap().update_settings(|cfg| {
             cfg.extras.insert("systemPrefs".into(), serde_json::json!({"globalHotkeyEnabled":false,"showTrayIcon":system,"autoUpdateEnabled":true}));
         }).unwrap();
     }
@@ -393,7 +344,6 @@ fn child(case: String) {
                         if reopen {
                             event("reopened");
                             if retry {
-                                assert!(base.join(".netcatty-upgrade/healthy").is_dir());
                                 COMMITTED.set(std::time::Instant::now()).unwrap();
                                 return;
                             }
@@ -407,17 +357,9 @@ fn child(case: String) {
                                     std::thread::park();
                                 }
                             }
-                            "commit" => fs::set_permissions(
-                                base.join(".netcatty-upgrade"),
-                                fs::Permissions::from_mode(0o500),
-                            )
-                            .unwrap(),
                             _ => (),
                         }
                         shell.finish_upgrade(window, cx);
-                        for name in ["netcatty", "netcatty-gpui"] {
-                            fs::write(base.join(name).join("sentinel"), "new").unwrap();
-                        }
                     });
                 })
                 .unwrap();
@@ -440,7 +382,7 @@ fn child(case: String) {
                         }
                         cx.background_executor().timer(Duration::from_secs(8)).await;
                         let disk =
-                            SettingsRuntime::open_in_dir(base.join("netcatty-gpui")).unwrap();
+                            SettingsRuntime::open_in_dir(base.join("netcatty")).unwrap();
                         assert!(!disk.automatic_updates());
                         assert_eq!(disk.last_release_check().is_some(), retry);
                         settings
@@ -516,7 +458,7 @@ fn child(case: String) {
                 }
                 if case == "disable" {
                     let mut disk = crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(
-                        base.join("netcatty-gpui"),
+                        base.join("netcatty"),
                     )
                     .unwrap();
                     disk.update_settings(|cfg| {
@@ -530,7 +472,7 @@ fn child(case: String) {
                 }
                 cx.background_executor().timer(Duration::from_secs(8)).await;
                 let disk = crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(
-                    base.join("netcatty-gpui"),
+                    base.join("netcatty"),
                 )
                 .unwrap();
                 assert_eq!(disk.last_release_check().is_some(), case != "disable");

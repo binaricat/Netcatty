@@ -280,7 +280,7 @@ pub(super) fn render_vault_hosts_header<V: 'static>(
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .tooltip(|window, cx| Tooltip::new(crate::chrome::i18n::Messages::current(cx).text("vault.hosts.multiSelect")).build(window, cx))
+                        .tooltip(|window, cx| netcatty_ui::controls::text_tooltip(crate::chrome::i18n::Messages::current(cx).text("vault.hosts.multiSelect")).build(window, cx))
                         .when(props.multi_select_mode, |this| {
                             this.bg(secondary_btn_hover).text_color(fg)
                         })

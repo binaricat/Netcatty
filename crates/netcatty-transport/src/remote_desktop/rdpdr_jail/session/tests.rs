@@ -309,6 +309,19 @@ fn wildcard_and_subdirectory_enumeration_skips_symlinks() {
     assert_eq!(collect_names(&mut s, sub_id, "\\*"), vec!["nested.txt"]);
 }
 
+fn mk_header(device: u32, file: u32, major: u32) -> DeviceIoRequest {
+    let raw: Vec<_> = [device, file, 50, major, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    DeviceIoRequest::decode(&mut ReadCursor::new(&raw)).unwrap()
+}
+
+fn pdu_status(pdu: &ironrdp_rdpdr::pdu::RdpdrPdu) -> u32 {
+    let bytes = ironrdp_core::encode_vec(pdu).unwrap();
+    u32::from_le_bytes(bytes[12..16].try_into().unwrap())
+}
+
 #[test]
 fn volume_info_flush_and_set_information_rename_delete_truncate() {
     use ironrdp_rdpdr::pdu::RdpdrPdu;
@@ -325,14 +338,6 @@ fn volume_info_flush_and_set_information_rename_delete_truncate() {
     let mut s = Session::default();
     let rw = s.grant(tmp.path(), Access::ReadWrite).unwrap();
     let ro = s.grant(tmp.path(), Access::ReadOnly).unwrap();
-
-    let mk_header = |device: u32, file: u32, major: u32| -> DeviceIoRequest {
-        let raw: Vec<_> = [device, file, 50, major, 0]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        DeviceIoRequest::decode(&mut ReadCursor::new(&raw)).unwrap()
-    };
 
     // QueryVolumeInformation on all 5 classes
     for lvl in [
@@ -370,11 +375,6 @@ fn volume_info_flush_and_set_information_rename_delete_truncate() {
         panic!("expected flush response");
     };
     assert_eq!(flush_resp.device_io_response.io_status, NtStatus::SUCCESS);
-
-    let pdu_status = |pdu: &RdpdrPdu| -> u32 {
-        let bytes = ironrdp_core::encode_vec(pdu).unwrap();
-        u32::from_le_bytes(bytes[12..16].try_into().unwrap())
-    };
 
     // Basic info succeeds on RW
     let basic_req =
@@ -474,6 +474,39 @@ fn permission_change_keeps_original_root_and_invalidates_previous_handles() {
 }
 
 #[test]
+fn directory_delete_on_close_reports_failure_and_allows_an_open_mkdir_handle() {
+    use ironrdp_rdpdr::pdu::efs::{
+        FileDispositionInformation, FileInformationClass, ServerDriveSetInformationRequest,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    let rw = s.grant(tmp.path(), Access::ReadWrite).unwrap();
+    let mkdir = handle(&mut s, open(rw, "sub", true, 0x21));
+    let remove_dir = |s: &mut Session| {
+        let dir = handle(s, open(rw, "sub", false, 0x20));
+        let disposition = ServerDriveIoRequest::ServerDriveSetInformationRequest(
+            ServerDriveSetInformationRequest {
+                device_io_request: mk_header(rw, dir, 6),
+                set_buffer: FileInformationClass::Disposition(FileDispositionInformation {
+                    delete_pending: 1,
+                }),
+            },
+        );
+        assert_eq!(pdu_status(&s.response(disposition).unwrap()), 0);
+        pdu_status(&s.response(request(rw, dir, 2, &[0; 32])).unwrap())
+    };
+    let child = tmp.path().join("sub/child");
+    fs::write(&child, b"keep").unwrap();
+    assert_eq!(remove_dir(&mut s), super::super::STATUS_ACCESS_DENIED);
+    assert_eq!(fs::read(&child).unwrap(), b"keep");
+    fs::remove_file(child).unwrap();
+    assert_eq!(remove_dir(&mut s), 0);
+    // Windows may defer removal until the last handle closes.
+    s.dispatch(request(rw, mkdir, 2, &[0; 32])).unwrap();
+    assert!(!tmp.path().join("sub").try_exists().unwrap());
+}
+
+#[test]
 fn drive_metadata_matches_directory_queries_and_protects_file_length() {
     use ironrdp_rdpdr::pdu::{RdpdrPdu, efs::*};
     use std::time::{Duration, UNIX_EPOCH};
@@ -528,6 +561,32 @@ fn drive_metadata_matches_directory_queries_and_protects_file_length() {
             file_attributes: FileAttributes::FILE_ATTRIBUTE_NORMAL,
         })
     };
+    #[cfg(windows)]
+    {
+        let attributes = |id| {
+            let mut req = open(id, "\\.work", false, 0);
+            if let ServerDriveIoRequest::ServerCreateDriveRequest(r) = &mut req {
+                r.desired_access = DesiredAccess::FILE_WRITE_ATTRIBUTES;
+            }
+            req
+        };
+        let metadata = handle(&mut s, attributes(device));
+        let req = ServerDriveIoRequest::ServerDriveSetInformationRequest(
+            ServerDriveSetInformationRequest {
+                device_io_request: header(metadata, 6, 0),
+                set_buffer: times(STAMP),
+            },
+        );
+        assert_eq!(pdu_status(&s.response(req).unwrap()), 0);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            UNIX_EPOCH + Duration::from_millis(1_700_000_000_123)
+        );
+        assert_eq!(s.dispatch(io(device, metadata, true)), Err(Denied));
+        assert_eq!(s.dispatch(io(device, metadata, false)), Err(Denied));
+        let ro = s.grant(tmp.path(), Access::ReadOnly).unwrap();
+        assert_eq!(s.dispatch(attributes(ro)), Err(Denied));
+    }
     for write in [STAMP, 0, -1] {
         assert_eq!(set(&mut s, times(write)), 0);
         assert_eq!(

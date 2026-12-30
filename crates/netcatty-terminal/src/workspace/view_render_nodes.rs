@@ -487,7 +487,7 @@ impl SplitWorkspaceView {
                             .justify_center()
                             .text_color(muted)
                             .cursor_pointer()
-                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(add_label).build(w, cx))
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(add_label).build(w, cx))
                             .child(Icon::new(IconName::Plus).size(px(14.))),
                     )
                     .child(
@@ -496,7 +496,7 @@ impl SplitWorkspaceView {
                             .debug_selector(||"workspace-show-split-panes".into())
                             .role(gpui_kit::Role::Button).aria_label(split_label)
                             .focusable().tab_index(0)
-                            .tooltip(move |w,cx|gpui_kit::component::tooltip::Tooltip::new(split_label).build(w,cx))
+                            .tooltip(move |w,cx|netcatty_ui::controls::text_tooltip(split_label).build(w,cx))
                             .size(px(28.)).flex_shrink_0()
                             .flex().items_center().justify_center()
                             .text_color(muted)

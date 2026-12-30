@@ -205,7 +205,7 @@ pub(in crate::chrome::vault::aside) fn card<V: 'static>(
             .map(|p| format!("{} - {}", p.label, p.endpoint))
             .unwrap_or_else(|| format!("{kind} - {label}"));
         trigger = trigger
-            .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx))
             .bg(ui.secondary.alpha(0.5))
             .child(NcBadge::new(kind, ui).variant(netcatty_ui::controls::NcBadgeVariant::Secondary))
             .child(

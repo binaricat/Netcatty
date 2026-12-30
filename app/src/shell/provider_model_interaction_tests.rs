@@ -2,7 +2,7 @@
 fn settings_provider_model_list_filters_selects_without_credentials_and_saves_tls() {
     let dir = tempfile::tempdir().unwrap();
     // Presets, no API key. No live provider, credentials or probe.
-    let raw = serde_json::json!({"id":"preset-test","providerId":"zhenapi","name":"Demo","baseURL":"http://127.0.0.1:1/v1","enabled":false,"models":[]});
+    let raw = serde_json::json!({"id":"preset-test","providerId":"zhenapi","name":"Demo","baseURL":"https://127.0.0.1:1/v1","enabled":false,"models":[]});
     let mut prefs = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
     prefs
         .update_settings(|s| s.ai.providers = vec![raw])
@@ -110,4 +110,14 @@ fn settings_provider_model_list_filters_selects_without_credentials_and_saves_tl
         "maxTokens":1, "temperature":0.3, "topP":0.1,
         "frequencyPenalty":-0.1, "presencePenalty":-0.2, "reasoningEffort":"medium"
     }));
+
+    scroll_click(&mut ui, "ai-prov-edit-preset-test");
+    ui.update(|w, cx| UiInputRegistry::set_value("settings.ai.provider.base_url", "https://127.0.0.1:1/other", w, cx));
+    render(&mut ui);
+    scroll_click(&mut ui, "ai-provider-save");
+    render(&mut ui);
+    let reopened = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+    let record = &reopened.settings().ai.providers[0];
+    assert_eq!(record["baseURL"], "https://127.0.0.1:1/other");
+    assert!(record.get("skipTLSVerify").is_none());
 }

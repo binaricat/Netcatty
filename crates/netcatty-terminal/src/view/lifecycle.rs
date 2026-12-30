@@ -16,7 +16,7 @@ impl TerminalView {
             .flex_shrink_0().cursor_pointer().rounded(px(4.)).px(px(5.)).py(px(2.))
             .text_size(px(11.)).bg(gpui_kit::rgb(0xb91c1c)).text_color(gpui_kit::white())
             .child("■ REC")
-            .tooltip(move |w,cx| gpui_kit::component::tooltip::Tooltip::new(title).build(w,cx))
+            .tooltip(move |w,cx| netcatty_ui::controls::text_tooltip(title).build(w,cx))
             .on_mouse_down(MouseButton::Left,cx.listener(move |_,_,w,cx| {
                 cx.stop_propagation();
                 stop(&sid,w,cx);

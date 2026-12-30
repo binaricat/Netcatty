@@ -8,6 +8,7 @@ impl CattyAiService {
         .build()
         .map_err(|e| TransportError::Connect(format!("failed to build AI HTTP client: {e}")))?;
         Ok(Self {
+            sampling: ChatSampling::default(),
             client,
             mcp_servers: RwLock::new(HashMap::new()),
             tool_executor: RwLock::new(None),
@@ -52,6 +53,7 @@ impl CattyAiService {
         let summary_scope = profile.and_then(|path| summary_recovery::success_scope(path, scope, chat_id));
         let summary_epoch = self.successful_summary.lock().begin(summary_scope);
         Self {
+            sampling: ChatSampling::default(),
             client: self.client.clone(),
             mcp_servers: RwLock::new(HashMap::new()),
             tool_executor: RwLock::new(self.tool_executor.read().clone()),
@@ -247,6 +249,7 @@ pub(super) async fn run_pre_turn_compaction_summary(
                 let result = stream_single_llm_step(
                     client,
                     &compact_req,
+                    ChatSampling::default(),
                     &[],
                     &sum_tx,
                     cancel,
@@ -270,4 +273,3 @@ pub(super) async fn run_pre_turn_compaction_summary(
         _ => None,
     }
 }
-

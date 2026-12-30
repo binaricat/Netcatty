@@ -3,7 +3,7 @@ use super::sections::render_toggle;
 use super::*;
 use crate::runtime::{
     cloud_connections,
-    sync_runtime::{convergent::{Prepared, Providers, ReplicaReview, VerifiedProvider}, stop},
+    sync_runtime::{convergent::{Prepared, Providers, REPLICA_PAUSED, ReplicaReview, VerifiedProvider}, stop},
 };
 use netcatty_domain::{
     DomainError,
@@ -204,7 +204,8 @@ impl SettingsWindowView {
             }
         };
         let root = vault.root_dir();
-        let lease = if matches!(action, Action::Sync | Action::One(..)) {
+        let manual = matches!(action, Action::Sync | Action::One(..));
+        let lease = if manual {
             let Some(lease) = stop::Lease::acquire(root) else { return; };
             Some(lease)
         } else {
@@ -213,11 +214,18 @@ impl SettingsWindowView {
         };
         let job_lease = lease.clone();
         self.migration.busy = true;
-        self.migration.error = None;
+        // Neither toggling pause nor clicking Sync while paused retries a provider failure.
+        let preserve_error = matches!(action, Action::Pause(_))
+            || (manual && self.migration.initialized && !self.state.sync_convergent_enabled);
+        if !preserve_error {
+            self.migration.error = None;
+        }
         for (i,p) in self.state.sync_providers.iter_mut().enumerate() {
             if p.connected && only.is_none_or(|index| i == index) {
                 p.busy = true;
-                p.last_error = None;
+                if !preserve_error {
+                    p.last_error = None;
+                }
             }
         }
         self.publish_sync_overview(cx);
@@ -236,7 +244,7 @@ impl SettingsWindowView {
                         prepared = Some(
                             rt.prepare_migration(
                                 &providers,
-                                &vault.cloud_payload()?,
+                                &vault.cloud_payload_with_chats(chats)?,
                                 &password,
                                 &key,
                             )
@@ -288,7 +296,11 @@ impl SettingsWindowView {
             let status = rt.replica_status(&key).and_then(|(initialized, enabled)| {
                 Ok((initialized, enabled, rt.replica_conflicts(&key)?))
             });
-            (result, status)
+            // The same preflight guard also blocks a pending history restore.
+            let paused = manual && !rt.gist_restore_pending
+                && matches!(&status, Ok((true, false, _)))
+                && matches!(&result, Err(DomainError::SyncBlocked(reason)) if reason == REPLICA_PAUSED);
+            (result, status, paused)
         });
         cx.spawn(async move |_, cx| {
             let result = job.await;
@@ -300,7 +312,7 @@ impl SettingsWindowView {
                 for (i,p) in view.state.sync_providers.iter_mut().enumerate() {
                     if only.is_none_or(|index| i == index) { p.busy = false; }
                 }
-                if let Ok((_, Ok((initialized, enabled, conflicts)))) = &result {
+                if let Ok((_, Ok((initialized, enabled, conflicts)), _)) = &result {
                     // Publication may fail after local initialization. Never offer
                     // the old migration plan against an initialized replica.
                     if *initialized {
@@ -310,10 +322,11 @@ impl SettingsWindowView {
                     view.state.sync_convergent_enabled = *enabled;
                     view.migration.conflicts = conflicts.clone();
                 }
-                let stopped = matches!(&result, Ok((Err(DomainError::SyncStopped), _)));
+                let stopped = matches!(&result, Ok((Err(DomainError::SyncStopped), _, _)));
+                let paused = matches!(&result, Ok((_, _, true)));
                 let result = result
                     .map_err(|e| e.to_string())
-                    .and_then(|(r, status)| status.and(r).map_err(|e| e.to_string()));
+                    .and_then(|(r, status, _)| status.and(r).map_err(|e| e.to_string()));
                 match result {
                     Ok((prepared, verified)) => {
                         view.migration.prepared = prepared.map(std::sync::Arc::new);
@@ -355,6 +368,10 @@ impl SettingsWindowView {
                     }
                     Err(_) if stopped => {
                         view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.stopped").into();
+                    }
+                    Err(_) if paused => {
+                        view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx)
+                            .text("cloudSync.convergent.paused").into();
                     }
                     Err(error) => {
                         view.migration.error = Some(error.clone());

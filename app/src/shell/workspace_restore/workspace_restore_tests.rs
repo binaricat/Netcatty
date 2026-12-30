@@ -1057,6 +1057,60 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn restored_telnet_waits_only_for_panes_requiring_explicit_reconnect() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let listen = || {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        };
+        let (automatic, waiting, edited) = (listen(), listen(), listen());
+        let profile = |id: &str, listener: &std::net::TcpListener, user: &str| {
+            serde_json::from_value(json!({
+                "id":id,"label":id,"protocol":"telnet","hostname":"127.0.0.1",
+                "telnetPort":listener.local_addr().unwrap().port(),"telnetUsername":user
+            })).unwrap()
+        };
+        let mut vault = VaultRuntime::open_in_dir(root.path().into(), true).unwrap();
+        let mut tabs = Vec::new();
+        let mut layouts = BTreeMap::new();
+        for (id, listener) in [("automatic", &automatic), ("waiting", &waiting)] {
+            vault.upsert_host(profile(id, listener, "before")).unwrap();
+            let tab = serde_json::from_value(json!({
+                "tabId":id,"hostId":id,"title":id,"protocol":"telnet",
+                "networkTarget":{"hostname":"127.0.0.1","username":"historical","port":listener.local_addr().unwrap().port()}
+            })).unwrap();
+            let mut layout = RestoredWorkspace::from_single_tab(&tab);
+            if id == "waiting" {
+                layout.awaiting_reconnect.push(layout.focused_session_id.clone());
+            }
+            layouts.insert(id, layout);
+            tabs.push(tab);
+        }
+        SettingsRuntime::open_in_dir(root.path().into()).unwrap().update_settings(|settings| {
+            settings.extras.insert("systemPrefs".into(), json!({"restorePreviousSession":true}));
+        }).unwrap();
+        std::fs::write(root.path().join("session-restore.json"), json!({
+            "tabs":tabs,"workspaces":layouts,"activeTabId":"waiting","savedAtMs":0
+        }).to_string()).unwrap();
+        let (_app, shell, mut ui) = window(root.path());
+        ui.update(|_, cx| shell.update(cx, |s, cx| s.mount_restored_terminals(cx)));
+        until(&mut ui, "ordinary Telnet restore", |_| automatic.accept().is_ok());
+        ui.update(|_, cx| shell.update(cx, |s, cx| {
+            let sid = s.workspace_controller.focused_session_id("waiting", cx).unwrap();
+            assert!(s.workspace_controller.sessions.get_session(&sid).unwrap().read(cx).restore_disconnected);
+            assert_eq!(waiting.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            s.vault_runtime.as_mut().unwrap().upsert_host(profile("waiting", &edited, "current")).unwrap();
+            assert!(s.reconnect_terminal_session(&sid, cx));
+            assert!(matches!(s.workspace_controller.sessions.session_launch_spec(&sid),
+                Some(TerminalLaunchSpec::Telnet(c)) if c.username.as_deref() == Some("current")));
+        }));
+        until(&mut ui, "explicit Telnet reconnect", |_| edited.accept().is_ok());
+        assert_eq!(waiting.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[::core::prelude::v1::test]
     fn saved_telnet_reconnect_uses_the_updated_port_and_login() {
         let root = tempfile::tempdir().unwrap();
         let first = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -623,10 +623,21 @@ async fn opted_out_chat_only_convergence_does_not_rewrite_vault_or_checkpoint() 
     let doc = b.crypto.decrypt_cloud_document(&remote, pass).unwrap();
     assert!(doc["customGroups"].as_array().unwrap().iter().any(|v| v == "edit from opted-out peer"));
     assert_eq!(doc["aiSessions"], changed_doc["aiSessions"]);
+
+    // The cloud-only chat was observed, never downloaded. Joining with a
+    // different local chat must keep both, even after an opted-out upload.
+    b.include_chat_history = true;
+    b.sync_replica(&providers, &mut vb, pass, &kb).await.unwrap();
+    let joined = vb.cloud_payload().unwrap().ai_sessions.unwrap();
+    assert_eq!(joined.len(), 2);
+    assert!(joined.iter().any(|row| row["id"] == "private-only"));
+    assert!(joined.iter().any(|row| row["title"] == "remote-only edit"));
+    a.sync_replica(&providers, &mut va, pass, &ka).await.unwrap();
+    assert_eq!(va.cloud_payload().unwrap().ai_sessions.unwrap().len(), 2);
 }
 
-#[test]
-fn pending_hashes_matches_canonical_payload_hash_for_legacy_base_and_detects_real_edits() {
+#[tokio::test]
+async fn pending_hashes_match_upload_decisions_after_success() {
     use netcatty_domain::models::{
         Host, PortForwardRule, PortForwardStatus, PortForwardType, SyncReliabilityMeta,
     };
@@ -635,7 +646,7 @@ fn pending_hashes_matches_canonical_payload_hash_for_legacy_base_and_detects_rea
     let dir = tempdir().unwrap();
     let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
     let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
-    rt.unlock_master_key("pending-hash-legacy").unwrap();
+    let key = rt.unlock_master_key("pending-hash-legacy").unwrap();
 
     let mut local_extra_obj = Map::new();
     local_extra_obj.insert("second".into(), json!(2));
@@ -706,9 +717,29 @@ fn pending_hashes_matches_canonical_payload_hash_for_legacy_base_and_detects_rea
         .insert("futureMeta".into(), Value::Object(local_extra_obj));
     vault.replace_payload(local.clone()).unwrap();
 
+    let (api_base, _) = super::super::tests::spawn_mock_gist_server().await;
+    let provider = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(), gist_id: None, filename: None, api_base: Some(api_base),
+    }).unwrap();
+    rt.include_chat_history = false;
+    let mut candidate = vault.cloud_payload_with_chats(false).unwrap();
+    for (step, should_push) in [true, false, false, true].into_iter().enumerate() {
+        if step == 2 {
+            candidate.port_forwarding_rules[0].last_used_at = Some(123);
+        } else if step == 3 {
+            candidate.port_forwarding_rules[0].local_port = 8081;
+        }
+        vault.replace_payload(candidate.clone()).unwrap();
+        let (current, previous) = rt.pending_hashes(&vault).unwrap();
+        assert_eq!(previous.as_ref() != Some(&current), should_push);
+        let result = rt.push_payload(provider.clone(), &candidate, &key, None, None, false).await.unwrap();
+        assert_eq!(result.pushed, should_push);
+        let (current, previous) = rt.pending_hashes(&vault).unwrap();
+        assert_eq!(previous, Some(current));
+    }
+    vault.replace_payload(local.clone()).unwrap();
     let mut base = local.clone();
     base.hosts[0].last_connected_at = None;
-    base.hosts[0].ssh_input_compatibility = None;
     base.port_forwarding_rules[0].status = PortForwardStatus::Inactive;
     base.port_forwarding_rules[0].error = None;
     base.port_forwarding_rules[0].last_used_at = None;
@@ -735,6 +766,14 @@ fn pending_hashes_matches_canonical_payload_hash_for_legacy_base_and_detects_rea
     let mut expected_no_chats = vault.cloud_payload().unwrap();
     expected_no_chats.ai_sessions = None;
     assert_eq!(current, canonical_payload_hash(&expected_no_chats).unwrap());
+
+    // The direct store preserves explicit SSH choices, including true vs absent.
+    base.hosts[0].ssh_input_compatibility = None;
+    rt.state.last_synced_base = Some(base.clone());
+    let (current, previous) = rt.pending_hashes(&vault).unwrap();
+    assert_ne!(previous.unwrap(), current);
+    base.hosts[0].ssh_input_compatibility = Some(true);
+    rt.state.last_synced_base = Some(base);
 
     // Opted in to chat history: stripped chats still match and real chat edits are detected.
     rt.include_chat_history = true;
@@ -832,10 +871,6 @@ fn pending_hashes_matches_canonical_payload_hash_for_replica_snapshot_and_detect
     // Build a replica snapshot with differing key order, transient host/PF fields, and convergentSync.
     let mut snapshot = rt.migration_local(&vault.cloud_payload().unwrap()).unwrap();
     snapshot["hosts"][0]["lastConnectedAt"] = json!(999_999);
-    snapshot["hosts"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("sshInputCompatibility");
     snapshot["portForwardingRules"][0]["status"] = json!("active");
     snapshot["portForwardingRules"][0]["error"] = json!("stale runtime error");
     snapshot["portForwardingRules"][0]["lastUsedAt"] = json!(888_888);

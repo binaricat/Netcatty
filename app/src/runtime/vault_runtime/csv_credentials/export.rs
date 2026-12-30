@@ -87,11 +87,6 @@ impl VaultRuntime {
             if candidates.blocked {
                 continue;
             }
-            match self.load_secret(&slot(&normal)) {
-                Ok(Some(value)) => candidates.add(&value),
-                Ok(None) => (),
-                Err(_) => candidates.unreadable = true,
-            }
             match defaults.get_or_init(|| {
                 self.load_passphrase_file().map(|file| {
                     let mut by_path = BTreeMap::<String, Vec<String>>::new();

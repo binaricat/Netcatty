@@ -872,7 +872,7 @@ where
             on_action(TerminalChromeAction::AskAiSelection, window, cx);
         })
         .child(Icon::new(IconName::Sparkles).size(px(12.0)))
-        .tooltip(move|w,cx|gpui_kit::component::tooltip::Tooltip::new(labels.text("terminal.selection.addToAIDesc")).build(w,cx))
+        .tooltip(move|w,cx|netcatty_ui::controls::text_tooltip(labels.text("terminal.selection.addToAIDesc")).build(w,cx))
         .child(labels.text("terminal.selection.addToAI"))
         .into_any_element()
 }

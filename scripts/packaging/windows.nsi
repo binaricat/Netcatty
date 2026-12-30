@@ -3,7 +3,7 @@ Name "Netcatty"
 OutFile "..\..\dist\Netcatty-${VERSION}-win-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Netcatty GPUI Preview"
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetcattyGPUI"
 !include "windows-version.nsh"
 Function .onInit

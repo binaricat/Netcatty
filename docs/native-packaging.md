@@ -12,10 +12,34 @@ a manual preview. Scheduled and manual builds keep preview artifacts for 14
 days. Only a verified release tag or an explicit retry of a verified tag run
 can publish. Each package set includes SHA256SUMS and recording tool sources.
 
+### Choosing a package
+
+Default manual and scheduled builds produce a portable ZIP on Windows,
+an ad hoc signed app ZIP on Mac, and an AppImage on Linux. Only the desktop
+crate skips optimization in these builds. Use them to check features. Select
+`full_packages` for performance measurements and installer testing.
+Signed Mac builds, upgrade labs, RC tags and stable tags always use normal
+release optimizations. The existing signed ZIP lab still produces only its
+migration ZIP. An unsigned full preview never publishes.
+
+Linux jobs reuse the EL8 compiler image by architecture, Dockerfile digest
+and calendar month. Only the base image and system packages are included.
+A manual build on main warms the shared cache. A build on a feature branch
+can restore that cache and any new image it saves stays on the branch.
+
 Main-branch checks and trusted preview runs populate separate dependency
 caches. A workspace version bump keeps the cache key. Changes to dependencies,
-the lockfile or Cargo settings update it. Cargo still checks the source on every
-build. Release runs read the caches without saving signed products or secrets.
+the lockfile or Cargo settings update it. Release runs read the dependency
+caches without saving signed products or secrets.
+
+Manual quick previews also save the unsigned desktop executable and the Mac
+recovery launcher in GitHub Actions before packaging. Repeating a preview
+with the same source, embedded assets, version, build scripts, workflow,
+target, runner image, toolchain and calendar month can skip compilation.
+Editing documentation alone keeps this cache valid. Staging, verification
+and packaging still run. A hit is reported separately with zero compilations.
+Scheduled builds, full packages, signing runs, upgrade labs and release tags
+always bypass this shortcut.
 
 The native library tests and desktop package builds also share Rust library
 compilations through sccache and the private `netcatty-sccache` R2 bucket.
@@ -29,7 +53,9 @@ wrapped commands only. Linking and metadata-only checks are outside the hit rate
 
 Upgrade rehearsals are manual. For macOS, run
 `bash scripts/packaging/check-upgrade.sh` with the signed migration package.
-Use a disposable Windows VM for manual installation tests.
+Use a disposable Windows VM for manual installation tests. To verify Linux
+installations, place one architecture's DEB and RPM in `dist/` and run
+`bash scripts/packaging/check-linux-install.sh` with Docker on that architecture.
 Regular builds check package contents and dependencies
 without installing an old version or exercising recovery.
 
@@ -73,7 +99,7 @@ of GitHub.
 
 The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
-| Runner | Packages | Scope |
+| Runner | Full preview packages | Scope |
 | --- | --- | --- |
 | macOS arm64 and x64 | ZIP, DMG | Ad hoc previews by default. Trusted manual builds can sign with Developer ID and notarize. |
 | Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
@@ -185,7 +211,7 @@ Native successor update signing remains independent of this process.
 
 The app ships its interface assets, fonts, syntax parsers, recording tools and Mosh/ET clients. Model discovery and connection checks run in process. Keep these functions available without a developer toolchain, a separate media installation or first-run helper downloads. Build inputs below apply only to maintainers.
 
-Staging runs the asset probe with an empty PATH. macOS staging checks the app and helper library paths. Windows packaging includes the app-local x64 Visual C++ runtime in both formats. Native Linux packages declare desktop libraries for the package manager to resolve. CI checks a DEB installation in a fresh Ubuntu 24.04 container. AppImage still assumes a compatible desktop, graphics drivers and AppImage runtime support. A headless asset check does not exercise the display or GPU.
+Staging runs the asset probe with an empty PATH. macOS staging checks the app and helper library paths. Windows packaging includes the app-local x64 Visual C++ runtime in both formats. Native Linux packages declare desktop libraries for the package manager to resolve. The manual installation check uses fresh Ubuntu 24.04 and AlmaLinux 8 containers. AppImage still assumes a compatible desktop, graphics drivers and AppImage runtime support. A headless asset check does not exercise the display or GPU.
 
 Optional integrations that run an external agent, local Git or a custom command need that program. Remote Mosh and ET sessions also need their corresponding server software.
 
@@ -207,50 +233,13 @@ python3 scripts/stage-native-app.py --output stage/Netcatty
 
 Choose the staging command for your OS. Use a clean output directory. Staging executes the embedded asset check and validates the media tools. CI uses release optimization with LTO disabled and 16 codegen units to reduce memory pressure. See the workflow for final packaging commands.
 
-The independent recovery binary does not compile GPUI or its dev dependencies. The signed recovery CI still runs the same recovery test filters against the signed bundle, using `cargo test --locked --release -p netcatty-macos-recovery --bin macos_recovery`. For the additional ignored Electron profile roundtrip and recovered-profile cold-read cases, build the helper and run `cargo test --locked -p netcatty-macos-recovery --bin macos_recovery --features profile-roundtrip -- --ignored mac_content_roundtrip cold_read --test-threads=1` with the documented disposable Electron fixture (`NETCATTY_TEST_ELECTRON`); set `NETCATTY_RECOVERY_CLI` if using a nondefault target directory. These fixture-only dependencies are not part of the shipped recovery binary.
+## macOS application updates
 
-## macOS upgrade exercise
+Finder replacements and automatic updates open the same `~/Library/Application Support/netcatty` directory. The installer never copies or restores profiles. Leave any old update directories untouched.
 
-Use the same-repository, manually dispatched signing job on a reviewed commit. It requires the existing Apple Developer ID certificate, password, account, team and app-specific password secrets. PR events do not receive these credentials. Use the artifact ending in `developer-id` only after checking the run and commit. Validate the archive with `shasum -a 256 -c SHA256SUMS`. A successful upload alone does not prove the subsequent upgrade tests passed.
+For automatic updates the signed ShipIt helper waits for the previous process to exit and locks both application bundles. The native installer verifies the candidate and swaps the bundles atomically. When Squirrel has already replaced the application, the helper instead verifies the pinned offline application archive supplied in the signed package. The new process confirms its first usable window over a private socket before starting services. If it exits before confirmation, the helper can swap back the verified application only.
 
-Run in a disposable macOS account or VM. Keep a snapshot. Use an official Electron 1.2.4 copy and synthetic hosts, notes, snippets and credentials. Quit Netcatty. Extract the matching native ZIP with `ditto -xk` outside the installed app. Leave the original in place. Use absolute, canonical paths and a writable installation directory on the same volume.
-
-```sh
-APP="/Applications/Netcatty.app"
-NEXT="$HOME/Candidate/Netcatty.app"
-python3 scripts/check-macos-handoff.py "$APP" "$NEXT"
-spctl -a -t exec -vv "$NEXT"
-HELPER="$NEXT/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
-cp -p "$HELPER" "$HOME/macOS-recovery"
-codesign --verify --strict "$HOME/macOS-recovery"
-"$HOME/macOS-recovery" --protect-before-install "$APP" "$NEXT"
-"$HOME/macOS-recovery" --install-protected "$APP" "$NEXT"
-```
-
-Stop on any error. Keep the independent helper, both profiles, the candidate and hidden rescue directories. Check application launch, host references, vault unlock, OS credential prompts, notes, settings and a second launch. Test interruption and rollback on a fresh snapshot. The CI monitor test uses actual signed app copies, temporary profiles and simulated readiness signals. It cannot verify the real user's keychain or GUI.
-
-### Direct update from the legacy Electron updater (experimental)
-
-The signed macOS GPUI bundle preserves `CFBundleExecutable=Netcatty` and `Contents/MacOS/Netcatty`; its sealed `NetcattyNativeRuntime=gpui` marker distinguishes it from Electron. Squirrel uses the executable name to rename the installed bundle; retaining the default name prevents removal of the original ShipIt launch path. Electron 1.2.4's updater uses Squirrel ShipIt to verify and replace the old application, then invokes the new ShipIt with `___launch___`. By that time the exact old application may have been deleted. The Developer ID packaging job embeds the official architecture-matched Electron 1.2.4 ZIP as `Contents/Resources/rollback.zip` **before** signing and notarization. The ZIP digest is pinned, its signed app is checked independently and the retained rescue is stored outside the installed app. This is a **compatible Electron 1.2.4 rescue baseline**, not proof of the version just overwritten. Earlier source versions need independent compatibility verification before they are advertised as supported.
-
-The new launch entry accepts only its signed installed bundle and the canonical Application Support directory for an ordinary, non-root account. A privileged ShipIt process is refused rather than opening root's data or guessing another user's directory. It retains a signed independent helper beside the app, waits for the installer and app processes to stop, verifies the rescue, publishes the existing durable two-profile transaction and the already-replaced handoff, then starts GPUI under the health monitor. Unsuccessful startup restores the original profile generation and the verified compatibility bundle; a healthy commit cannot be rolled back by this entry. The external recovery helper and all hidden recovery directories must be retained. A candidate without the pinned signed rescue is refused before its GPUI process starts.
-
-### Manual macOS installation
-
-The first launch of a different official build uses the existing local profiles.
-It tries to copy them into a private `Netcatty Backup …` folder under
-`~/Library/Application Support` before opening them. If this additional copy
-fails the app logs the failure and still opens readable data. The manual path
-does not replace the app automatically on failure. The signed build record
-tracks the currently installed copy for the next in-app update.
-
-If ShipIt stopped before publishing an update transaction, a Finder launch
-follows this same manual path. An active transaction still belongs to the
-installer and its recovery helper. Preserve the original profiles and recovery
-files. A completed transaction allows a development build to open the profile
-without changing the last signed build record.
-
-The signed fixture tests exercise the post-replacement transaction and actual signed bundle checks with synthetic profiles and simulated child readiness. They do not replace an isolated test of the original Electron application's normal update UI, download/metadata verification, real ShipIt replacement and actual GPUI data/credential use. Keep production feeds unchanged until the complete test matrix passes.
+Run `cargo test --locked -p netcatty-macos-recovery` for the process and package guards. With signed packages staged, run `bash scripts/packaging/check-upgrade.sh` to check the original ShipIt entry, signatures, archive and bundle exchange. For startup tests use synthetic data. Check the original directory identity and app lock on cold launch both with and without stale update markers.
 
 ### Native Windows/Linux install-form manifest (contract only)
 

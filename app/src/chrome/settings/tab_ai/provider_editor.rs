@@ -131,12 +131,16 @@ pub(super) fn render_provider_config_form(
             effective_base_raw
         };
 
+        if ed.tls_base.as_deref() != Some(live_base_url.trim()) {
+            ed.tls_base = None;
+        }
+        let skip_tls = ed.tls_base.is_some() && custom_tls_base(ed.preset_id, &resolved_base);
         let next_fp = compute_probe_fingerprint(
             &resolved_base,
             &live_key,
             &custom_headers,
             resolved_style,
-            ed.skip_tls_verify,
+            skip_tls,
             preset.models_endpoint,
             &live_model,
             ed.openai_api,
@@ -154,7 +158,7 @@ pub(super) fn render_provider_config_form(
             ed.api_key_source_version,
             ed.headers_source_version,
             resolved_style,
-            ed.skip_tls_verify,
+            skip_tls,
         );
         if ed.metadata_source_key != next_meta_key {
             ed.metadata_source_key = next_meta_key;
@@ -180,7 +184,7 @@ pub(super) fn render_provider_config_form(
                 None
             },
             resolved_style,
-            ed.skip_tls_verify,
+            skip_tls,
         );
         ed.discovery.sync_discovery_key(dkey);
 
@@ -514,6 +518,7 @@ pub(super) fn render_provider_config_form(
                                     with_ai_store(eid, |store| {
                                         if let Some(e) = store.editor.as_mut() {
                                             e.style = if e.style == Some(st) { None } else { Some(st) };
+                                            e.tls_base = None;
                                         }
                                     });
                                     cx.notify();
@@ -583,7 +588,10 @@ pub(super) fn render_provider_config_form(
                                     let eid = cx.entity_id();
                                     with_ai_store(eid, |store| {
                                         if let Some(e) = store.editor.as_mut() {
-                                            e.openai_api = fmt;
+                                            if e.openai_api != fmt {
+                                                e.openai_api = fmt;
+                                                e.tls_base = None;
+                                            }
                                         }
                                     });
                                     cx.notify();

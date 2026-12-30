@@ -1,47 +1,81 @@
-//! Read the installed application's device-local session snapshot once.
+//! The installed application's shared device-local v1 session snapshot.
 //! Only launch fields from domain/sessionRestore.ts are eligible. No connection
 //! handles, commands, credentials or authentication/pool state cross the boundary.
 use super::*;
 use crate::runtime::workspace_runtime::RestoredWorkspace;
 use netcatty_terminal::workspace::{SplitDirection, SplitWorkspaceNode as Node, WorkspaceViewMode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 
-#[cfg(target_os = "macos")]
-impl SettingsRuntime {
-    fn session_import_marker(&self) -> PathBuf {
-        self.root_dir.join("desktop-session-imported")
+fn electron_node(node: &Node) -> Value {
+    match node {
+        Node::Pane { .. } => json!(node),
+        Node::Split {
+            id,
+            direction,
+            children,
+            sizes,
+        } => json!({
+            "type":"split", "id":id, "sizes":sizes,
+            "direction":match direction { SplitDirection::Horizontal => "vertical", SplitDirection::Vertical => "horizontal" },
+            "children":children.iter().map(electron_node).collect::<Vec<_>>()
+        }),
     }
+}
 
-    pub(super) fn finish_desktop_session_import(&self) -> Result<(), DomainError> {
-        if netcatty_domain::FileVaultStore::desktop_profile_attached(&self.root_dir)
-            && !self.session_import_marker().exists()
-        {
-            write_atomic(&self.session_import_marker(), b"1")?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn seed_desktop_session(&self, path: &Path) -> Result<(), DomainError> {
-        use netcatty_domain::FileVaultStore;
-        if !FileVaultStore::desktop_profile_attached(&self.root_dir)
-            || self.session_import_marker().exists()
-        {
-            return Ok(());
-        }
-        // A complete local save wins even if the process stopped before the
-        // marker was published. Disabling restore consumes the import too.
-        if self.restore_previous_session() && !path.exists() {
-            if let Some(snapshot) = FileVaultStore::desktop_session_restore(&self.root_dir)?
-                .and_then(|raw| convert(&raw))
-            {
-                let bytes = serde_json::to_vec_pretty(&snapshot)
-                    .map_err(|e| DomainError::Storage(e.to_string()))?;
-                write_atomic(path, &bytes)?;
+pub(super) fn encode(snapshot: &SessionRestoreSnapshot<RestoredWorkspace>) -> Value {
+    let mut sessions = Vec::new();
+    let mut groups = Vec::new();
+    for tab in &snapshot.tabs {
+        let ws = snapshot.workspaces.get(&tab.tab_id);
+        let group = ws.filter(|w| w.explicit_workspace || w.panes.len() > 1);
+        let mut append = |id: &str, sid: &str, pane: &SessionRestoreTab| {
+            let target = pane.network_target.as_ref();
+            let ssh = pane.ssh_transport.as_ref();
+            let host = pane.host_id.as_deref().unwrap_or("local-terminal");
+            let mut row = json!({
+                "id":id, "hostId":host, "hostLabel":if pane.title.is_empty() { host } else { &pane.title },
+                "hostname":target.map(|t| t.hostname.as_str()).or(pane.address.as_deref()).filter(|s| !s.is_empty()).unwrap_or("localhost"),
+                "username":target.map(|t| t.username.as_str()).unwrap_or_default(),
+                "status":"disconnected", "restoreState":"restored-disconnected", "protocol":pane.protocol,
+                "port":pane.selected_port.or_else(|| target.and_then(|t| t.port)),
+                "moshEnabled":ssh.and_then(|s| s.mosh_enabled), "etEnabled":ssh.and_then(|s| s.et_enabled),
+                "requireFreshConnection":pane.require_fresh_connection, "serialConfig":pane.serial_config,
+                "lastCwd":pane.last_cwd, "localStartDir":pane.local.local_start_dir,
+                "localShellName":pane.local.local_shell_name, "localShellIcon":pane.local.local_shell_icon,
+                "workspaceId":group.map(|_| &tab.tab_id), "customName":ws.and_then(|w| w.session_names.get(sid)),
+                "fontSize":ws.and_then(|w| w.session_font_sizes.get(sid)), "charset":ws.and_then(|w| w.session_charsets.get(sid))
+            });
+            if let Some(companion) = &pane.desktop_companion {
+                row["remoteDesktopCompanion"] = true.into();
+                row[format!("{}Config", pane.protocol)] = json!(companion)[&pane.protocol].clone();
             }
+            row.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            sessions.push(row);
+        };
+        if let Some(w) = group {
+            for sid in w.root.collect_session_ids() {
+                if let Some(pane) = w.panes.get(&sid) {
+                    append(&sid, &sid, pane);
+                }
+            }
+            groups.push(json!({
+                "id":tab.tab_id, "title":w.custom_name.as_ref().unwrap_or(&tab.title), "root":electron_node(&w.root),
+                "autoTitle":w.custom_name.is_none(), "generatedTitle":w.generated_title, "viewMode":w.view_mode,
+                "focusedSessionId":w.focused_session_id, "focusSessionOrder":w.focus_session_order, "anchorChatId":w.anchor_chat_id
+            }));
+        } else if let Some(w) = ws {
+            append(
+                &tab.tab_id,
+                &w.focused_session_id,
+                w.panes.get(&w.focused_session_id).unwrap_or(tab),
+            );
+        } else {
+            append(&tab.tab_id, &tab.tab_id, tab);
         }
-        self.finish_desktop_session_import()
     }
+    json!({"version":1, "savedAt":snapshot.saved_at_ms, "activeTabId":snapshot.active_tab_id.as_deref().unwrap_or("vault"),
+        "tabOrder":snapshot.tabs.iter().map(|t| &t.tab_id).collect::<Vec<_>>(), "sessions":sessions, "workspaces":groups})
 }
 
 fn text(v: &Value) -> Option<&str> {
@@ -101,33 +135,14 @@ fn session(row: &Value) -> Option<SessionRestoreTab> {
     } else if protocol == "serial" {
         fields["serialConfig"] = row["serialConfig"].clone();
     } else {
-        for name in [
-            "localShell",
-            "localShellName",
-            "localShellIcon",
-            "localStartDir",
-        ] {
+        // A shell executable and its argv can themselves be a one-shot command.
+        for name in ["localShellName", "localShellIcon", "localStartDir"] {
             if let Some(s) = row[name]
                 .as_str()
                 .filter(|s| !s.contains('\0') && (name != "localStartDir" || !s.is_empty()))
             {
                 fields[name] = s.into();
             }
-        }
-        if let Some(args) = row["localShellArgs"].as_array() {
-            fields["localShellArgs"] = Value::Array(
-                args.iter()
-                    .filter(|v| v.as_str().is_some_and(|s| !s.contains('\0')))
-                    .cloned()
-                    .collect(),
-            );
-        }
-        if fields["localShell"].is_string() {
-            // Electron saves the requested shell, before platform defaults.
-            fields["launchTarget"] = json!({
-                "program": fields["localShell"], "args": fields["localShellArgs"],
-                "directory": fields["localStartDir"]
-            });
         }
     }
     // Native deserialization additionally allowlists device settings and SSH flags.
@@ -210,7 +225,7 @@ fn remember_display(ws: &mut RestoredWorkspace, sid: &str, row: &Value) {
     }
 }
 
-fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
+pub(super) fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
     let data: Value = serde_json::from_str(raw).ok()?;
     if data["version"] != 1 {
         return None;
@@ -249,6 +264,11 @@ fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
         if !matches!(tab.protocol.as_str(), "vnc" | "rdp") {
             let mut ws = RestoredWorkspace::from_single_tab(&tab);
             let sid = ws.focused_session_id.clone();
+            // Standalone sessions have no stored pane ID. Reopening the same
+            // tab must not manufacture a different workspace on every read.
+            if let Node::Pane { id: pane, .. } = &mut ws.root {
+                *pane = format!("pane-{id}");
+            }
             remember_display(&mut ws, &sid, row);
             workspaces.insert(id.clone(), ws);
         }
@@ -261,6 +281,9 @@ fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
         .values()
         .map(|ws| ws.focused_session_id.clone())
         .collect();
+    let mut alias_ids = (0..)
+        .map(|n| format!("restored-pane-{n}"))
+        .filter(|id| !seen.contains(id.as_str()) && !reserved.contains(id));
     for group in groups {
         let Some(id) = tab_id(&group["id"]) else {
             continue;
@@ -272,7 +295,7 @@ fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
         let aliases: BTreeMap<_, _> = members
             .keys()
             .filter(|sid| reserved.contains(*sid))
-            .map(|sid| (sid.clone(), uuid::Uuid::new_v4().to_string()))
+            .map(|sid| (sid.clone(), alias_ids.next().unwrap()))
             .collect();
         for (old, new) in &aliases {
             let (mut pane, row) = members.remove(old)?;
@@ -283,7 +306,18 @@ fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
         let root = if source["type"] == "split"
             && source["children"].as_array().is_some_and(Vec::is_empty)
         {
-            Node::empty()
+            Node::Split {
+                id: text(&source["id"])
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("root-{id}")),
+                direction: if source["direction"] == "vertical" {
+                    SplitDirection::Horizontal
+                } else {
+                    SplitDirection::Vertical
+                },
+                children: vec![],
+                sizes: vec![],
+            }
         } else if let Some(tree) = layout(source, &mut members.keys().cloned().collect(), &aliases)
         {
             tree
@@ -337,7 +371,14 @@ fn convert(raw: &str) -> Option<SessionRestoreSnapshot<RestoredWorkspace>> {
         available.insert(id.to_owned(), tab);
         workspaces.insert(id.to_owned(), ws);
     }
-    let selected = if active == crate::model::VAULT_TAB_ID || available.contains_key(active) {
+    for ws in workspaces.values_mut() {
+        ws.awaiting_reconnect = ws.panes.keys().cloned().collect();
+    }
+    let selected = if matches!(
+        active,
+        crate::model::VAULT_TAB_ID | crate::model::SFTP_TAB_ID
+    ) || available.contains_key(active)
+    {
         active
     } else {
         order
@@ -371,6 +412,7 @@ mod tests {
     #[test]
     fn electron_tabs_preserve_protocols_layout_and_user_names() {
         let snapshot = convert(SAMPLE).unwrap();
+        assert_eq!(snapshot, convert(SAMPLE).unwrap());
         assert_eq!(
             snapshot
                 .tabs
@@ -391,10 +433,20 @@ mod tests {
         assert_eq!(grid.panes["a"].selected_port, Some(2222));
         assert!(grid.panes["a"].require_fresh_connection);
         assert_eq!(grid.panes["b"].protocol, "telnet");
+        assert!(snapshot.tabs[1].local.local_shell_args.is_none());
+        let encoded = encode(&snapshot).to_string();
+        let wire: Value = serde_json::from_str(&encoded).unwrap();
+        let original: Value = serde_json::from_str(SAMPLE).unwrap();
         assert_eq!(
-            snapshot.tabs[1].local.local_shell_args.as_ref().unwrap(),
-            &["-l"]
+            wire["workspaces"][1]["root"],
+            original["workspaces"][0]["root"]
         );
+        assert!(!encoded.contains("localShellArgs"));
+        let second = convert(&encoded).unwrap();
+        assert_eq!(second.workspaces["grid"].root, grid.root);
+        assert_eq!(second.workspaces["grid"].awaiting_reconnect.len(), 2);
+        assert_eq!(second.active_tab_id, snapshot.active_tab_id);
+        assert_eq!(second.tabs.len(), snapshot.tabs.len());
         assert_eq!(snapshot.tabs[1].last_cwd.as_deref(), Some("/tmp/演示"));
         assert!(!snapshot.workspaces.contains_key("desk"));
         assert_eq!(
@@ -419,21 +471,31 @@ mod tests {
         let ws = &restored.workspaces["grid"];
         assert_eq!(ws.root.collect_session_ids(), ["b"]);
         assert_eq!(ws.focus_session_order, ["b"]);
+        assert_eq!(ws.awaiting_reconnect, ["b"]);
         assert!(!ws.panes["b"].require_fresh_connection);
-        assert!(!serde_json::to_string(&restored)
-            .unwrap()
-            .contains("secret-value"));
+        assert!(
+            !serde_json::to_string(&restored)
+                .unwrap()
+                .contains("secret-value")
+        );
+        raw["sessions"][2].as_object_mut().unwrap().remove("workspaceId");
+        let standalone = convert(&raw.to_string()).unwrap();
+        let tab = &standalone.workspaces["b"];
+        assert_eq!(tab.awaiting_reconnect, [tab.focused_session_id.as_str()]);
+        raw["sessions"][2]["workspaceId"] = json!("grid");
         raw["sessions"][2]["externalMcpOwned"] = json!(true);
-        assert!(!convert(&raw.to_string())
-            .unwrap()
-            .workspaces
-            .contains_key("grid"));
+        assert!(
+            !convert(&raw.to_string())
+                .unwrap()
+                .workspaces
+                .contains_key("grid")
+        );
         raw["version"] = json!(2);
         assert!(convert(&raw.to_string()).is_none());
     }
 
     #[test]
-    fn explicit_default_shell_keeps_empty_args_and_display_distinct_from_missing() {
+    fn shared_shell_keeps_display_but_not_argv() {
         let mut row = json!({
             "id":"local", "hostId":"h", "hostname":"localhost", "hostLabel":"Lab",
             "username":"", "protocol":"local"
@@ -447,33 +509,40 @@ mod tests {
         row["localShellName"] = json!("");
         row["localShellIcon"] = json!("");
         let local = session(&row).unwrap().local;
-        assert_eq!(local.local_shell.as_deref(), Some(""));
+        assert!(local.local_shell.is_none());
         assert_eq!(local.local_shell_name.as_deref(), Some(""));
         assert_eq!(local.local_shell_icon.as_deref(), Some(""));
-        assert_eq!(local.local_shell_args, Some(vec![]));
-        let target = local.launch_target.unwrap();
-        assert!(!target.materialized);
-        assert_eq!(target.args, Some(vec![]));
-        assert_eq!(target.program.as_deref(), Some(""));
+        assert!(local.local_shell_args.is_none());
+        assert!(local.launch_target.is_none());
     }
 
     #[test]
     fn desktop_panes_keep_mixed_split_axes_and_nested_proportions() {
-        let mut data:Value=serde_json::from_str(SAMPLE).unwrap();
-        data["sessions"][3]["workspaceId"]=json!("grid");
-        let child=data["workspaces"][1]["root"]["children"][1].clone();
-        data["workspaces"][1]["root"]["children"][1]=json!({
+        let mut data: Value = serde_json::from_str(SAMPLE).unwrap();
+        data["sessions"][3]["workspaceId"] = json!("grid");
+        let child = data["workspaces"][1]["root"]["children"][1].clone();
+        data["workspaces"][1]["root"]["children"][1] = json!({
             "id":"nested","type":"split","direction":"vertical","sizes":[3,2],
             "children":[child,{"type":"pane","id":"d","sessionId":"desk"}]
         });
-        let result=convert(&data.to_string()).unwrap();
-        let grid=&result.workspaces["grid"];
-        assert_eq!(grid.root.collect_session_ids(),["a","b","desk"]);
-        assert_eq!(grid.panes["desk"].protocol,"rdp");
-        assert!(!result.tabs.iter().any(|t|t.tab_id=="desk"));
-        let Node::Split{direction:SplitDirection::Vertical,children,sizes,..}=&grid.root else { panic!() };
-        assert_eq!(sizes,&[0.25,0.75]);
-        assert!(matches!(&children[1],Node::Split{direction:SplitDirection::Horizontal,sizes,..} if sizes==&[0.6,0.4]));
+        let result = convert(&data.to_string()).unwrap();
+        let grid = &result.workspaces["grid"];
+        assert_eq!(grid.root.collect_session_ids(), ["a", "b", "desk"]);
+        assert_eq!(grid.panes["desk"].protocol, "rdp");
+        assert!(!result.tabs.iter().any(|t| t.tab_id == "desk"));
+        let Node::Split {
+            direction: SplitDirection::Vertical,
+            children,
+            sizes,
+            ..
+        } = &grid.root
+        else {
+            panic!()
+        };
+        assert_eq!(sizes, &[0.25, 0.75]);
+        assert!(
+            matches!(&children[1],Node::Split{direction:SplitDirection::Horizontal,sizes,..} if sizes==&[0.6,0.4])
+        );
     }
 
     #[test]
@@ -487,6 +556,7 @@ mod tests {
         grid["focusSessionOrder"][1] = json!("sess-local");
         data["sessions"][1]["id"] = json!("sess-local");
         let snapshot = convert(&data.to_string()).unwrap();
+        assert_eq!(snapshot, convert(&data.to_string()).unwrap());
         let ws = &snapshot.workspaces["grid"];
         let sid = &ws.focused_session_id;
         assert_ne!(sid, "sess-local");

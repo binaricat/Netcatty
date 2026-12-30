@@ -84,6 +84,7 @@ pub(in crate::chrome::sftp) fn status_key(item: &SftpTransferItem) -> &'static s
         Status::Queued => "sftp.transferCenter.status.queued",
         Status::Pausing => "sftp.transferCenter.status.pausing",
         Status::Paused => "sftp.transferCenter.status.paused",
+        Status::Interrupted if item.is_imported_history() => "terminal.browser.interrupted",
         Status::Interrupted => "sftp.transferCenter.status.interrupted",
         Status::Attention => "sftp.transferCenter.status.attention",
         Status::Failed => "sftp.transferCenter.status.failed",

@@ -26,6 +26,7 @@ pub mod download;
 mod host_view;
 use host_view::placement::{self, Placement};
 mod package;
+mod permission_db;
 mod policy;
 mod qjs;
 pub use qjs::historical_tool_view;
@@ -209,6 +210,8 @@ impl DefaultPluginHostService {
             let result = action(&store, &mut entries)?;
             for entry in entries.values() {
                 let m = &entry.manifest;
+                let source = serde_json::from_value(m.extras["installSource"].clone()).map_err(package::invalid)?;
+                policy.load_modes(&root, &m.id, &source)?;
                 policy.sync(
                     &m.id,
                     &m.version,
@@ -321,9 +324,13 @@ impl DefaultPluginHostService {
     }
 
     fn runtime_root(&self, plugin_id: &str) -> Result<PathBuf, TransportError> {
-        let (digest, archive) = store::Store::open(&self.plugins_root)?
+        // Commands, views and providers can start before Settings lists packages.
+        let store = store::Store::open(&self.plugins_root)?;
+        let (digest, archive, source) = store
             .enabled_archive(plugin_id)?
             .ok_or_else(|| TransportError::Protocol("Plugin is not enabled".into()))?;
+        self.workers.policy.load_modes(&self.plugins_root, plugin_id, &source)?;
+        drop(store);
         let runtime = self.plugins_root.join("runtime-v1").join(plugin_id);
         let root = runtime.join(&digest);
         if !root.is_dir() {

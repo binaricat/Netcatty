@@ -465,6 +465,37 @@ fn saved_local_shell_is_same_profile_only_and_preserves_interactive_target() {
 }
 
 #[test]
+fn csv_local_shell_reopens_only_in_the_mounted_profile_with_interactive_arguments() {
+    let os = std::env::consts::OS;
+    let (shell, arg) = if cfg!(windows) { ("pwsh", "-NoLogo") } else { ("bin-bash", "-l") };
+    let spec = json!({"os":os,"shell":shell,"shellArgs":[arg],"startupCommand":"echo denied"})
+        .to_string().replace('"', "\"\"");
+    let csv = format!("Label,Hostname,Protocol,LocalShell,StartupCommand\nLab,localhost,local,\"{spec}\",echo denied\n");
+    let parsed = crate::importers::import_csv_with_existing(&csv, &[]).unwrap();
+    let mut row = json!(parsed.hosts[0]);
+    assert_eq!(row["port"], 22);
+    assert_eq!(row["sshInputCompatibility"], false);
+    assert!(row["startupCommand"].is_null());
+    row["startupCommand"] = json!("echo saved");
+    let mut data = SyncPayload::default();
+    assert_eq!(transfer(&mut data, vec![row.clone()], vec![], vec![], vec![], None).skipped_hosts, 1);
+    let report = transfer_same_profile(&mut data, vec![row.clone()], vec![], vec![], vec![], None);
+    assert_eq!(report.imported_hosts, 1);
+    assert_eq!(data.hosts[0].local_shell.as_deref(), Some(shell));
+    assert_eq!(data.hosts[0].startup_command.as_deref(), Some("echo saved"));
+    assert!(!local_shell(&row, if os == "linux" { "windows" } else { "linux" }));
+    for (key, value) in [
+        ("port", json!(2222)), ("sshInputCompatibility", json!(true)),
+        ("startupCommand", json!("echo\0denied")), ("localShellArgs", json!(["-c", "echo denied"])),
+        ("localShell", json!("untrusted-bin-bash")), ("password", json!("denied")),
+    ] {
+        let mut invalid = row.clone();
+        invalid[key] = value;
+        assert!(!local_shell(&invalid, os), "{key}");
+    }
+}
+
+#[test]
 fn local_shell_rejects_nonlocal_targets_commands_routes_and_unsafe_paths() {
     let fields = [
         json!({"hostname":"other.example.invalid"}),
@@ -609,7 +640,7 @@ fn same_profile_business_settings_are_not_external_backup_permissions() {
     row["autoOpenSftpPanel"] = json!(true);
     row["ephemeral"] = json!(false);
     row["backedBySavedHost"] = json!(true);
-    row["singleChannelSsh"] = json!(true);
+    row["singleChannelSsh"] = json!(false);
     let mut data = SyncPayload::default();
     let report = transfer_same_profile(
         &mut data,
@@ -628,10 +659,10 @@ fn same_profile_business_settings_are_not_external_backup_permissions() {
         "ephemeral",
         "autoOpenSftpPanel",
         "backedBySavedHost",
-        "singleChannelSsh",
     ] {
         assert!(saved.get(name).is_none());
     }
+    assert_eq!(saved["singleChannelSsh"], false);
     assert_eq!(serde_json::to_value(&data.group_configs[0]).unwrap(), group);
     let report = transfer(
         &mut data,
@@ -888,7 +919,7 @@ fn same_profile_does_not_admit_opaque_execution_or_redirect_routes() {
 }
 
 #[test]
-fn disabled_orphan_exception_requires_same_profile_and_both_flags_off() {
+fn same_profile_disables_orphans_without_relaxing_cross_profile_or_target_checks() {
     let mut data = SyncPayload::default();
     transfer_same_profile(
         &mut data,
@@ -915,8 +946,10 @@ fn disabled_orphan_exception_requires_same_profile_and_both_flags_off() {
         for value in [json!(true), Value::Null] {
             let mut row = rule.clone();
             row[field] = value;
-            assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 1);
-            assert!(data.port_forwarding_rules.is_empty());
+            assert_eq!(forwards::transfer_same_profile(&mut data, vec![row], never), 0);
+            let saved = &data.port_forwarding_rules[0];
+            assert_eq!(saved.auto_start, Some(false));
+            assert_eq!(saved.auto_reconnect, Some(false));
         }
     }
 }
@@ -959,7 +992,10 @@ fn electron_dynamic_sentinels_are_not_fixed_destinations_or_host_fallbacks() {
     let dangling = rule("dynamic", "missing");
     assert_eq!(
         forwards::transfer_same_profile(&mut data, vec![dangling], |_| panic!()),
-        1
+        0
     );
-    assert!(data.port_forwarding_rules.is_empty());
+    let saved = &data.port_forwarding_rules[0];
+    assert_eq!(saved.host_id.as_deref(), Some("missing"));
+    assert_eq!(saved.auto_start, Some(false));
+    assert_eq!(saved.auto_reconnect, Some(false));
 }

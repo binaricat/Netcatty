@@ -192,7 +192,7 @@ pub(super) fn render_editor_find_bar<V: 'static>(
                             .aria_label(announce)
                             .when(match_count >= search_matches::HIGHLIGHT_LIMIT, |el| {
                                 el.tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                    netcatty_ui::controls::text_tooltip(format!(
                                         "Only the first {} results are highlighted, but all find operations work on the entire text.",
                                         search_matches::HIGHLIGHT_LIMIT,
                                     )).build(w, cx)
@@ -379,7 +379,7 @@ pub(super) fn find_toggle_chip<V: 'static>(
         .aria_toggled(active.into())
         .tab_index(0)
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(w, cx))
+        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(name).build(w, cx))
         .debug_selector(move || id.into())
         .size(px(20.0))
         .flex_shrink_0()

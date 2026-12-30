@@ -168,21 +168,16 @@ pub(crate) fn render_plugin_permission_panel(
                             .label(mode_label)
                             .trailing_icon(IconName::ChevronDown)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.sidepanel_controller.as_ref().is_some_and(|c| {
-                                    c.plugin_host_service()
+                                if let Some(controller) = &this.sidepanel_controller {
+                                    match controller.plugin_host_service()
                                         .set_permission_mode(&id, &permission, next, &rev)
-                                        .is_ok()
-                                }) {
-                                    crate::runtime::plugin_host_views::invalidate_plugin(&id, cx);
-                                    let key = format!("{id}:{permission}");
-                                    this.state
-                                        .plugin_permission_modes
-                                        .insert(key.clone(), next.to_owned());
-                                    this.persist_plugin_permission_mode(&key, next);
-                                } else {
-                                    this.state.plugin_import_status = Some(
-                                        "Plugin permissions changed; refresh before editing".into(),
-                                    );
+                                    {
+                                        Ok(()) => {
+                                            this.state.plugin_import_status = None;
+                                            crate::runtime::plugin_host_views::invalidate_plugin(&id, cx);
+                                        }
+                                        Err(error) => this.state.plugin_import_status = Some(error),
+                                    }
                                 }
                                 cx.notify();
                             })),

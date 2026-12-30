@@ -158,157 +158,55 @@ pub(super) fn render_cert_dialog<V: 'static>(
                     });
                 }),
         );
-    let body = div().p(px(20.)).flex().flex_col().gap(px(12.))
-        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_size(px(12.)).line_height(px(17.)).whitespace_normal()
-            .text_color(tokens.muted_foreground).child(desc))
-        // Protocol-branded 2-part header + tinted status callout card (`RemoteDesktopCertDialog.tsx:64-155`, `rdplug-093`)
+    let colors = protocol_colors(protocol);
+    let status = if is_changed { tokens.destructive } else { ui_tokens.amber() };
+    let header = div()
+        .flex().items_center().gap(px(10.))
+        .px(px(20.)).py(px(14.))
+        .border_b_1().border_color(tokens.border.alpha(0.6))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
+            div().size(px(32.)).flex_shrink_0().rounded(px(8.))
+                .flex().items_center().justify_center().bg(colors.badge_bg)
+                .child(render_protocol_icon(protocol, 17., colors.accent)),
+        )
+        .child(
+            div().flex_1().min_w_0().flex().flex_col()
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(32.0))
-                                        .h(px(32.0))
-                                        .rounded(px(8.0))
-                                        .bg(if matches!(protocol, HostProtocol::Vnc) {
-                                            Hsla::from(rgb(0x14B8A6)).alpha(0.14)
-                                        } else {
-                                            Hsla::from(rgb(0x3B82F6)).alpha(0.14)
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(render_protocol_icon(
-                                            protocol,
-                                            16.0,
-                                            if matches!(protocol, HostProtocol::Vnc) {
-                                                Hsla::from(rgb(0x14B8A6))
-                                            } else {
-                                                Hsla::from(rgb(0x3B82F6))
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(render_protocol_badge(protocol))
-                                        .child(
-                                            div()
-                                                .font_family(MONO_FONT_FAMILY)
-                                                .text_size(px(11.5))
-                                                .text_color(tokens.muted_foreground)
-                                                .child(format!("{hostname}:{port}")),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(999.0))
-                                .border_2()
-                                .border_color(if is_changed {
-                                    tokens.destructive.alpha(0.35)
-                                } else {
-                                    ui_tokens.amber().alpha(0.35)
-                                })
-                                .bg(if is_changed {
-                                    tokens.destructive.alpha(0.12)
-                                } else {
-                                    ui_tokens.amber().alpha(0.12)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(if is_changed {
-                                        IconName::ShieldAlert
-                                    } else {
-                                        IconName::Shield
-                                    })
-                                    .size(px(16.0))
-                                    .text_color(if is_changed {
-                                        tokens.destructive
-                                    } else {
-                                        ui_tokens.amber()
-                                    }),
-                                ),
-                        ),
+                    div().flex().items_center().gap(px(6.))
+                        .child(div().min_w_0().truncate().text_size(px(14.))
+                            .line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
+                            .child(hostname.to_owned()))
+                        .child(div().flex_shrink_0().px(px(6.)).rounded(px(5.))
+                            .border_1().border_color(colors.badge_border).bg(colors.badge_bg)
+                            .text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if ui_tokens.is_dark { colors.badge_fg } else { colors.accent })
+                            .child(protocol.badge_label())),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .p(px(10.0))
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(if is_changed {
-                            tokens.destructive.alpha(0.35)
-                        } else {
-                            ui_tokens.amber().alpha(0.30)
-                        })
-                        .bg(if is_changed {
-                            tokens.destructive.alpha(0.08)
-                        } else {
-                            ui_tokens.amber().alpha(0.08)
-                        })
-                        .child(
-                            div()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded(px(8.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(if is_changed {
-                                    tokens.destructive.alpha(0.14)
-                                } else {
-                                    ui_tokens.amber().alpha(0.14)
-                                })
-                                .child(
-                                    Icon::new(if is_changed {
-                                        IconName::ShieldAlert
-                                    } else {
-                                        IconName::ShieldCheck
-                                    })
-                                    .size(px(15.0))
-                                    .text_color(if is_changed {
-                                        tokens.destructive
-                                    } else {
-                                        ui_tokens.amber()
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(tokens.foreground)
-                                .child(if is_changed {
-                                    "Remote certificate fingerprint changed since last trusted connection."
-                                } else {
-                                    "Verify the remote certificate fingerprint before trusting this host."
-                                }),
-                        ),
-                ),
+                .child(div().truncate().font_family(MONO_FONT_FAMILY).text_size(px(11.))
+                    .line_height(px(16.)).text_color(tokens.muted_foreground)
+                    .child(format!("{hostname}:{port}"))),
+        )
+        .child(
+            div().size(px(32.)).flex_shrink_0().rounded(px(8.))
+                .flex().items_center().justify_center()
+                .border_2().border_color(status.alpha(0.2)).bg(status.alpha(0.15))
+                .child(Icon::new(if is_changed { IconName::ShieldAlert } else { IconName::FingerprintPattern })
+                    .size(px(16.)).text_color(status)),
+        );
+    let body = div().px(px(20.)).py(px(16.)).flex().flex_col().gap(px(12.))
+        .child(
+            div().flex().items_start().gap(px(10.)).px(px(14.)).py(px(12.))
+                .rounded(px(12.)).border_1().border_color(status.alpha(0.3)).bg(status.alpha(0.08))
+                .child(div().size(px(28.)).flex_shrink_0().rounded(px(8.)).mt(px(2.))
+                    .flex().items_center().justify_center().bg(status.alpha(0.15))
+                    .child(Icon::new(if is_changed { IconName::TriangleAlert } else { IconName::ShieldCheck })
+                        .size(px(15.)).text_color(status)))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                    .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if is_changed || ui_tokens.is_dark { status } else { rgb(0xb45309).into() })
+                        .child(title))
+                    .child(div().text_size(px(12.)).line_height(px(20.)).whitespace_normal()
+                        .text_color(tokens.muted_foreground).child(desc))),
         )
         // Previously trusted fingerprint diff box when changed (`rdplug-065` / `rdplug-093`)
         .when_some(previous_fingerprint, |dlg, prev_fp| {
@@ -467,6 +365,7 @@ pub(super) fn render_cert_dialog<V: 'static>(
                 .border_1()
                 .border_color(tokens.border.alpha(0.8))
                 .bg(ui_tokens.card)
+                .child(header)
                 .child(body)
                 .child(footer),
         )
@@ -620,7 +519,7 @@ impl RenderOnce for RemoteDesktopAuthDialog {
                             .id("rd-auth-endpoint")
                             .role(Role::Label)
                             .aria_label(endpoint_hint.clone())
-                            .tooltip(move |w, cx| Tooltip::new(endpoint_hint.clone()).build(w, cx))
+                            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(endpoint_hint.clone()).build(w, cx))
                             .truncate()
                             .font_family(MONO_FONT_FAMILY)
                             .text_size(px(11.))

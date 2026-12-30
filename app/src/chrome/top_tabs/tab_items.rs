@@ -594,7 +594,7 @@ pub(super) fn render_work_tab<V: 'static>(
                     .hover(move |s| s.bg(hover_bg).text_color(active_fg))
             })
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone())
+                netcatty_ui::controls::text_tooltip(title_tooltip.clone())
                     .build(window, cx)
             })
             .map(|tile| sortable_tab(tile, &tab.id, &tab.title, tokens, sibling_offset, entry, (!is_log_tab).then_some((tab_index, total_tabs)), TopTabsAction::CloseTab(tab.id.clone()), is_active, on_cls.clone(), cx))
@@ -763,7 +763,7 @@ pub(super) fn render_work_tab<V: 'static>(
                 .hover(move |s| s.bg(hover_bg).text_color(active_fg))
         })
         .when(is_log_tab, |tile| tile.tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone()).build(window, cx)
+            netcatty_ui::controls::text_tooltip(title_tooltip.clone()).build(window, cx)
         }))
         .when_some(avatar.endpoint.clone().filter(|_| !is_log_tab), |tile, address| {
             let tokens = crate::ui_bridge::to_ui_tokens(tokens);
@@ -921,7 +921,7 @@ pub(super) fn render_document_top_tab<V: 'static>(
     let on_context=on_action.clone();
     div()
         .id(SharedString::from(selector.clone())).debug_selector(move||selector.clone())
-        .tooltip(move |window,cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window,cx))
+        .tooltip(move |window,cx| netcatty_ui::controls::text_tooltip(tooltip.clone()).build(window,cx))
         .map(|tile| sortable_tab(tile, &full_id, &title, tokens, sibling_offset, entry, Some((tab_index, total_tabs)), close.clone(), is_active, on_action, cx))
         .on_mouse_down(MouseButton::Right, cx.listener(move |view, ev: &MouseDownEvent, w, cx| {
             w.prevent_default(); cx.stop_propagation();

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::crypto::WebCryptoCompatibleCrypto;
 use crate::error::DomainError;
 use crate::models::{
-    payload_opts_into_auto_close_json, sanitize_hosts_for_sync, with_hosts_sanitized_for_sync,
+    sanitize_hosts_for_sync, with_hosts_sanitized_for_sync,
     AppSettings, CloudSyncPayloadEntityKey, EntityId, GroupConfig, SideCounts,
     SyncChangeEntityKey, SyncChangeSummary, SyncConflictDetail, SyncConflictKind,
     SyncDeletionRecord, SyncPayload, SyncReliabilityMeta, TimestampMs,

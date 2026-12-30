@@ -243,6 +243,20 @@ impl SettingsWindowView {
         cx.notify();
     }
 
+    fn save_system_unlock(&mut self, enabled: bool, auto: bool, cx: &mut Context<Self>) {
+        let Some(sr) = self.settings_runtime.as_mut() else { return };
+        match sr.set_system_unlock(enabled, auto) {
+            Ok(()) => {
+                self.state.system_unlock_enabled = enabled;
+                self.state.system_unlock_auto_prompt_enabled = enabled && auto;
+                self.state.system_unlock_error = None;
+                cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(sr.root_dir().into()));
+            }
+            Err(error) => self.state.system_unlock_error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_system_unlock(&mut self, cx: &mut Context<Self>) {
         use crate::shell::app_lock_runtime::{AppLockRuntime, SetSystemUnlockAction};
         if self.state.system_unlock_busy {
@@ -267,29 +281,12 @@ impl SettingsWindowView {
             false,
         ) {
             Ok(SetSystemUnlockAction::Disable) => {
-                self.state.system_unlock_enabled = false;
-                self.state.system_unlock_auto_prompt_enabled = false;
-                self.state.system_unlock_error = None;
-                self.persist_settings(&*cx);
-                if let Some(sr) = self.settings_runtime.as_ref() {
-                    cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(
-                        sr.root_dir().into(),
-                    ));
-                }
-                cx.notify();
+                self.save_system_unlock(false, false, cx);
             }
             Ok(SetSystemUnlockAction::UpdateAutoPromptOnly {
                 auto_prompt_enabled,
             }) => {
-                self.state.system_unlock_auto_prompt_enabled = auto_prompt_enabled;
-                self.state.system_unlock_error = None;
-                self.persist_settings(&*cx);
-                if let Some(sr) = self.settings_runtime.as_ref() {
-                    cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(
-                        sr.root_dir().into(),
-                    ));
-                }
-                cx.notify();
+                self.save_system_unlock(true, auto_prompt_enabled, cx);
             }
             Ok(SetSystemUnlockAction::RequireLivePrompt {
                 auto_prompt_enabled,
@@ -313,21 +310,11 @@ impl SettingsWindowView {
                                 this.state.system_unlock_supported = status.supported;
                                 this.state.system_unlock_available = status.supported && status.available;
                                 this.state.system_unlock_label = status.label;
-                                this.state.system_unlock_enabled = true;
-                                this.state.system_unlock_auto_prompt_enabled = auto_prompt_enabled;
-                                this.state.system_unlock_error = None;
-                                this.persist_settings(&*cx);
-                                if let Some(sr) = this.settings_runtime.as_ref() {
-                                    cx.set_global(
-                                        crate::runtime::settings_runtime::LockSettingsChanged(
-                                            sr.root_dir().into(),
-                                        ),
-                                    );
-                                }
+                                this.save_system_unlock(true, auto_prompt_enabled, cx);
                             }
                             Err(err) => {
                                 this.state.system_unlock_error = match err {
-                                    #[cfg(any(test, target_os = "macos"))]
+                                    #[cfg(any(test, target_os = "macos", target_os = "windows"))]
                                     crate::shell::app_lock_system_auth::SystemAuthError::Cancelled => None,
                                     other => Some(other.as_str().to_owned()),
                                 };
@@ -348,16 +335,7 @@ impl SettingsWindowView {
         if !self.state.app_lock_enabled || !self.state.system_unlock_enabled {
             return;
         }
-        self.state.system_unlock_auto_prompt_enabled =
-            !self.state.system_unlock_auto_prompt_enabled;
-        self.state.system_unlock_error = None;
-        self.persist_settings(&*cx);
-        if let Some(sr) = self.settings_runtime.as_ref() {
-            cx.set_global(crate::runtime::settings_runtime::LockSettingsChanged(
-                sr.root_dir().into(),
-            ));
-        }
-        cx.notify();
+        self.save_system_unlock(true, !self.state.system_unlock_auto_prompt_enabled, cx);
     }
 
     pub(super) fn download_release(&mut self, cx: &mut Context<Self>) {

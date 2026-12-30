@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use russh::client::Msg;
-use russh::Channel;
+use russh::client::{ChannelOpenHandle, Msg};
+use russh::{Channel, ChannelOpenFailure, ChannelStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -366,15 +366,14 @@ impl X11ForwardingSession {
     }
 }
 
-/// Bridges an accepted incoming SSH `x11` channel to the local X11 display
-/// socket (Unix domain socket or TCP), rewriting the fake X11 cookie in the
-/// initial setup packet to the local `xauth` cookie (`11b2-229`).
-pub async fn bridge_x11_channel(channel: Channel<Msg>, session: X11ForwardingSession) -> Result<(), String> {
-    let target = session.resolve_target();
-    let fake_cookie = normalize_cookie_str(&session.fake_cookie_hex);
-    let real_cookie = session.real_cookie.clone();
+enum LocalX11Stream {
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+    Tcp(TcpStream),
+}
 
-    match target {
+async fn connect_local_x11(session: &X11ForwardingSession) -> Result<LocalX11Stream, String> {
+    match session.resolve_target() {
         #[cfg(unix)]
         X11DisplayTarget::UnixSocket(path) => {
             let stream = tokio::net::UnixStream::connect(&path)
@@ -386,7 +385,7 @@ pub async fn bridge_x11_channel(channel: Channel<Msg>, session: X11ForwardingSes
                         platform_hint(session.platform)
                     )
                 })?;
-            pump_x11_streams(channel.into_stream(), stream, fake_cookie, real_cookie, true).await
+            Ok(LocalX11Stream::Unix(stream))
         }
         #[cfg(not(unix))]
         X11DisplayTarget::UnixSocket(path) => Err(format!(
@@ -404,9 +403,73 @@ pub async fn bridge_x11_channel(channel: Channel<Msg>, session: X11ForwardingSes
                     )
                 })?;
             let _ = stream.set_nodelay(true);
-            pump_x11_streams(channel.into_stream(), stream, fake_cookie, real_cookie, false).await
+            Ok(LocalX11Stream::Tcp(stream))
         }
     }
+}
+
+trait X11ChannelOpener {
+    type Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin;
+
+    async fn accept(self) -> Self::Stream;
+    async fn reject(self, reason: ChannelOpenFailure);
+}
+
+struct RusshX11ChannelOpener {
+    channel: Channel<Msg>,
+    reply: ChannelOpenHandle,
+}
+
+impl X11ChannelOpener for RusshX11ChannelOpener {
+    type Stream = ChannelStream<Msg>;
+
+    async fn accept(self) -> Self::Stream {
+        self.reply.accept().await;
+        self.channel.into_stream()
+    }
+
+    async fn reject(self, reason: ChannelOpenFailure) {
+        self.reply.reject(reason).await;
+    }
+}
+
+async fn bridge_x11_with_opener<O: X11ChannelOpener>(
+    opener: O,
+    session: X11ForwardingSession,
+) -> Result<(), String> {
+    let local = match connect_local_x11(&session).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            opener.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Err(err);
+        }
+    };
+
+    let remote = opener.accept().await;
+    let fake_cookie = normalize_cookie_str(&session.fake_cookie_hex);
+    let real_cookie = session.real_cookie;
+
+    match local {
+        #[cfg(unix)]
+        LocalX11Stream::Unix(stream) => {
+            pump_x11_streams(remote, stream, fake_cookie, real_cookie, true).await
+        }
+        LocalX11Stream::Tcp(stream) => {
+            pump_x11_streams(remote, stream, fake_cookie, real_cookie, false).await
+        }
+    }
+}
+
+/// Connects to the local X11 display socket before accepting the incoming SSH
+/// `x11` channel (rejecting with `ConnectFailed` if unreachable), then bridges
+/// traffic while rewriting the fake X11 cookie in the initial setup packet to
+/// the local `xauth` cookie (`11b2-229`).
+pub async fn bridge_x11_channel(
+    channel: Channel<Msg>,
+    reply: ChannelOpenHandle,
+    session: X11ForwardingSession,
+) -> Result<(), String> {
+    bridge_x11_with_opener(RusshX11ChannelOpener { channel, reply }, session).await
 }
 
 async fn pump_x11_streams<C, L>(
@@ -662,5 +725,144 @@ mod tests {
             cookie,
             normalize_cookie_str("aabbccddeeff00112233445566778899").unwrap()
         );
+    }
+
+    struct TestX11Opener {
+        stream: Option<tokio::io::DuplexStream>,
+        accepted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        rejected: std::sync::Arc<std::sync::Mutex<Option<ChannelOpenFailure>>>,
+    }
+
+    impl TestX11Opener {
+        fn new(
+            stream: Option<tokio::io::DuplexStream>,
+        ) -> (
+            Self,
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            std::sync::Arc<std::sync::Mutex<Option<ChannelOpenFailure>>>,
+        ) {
+            let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let rejected = std::sync::Arc::new(std::sync::Mutex::new(None));
+            (
+                Self {
+                    stream,
+                    accepted: accepted.clone(),
+                    rejected: rejected.clone(),
+                },
+                accepted,
+                rejected,
+            )
+        }
+    }
+
+    impl X11ChannelOpener for TestX11Opener {
+        type Stream = tokio::io::DuplexStream;
+
+        async fn accept(self) -> Self::Stream {
+            self.accepted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.stream.expect("test stream must be provided on accept")
+        }
+
+        async fn reject(self, reason: ChannelOpenFailure) {
+            *self.rejected.lock().unwrap() = Some(reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_x11_rejects_when_local_tcp_server_unreachable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let (opener, accepted, rejected) = TestX11Opener::new(None);
+        let session = X11ForwardingSession {
+            display: Some(format!("127.0.0.1:{port}")),
+            fake_cookie_hex: String::new(),
+            real_cookie: None,
+            platform: X11Platform::Windows,
+        };
+
+        let err = bridge_x11_with_opener(opener, session).await.unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "[X11] Could not connect to local X11 server at 127.0.0.1:{port}:"
+            )),
+            "unexpected error: {err}"
+        );
+        assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            Some(ChannelOpenFailure::ConnectFailed)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bridge_x11_rejects_when_unix_socket_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-X0");
+
+        let (opener, accepted, rejected) = TestX11Opener::new(None);
+        let session = X11ForwardingSession {
+            display: Some(missing.to_string_lossy().into_owned()),
+            fake_cookie_hex: String::new(),
+            real_cookie: None,
+            platform: X11Platform::Linux,
+        };
+
+        let err = bridge_x11_with_opener(opener, session).await.unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "[X11] Could not connect to local X11 server at {}:",
+                missing.display()
+            )),
+            "unexpected error: {err}"
+        );
+        assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            Some(ChannelOpenFailure::ConnectFailed)
+        );
+    }
+
+    #[tokio::test]
+    async fn bridge_x11_accepts_and_bridges_when_local_server_reachable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            sock.read_to_end(&mut req).await.unwrap();
+            sock.write_all(b"pong").await.unwrap();
+            sock.shutdown().await.unwrap();
+            req
+        });
+
+        let (mut remote_peer, remote_side) = tokio::io::duplex(1024);
+        let (opener, accepted, rejected) = TestX11Opener::new(Some(remote_side));
+        let session = X11ForwardingSession {
+            display: Some(format!("127.0.0.1:{port}")),
+            fake_cookie_hex: String::new(),
+            real_cookie: None,
+            platform: X11Platform::Windows,
+        };
+
+        let bridge = tokio::spawn(bridge_x11_with_opener(opener, session));
+
+        remote_peer.write_all(b"ping").await.unwrap();
+        remote_peer.shutdown().await.unwrap();
+
+        let mut reply = Vec::new();
+        remote_peer.read_to_end(&mut reply).await.unwrap();
+
+        bridge.await.unwrap().unwrap();
+        let received_by_server = server.await.unwrap();
+
+        assert_eq!(received_by_server, b"ping");
+        assert_eq!(reply, b"pong");
+        assert!(accepted.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(*rejected.lock().unwrap(), None);
     }
 }

@@ -425,7 +425,7 @@ pub(super) fn render_ports_tab(
                         .tab_index(0)
                         .aria_label(messages.format("systemManager.ports.copyEndpointAria", &[("endpoint", &endpoint)]))
                         .cursor_pointer()
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(tip.clone()).build(w, cx))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(endpoint.clone()));
                             crate::chrome::overlays::toast_success(copied.clone(), None);

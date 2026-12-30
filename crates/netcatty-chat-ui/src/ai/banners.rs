@@ -121,7 +121,7 @@ pub fn ai_pre_composer_banner(
                     .cursor_pointer()
                     .hover(move |s| s.bg(amber_bg).text_color(amber_hover_text))
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(close_label).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(close_label).build(w, cx)
                     })
                     .on_click(move |ev, w, cx| cb(ev, w, cx))
                     .child(Icon::new(IconName::X).size(px(14.0)))

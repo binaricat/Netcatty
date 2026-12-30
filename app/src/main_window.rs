@@ -2,14 +2,18 @@ use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedBounds {
+pub(super) struct SavedBounds {
     width: f32,
     height: f32,
     x: Option<f32>,
     y: Option<f32>,
     #[serde(default)]
     is_maximized: bool,
+    #[serde(default)]
+    is_full_screen: bool,
 }
+
+impl Global for SavedBounds {}
 
 // Reopening a UI-test window must never read or write the installed window state.
 fn window_profile() -> Option<std::path::PathBuf> {
@@ -20,7 +24,7 @@ fn window_profile() -> Option<std::path::PathBuf> {
     netcatty_domain::profile_directory::profile_directory()
 }
 
-fn saved_bounds() -> Option<SavedBounds> {
+pub(super) fn saved_bounds() -> Option<SavedBounds> {
     let profile = window_profile()?;
     let data = std::fs::read(profile.join("window-state.json")).ok()?;
     let saved: SavedBounds = serde_json::from_slice(&data).ok()?;
@@ -32,7 +36,11 @@ pub(super) fn options(
     background: WindowBackgroundAppearance,
     cx: &App,
 ) -> (WindowOptions, WindowBounds) {
-    let saved = saved_bounds();
+    let saved = if netcatty_domain::profile_directory::profile_detached() {
+        cx.try_global::<SavedBounds>().copied()
+    } else {
+        saved_bounds()
+    };
     let mut areas = Vec::new();
     if let Some(primary) = cx.primary_display() {
         areas.push(primary.visible_bounds());
@@ -50,7 +58,7 @@ pub(super) fn options(
         None
     };
     let (bounds, minimum) = startup_bounds(saved.as_ref(), &areas);
-    let mode = if saved.is_some_and(|s| s.is_maximized) {
+    let mode = if saved.is_some_and(SavedBounds::restore_maximized) {
         WindowBounds::Maximized
     } else {
         WindowBounds::Windowed
@@ -80,6 +88,10 @@ pub(super) fn options(
 }
 
 impl SavedBounds {
+    fn restore_maximized(self) -> bool {
+        self.is_maximized && !self.is_full_screen
+    }
+
     fn normal(bounds: Bounds<Pixels>) -> Self {
         Self {
             x: Some(bounds.origin.x.into()),
@@ -87,6 +99,7 @@ impl SavedBounds {
             width: bounds.size.width.into(),
             height: bounds.size.height.into(),
             is_maximized: false,
+            is_full_screen: false,
         }
     }
 
@@ -225,9 +238,6 @@ pub(super) fn track(
     cx: &mut Context<super::NetcattyShell>,
 ) {
     use std::{cell::Cell, rc::Rc, time::Duration};
-    let Some(profile) = window_profile() else {
-        return;
-    };
     let latest = Rc::new(Cell::new(
         SavedBounds::normal(startup.get_bounds()).updated(startup),
     ));
@@ -243,6 +253,8 @@ pub(super) fn track(
             #[cfg(target_os = "linux")]
             let state = fill.snapshot(state, _exiting);
             if written.get() != Some(state) {
+                // A loading window may move before the profile is authorized.
+                let Some(profile) = window_profile() else { return };
                 match state.save(&profile) {
                     Ok(()) => written.set(Some(state)),
                     Err(error) => eprintln!("Cannot save main window bounds: {error}"),
@@ -523,6 +535,18 @@ mod tests {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_window_app_id_matches_desktop_entry() {
+        let options = crate::shell_window_options(
+            crate::WINDOW_TITLE,
+            WindowBounds::Windowed(rect(0., 0., 1200., 800.)),
+            size(px(640.), px(420.)),
+            WindowBackgroundAppearance::Opaque,
+        );
+        assert_eq!(options.app_id, Some("netcatty".into()));
+    }
+
     #[test]
     fn requested_zoom_ignores_transient_fill_but_accepts_manual_fill() {
         let area = rect(0., 27., 1600., 825.);
@@ -673,7 +697,12 @@ mod tests {
         maximized.save(dir.path()).unwrap();
         let data = std::fs::read(dir.path().join("window-state.json")).unwrap();
         let saved: SavedBounds = serde_json::from_slice(&data).unwrap();
-        assert!(saved.is_maximized);
+        assert!(saved.restore_maximized());
+        let mut frame = serde_json::to_value(saved).unwrap();
+        frame["isFullScreen"] = true.into();
+        let fullscreen: SavedBounds = serde_json::from_value(frame).unwrap();
+        assert!(!fullscreen.restore_maximized());
+        assert_eq!(startup_bounds(Some(&fullscreen), &[full]).0, normal);
         assert_eq!(startup_bounds(Some(&saved), &[full]).0, normal);
         assert!(!saved.updated(WindowBounds::Windowed(normal)).is_maximized);
     }
@@ -752,6 +781,7 @@ mod tests {
             width: 1220.,
             height: 611.,
             is_maximized: false,
+            is_full_screen: false,
         };
         let primary = rect(0., 0., 1920., 1080.);
         let secondary = rect(-1280., 0., 1280., 900.);

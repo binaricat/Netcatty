@@ -1,6 +1,5 @@
-//! One-way first-run import. Only read checked, bounded, in-memory copies of
-//! the Netcatty origin under a platform-specific read lock. Never open IndexedDB with a
-//! writable database engine, execute JS or replay an unsupported record.
+//! Read Chromium records under the origin lock. Live edits use an exclusive
+//! lock and a single WriteBatch, never a bytewise LevelDB comparator.
 use super::*;
 #[cfg(unix)]
 use rustix::fs::{FlockOperation, Mode, OFlags, fcntl_lock};
@@ -10,22 +9,26 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 pub(super) use super::windows_io::open;
 #[cfg(windows)]
-use super::windows_io::{lock_database, check_directory};
+use super::windows_io::{lock_database, wait_for_database, check_directory};
+#[cfg(test)]
 mod attachments;
 mod blink;
+mod chat_blobs;
+mod encode;
+pub(super) mod live;
 mod level;
-mod legacy;
-#[cfg(target_os="macos")]
-pub(super) use legacy::has_legacy;
 #[cfg(test)]
 mod tests;
 
 type Result<T> = std::result::Result<T, ()>;
 const MAX_TOTAL: usize = 64 << 20;
+#[cfg(test)]
 const MAX_ROW: usize = 8 << 20;
-// A valid 20 MiB attachment alone needs 26.7 MiB as base64. Retain the
-// aggregate read, inflated-byte and node limits across all databases.
-const MAX_CHAT: usize = 32 << 20;
+const MAX_VALUE: usize = 32 << 20;
+// One session contains many messages, each with its own attachments. Bound
+// the materialized snapshot separately from the LevelDB tables and WAL.
+const MAX_CHAT: usize = 192 << 20;
+const MAX_CHATS: usize = 512 << 20;
 pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
 
 fn ensure(valid: bool) -> Result<()> {
@@ -86,38 +89,28 @@ fn lock_database(path: &Path) -> Result<File> {
 // Chromium's exclusive LevelDB locks. Wait only for real fcntl lock contention
 // on an already checked, read-only file; never wait for failed opens, invalid
 // ownership, an unsupported database, or any other error.
-#[cfg(target_os = "linux")]
-fn lock_database_until(path: &Path, deadline: std::time::Instant) -> Result<File> {
-    use rustix::io::Errno;
-    use std::time::{Duration, Instant};
+#[cfg(unix)]
+fn wait_for_database(path: &Path) -> Result<File> {
     let file = open(path)?;
-    loop {
-        match fcntl_lock(&file, FlockOperation::NonBlockingLockShared) {
-            Ok(()) => {
-                // Do not open a second fd to revalidate: closing any fd for
-                // this inode releases process-associated POSIX record locks.
-                let pinned = file.metadata().map_err(|_| ())?;
-                let current = fs::symlink_metadata(path).map_err(|_| ())?;
-                ensure(current.is_file() && current.nlink() == 1
-                    && current.mode() & 0o022 == 0
-                    && current.uid() == rustix::process::geteuid().as_raw()
-                    && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
-                return Ok(file);
-            }
-            // POSIX permits either errno to report an incompatible held lock.
-            Err(Errno::AGAIN | Errno::ACCESS) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                ensure(!remaining.is_zero())?;
-                std::thread::sleep(remaining.min(Duration::from_millis(50)));
-            }
-            Err(_) => return Err(()),
-        }
-    }
+    rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared)).map_err(|_| ())?;
+    // Closing another fd for this inode releases process-associated POSIX locks.
+    let pinned = file.metadata().map_err(|_| ())?;
+    let current = fs::symlink_metadata(path).map_err(|_| ())?;
+    ensure(current.is_file() && current.nlink() == 1
+        && current.mode() & 0o022 == 0
+        && current.uid() == rustix::process::geteuid().as_raw()
+        && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
+    Ok(file)
 }
 
 #[cfg(unix)]
 pub(super) fn open(path: &Path) -> Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    checked_open(path, OFlags::RDONLY)
+}
+
+#[cfg(unix)]
+fn checked_open(path: &Path, access: OFlags) -> Result<File> {
+    let flags = access | OFlags::NONBLOCK | OFlags::CLOEXEC;
     #[cfg(target_os="macos")]
     let file = File::from(rustix::fs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty()).map_err(|_| ())?);
     #[cfg(target_os="linux")]
@@ -139,16 +132,15 @@ pub(super) struct Source {
     path: PathBuf,
     _lock: File,
     remaining: usize,
+    external: usize,
 }
 impl Source {
+    #[cfg(test)]
     fn new(root: &Path) -> Result<Self> {
-        Self::database(root, PATH, b"idb_cmp1")
+        Self::database_with_lock(root, PATH, b"idb_cmp1", false)
     }
-    fn database(root: &Path, relative: &str, comparator: &'static [u8]) -> Result<Self> {
-        Self::database_until(root, relative, comparator, None)
-    }
-    fn database_until(root: &Path, relative: &str, comparator: &'static [u8],
-        deadline: Option<std::time::Instant>) -> Result<Self> {
+    fn database_with_lock(root: &Path, relative: &str, comparator: &'static [u8],
+        wait: bool) -> Result<Self> {
         let path = root.join(relative);
         let check_dirs = || -> Result<()> {
             for dir in [root, path.parent().ok_or(())?, &path] {
@@ -157,28 +149,23 @@ impl Source {
             Ok(())
         };
         check_dirs()?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let identities = || -> Result<Vec<(u64, u64)>> {
             [root, path.parent().ok_or(())?, &path].iter().map(|dir| {
                 let meta = fs::symlink_metadata(dir).map_err(|_| ())?;
                 Ok((meta.dev(), meta.ino()))
             }).collect()
         };
-        #[cfg(target_os = "linux")]
-        let before = deadline.map(|_| identities()).transpose()?;
-        #[cfg(target_os = "linux")]
-        let lock = match deadline {
-            Some(deadline) => lock_database_until(&path.join("LOCK"), deadline)?,
-            None => lock_database(&path.join("LOCK"))?,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let lock = {
-            let _ = deadline;
+        #[cfg(unix)]
+        let before = wait.then(identities).transpose()?;
+        let lock = if wait {
+            wait_for_database(&path.join("LOCK"))?
+        } else {
             lock_database(&path.join("LOCK"))?
         };
-        // A bounded wait must not allow a directory replacement/permission
+        // A wait must not allow a directory replacement/permission
         // change to bypass the original source checks.
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(before) = before {
             check_dirs()?;
             ensure(identities()? == before)?;
@@ -188,23 +175,21 @@ impl Source {
             comparator,
             _lock: lock,
             remaining: MAX_TOTAL,
+            external: MAX_TOTAL,
         })
     }
 
     fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>> {
-        self.copy(&self.path.join(name), limit)
+        Self::copy(&self.path.join(name), limit, &mut self.remaining)
     }
-    fn copy(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>> {
+    fn copy(path: &Path, limit: usize, remaining: &mut usize) -> Result<Vec<u8>> {
         let file = open(path)?;
         let meta = file.metadata().map_err(|_| ())?;
         let len = usize::try_from(meta.len()).map_err(|_| ())?;
         ensure(len <= limit)?;
-        self.remaining = self.remaining.checked_sub(len).ok_or(())?;
-        let mut bytes = Vec::with_capacity(len);
-        (&file)
-            .take(len as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ())?;
+        *remaining = remaining.checked_sub(len).ok_or(())?;
+        let mut bytes = vec![0; len];
+        (&file).read_exact(&mut bytes).map_err(|_| ())?;
         let after = file.metadata().map_err(|_| ())?;
         ensure(
             len == bytes.len()
@@ -219,9 +204,8 @@ impl Source {
         let number = varint(&mut link)?;
         // Chromium partitions external objects by the next byte of
         // their number. Once the counter passes 255, files move to 01/.
-        let number = u16::try_from(number).map_err(|_| ())?;
-        ensure(number != 0)?;
-        ensure(string(&mut link)? == "application/vnd.blink-idb-value-wrapper")?;
+        ensure(number >= 2)?;
+        ensure(string(&mut link)? == chat_blobs::MIME)?;
         let size = varint(&mut link)?;
         ensure(
             size <= max
@@ -230,24 +214,67 @@ impl Source {
                 && varint(&mut wrapper)? == 0
                 && wrapper.is_empty(),
         )?;
-        let path = self
-            .path
-            .with_extension("blob")
-            .join(format!("{db:x}/{:02x}/{number:x}", number >> 8));
-        let data = self.copy(&path, size)?;
+        let path = chat_blobs::path(&self.path, db, number);
+        let data = Self::copy(&path, size, &mut self.external)?;
         ensure(data.len() == size)?;
         Ok(data)
     }
 }
 
-#[cfg(any(target_os="linux",windows,test))]
-pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
-    local_storage_until(root, None)
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> {
+    drop(Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", true)?);
+    if has_indexed_db {
+        wait_for_history(root)?;
+    }
+    Ok(())
 }
 
-#[cfg(any(target_os="linux",windows,test))]
-pub(super) fn local_storage_until(root: &Path, deadline: Option<std::time::Instant>) -> Result<(Source, Rows)> {
-    let mut source = Source::database_until(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", deadline)?;
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn wait_for_history(root: &Path) -> Result<()> {
+    Source::database_with_lock(root, PATH, b"idb_cmp1", true).map(drop)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let storage = root.join("Local Storage");
+    let db = storage.join("leveldb");
+    let current = db.join("CURRENT");
+    if !current.try_exists().map_err(|_| ())? { return Ok(()); }
+    let missing = || -> Result<bool> {
+        if !current.try_exists().map_err(|_| ())? { return Ok(true); }
+        let mut bytes = Vec::new();
+        open(&current)?.take(129).read_to_end(&mut bytes).map_err(|_| ())?;
+        ensure(bytes.len() <= 128)?;
+        let path = db.join(level::manifest_name(&bytes)?);
+        Ok(matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+    };
+    if !missing()? { return Ok(()); }
+    // Restore can swap entire directories. Subscribe parent first and rebuild
+    // the watches on change, without holding the database lock or polling.
+    let dirs = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::DONT_FOLLOW | WatchFlags::ONLYDIR;
+    loop {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(|_| ())?;
+        inotify::add_watch(&fd, root.parent().ok_or(())?, dirs).map_err(|_| ())?;
+        for path in [root, &storage, &db] {
+            let flags = if path == db { (dirs - WatchFlags::CREATE) | WatchFlags::CLOSE_WRITE } else { dirs };
+            match inotify::add_watch(&fd, path, flags) {
+                Ok(_) => (),
+                Err(rustix::io::Errno::NOENT) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        if !missing()? { return Ok(()); }
+        let events = async_io::Async::new(fd).map_err(|_| ())?;
+        events.read_with(|fd| rustix::io::read(fd, &mut [0u8; 4096]).map_err(Into::into))
+            .await.map_err(|_| ())?;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
+    let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
     let mut rows = level::live(&mut source)?;
     ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
     // The autocomplete store predates the netcatty_ convention. Keep
@@ -297,7 +324,7 @@ fn store(rows: &Rows, name: &str, store: &str) -> Result<Option<(u8, u8)>> {
     found.map(Some).ok_or(())
 }
 
-fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
+pub(super) fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
     let Some(raw) = recovery else {
         return Ok(BTreeSet::new());
     };
@@ -313,6 +340,20 @@ fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+pub(super) fn sync_blob(root:&Path,key:&str)->std::result::Result<Option<String>,DomainError>{
+    if !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(None)}
+    live::Transaction::open(root,live::BLOBS,false)
+        .and_then(|mut tx|tx.get(key)).map_err(|_|invalid())?
+        .map(|row|row["value"].as_str().map(str::to_owned).ok_or_else(invalid)).transpose()
+}
+
+pub(super) fn write_sync_blob(root:&Path,key:&str,value:Option<&str>)->std::result::Result<(),DomainError>{
+    if value.is_none() && !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(())}
+    let change=value.map(|v|json!({"key":key,"value":v}));
+    live::Transaction::open(root,live::BLOBS,true)
+        .and_then(|tx|tx.commit(BTreeMap::from([(key.to_owned(),change)]))).map_err(|_|invalid())
 }
 
 // Only isolate individual values after level::live validated the manifest,
@@ -344,34 +385,25 @@ impl Decoder<'_> {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Imported {
-    migration_completed: bool,
-    unreadable_ids: BTreeSet<String>,
     report: crate::models::DesktopHistoryImport,
     chats: Option<Vec<Value>>,
     replay: BTreeMap<String, String>,
 }
+#[cfg(test)]
 impl Imported {
-    #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
-        Self::read_until(root, recovery, None)
-    }
-    fn read_until(root: &Path, recovery: Option<&str>, deadline: Option<std::time::Instant>) -> Result<Self> {
-        let mut source = match deadline {
-            None => Source::new(root)?,
-            Some(deadline) => Source::database_until(root, PATH, b"idb_cmp1", Some(deadline))?,
-        };
+        let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", false)?;
         let rows = level::live(&mut source)?;
         let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
         let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
-        // Older profiles can lack the optional mirror. A broken recovery
+        // Profiles can lack the optional mirror. A broken recovery
         // marker must not allow a chat read or suppress unrelated replays.
-        let metadata = store(&rows, "netcatty_ai_sessions", "meta");
-        let meta = metadata.ok().flatten();
+        let meta = store(&rows, "netcatty_ai_sessions", "meta").ok().flatten();
         let excluded = blocked(recovery);
         let mut output = Self {
-            migration_completed: metadata.is_err(),
             chats: chats.map(|_| Vec::new()),
             ..Default::default()
         };
@@ -395,9 +427,6 @@ impl Imported {
             let id = string(&mut tail)?;
             ensure(tail.is_empty() && !id.is_empty())?;
             if source_id == meta {
-                if id == "migrationCompleted" {
-                    output.migration_completed = true;
-                }
                 if id == "activeSessionMap" {
                     mirror = Some((key, value));
                 }
@@ -426,7 +455,6 @@ impl Imported {
                     attachments::strip_oversized(&mut item);
                     output.chats.as_mut().ok_or(())?.push(item);
                 } else {
-                    output.unreadable_ids.insert(id);
                     output.report.skipped_chats += 1;
                 }
             } else if let Some(Value::String(text)) = decoded.map(|mut row| row["data"].take()) {
@@ -473,106 +501,4 @@ impl Imported {
         }
         Ok(output)
     }
-
-    fn attach(mut self, doc: &mut Value) {
-        if let Some(chats) = self.chats {
-            if doc["payload"]["aiSessions"].is_null() {
-                doc["payload"]["aiSessions"] = Value::Array(chats);
-            }
-        }
-        if self.report != Default::default() {
-            doc["desktopHistoryImport"] = serde_json::json!(self.report);
-        }
-        if let Some(logs) = doc["connectionLogs"].as_array_mut() {
-            for log in logs {
-                if log["terminalData"].as_str().is_some_and(|v| !v.is_empty()) {
-                    continue;
-                }
-                if let Some(data) = log["id"].as_str().and_then(|id| self.replay.remove(id)) {
-                    log["terminalData"] = data.into();
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn exists(root: &Path) -> bool {
-    root.join(PATH).join("CURRENT").is_file()
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), DomainError> {
-    use seed::Reader;
-    let recovery = data.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    if blocked(recovery.as_deref()).is_err() {
-        data.malformed();
-        return Ok(());
-    }
-    let mut items = if data.root.join(PATH).try_exists().map_err(|_| invalid())? {
-        Imported::read(&data.root, recovery.as_deref()).map_err(|_| invalid())?
-    } else {
-        Imported::default()
-    };
-    if !items.migration_completed {
-        legacy::recover_from(data, data, &mut items, recovery.as_deref())?;
-    }
-    // The reader already isolates unreadable rows and their replay references.
-    // As in seed(), leave them in Electron; database/lock errors above still fail.
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
-        data.malformed();
-    }
-    Ok(())
-}
-
-pub(super) fn seed(data: &Desktop, db: &dyn seed::Reader, doc: &mut Value) -> std::result::Result<bool, DomainError> {
-    let recovery = db.read("netcatty_ai_sessions_idb_recovery_v1")?;
-    if db.recovering() && blocked(recovery.as_deref()).is_err() {
-        db.malformed();
-    }
-    let read = if exists(&data.root) {
-        #[cfg(target_os = "linux")]
-        let result = Imported::read_until(&data.root, recovery.as_deref(), data.lock_deadline);
-        #[cfg(not(target_os = "linux"))]
-        let result = Imported::read(&data.root, recovery.as_deref());
-        result
-    } else {
-        Ok(Imported::default())
-    };
-    let Ok(mut items) = read else {
-        eprintln!(
-            "Skipped Netcatty chat and replay import: unsupported, busy or invalid IndexedDB. Original files were not changed."
-        );
-        #[cfg(any(target_os="linux",windows))]
-        return Err(invalid());
-        #[cfg(target_os="macos")]
-        {
-            db.malformed();
-            return Ok(false);
-        }
-    };
-    if !items.migration_completed {
-        legacy::recover_from(data, db, &mut items, recovery.as_deref())?;
-    }
-    if !items.report.selections.is_empty()
-        && db.read("netcatty_ai_active_session_map_v1")?.is_some()
-    {
-        items.report.selections.clear();
-    }
-    if items.report.skipped_chats > 0 || items.report.skipped_replays > 0 {
-        eprintln!(
-            "Netcatty history import skipped {} chats and {} replays. Original files were not changed.",
-            items.report.skipped_chats, items.report.skipped_replays
-        );
-        // Only individual records from a validated database are recoverable.
-        // Never downgrade an error opening or reading the database above.
-        db.malformed();
-        #[cfg(any(target_os = "linux", windows))]
-        if !db.recovering() {
-            return Err(invalid());
-        }
-    }
-    let recognized =
-        items.chats.is_some() || !items.replay.is_empty() || items.report.skipped_replays > 0;
-    items.attach(doc);
-    Ok(recognized)
 }

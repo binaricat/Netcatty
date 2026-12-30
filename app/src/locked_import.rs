@@ -22,6 +22,8 @@ struct Import {
 
 pub(super) fn show(boot: Boot, fallback: Option<crate::MainWindow>, cx: &mut App) {
     let options = WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(920.), px(640.)),
@@ -92,14 +94,13 @@ impl Import {
         self.state.is_submitting = true;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            netcatty_domain::profile_directory::probe_profile(|| FileVaultStore::default_isolated()?
-                .import_locked_desktop(&pass, crate::runtime::vault_runtime::initial_snapshot)
-                .map(|accepted| accepted.then_some(pass)))
+            netcatty_domain::profile_directory::probe_profile(|| FileVaultStore::authorize_desktop(&pass)
+                .map(|authorized| authorized.map(|recheck| (pass, recheck))))
         });
         let backoff = std::time::Duration::from_millis(250 << self.failures.min(3));
         let previous = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let pass = match task.await {
+            let (pass, recheck) = match task.await {
                 Ok(None) => {
                     cx.background_executor().timer(backoff).await;
                     let _ = this.update(cx, |view, cx| {
@@ -110,14 +111,14 @@ impl Import {
                     });
                     return;
                 }
-                Ok(Some(pass)) => pass,
+                Ok(Some(authorized)) => authorized,
                 Err(_) => crate::profile_failed(),
             };
             let _ = this.update(cx, |view, cx| {
                 if let Some(boot) = view.boot.take() {
                     let fallback = view.fallback.take();
                     cx.defer(move |cx| {
-                        crate::migration_recovery::load(boot, Some(pass), Some(previous), fallback, cx);
+                        crate::migration_recovery::load(boot, Some((pass, Box::new(recheck))), Some(previous), fallback, false, cx);
                     });
                 }
             });

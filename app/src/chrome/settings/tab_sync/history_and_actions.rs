@@ -8,7 +8,6 @@ pub(super) fn render_history(
     messages: &crate::chrome::i18n::Messages,
 ) -> impl IntoElement {
     use crate::runtime::sync_runtime::HistoryFailure;
-    use gpui_kit::component::tooltip::Tooltip;
     use netcatty_domain::models::SyncHistoryAction;
 
     let offset = scroll.offset().y;
@@ -95,7 +94,7 @@ pub(super) fn render_history(
                             .text_color(rgb(0xfb2c36))
                             .truncate()
                             .child(messages.text("cloudSync.history.error"))
-                            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
+                            .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(text.clone()).build(window, cx)),
                     )
                 }),
         );
@@ -268,7 +267,14 @@ pub(super) fn render_sync_status_and_backups(
                     messages.text("cloudSync.aiSessions.compatibility")
                 ),
                 4.,
-            ))
+            ).when(view.state.sync_chat_loading, |row| {
+                row.child(div().text_size(px(12.)).text_color(tokens.primary)
+                    .child(messages.text("cloudSync.aiSessions.checking")))
+            }).when_some(view.state.sync_chat_error.clone(), |row, reason| {
+                row.child(div().debug_selector(|| "sync-chat-error".into())
+                    .text_size(px(12.)).line_height(px(16.)).text_color(tokens.destructive)
+                    .child(reason))
+            }))
             .child(
                 render_toggle(
                     "sync-chat-history",
@@ -279,7 +285,8 @@ pub(super) fn render_sync_status_and_backups(
                     },
                     cx,
                 )
-                .size(NcSwitchSize::Standard),
+                .size(NcSwitchSize::Standard)
+                .disabled(view.state.sync_chat_loading),
             )
             .at_setting("sync-ai-sessions", view, cx),
     ];

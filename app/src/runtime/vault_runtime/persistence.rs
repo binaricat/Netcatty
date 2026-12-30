@@ -1,47 +1,11 @@
 use super::*;
 
 impl VaultRuntime {
-    #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn import_desktop_snapshot(confirm_start: impl FnOnce(usize) -> bool) -> Result<Option<netcatty_domain::storage::DesktopImport>, DomainError> {
-        FileVaultStore::default_isolated()?.import_desktop_snapshot(initial_snapshot, confirm_start)
-    }
-
     /// Use the shared vault and credential store when attached at startup.
     pub fn open_default() -> Result<Self, DomainError> {
         let store = FileVaultStore::default_isolated()?;
         let secrets = store.vault_secrets(Arc::new(netcatty_domain::storage::ProfileSecrets::current("vault")));
         Self::open_with_provider_keys(store,secrets,crate::chrome::settings::tab_ai::default_credential_store())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn export_electron_vault() -> Result<PathBuf, DomainError> {
-        use crate::runtime::settings_runtime::SettingsRuntime;
-        let blocked = || DomainError::Storage("Cannot verify the complete vault".into());
-        let store = FileVaultStore::default_isolated()?;
-        let root = store.root_dir();
-        if root.canonicalize().map_err(|_| blocked())? != root
-            || !root.join("settings.json").symlink_metadata().is_ok_and(|m| m.is_file())
-            || !store.vault_file_path().symlink_metadata().is_ok_and(|m| m.is_file())
-            || root.join(".electron-first-window").try_exists().map_err(|_| blocked())?
-        { return Err(blocked()); }
-        let lock = fs::File::options().create(true).truncate(false).write(true)
-            .open(root.join("settings.lock")).map_err(|_| blocked())?;
-        lock.try_lock().map_err(|_| blocked())?;
-        let settings = SettingsRuntime::open_in_dir(root.to_owned())?;
-        if settings.settings().app_lock_enabled || settings.app_lock_verifier().is_some() { return Err(blocked()); }
-        let revision = fs::read(store.vault_file_path()).map_err(|_| blocked())?;
-        // Ordinary startup repairs records and runs pending deletions. Export must do neither.
-        let snapshot = SharedSnapshot::from(store.load_snapshot()?);
-        if !snapshot.pending_host_password_deletions.is_empty() { return Err(blocked()); }
-        let vault = Self {
-            store,
-            secrets: Arc::new(netcatty_domain::storage::ProfileSecrets::current("vault")),
-            provider_keys: crate::chrome::settings::tab_ai::default_credential_store(),
-            last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot,
-        };
-        let _credentials = vault.host_credential_lock()?;
-        let payload = vault.payload_for_export_locked(false)?;
-        vault.store.export_electron_vault(payload, &revision)
     }
 
     /// Open a `VaultRuntime` rooted at a custom directory (ideal for tests & isolated runs).
@@ -68,22 +32,39 @@ impl VaultRuntime {
 
     pub(super) fn open_with_provider_keys(store:FileVaultStore,secrets:Arc<dyn SecretStore>,provider_keys:Arc<dyn SecretStore>)->Result<Self,DomainError>{
         let is_brand_new = !store.shares_desktop() && !store.vault_file_path().exists();
-        if !is_brand_new {
-            let _ = secret_seal::quarantine_legacy_keys_on_disk(&store);
-        }
-        let mut snapshot = match store.load_snapshot() {
-            Ok(snapshot)=>snapshot,
-            Err(error)=>chat_mirror::recover_if_chat_field_malformed(&store)?.ok_or(error)?,
-        };
+        let mut snapshot = store.load_snapshot()?;
         if is_brand_new {
             snapshot = store.initialize_if_absent(initial_snapshot())?;
         }
-        chat_mirror::restore_missing(&store,&mut snapshot)?;
+        if store.shares_desktop() {
+            // Opening a window must not rewrite the user's original records.
+            netcatty_domain::models::repair_duplicate_note_ids(&mut snapshot.payload.notes);
+            netcatty_domain::credentials::normalize_known_hosts(&mut snapshot.payload.known_hosts);
+            snapshot.shell_history.retain(|row| super::super::command_history::recordable(&row.command));
+        } else {
+            Self::repair_local_snapshot(&store, &mut snapshot)?;
+        }
+        snapshot.payload.port_forwarding_rules =
+            netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
+                &snapshot.payload.port_forwarding_rules,
+            );
+        if !store.shares_desktop() {
+            secret_seal::hydrate_snapshot_from_secrets(&*secrets, &mut snapshot);
+        }
+        let snapshot = SharedSnapshot::from(snapshot);
+        let mut vault = Self { store, secrets, provider_keys, last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot };
+        if !vault.store.shares_desktop() {
+            let _ = vault.finish_host_secret_deletions();
+        }
+        Ok(vault)
+    }
+
+    fn repair_local_snapshot(store: &FileVaultStore, snapshot: &mut VaultSnapshot) -> Result<(), DomainError> {
         let mut seen_ids = BTreeSet::new();
         if snapshot.payload.notes.iter().any(|note| !seen_ids.insert(&note.id)) {
             // Recheck inside the write lock. Another window may have repaired
             // the vault since our initial read. Preserve unrelated raw fields.
-            snapshot = store.edit_snapshot_fields(|json| {
+            *snapshot = store.edit_snapshot_fields(|json| {
                 if let Some(notes) = json["payload"]["notes"].as_array_mut() {
                     let ids = notes.iter().map(|note| note["id"].as_str().unwrap_or_default());
                     for (index, new_id) in netcatty_domain::models::duplicate_note_id_repairs(ids) {
@@ -102,40 +83,7 @@ impl VaultRuntime {
                 Ok(())
             })?;
         }
-        snapshot.payload.port_forwarding_rules =
-            netcatty_domain::credentials::migrate_port_forwarding_rules_from_storage(
-                &snapshot.payload.port_forwarding_rules,
-            );
-        if store.shares_desktop() {
-            // Preserve the legacy shared Electron adapter's existing behavior.
-            secret_seal::hydrate_connection_log_blobs(store.root_dir(), &mut snapshot.connection_logs);
-        } else if snapshot.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
-            // Migrate legacy inline native replays once. Keep the original inline
-            // snapshot readable if the side store or metadata commit fails. Do
-            // not prune during this migration.
-            if let Ok(latest) = store.edit_snapshot_if_changed(|latest| {
-                if !latest.connection_logs.iter().any(|log| log.terminal_data.is_some()) {
-                    return Ok(false);
-                }
-                secret_seal::write_connection_log_blobs_and_project(
-                    store.root_dir(), &mut latest.connection_logs, true,
-                )?;
-                Ok(true)
-            }) {
-                snapshot.connection_logs = latest.connection_logs;
-            }
-        }
-        // Shared desktop keys and TOTP are inline, not native secret slots.
-        if !store.shares_desktop() {
-            secret_seal::hydrate_snapshot_from_secrets(&*secrets, &mut snapshot);
-        }
-        let snapshot = SharedSnapshot::from(snapshot);
-        let mut vault = Self { store, secrets, provider_keys, last_saved: parking_lot::Mutex::new(snapshot.clone()), snapshot };
-        // A locked keychain can be retried after the user unlocks it.
-        if !vault.store.shares_desktop() {
-            let _ = vault.finish_host_secret_deletions();
-        }
-        Ok(vault)
+        Ok(())
     }
 
     pub fn reopen(&self)->Result<Self,DomainError>{
@@ -423,6 +371,11 @@ impl VaultRuntime {
     }
 
     pub fn cloud_credentials<T:serde::de::DeserializeOwned>(&self,provider:&str)->Result<Option<T>,DomainError>{
+        if provider.starts_with("desktop/") {
+            let sync=netcatty_domain::storage::DesktopSync::at(self.root_dir()).ok_or(DomainError::DecryptionFailed)?;
+            let credentials=crate::runtime::cloud_connections::desktop::credentials(&sync.login(provider)?)?;
+            return serde_json::to_value(credentials).and_then(serde_json::from_value).map(Some).map_err(|_|DomainError::DecryptionFailed);
+        }
         self.secrets.get_secret(&self.cloud_credentials_key(provider))?.map(|p|serde_json::from_str(&p).map_err(|e|DomainError::Storage(e.to_string()))).transpose()
     }
 
@@ -431,7 +384,7 @@ impl VaultRuntime {
     }
 
     pub(crate) fn vault_modified(&self) -> Option<std::time::SystemTime> {
-        std::fs::metadata(self.store.vault_file_path()).ok()?.modified().ok()
+        self.store.vault_modified()
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -759,6 +712,33 @@ impl VaultRuntime {
         self.replace_payload_checked(payload, |_| Ok(()))
     }
 
+    pub(crate) fn replace_payload_if_chats_unchanged(&mut self, payload: SyncPayload, expected: &SyncPayload) -> Result<(), DomainError> {
+        self.apply_cloud_revision(payload, expected, false)
+    }
+
+    pub(crate) fn restore_empty_vault_if_chats_unchanged(&mut self, payload: SyncPayload, expected: &SyncPayload) -> Result<(), DomainError> {
+        self.apply_cloud_revision(payload, expected, true)
+    }
+
+    fn apply_cloud_revision(&mut self, mut payload: SyncPayload, expected: &SyncPayload, empty: bool) -> Result<(), DomainError> {
+        let (unread, _) = netcatty_domain::FileVaultStore::desktop_unread_hosts(self.root_dir())?;
+        if !unread.is_empty() {
+            let current = self.store.load_snapshot()?.payload;
+            crate::runtime::sync_runtime::retain_unread_hosts(&mut payload.hosts, &current.hosts, &unread, |h| &h.id);
+        }
+        if self.store.shares_desktop() && expected.ai_sessions.is_none() {
+            payload.ai_sessions = None;
+        }
+        let check_chats = payload.ai_sessions.is_some();
+        self.replace_payload_checked(payload, |latest| {
+            if (empty && latest.has_vault_entities()) || (check_chats &&
+                (latest.ai_sessions != expected.ai_sessions || latest.sync_meta != expected.sync_meta)) {
+                return Err(DomainError::SyncBlocked("The local vault changed. Review the changes again.".into()));
+            }
+            Ok(())
+        })
+    }
+
     /// A second window can add data after the last cloud read. Recheck the
     /// empty-vault condition inside the same transaction that applies recovery.
     pub(crate) fn restore_empty_vault(&mut self, payload: SyncPayload) -> Result<(), DomainError> {
@@ -806,16 +786,16 @@ impl VaultRuntime {
             group.sanitize_for_vault();
         }
         for host in &mut payload.hosts {
-            host.apply_local_host_defaults();
+            host.sanitize_icon_appearance();
         }
         payload.record_populated_collections();
         netcatty_domain::models::repair_duplicate_note_ids(&mut payload.notes);
         self.protect_provider_preferences(&mut payload)?;
-        let shared_ai=self.take_shared_ai(&mut payload);
+        let preferences = self.take_shared_preferences(&mut payload);
         let old_secrets = self.proxy_password_keys();
         let mut old_host_secrets=Vec::new();
         let result = self.stage_desktop_passphrases(&mut payload, &mut old_host_secrets)
-            .and_then(|()| self.stage_host_payload_secrets(&mut payload,&mut old_host_secrets)).and_then(|()|self.protect_imported_proxy_passwords(&mut payload, &mut staged)).and_then(|()| {
+            .and_then(|()| self.stage_host_payload_secrets(&mut payload,&mut old_host_secrets,true)).and_then(|()|self.protect_imported_proxy_passwords(&mut payload, &mut staged)).and_then(|()| {
             let previous = std::mem::replace(&mut self.snapshot.payload, payload);
             let result = self.persist_window_checked_and_update(&self.snapshot, true, |latest| {
                 validate(&latest.payload)?;
@@ -826,9 +806,8 @@ impl VaultRuntime {
                 }
                 Ok(())
             }, |merged| {
-                if !shared_ai.is_empty() {
-                    let settings = merged.payload.raw_settings_json.get_or_insert_with(|| serde_json::json!({}));
-                    for (name,value) in shared_ai { settings["ai"][name]=value; }
+                if preferences.is_some() {
+                    merged.payload.raw_settings_json = preferences;
                 }
             });
             if result.is_err() {

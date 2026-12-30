@@ -473,7 +473,7 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
     }
     impl SystemAuthProvider for MockBioProvider {
         fn get_status(&self) -> SystemAuthStatus {
-            normalize_system_auth_status(true, true, None, SystemAuthPlatform::Darwin)
+            normalize_system_auth_status(true, true, None, SystemAuthPlatform::Win32)
         }
         fn request_unlock(&self, _reason: &str) -> SystemAuthUnlockResult {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
@@ -490,7 +490,7 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
         calls: Arc::clone(&calls),
     });
 
-    // Open Settings > System and verify unsupported badge initially on Linux
+    // A device without an available provider should show password management only.
     let (settings, view) = main.update(|w, cx| {
         shell.update(cx, |s, cx| {
             if let Some(rt) = s.settings_runtime.as_mut() {
@@ -516,17 +516,22 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
     settings_ui.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.active_tab = SettingsTab::System;
+            v.state.system_unlock_available = false;
             cx.notify();
         });
         w.render_frame(cx);
     });
-    assert!(settings_ui.debug_bounds("sys-system-unlock-unsupported").is_some());
+    assert!(settings_ui.debug_bounds("sys-system-unlock").is_none());
+    let change = settings_ui.debug_bounds("sys-applock-change-btn").unwrap();
+    let disable = settings_ui.debug_bounds("sys-applock-disable-btn").unwrap();
+    assert!(change.bottom() < disable.top());
 
-    // Inject mock Touch ID provider, toggle biometric unlock + auto-prompt, and verify persistence
+    // Inject mock Windows Hello provider, toggle system unlock + auto-prompt, and verify persistence
     settings_ui.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.system_auth_provider = Arc::clone(&provider);
             v.refresh_system_unlock_status();
+            assert_eq!(v.state.system_unlock_label.as_deref(), Some("Windows Hello"));
             v.toggle_system_unlock(cx);
             cx.notify();
         });
@@ -540,8 +545,19 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+    // Keep the off switch reachable when a previously enabled provider goes offline.
     settings_ui.update(|w, cx| {
         view.update(cx, |v, cx| {
+            v.state.system_unlock_available = false;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    assert!(settings_ui.debug_bounds("sys-system-unlock").is_some());
+    assert!(settings_ui.debug_bounds("sys-system-unlock-auto-prompt").is_some());
+    settings_ui.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.refresh_system_unlock_status();
             v.toggle_system_unlock_auto_prompt(cx);
             cx.notify();
         });

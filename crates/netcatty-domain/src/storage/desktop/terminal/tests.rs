@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::json;
+const EXIT_MIGRATED: &str = "netcatty_term_auto_close_exit_migrated_v1";
+const SHIFT_MIGRATED: &str = "netcatty_term_shift_enter_newline_migrated_v1";
 
 fn imported(value: Value, migrated: bool) -> TerminalSettings {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -53,12 +55,12 @@ fn adopts_desktop_terminal_settings_and_supported_extensions() {
 }
 
 #[test]
-fn respects_both_materialized_default_migrations_without_writing_electron() {
+fn explicit_terminal_settings_ignore_absent_or_present_markers() {
     for previous in ["\\n", "\n"] {
         let data = json!({"autoCloseOnExit":true,"shiftEnterNewlineText":previous});
         let prefs = imported(data.clone(), false);
-        assert!(!prefs.auto_close_on_exit);
-        assert_eq!(prefs.shift_enter_newline_text, r"\e\r");
+        assert!(prefs.auto_close_on_exit);
+        assert_eq!(prefs.shift_enter_newline_text, previous);
         let prefs = imported(data, true);
         assert!(prefs.auto_close_on_exit);
         assert_eq!(prefs.shift_enter_newline_text, previous);
@@ -70,6 +72,7 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
     let prefs = imported(
         json!({
             "cursorBlink":"invalid","localShell":null,"localShellArgs":["ignored"],
+            "keywordHighlightRules":[null,{"id":"custom","label":"Test","patterns":["foo"],"color":"#abcdef","enabled":false}],
             "dynamicTabTitleMode":"invalid","osc52Clipboard":"off","scrollOnInput":false,
             "middleClickPaste":false,"middleClickBehavior":"context-menu",
             "multilinePasteConfirmMinLines":8.7
@@ -77,6 +80,8 @@ fn malformed_fields_do_not_discard_unrelated_policies() {
         false,
     );
     assert!(prefs.cursor_blink && prefs.local_shell_args.is_empty());
+    assert_eq!(prefs.keyword_highlight_rules[0].id, "custom");
+    assert!(!prefs.keyword_highlight_rules[0].enabled);
     assert_eq!(prefs.dynamic_tab_title_mode, "agent");
     assert_eq!(prefs.osc52_clipboard, "off");
     assert!(!prefs.scroll_on_input);

@@ -9,14 +9,17 @@ use leveldb::{
     options::{Options, ReadOptions, WriteOptions},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" { fn GetACP() -> u32; }
+
 
 // A missing CURRENT can mean an interrupted upgrade, not a fresh install.
-pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> {
+pub(super) fn installed(root: &Path) -> Result<bool, DomainError> {
     let dir = root.join("Local Storage/leveldb");
     if dir.join("CURRENT").try_exists().map_err(|_| invalid())? {
         return Ok(true);
     }
-    require_unattached(local)?;
     match fs::read_dir(dir) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -29,31 +32,6 @@ pub(super) fn installed(root: &Path, local: &Path) -> Result<bool, DomainError> 
     Ok(false)
 }
 
-pub(super) fn require_unattached(local: &Path) -> Result<(), DomainError> {
-    if attached(local)? {
-        return Err(DomainError::MissingDesktopProfile);
-    }
-    Ok(())
-}
-
-pub(super) fn attached(local: &Path) -> Result<bool, DomainError> {
-    let mut found = false;
-    for name in ["desktop-state.json", "desktop-state.pending", "desktop-selected"] {
-        match fs::symlink_metadata(local.join(name)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Ok(meta) if name == "desktop-selected" => {
-                if !meta.is_file() || meta.len() != 9 || fs::read(local.join(name)).map_err(|_| invalid())? != b"electron\n" {
-                    return Err(invalid());
-                }
-                found = true;
-            }
-            Ok(meta) if meta.is_file() => found = true,
-            _ => return Err(invalid()),
-        }
-    }
-    Ok(found)
-}
-
 struct Key(Vec<u8>);
 impl db_key::Key for Key {
     fn from_u8(bytes: &[u8]) -> Self {
@@ -64,6 +42,8 @@ impl db_key::Key for Key {
     }
 }
 const META: &[u8] = b"META:app://netcatty";
+#[cfg(any(target_os = "linux", test))]
+const KEY_REQUEST: &[u8] = b"NETCATTY:pending-safe-storage-key";
 const PREFIX: &[u8] = b"_app://netcatty\0";
 fn key(name: &str) -> Key {
     Key(format!("_app://netcatty\0\x01{name}").into_bytes())
@@ -179,27 +159,71 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>, same_file::Handle);
+pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<SystemTime>);
 impl Db {
+    pub(super) fn settings_modified(&self) -> SystemTime { *self.2.lock().unwrap() }
     pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
         let path = root.join("Local Storage/leveldb");
         Ok(path.join("CURRENT").is_file() && self.1 == same_file::Handle::from_path(path).map_err(|_| invalid())?)
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
+        #[cfg(all(target_os = "linux", not(test)))]
+        let request_key = crate::profile_directory::profile_directory().as_deref() == Some(root);
+        #[cfg(any(not(target_os = "linux"), test))]
+        let request_key = false;
+        Self::open_profile(root, request_key)
+    }
+
+    fn open_profile(root: &Path, _request_key: bool) -> Result<Self, DomainError> {
         let path = root.join("Local Storage/leveldb");
-        if path.to_str().is_none() || !path.join("CURRENT").is_file() {
+        let _name = path.to_str().ok_or_else(invalid)?;
+        #[cfg(windows)]
+        if !_name.is_ascii() && unsafe { GetACP() } != 65001 {
             return Err(invalid());
         }
+        let fresh = !installed(root)?;
+        if fresh {
+            fs::create_dir_all(&path).map_err(|_| invalid())?;
+        }
         let mut options = Options::new();
-        options.create_if_missing = false;
+        options.create_if_missing = fresh;
+        options.error_if_exists = fresh;
         options.paranoid_checks = true;
         let directory = same_file::Handle::from_path(&path).map_err(|_| invalid())?;
-        Ok(Self(Database::open(&path, options).map_err(|_| {
+        let db = Self(Database::open(&path, options).map_err(|_| {
             DomainError::Storage(
                 "Close the other Netcatty window and check the original profile.".into(),
             )
-        })?, directory))
+        })?, directory, Mutex::new(SystemTime::now()));
+        if fresh {
+            let mut batch = Writebatch::new();
+            batch.put(Key(b"VERSION".to_vec()), b"1");
+            batch.put(Key(META.to_vec()), &[8, 1, 16, 0]);
+            // Only the exclusive creator can request a first key. Keep the request
+            // outside Chromium's origin so no preference or export can grant it.
+            #[cfg(any(target_os = "linux", test))]
+            if _request_key && !root.join("Local State").try_exists().unwrap_or(true) {
+                batch.put(Key(KEY_REQUEST.to_vec()), b"pending");
+            }
+            let mut options = WriteOptions::new();
+            options.sync = true;
+            db.0.write(options, &batch).map_err(|_| invalid())?;
+        }
+        Ok(db)
+    }
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn finish_key_request(&self, root: &Path, provision: impl FnOnce() -> Result<(), DomainError>) -> Result<(), DomainError> {
+        if self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() != Some(b"pending") {
+            return Ok(());
+        }
+        // Electron may have taken ownership since the last unsuccessful attempt.
+        if !root.join("Local State").try_exists().map_err(|_| invalid())? {
+            provision()?;
+        }
+        let mut options = WriteOptions::new();
+        options.sync = true;
+        self.0.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
         let reader = Startup(self.0.iter(read_options()));
@@ -219,6 +243,8 @@ impl Db {
         self.raw(key(name))?.map(|bytes| decode(&bytes)).transpose()
     }
     pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
+        // A batch alone does not serialize the read-modify-write of the origin byte count.
+        let mut modified = self.2.lock().map_err(|_| invalid())?;
         let mut batch = Writebatch::new();
         let mut delta = 0i64;
         let mut changed = false;
@@ -252,13 +278,40 @@ impl Db {
         batch.put(Key(META.to_vec()), &metadata(&meta, delta)?);
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.write(options, &batch).map_err(|_| invalid())
+        self.0.write(options, &batch).map_err(|_| invalid())?;
+        // This handle excludes Electron writers. Notify other GPUI windows only
+        // after the settings batch or provider change is durable.
+        if updates.iter().any(|(key,_)| *key=="netcatty_settings_revision_v1" || key.starts_with("netcatty_provider_") || *key=="netcatty_convergent_sync_config_v2") {
+            *modified = SystemTime::now();
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_unfinished_first_key_request_survives_reopening() {
+        for electron in [false, true] {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let db = Db::open_profile(&root, true).unwrap();
+            assert!(db.finish_key_request(&root, || Err(invalid())).is_err());
+            db.commit(&[("theme", Some("dark".into()))]).unwrap();
+            drop(db);
+            if electron { fs::write(root.join("Local State"), "{}").unwrap(); }
+            let db = Db::open_profile(&root, true).unwrap();
+            assert_eq!(db.read("theme").unwrap().as_deref(), Some("dark"));
+            let mut created = false;
+            db.finish_key_request(&root, || { created = true; Ok(()) }).unwrap();
+            assert_eq!(created, !electron);
+            drop(db);
+            if electron { fs::remove_file(root.join("Local State")).unwrap(); }
+            Db::open_profile(&root, true).unwrap().finish_key_request(&root, || panic!("replaced key")).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn startup_skips_large_neighbors_and_rejects_corrupt_blocks() {
         use leveldb::compaction::Compaction;

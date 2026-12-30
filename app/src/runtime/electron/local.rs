@@ -125,9 +125,6 @@ fn read(root: &Path) -> Result<Value> {
                 serde_json::from_str(&raw).map_err(|_| Error::Source)?;
         }
     }
-    if let Some(rows) = crate::runtime::vault_runtime::chat_mirror::latest(root) {
-        doc["payload"]["aiSessions"] = Value::Array(rows);
-    }
     Ok(doc)
 }
 

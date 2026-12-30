@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
 
 #[derive(Debug)]
@@ -54,10 +54,12 @@ fn validate(file: &File) -> Result<Metadata, Error> {
     Ok(meta)
 }
 
-fn open_directory(path: &Path) -> Result<File, Error> {
+// Keep the grant and every traversal pinned. Only handles returned to the
+// guest may share deletion: xrdp can keep mkdir's handle open across rmdir.
+fn open_directory(path: &Path, share: u32) -> Result<File, Error> {
     let file = OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(translate)?;
@@ -129,7 +131,7 @@ impl RestrictedShare {
         for component in path.components() {
             if let Component::Normal(name) = component {
                 pinned.path.push(name);
-                pinned.handles.push(open_directory(&pinned.path)?);
+                pinned.handles.push(open_directory(&pinned.path, FILE_SHARE_READ)?);
             }
         }
         if pinned.handles.is_empty() {
@@ -152,7 +154,7 @@ impl RestrictedShare {
         };
         for part in parts {
             current.path.push(part);
-            current.handles.push(open_directory(&current.path)?);
+            current.handles.push(open_directory(&current.path, FILE_SHARE_READ)?);
         }
         Ok(current)
     }
@@ -176,7 +178,7 @@ impl RestrictedShare {
         }
         let leaf = self.leaf(raw)?;
         std::fs::create_dir(&leaf.path).map_err(translate)?;
-        open_directory(&leaf.path)
+        open_directory(&leaf.path, FILE_SHARE_READ | FILE_SHARE_DELETE)
     }
 
     pub(super) fn open_file(&self, raw: &str, access: super::OpenMode) -> Result<File, Error> {
@@ -186,7 +188,11 @@ impl RestrictedShare {
             return Err(Error::Denied);
         }
         let leaf = self.leaf(raw)?;
-        let file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        if matches!(access, OpenMode::WriteAttributes) {
+            options.access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES);
+        }
+        let file = options
             .read(matches!(access, OpenMode::Read | OpenMode::ReadWrite | OpenMode::CreateReadWrite))
             .write(write)
             .create_new(matches!(access, OpenMode::Create | OpenMode::CreateReadWrite))
@@ -201,7 +207,7 @@ impl RestrictedShare {
     }
     pub(super) fn open_dir(&self, raw: &str) -> Result<File, Error> {
         let pinned = self.pin(&segments(raw)?)?;
-        open_directory(&pinned.path)
+        open_directory(&pinned.path, FILE_SHARE_READ | FILE_SHARE_DELETE)
     }
     pub(super) fn entries(&self, raw: &str) -> Result<ReadDir, Error> {
         let pinned = self.pin(&segments(raw)?)?;
@@ -227,6 +233,54 @@ impl RestrictedShare {
         }
         let source = self.leaf(old)?;
         let dest = self.leaf(new)?;
+        if source.path.parent() == dest.path.parent() {
+            use windows_sys::Wdk::Storage::FileSystem::{
+                FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
+            };
+            use windows_sys::Win32::Foundation::GENERIC_READ;
+            use windows_sys::Win32::Storage::FileSystem::DELETE;
+            use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+            // A full destination path reopens the pinned parent for writing on
+            // Windows. Rename within that parent using just the validated leaf.
+            let name: Vec<u16> = dest.path.file_name().ok_or(Error::Denied)?
+                .encode_wide().collect();
+            let file = OpenOptions::new()
+                .access_mode(GENERIC_READ | DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&source.path)
+                .map_err(translate)?;
+            validate(&file)?;
+
+            let bytes = std::mem::size_of_val(name.as_slice());
+            let size = std::mem::size_of::<FILE_RENAME_INFORMATION>() + bytes;
+            let size = u32::try_from(size).map_err(|_| Error::Denied)?;
+            let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+            let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+            let mut status = IO_STATUS_BLOCK::default();
+            // SAFETY: the pointer-aligned buffer holds the header and all UTF-16
+            // bytes. RootDirectory stays null. The handle is synchronous and
+            // both buffers live until the operation completes.
+            let result = unsafe {
+                (*info).Anonymous.ReplaceIfExists = replace;
+                (*info).FileNameLength = bytes as u32;
+                std::ptr::copy_nonoverlapping(
+                    name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast(), name.len(),
+                );
+                NtSetInformationFile(
+                    file.as_raw_handle(),
+                    &mut status,
+                    info.cast(),
+                    size,
+                    FileRenameInformation,
+                )
+            };
+            if result != 0 {
+                return Err(Error::Denied);
+            }
+            return Ok(segments(new)?.join("/"));
+        }
         self.stat_entry(old)?;
         if replace {
             std::fs::rename(&source.path, &dest.path).map_err(translate)?;
@@ -278,4 +332,27 @@ impl RestrictedShare {
 }
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+#[test]
+fn local_rename_keeps_the_parent_pinned_and_respects_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("source"), b"new").unwrap();
+    let target = "\u{6587}\u{4ef6}.txt";
+    std::fs::write(root.join(target), b"old").unwrap();
+    let ro = RestrictedShare::new(&root, true).unwrap();
+    assert!(ro.rename_entry("source", target, true).is_err());
+    let rw = RestrictedShare::new(&root, false).unwrap();
+    assert!(rw.rename_entry("source", "../outside", true).is_err());
+    assert!(rw.rename_entry("source", target, false).is_err());
+    assert_eq!(std::fs::read(root.join(target)).unwrap(), b"old");
+    assert_eq!(rw.rename_entry("source", target, true).unwrap(), target);
+    assert_eq!(std::fs::read(root.join(target)).unwrap(), b"new");
+    assert!(!root.join("source").try_exists().unwrap());
+    drop(ro);
+    assert!(std::fs::rename(&root, tmp.path().join("moved")).is_err());
+    drop(rw);
+    std::fs::rename(&root, tmp.path().join("moved")).unwrap();
 }

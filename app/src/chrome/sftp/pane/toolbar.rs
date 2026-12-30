@@ -144,7 +144,7 @@ pub fn render_sftp_pane<V: 'static>(
                 .when_some(connected_tab, |this, tab| {
                     let wrapper_id = format!("sftp-pane-wrapper-{side_prefix}-{}", tab.id);
                     let wrapper_sel = wrapper_id.clone();
-                    let (files, overlay) = render_file_body(tokens, state, side, tab, on_action.clone(), cx);
+                    let (files, overlay) = render_file_body(tokens, state, side, tab, state.column_visibility, on_action.clone(), cx);
                     this.child(
                         div()
                             .id(SharedString::from(wrapper_id))
@@ -172,7 +172,7 @@ pub fn render_sftp_pane<V: 'static>(
                             })
                             // 4. Multi-column sortable header + scrollable file list / tree
                             .map(|inner| {
-                                let header = render_column_header(tokens, state, side, tab, on_action.clone(), cx);
+                                let header = render_column_header(tokens, state, side, tab, false, on_action.clone(), cx);
                                 if tab.view_mode == SftpViewMode::Tree {
                                     inner.child(tree_region().child(header).child(files).children(overlay))
                                 } else {

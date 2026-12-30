@@ -13,7 +13,7 @@ pub(super) fn label_chevron(button: Stateful<Div>, label: SharedString) -> State
         .role(Role::Button)
         .aria_label(label.clone())
         .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+            crate::controls::text_tooltip(label.clone()).build(window, cx)
         })
 }
 

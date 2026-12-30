@@ -475,7 +475,7 @@ pub(super) fn render_progress_panel<V: 'static>(
                                 .truncate()
                                 .id("vault-import-selection-name")
                                 .tooltip(move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
+                                    netcatty_ui::controls::text_tooltip(
                                         selection_tip.clone(),
                                     )
                                     .build(w, cx)
@@ -518,7 +518,7 @@ pub(super) fn render_progress_panel<V: 'static>(
                                     .id("vault-import-current-file")
                                     .truncate()
                                     .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        netcatty_ui::controls::text_tooltip(tip.clone())
                                             .build(w, cx)
                                     })
                                     .child(progress.current.clone()),

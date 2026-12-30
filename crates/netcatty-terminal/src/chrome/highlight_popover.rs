@@ -196,7 +196,7 @@ where
                         .when(rule.enabled, |d| d.bg(colors.accent))
                         .cursor_pointer()
                         .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx)
+                            netcatty_ui::controls::text_tooltip(hint).build(w, cx)
                         })
                         .on_click(move |_, w, cx| {
                             cx.stop_propagation();

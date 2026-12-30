@@ -291,8 +291,8 @@ fn render_snippet_card<V: 'static>(
                         .debug_selector(move || format!("snip-preview-{preview_id}"))
                         .tooltip(move |w,cx| {
                             let command = preview_tooltip.clone();
-                            gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                                div().max_w(px(384.)).max_h(px(144.)).overflow_hidden()
+                            gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                                netcatty_ui::controls::tooltip_content(window)
                                     .debug_selector(|| "snippet-command-tooltip".into())
                                     .font_family(MONO_FONT_FAMILY).text_size(px(11.)).line_height(px(15.))
                                     .child(command.clone())

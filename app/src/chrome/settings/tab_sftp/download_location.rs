@@ -1,6 +1,5 @@
 use super::*;
 use crate::chrome::i18n::Messages;
-use gpui_kit::component::tooltip::Tooltip;
 use std::path::PathBuf;
 
 enum DirectoryAction {
@@ -130,7 +129,7 @@ pub(super) fn section(
                 })
                 .when(!configured, |el| el.text_color(tokens.muted_foreground))
                 .child(label.clone())
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
+                .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(label.clone()).build(window, cx)),
         )
         .child(
             NcButton::new("sftp-download-dir-browse", &ui)
@@ -146,7 +145,7 @@ pub(super) fn section(
             el.child(
                 div()
                     .id("sftp-download-dir-reset-tip")
-                    .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
+                    .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(title).build(window, cx))
                     .child(
                         NcButton::new("sftp-download-dir-reset", &ui)
                             .disabled(view.state.selecting_download_dir)

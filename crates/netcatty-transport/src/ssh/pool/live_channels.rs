@@ -290,6 +290,121 @@ fn pool_fixture_config(listener: &tokio::net::TcpListener) -> SshConnectConfig {
 }
 
 #[tokio::test]
+async fn closing_shell_interrupts_stalled_write_without_closing_sibling() {
+    use bytes::Bytes;
+    use russh::{server, Channel, ChannelId};
+
+    struct Echo(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+    impl server::Handler for Echo {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+            Ok(server::Auth::Accept)
+        }
+        async fn channel_open_session(
+            &mut self,
+            _: Channel<server::Msg>,
+            reply: server::ChannelOpenHandle,
+            _: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+        async fn pty_request(
+            &mut self,
+            id: ChannelId,
+            _: &str,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[(russh::Pty, u32)],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(id)
+        }
+        async fn shell_request(
+            &mut self,
+            id: ChannelId,
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(id)
+        }
+        async fn exec_request(
+            &mut self,
+            id: ChannelId,
+            _: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_failure(id)?;
+            session.close(id)
+        }
+        async fn data(
+            &mut self,
+            id: ChannelId,
+            data: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            self.0.send(data.to_vec()).unwrap();
+            session.data(id, Bytes::copy_from_slice(data))
+        }
+    }
+
+    let (received, mut wire) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = pool_fixture_config(&listener);
+    let peer = tokio::spawn(async move {
+        let config = server::Config {
+            keys: vec![russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[9; 32]).into()],
+            // russh replenishes below half the window (integer division), never for 1.
+            window_size: 1,
+            ..Default::default()
+        };
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = server::run_stream(Arc::new(config), socket, Echo(received))
+            .await
+            .unwrap()
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let first = SshTransport::connect(config.clone(), Arc::new(InMemoryHostKeyStore::new()))
+            .await
+            .unwrap();
+        let connection = first.connection();
+        let id = connection.pool_transport_id().unwrap();
+        let (tx, rx) = async_channel::bounded(64);
+        let sibling = SshTransport::open_on_connection(
+            SshConnectConfig {
+                session_id: "sibling".into(),
+                ..config
+            },
+            connection,
+            tx,
+            rx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(leases(&id), Some((TransportState::Live, 2)));
+        first.write(Bytes::from_static(b"ab")).await.unwrap();
+        assert_eq!(wire.recv().await.unwrap(), b"a");
+        first.close().await.unwrap();
+        wait_for(|| leases(&id) == Some((TransportState::Live, 1))).await;
+        sibling.write(Bytes::from_static(b"x")).await.unwrap();
+        let events = sibling.events();
+        loop {
+            if let crate::types::TransportEvent::Output(data) = events.recv().await.unwrap() {
+                assert_eq!(&data[..], b"x");
+                break;
+            }
+        }
+        sibling.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+    peer.abort();
+}
+
+#[tokio::test]
 async fn remote_close_evicts_idle_transport_with_unlimited_ttl() {
     assert_remote_close_evicts(true).await;
 }

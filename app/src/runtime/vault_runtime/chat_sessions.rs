@@ -80,12 +80,13 @@ impl ChatSessionStore {
         self.0.root_dir()
     }
     pub(crate) fn read(&self) -> Result<Vec<Value>, DomainError> {
-        Ok(self
-            .0
-            .load_snapshot()?
-            .payload
-            .ai_sessions
-            .unwrap_or_default())
+        self.0.read_chats()
+    }
+    pub(crate) fn history(&self, active: Option<&str>) -> Result<netcatty_domain::storage::ChatHistory, DomainError> {
+        self.0.chat_history(active)
+    }
+    pub(crate) fn read_one(&self, id: &str) -> Result<Option<Value>, DomainError> {
+        self.0.read_chat(id)
     }
     pub(crate) fn branch_from(
         &self,
@@ -130,7 +131,8 @@ impl ChatSessionStore {
         }
         let mut updated = Value::Null;
         let mut pending = None;
-        self.edit_chats(|snapshot| {
+        let id = expected["id"].as_str().ok_or_else(|| DomainError::Storage("Invalid chat".into()))?;
+        self.0.edit_chat(id, None, |snapshot| {
             let row = snapshot
                 .payload
                 .ai_sessions
@@ -218,7 +220,7 @@ impl ChatSessionStore {
         let mut task_warning = false;
         let id = record["id"].clone();
         let conflict = || DomainError::Storage("Chat conflict. Reopen History and review before retrying.".into());
-        self.edit_chats(|latest| {
+        self.0.edit_chat(id.as_str().ok_or_else(conflict)?, cap.map(|_| 1000), |latest| {
             let rows = latest.payload.ai_sessions.get_or_insert_with(Vec::new);
             let mut matches = rows.iter_mut().filter(|row| row["id"] == id);
             if let Some(row) = matches.next() {
@@ -291,15 +293,20 @@ impl ChatSessionStore {
         preserve_deletions: bool,
     ) -> Result<(), DomainError> {
         use netcatty_domain::sync::{
-            merge_sync_payloads, strip_ai_session_payload_for_sync, MergeSyncPayloadsOptions,
+            get_deleted_entity_ids, merge_sync_payloads, strip_ai_session_payload_for_sync, MergeSyncPayloadsOptions,
         };
         self.edit_chats(|current| {
+            // Opting in is not an explicit restore. Ignore stale copies of local
+            // deletions on every mirror, even when deletions are not propagated.
+            let deleted = get_deleted_entity_ids(
+                &current.payload, netcatty_domain::models::CloudSyncPayloadEntityKey::AiSessions,
+            );
             let mut local = SyncPayload {
                 ai_sessions: current.payload.ai_sessions.clone(),
                 ..Default::default()
             };
             for cloud in clouds {
-                let remote = SyncPayload {
+                let mut remote = SyncPayload {
                     ai_sessions: cloud
                         .ai_sessions
                         .as_deref()
@@ -308,6 +315,9 @@ impl ChatSessionStore {
                     synced_at: cloud.synced_at,
                     ..Default::default()
                 };
+                if let Some(rows) = &mut remote.ai_sessions {
+                    rows.retain(|row| !row["id"].as_str().is_some_and(|id| deleted.contains(id)));
+                }
                 local = merge_sync_payloads(
                     None,
                     &local,
@@ -315,6 +325,11 @@ impl ChatSessionStore {
                     MergeSyncPayloadsOptions { preserve_deletions },
                 )
                 .payload;
+            }
+            if let Some(rows) = &mut local.ai_sessions {
+                netcatty_domain::sync::restore_local_chat_bindings(
+                    current.payload.ai_sessions.as_deref().unwrap_or_default(), rows,
+                );
             }
             if current.payload.ai_sessions != local.ai_sessions {
                 super::chat_proof::forget_all(self.0.root_dir())?;
@@ -325,7 +340,7 @@ impl ChatSessionStore {
     }
     pub(crate) fn rename(&self, id: &str, title: &str) -> Result<(), DomainError> {
         self.cancel_opening_title(id);
-        self.edit_chats(|vault| {
+        self.0.edit_chat(id, None, |vault| {
             let row = vault
                 .payload
                 .ai_sessions
@@ -349,6 +364,34 @@ mod tests {
         json!({"id":id,"scope":{"type":"global"},"title":id,"agentId":"catty",
             "createdAt":1,"updatedAt":words.len(),"messages":words.iter().enumerate()
             .map(|(i,text)|json!({"id":text,"role":"user","content":text,"timestamp":i+1})).collect::<Vec<_>>()})
+    }
+    #[test]
+    fn cloud_opt_in_preserves_rebinding_across_restart_and_honors_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatSessionStore::new(dir.path().to_owned());
+        let mut row = chat("a", &["one"]);
+        row["scope"] = json!({"type":"terminal","targetId":"closed","hostIds":["first"]});
+        row["scopeLabel"] = "Same name".into();
+        row["scopeDangling"] = true.into();
+        store.save(row.clone(), None).unwrap();
+        for id in ["first-choice", "chosen"] {
+            store.rebind_chat("a", json!({"type":"workspace","targetId":id}), Some("Same name")).unwrap();
+        }
+        row["scope"] = json!({"type":"workspace","targetId":"peer"});
+        row["updatedAt"] = chrono::Utc::now().timestamp_millis().saturating_add(1000).into();
+        row["title"] = "Remote title".into();
+        let cloud = SyncPayload { ai_sessions: Some(vec![row]), ..Default::default() };
+        store.merge_cloud_histories(std::slice::from_ref(&cloud), false).unwrap();
+        let reopened = ChatSessionStore::new(dir.path().to_owned());
+        let saved = &reopened.read().unwrap()[0];
+        assert_eq!(saved["title"], "Remote title");
+        assert_eq!(saved["scope"]["targetId"], "chosen");
+        assert_eq!(saved["scopeOrigin"], json!({"type":"terminal","hostIds":["first"]}));
+        assert_eq!(saved["workspaceNameSnapshot"], "Same name");
+        assert!(saved.get("scopeDangling").is_none());
+        reopened.delete("a").unwrap();
+        store.merge_cloud_histories(&[SyncPayload::default(), cloud], false).unwrap();
+        assert!(store.read().unwrap().is_empty());
     }
     #[test]
     fn writes_across_windows_keep_other_data_and_do_not_revive_deleted_chats() {
@@ -396,6 +439,11 @@ mod tests {
         assert!(chats
             .save(chat("a", &["stale"]), Some(&current[0]))
             .is_err());
+        let stale = SyncPayload { ai_sessions: Some(vec![first]), ..Default::default() };
+        for preserve in [false, true] {
+            chats.merge_cloud_histories(&[mirrors[0].clone(), stale.clone()], preserve).unwrap();
+            assert!(chats.read().unwrap().iter().all(|row| row["id"] != "a"));
+        }
         let reopened = VaultRuntime::open_in_dir(dir.clone(), true).unwrap();
         assert!(reopened.payload().hosts.iter().any(|h| h.id == "fixture"));
         assert_eq!(reopened.payload().ai_sessions.as_ref().unwrap().len(), 2);

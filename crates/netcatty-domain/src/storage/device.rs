@@ -71,15 +71,6 @@ impl Device {
             .map(Zeroizing::new)
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(super) fn pristine_for_restore(&self) -> bool {
-        let absent = |name: &str| matches!(self.root.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        self.key.lock().is_ok_and(|key| key.is_none())
-            && absent("storage-key-id") && absent("credentials") && absent(BACKUPS_DIR_NAME)
-            && (absent("storage-key.lock") || self.root.join("storage-key.pending")
-                .symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0))
-    }
-
     fn key(&self, create: bool) -> Result<Key, DomainError> {
         let mut cached = self.key.lock().map_err(|_| unavailable())?;
         if let Some(key) = cached.as_ref() {
@@ -264,11 +255,6 @@ impl ProfileSecrets {
     }
     fn location(&self, key: &str) -> Result<(PathBuf, String), DomainError> {
         Ok((Self::slot_path(&self.device()?.root, self.namespace, key), Self::context(self.namespace, key)))
-    }
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(super) fn stage_value(&self, key: &str, value: &str) -> Result<String, DomainError> {
-        let (_, aad) = self.location(key)?;
-        self.device()?.seal(&aad, value.as_bytes())
     }
 }
 impl SecretStore for ProfileSecrets {

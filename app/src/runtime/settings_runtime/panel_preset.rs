@@ -6,7 +6,6 @@ use netcatty_domain::side_panel::{
 
 impl SettingsRuntime {
     pub(crate) fn panel_preset(&self) -> Result<Option<SidePanelLayout>, DomainError> {
-        #[cfg(target_os = "macos")]
         if let Some(raw) = netcatty_domain::FileVaultStore::desktop_panel_preset(&self.root_dir) {
             return Ok(raw?.as_deref().and_then(decode));
         }
@@ -27,7 +26,6 @@ impl SettingsRuntime {
                     .ok_or_else(|| DomainError::Storage("Invalid side panel layout".into()))
             })
             .transpose()?;
-        #[cfg(target_os = "macos")]
         if netcatty_domain::FileVaultStore::save_desktop_panel_preset(&self.root_dir, raw.clone())?
         {
             return Ok(());

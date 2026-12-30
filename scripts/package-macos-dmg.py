@@ -29,14 +29,14 @@ def package(app: Path, output: Path):
         root.mkdir()
         subprocess.run(["/usr/bin/ditto", app, root / app.name], check=True)
         (root / "Applications").symlink_to("/Applications")
-        # ULMO uses macOS's native LZMA disk image reader. Retry the specific
+        # ULFO uses macOS's native LZFSE disk image reader. Retry the specific
         # transient diskimages Resource busy failure in a fresh private output
         # path; never publish or reuse a partially created image.
         for attempt in range(3):
             image = Path(tmp) / f"package-{attempt}.dmg"
             try:
                 subprocess.run(["/usr/bin/hdiutil", "create", "-volname", app.stem,
-                                "-srcfolder", root, "-format", "ULMO", image],
+                                "-srcfolder", root, "-format", "ULFO", image],
                                check=True, stderr=subprocess.PIPE, text=True)
                 break
             except subprocess.CalledProcessError as error:

@@ -66,7 +66,7 @@ pub fn ai_panel_header(
                 this.cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             })
-            .tooltip(move |window,cx| gpui_kit::component::tooltip::Tooltip::new(netcatty_ui::i18n::Messages::current(cx).text(hint)).build(window,cx))
+            .tooltip(move |window,cx| netcatty_ui::controls::text_tooltip(netcatty_ui::i18n::Messages::current(cx).text(hint)).build(window,cx))
             .child(glyph.size(px(if sub=="new-chat"||sub=="close"{13.0}else{12.0})));
         if !disabled {
             if let Some(handler) = cb {
@@ -297,7 +297,7 @@ pub fn ai_user_bubble(
                 .debug_selector(move || format!("ai-message-file-{idx}"))
                 .when(att.unavailable, |d| {
                     d.min_h(px(28.)).py(px(4.)).tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                        netcatty_ui::controls::text_tooltip(hint.clone()).build(w, cx)
                     })
                 })
                 .when(!att.unavailable, |d| d.h(px(28.)))

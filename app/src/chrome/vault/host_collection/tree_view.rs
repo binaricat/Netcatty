@@ -623,7 +623,12 @@ fn render_vault_tree_host_row<V: 'static>(
         .when(!host.tags.is_empty(),|line|{
             let mut tags=host.tags.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
             if host.tags.len()>2{tags.push_str("...");}
-            line.child(div().ml(px(4.)).text_size(px(10.)).text_color(muted).opacity(0.).group_hover(row_group,|s|s.opacity(1.)).child(tags))
+            // Hidden tags still participate in layout. Keep the host identifiable before hover.
+            line.child(
+                div().ml(px(4.)).min_w_0().max_w(relative(0.4)).truncate()
+                    .text_size(px(10.)).text_color(muted).opacity(0.)
+                    .group_hover(row_group, |s| s.opacity(1.)).child(tags),
+            )
         })
 }
 

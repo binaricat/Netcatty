@@ -214,16 +214,24 @@ pub(super) fn filter(
                     row.clone(),
                     prefix(title, FIELD_LIMIT).to_owned(),
                     s.source.clone(),
+                    s.deferred,
                     live,
                 )
             })
             .collect::<Vec<_>>();
         let cache = state.cache.clone();
+        let store = panel.history_store.clone();
+        let scope = panel.plugin.is_some().then(|| panel.scope.clone());
+        let settings = panel.settings_dir.clone();
         panel.history_search.worker = Some(stop.clone());
         let task = cx.background_executor().spawn(async move {
             cache.lock().retain(&rank);
+            let cap = settings
+                .as_deref()
+                .map_or(Some(200), SettingsRuntime::message_cap_in_dir);
+            let mut error = None;
             let mut decisions = Vec::with_capacity(inputs.len());
-            for (row, title, stored, live) in inputs {
+            for (row, title, stored, deferred, live) in inputs {
                 if stop.is_cancelled() {
                     break;
                 }
@@ -233,27 +241,56 @@ pub(super) fn filter(
                 } else {
                     let record = stored.unwrap_or_else(|| Arc::new(Value::Null));
                     let cached = cache.lock().get(&row.0, &record, &title);
-                    let index = cached.unwrap_or_else(|| {
-                        let index = Arc::new(Index::new(&title, &record));
+                    let index = if let Some(index) = cached {
+                        index
+                    } else {
+                        // Keep only the bounded search index, never the loaded attachments.
+                        let body = if deferred {
+                            match store.as_ref().map(|store| store.read_one(&row.0)) {
+                                Some(Ok(Some(body)))
+                                    if scope
+                                        .as_ref()
+                                        .is_none_or(|s| plugin_panel::owns_record(s, &body)) =>
+                                {
+                                    netcatty_catty_core::project_retained_messages(
+                                        Arc::new(body),
+                                        cap,
+                                    )
+                                }
+                                other => {
+                                    if let Some(Err(e)) = other {
+                                        error = Some(e.to_string());
+                                    }
+                                    decisions.push((row, false));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            record.clone()
+                        };
+                        let index = Arc::new(Index::new(&title, &body));
                         if !stop.is_cancelled() {
                             cache
                                 .lock()
                                 .insert(&row.0, &record, &title, index.clone(), &rank);
                         }
                         index
-                    });
+                    };
                     index.matches(&query)
                 };
                 decisions.push((row, matched));
             }
-            decisions
+            (decisions, error)
         });
         let runtime = Arc::downgrade(runtime);
         cx.spawn(async move |cx| {
-            let results = task.await;
+            let (results, error) = task.await;
             if let Some(runtime) = runtime.upgrade() {
                 let mut panel = runtime.lock();
                 if panel.history_search.generation == generation {
+                    if error.is_some() {
+                        panel.panel_command_note = error;
+                    }
                     panel.history_search.accept(generation, results);
                     drop(panel);
                     cx.update(|cx| cx.refresh_windows());

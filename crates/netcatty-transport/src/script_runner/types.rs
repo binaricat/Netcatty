@@ -165,6 +165,7 @@ pub(super) struct ScriptRunShared {
     pub(super) logs: Mutex<VecDeque<ScriptLogLine>>,
     pub(super) notifications: Mutex<Vec<ScriptNotification>>,
     pub(super) error: Mutex<Option<String>>,
+    pub(super) stopped: AtomicBool,
     pub(super) paused: AtomicBool,
     pub(super) started: AtomicBool,
     pub(super) settled: AtomicBool,
@@ -330,6 +331,11 @@ impl ScriptRunHandle {
         }
     }
 
+    /// The wire status stays Failed. A script can throw the same text as STOP_REASON.
+    pub fn was_stopped(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst)
+    }
+
     /// Mark a running or paused script failed at once, then cancel it. The worker
     /// exits and cleans up in the background; `wait` returns after that.
     pub fn stop(&self) {
@@ -337,6 +343,7 @@ impl ScriptRunHandle {
             let mut status = self.shared.status.lock();
             if matches!(*status, ScriptRunStatus::Running | ScriptRunStatus::Paused) {
                 let mut ended_at = self.shared.ended_at.lock();
+                self.shared.stopped.store(true, Ordering::SeqCst);
                 *status = ScriptRunStatus::Failed;
                 *self.shared.error.lock() = Some(STOP_REASON.into());
                 *ended_at = Some(Utc::now().timestamp_millis());
@@ -364,4 +371,3 @@ impl ScriptRunHandle {
         }
     }
 }
-

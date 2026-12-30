@@ -492,8 +492,8 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
         div().id(id).debug_selector(move || id.into())
             .role(Role::Button).aria_label(label)
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                    div().debug_selector(move || label.into()).child(label)
+                gpui_kit::component::tooltip::Tooltip::element(move |window, _| {
+                    netcatty_ui::controls::tooltip_content(window).debug_selector(move || label.into()).child(label)
                 }).build(w, cx)
             })
     };

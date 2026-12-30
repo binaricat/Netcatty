@@ -242,7 +242,7 @@ impl<'a> Store<'a> {
     pub(super) fn enabled_archive(
         &self,
         id: &str,
-    ) -> Result<Option<(String, fs::File)>, TransportError> {
+    ) -> Result<Option<(String, fs::File, InstalledPluginSource)>, TransportError> {
         let Some(state) = self.state(id)? else {
             return Ok(None);
         };
@@ -255,7 +255,7 @@ impl<'a> Store<'a> {
             .ok_or_else(|| invalid("Missing active plugin version"))?
             .clone();
         let bytes = self.verified(id, &digest)?;
-        Ok(Some((digest, bytes)))
+        Ok(Some((digest, bytes, state.source)))
     }
 
     fn save(&self, id: &str, state: &State) -> Result<(), TransportError> {
@@ -440,7 +440,8 @@ impl<'a> Store<'a> {
         let tombstone = Builder::new().prefix(".uninstall-").tempdir_in(self.root)?;
         let package = tombstone.path().join("removed");
         let removed = dir.exists();
-        if let Some(state) = self.state(id)?.filter(|_| !clear_private) {
+        let state = self.state(id)?;
+        if let Some(state) = state.as_ref().filter(|_| !clear_private) {
             // Keep the source reservation with the data that survives removal.
             // Publishing this before removing the package also covers a crash.
             let private = self.root.join("data").join(id);
@@ -465,9 +466,15 @@ impl<'a> Store<'a> {
                 if private.try_exists()? {
                     fs::rename(&private, tombstone.path().join("private"))?;
                 }
+                if let Some(state) = &state {
+                    super::permission_db::clear(self.root, id, &state.source).map_err(std::io::Error::other)?;
+                }
                 Ok(())
             })();
             if let Err(e) = result {
+                if tombstone.path().join("private").exists() {
+                    fs::rename(tombstone.path().join("private"), private)?;
+                }
                 if removed {
                     fs::rename(package, dir)?;
                 }

@@ -537,7 +537,7 @@ impl NetcattyShell {
                                 div()
                                     .id("quick-script-run-tip")
                                     .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(run_hint).build(w, cx)
+                                        netcatty_ui::controls::text_tooltip(run_hint).build(w, cx)
                                     })
                                     .child(
                                         NcButton::new("quick-script-run", &ui)
@@ -635,14 +635,7 @@ impl NetcattyShell {
                 } else {
                     t.text("scripts.running.unnamed").to_owned()
                 };
-                let status_key = match summary.status {
-                    TransportScriptRunStatus::Running => "scripts.running.status.running",
-                    TransportScriptRunStatus::Paused => "scripts.running.status.paused",
-                    TransportScriptRunStatus::Completed => "scripts.running.status.completed",
-                    TransportScriptRunStatus::Failed | TransportScriptRunStatus::Cancelled => {
-                        "scripts.running.status.failed"
-                    }
-                };
+                let status = UiScriptRunStatus::from_run(summary.status, handle);
                 let log_text = summary
                     .logs
                     .into_iter()
@@ -651,11 +644,11 @@ impl NetcattyShell {
                     .join("\n");
                 (
                     label,
-                    status_key,
+                    status.status_key(),
                     activity.operations,
                     summary.started_at,
                     summary.ended_at,
-                    summary.error,
+                    summary.error.filter(|_| status == UiScriptRunStatus::Failed),
                     activity.waiting_for,
                     log_text,
                 )
@@ -673,12 +666,6 @@ impl NetcattyShell {
                 } else {
                     t.text("scripts.running.unnamed").to_owned()
                 };
-                let status_key = match run.status {
-                    UiScriptRunStatus::Running => "scripts.running.status.running",
-                    UiScriptRunStatus::Paused => "scripts.running.status.paused",
-                    UiScriptRunStatus::Completed => "scripts.running.status.completed",
-                    UiScriptRunStatus::Stopped => "scripts.running.status.failed",
-                };
                 let log_text = if run.logs.is_empty() {
                     run.output_preview.clone()
                 } else {
@@ -686,7 +673,7 @@ impl NetcattyShell {
                 };
                 (
                     label,
-                    status_key,
+                    run.status.status_key(),
                     run.operations,
                     run.started_at,
                     run.ended_at,

@@ -616,7 +616,7 @@ impl Render for WorkspaceAddPicker {
                                         .tooltip(|w, cx| {
                                             let hint = crate::chrome::i18n::Messages::current(cx)
                                                 .text("placeholder.workspaceName");
-                                            gpui_kit::component::tooltip::Tooltip::new(hint)
+                                            netcatty_ui::controls::text_tooltip(hint)
                                                 .build(w, cx)
                                         })
                                         .hover(move |style| style.text_color(t.foreground))

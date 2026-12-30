@@ -557,6 +557,18 @@ impl TerminalEngine {
               inner.total_scrolled_lines+i64::from(point.line.0)))
     }
 
+    pub(crate) fn password_command_echo(&self, origin: i64) -> Option<String> {
+        let inner = self.inner.lock();
+        let grid = inner.term.grid();
+        let row = i32::try_from(origin - inner.total_scrolled_lines).ok()?;
+        if row < -(grid.history_size() as i32) || row > grid.cursor.point.line.0
+            || (0..grid.columns()).any(|col| grid[Line(row)][Column(col)].flags.contains(CellFlags::HIDDEN))
+        {
+            return None;
+        }
+        Some(extract_line_trimmed(grid, row))
+    }
+
     pub(crate) fn preceding_password_failure(&self, after: i64) -> bool {
         let inner=self.inner.lock();
         let grid=inner.term.grid();

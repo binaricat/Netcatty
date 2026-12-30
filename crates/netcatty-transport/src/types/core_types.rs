@@ -131,7 +131,8 @@ pub enum AuthPrompt {
         port: u16,
         key_type: String,
         fingerprint_sha256: String,
-        /// `Some(...)` indicates a previously saved key exists for this `(host, port, key_type)`.
+        /// Disputed history has no authoritative previous fingerprint.
+        disputed: bool,
         previous_fingerprint: Option<String>,
         respond: async_channel::Sender<HostKeyDecision>,
     },
@@ -921,6 +922,8 @@ impl SshConnectConfig {
         self.username = login.username.clone();
         let previous_agent = self.use_ssh_agent;
         self.agent_public_keys.clear();
+        self.add_keys_to_agent = None;
+        self.use_keychain = None;
         self.identities_only = false;
         self.use_ssh_agent = false;
         match &login.credential {

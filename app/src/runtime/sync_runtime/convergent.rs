@@ -14,8 +14,10 @@ pub(crate) use review::ReplicaReview;
 mod plugin_mirror;
 mod recovery;
 mod shared_baselines;
+mod desktop_replica;
 
 pub(crate) type Providers = Vec<Arc<dyn CloudSyncService>>;
+pub(crate) const REPLICA_PAUSED: &str = "Multi-device sync is paused on this device";
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -78,11 +80,13 @@ impl Prepared {
 impl SyncRuntime {
     fn read_replica_store(&self, key: &DerivedMasterKey) -> Result<Records, DomainError> {
         self.validate_key(key)?;
-        let Some(blob) = &self.encrypted_replica_store else {
-            return Ok(Records::default());
+        let mut records = match &self.encrypted_replica_store {
+            Some(blob)=>shared_baselines::decode(&WebCryptoCompatibleCrypto::decrypt_gzip_blob(blob, &key.raw_key)?)?,
+            None=>Records::default(),
         };
-        let raw = WebCryptoCompatibleCrypto::decrypt_gzip_blob(blob, &key.raw_key)?;
-        let records = shared_baselines::decode(&raw)?;
+        if let Some(sync)=self.desktop(){
+            records.replica=desktop_replica::read(&sync,key)?.map(|r|r.state);
+        }
         if let Some(state) = &records.replica {
             netcatty_domain::convergent_sync::serialization::assert_valid_convergent_sync_state(
                 state,
@@ -113,10 +117,20 @@ impl SyncRuntime {
         records: &Records,
         key: &DerivedMasterKey,
     ) -> Result<(), DomainError> {
-        let raw = shared_baselines::encode(records)?;
+        let desktop=self.desktop();
+        let raw = if desktop.is_some(){
+            let mut native=records.clone();
+            native.replica=None;
+            shared_baselines::encode(&native)?
+        }else{shared_baselines::encode(records)?};
         let next = WebCryptoCompatibleCrypto::encrypt_gzip_blob(&raw, &key.raw_key)?;
         let _guard = self.state_lock()?;
         self.validate_key(key)?;
+        if let Some(sync)=desktop {
+            let previous=desktop_replica::read(&sync,key)?;
+            let encoded=records.replica.as_ref().map(|state|desktop_replica::encode(state,key,previous.as_ref().map(|p|p.updated_at))).transpose()?;
+            sync.save_replica(encoded.as_deref(),self.replica_paused)?;
+        }
         let previous = self.encrypted_replica_store.replace(next);
         if let Err(error) = self.persist_state_locked() {
             self.encrypted_replica_store = previous;
@@ -171,10 +185,25 @@ impl SyncRuntime {
         Ok(records.replica.is_none() && seen.payload == serde_json::to_value(remote).map_err(storage)?)
     }
 
+    // Observing a provider while opted out does not mean its chats ever
+    // reached this device. Only use shared rows for inferring deletions.
+    pub(super) fn restrict_chat_base(base: &mut SyncPayload, local: &SyncPayload, previous: &[Value]) {
+        let Some(rows) = &mut base.ai_sessions else { return };
+        let ids: std::collections::HashSet<_> = local.ai_sessions.iter().flatten()
+            .chain(previous)
+            .filter_map(|row| row.get("id")?.as_str())
+            .chain(local.sync_meta.iter().flat_map(|meta| &meta.deletions)
+                .filter(|d| d.entity_type == CloudSyncPayloadEntityKey::AiSessions)
+                .map(|d| d.id.as_str()))
+            .collect();
+        rows.retain(|row| row["id"].as_str().is_some_and(|id| ids.contains(id)));
+    }
+
     pub(super) fn legacy_base_for(
         &self,
         provider: &dyn CloudSyncService,
         key: &DerivedMasterKey,
+        local: &SyncPayload,
     ) -> Result<Option<SyncPayload>, DomainError> {
         let records = self.read_replica_store(key)?;
         if records.replica.is_some() {
@@ -182,16 +211,17 @@ impl SyncRuntime {
                 "This vault has a multi-device replica. Use the multi-device sync operation.",
             ));
         }
-        if let Some(seen) = records.providers.get(provider_key(provider)) {
-            return serde_json::from_value(seen.payload.clone())
-                .map(Some)
-                .map_err(storage);
-        }
-        Ok(if records.providers.is_empty() && provider.plugin_provider_id().is_none() {
+        let mut base = if let Some(seen) = records.providers.get(provider_key(provider)) {
+            Some(serde_json::from_value(seen.payload.clone()).map_err(storage)?)
+        } else if records.providers.is_empty() && provider.plugin_provider_id().is_none() {
             self.state.last_synced_base.clone()
         } else {
             None
-        })
+        };
+        if let (true, Some(base)) = (self.include_chat_history, &mut base) {
+            Self::restrict_chat_base(base, local, &[]);
+        }
+        Ok(base)
     }
 
     pub(super) fn remember_legacy_provider(
@@ -214,12 +244,23 @@ impl SyncRuntime {
         self.write_replica_store(&records, key)
     }
 
-    fn migration_local_payload(&self, local: &SyncPayload) -> Result<SyncPayload, DomainError> {
+    // Keep unavailable rows at their observed values when computing local edits.
+    // Saving the canonical row in the baseline also makes a later, explicit
+    // deletion distinguishable from a row that is still unreadable.
+    fn observed_hosts(&self, mut local: Value, observed: &Value) -> Result<Value, DomainError> {
+        let unread = self.unread_hosts()?;
+        if !unread.is_empty() {
+            let rows = local["hosts"].as_array_mut().ok_or_else(|| blocked("Invalid host collection"))?;
+            let prior = observed["hosts"].as_array().map_or(&[][..], Vec::as_slice);
+            retain_unread_hosts(rows, prior, &unread, |row| row["id"].as_str().unwrap_or_default());
+        }
+        Ok(local)
+    }
+
+    fn migration_local(&self, local: &SyncPayload) -> Result<Value, DomainError> {
         let mut payload = with_hosts_sanitized_for_sync(local);
         payload.known_hosts.clear();
         payload.remote_desktop_certs.clear();
-        payload.convergent_sync = None;
-        payload.extras.remove("convergentSync");
         payload.ai_sessions = if self.include_chat_history {
             Some(netcatty_domain::sync::strip_ai_session_payload_for_sync(
                 payload.ai_sessions.as_deref().unwrap_or_default(),
@@ -230,13 +271,7 @@ impl SyncRuntime {
         if !find_sync_payload_encrypted_credential_paths(&payload).is_empty() {
             return Err(blocked("Unlock the saved credentials before syncing"));
         }
-        Ok(payload)
-    }
-
-    fn migration_local(&self, local: &SyncPayload) -> Result<Value, DomainError> {
-        Ok(strip(
-            serde_json::to_value(self.migration_local_payload(local)?).map_err(storage)?,
-        ))
+        Ok(strip(serde_json::to_value(payload).map_err(storage)?))
     }
 
     pub(crate) async fn prepare_migration(
@@ -299,8 +334,9 @@ impl SyncRuntime {
                 .iter()
                 .all(|raw| legacy::same_cloud_content(first, raw))
         });
+        let preview = self.observed_hosts(local.clone(), baseline.unwrap_or(&Value::Null))?;
         let plan = migration::plan(
-            &local,
+            &preview,
             baseline,
             &inputs,
             &self.state.device_id,
@@ -337,7 +373,7 @@ impl SyncRuntime {
         } else {
             before.ai_sessions.clone()
         };
-        vault.replace_payload(next)
+        vault.replace_payload_if_chats_unchanged(next, before)
     }
 
     pub(crate) fn initialize_replica(
@@ -371,7 +407,7 @@ impl SyncRuntime {
             .payload
             .as_ref()
             .ok_or_else(|| blocked("Missing sync setup payload"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if !legacy::same_cloud_content(&self.migration_local(&before)?, &prepared.local) {
             return Err(blocked(
                 "Local data changed after the preview. Review the latest changes before enabling sync.",
@@ -384,9 +420,10 @@ impl SyncRuntime {
             records.providers.insert(id.clone(), seed);
         }
         records.replica = Some(state.clone());
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, visible)?);
         if let Err(error) = self.write_replica_store(&records, key) {
-            vault.replace_payload(before)?;
+            vault.replace_payload_if_chats_unchanged(before, &applied)?;
             return Err(error);
         }
         Ok(())
@@ -490,12 +527,18 @@ impl SyncRuntime {
             };
             let remote: SyncPayload =
                 serde_json::from_value(copy.document.clone()).map_err(storage)?;
-            let baseline: Option<SyncPayload> = records
+            let mut baseline: Option<SyncPayload> = records
                 .providers
                 .get(id)
                 .map(|b| serde_json::from_value(b.payload.clone()))
                 .transpose()
                 .map_err(storage)?;
+            if let (true, Some(base)) = (self.include_chat_history, &mut baseline) {
+                let previous = records.local_snapshot.as_ref()
+                    .and_then(|snapshot| snapshot["aiSessions"].as_array())
+                    .map_or(&[][..], Vec::as_slice);
+                Self::restrict_chat_base(base, &local_payload, previous);
+            }
             if let Some(bundle) = remote.plugin_sidecars.as_ref() {
                 let base = baseline
                     .as_ref()
@@ -604,14 +647,14 @@ impl SyncRuntime {
             .replica
             .as_ref()
             .ok_or_else(|| blocked("This device has no multi-device replica"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let local = self.migration_local(&before)?;
         let baseline = records.local_snapshot.as_ref().unwrap_or(&local);
         let now = stamp();
         let with_local = netcatty_domain::convergent_sync::mutations::apply_mutations(
             state,
             &self.state.device_id,
-            &legacy::diff_legacy(baseline, &local).map_err(blocked)?,
+            &legacy::diff_legacy(baseline, &self.observed_hosts(local.clone(), baseline)?).map_err(blocked)?,
             now,
         )
         .map_err(blocked)?;
@@ -620,7 +663,8 @@ impl SyncRuntime {
         let document = envelope::materialized_payload(&resolved, &local, now).map_err(blocked)?;
         self.apply_replica_payload(vault, &before, &document, key)?;
         records.replica = Some(resolved);
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, &document)?);
         self.write_replica_store(&records, key)
     }
 }
@@ -646,14 +690,14 @@ impl SyncRuntime {
             .replica
             .as_ref()
             .ok_or_else(|| blocked("Multi-device sync has not been initialized"))?;
-        let before = vault.cloud_payload()?;
+        let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let local = self.migration_local(&before)?;
         let original = envelope::materialized_payload(replica, &local, stamp()).map_err(blocked)?;
         let base = records.local_snapshot.as_ref().unwrap_or(&original);
         let mut canonical = apply_mutations(
             replica,
             &self.state.device_id,
-            &legacy::diff_legacy(base, &local).map_err(blocked)?,
+            &legacy::diff_legacy(base, &self.observed_hosts(local.clone(), base)?).map_err(blocked)?,
             stamp(),
         )
         .map_err(blocked)?;
@@ -696,7 +740,7 @@ impl SyncRuntime {
             &records,
             self.state.strategy,
         )?);
-        let latest = vault.cloud_payload()?;
+        let latest = vault.cloud_payload_with_chats(self.include_chat_history)?;
         if !legacy::same_cloud_content(&local, &self.migration_local(&latest)?) {
             return Err(blocked(
                 "Local data changed during downgrade. Review it again.",
@@ -704,7 +748,8 @@ impl SyncRuntime {
         }
         self.apply_replica_payload(vault, &latest, &outgoing, key)?;
         records.replica = Some(canonical.clone());
-        records.local_snapshot = Some(self.migration_local(&vault.cloud_payload()?)?);
+        let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        records.local_snapshot = Some(self.observed_hosts(self.migration_local(&applied)?, &outgoing)?);
         self.write_replica_store(&records, key)?;
         let mut done = Vec::new();
         for (provider, (id, previous)) in providers.iter().zip(&copies) {
@@ -735,6 +780,7 @@ impl SyncRuntime {
                     sync_schema_version: None,
                 },
             )?;
+            self.check_chat_snapshot(&applied)?;
             let resource = self
                 .push_checked(provider.as_ref(), &domain_to_transport_synced(&file), condition.as_ref(), None)
                 .await
@@ -818,29 +864,20 @@ impl SyncRuntime {
         &self,
         vault: &VaultRuntime,
     ) -> Result<(String, Option<String>), DomainError> {
-        let (key, _) = self
-            .unlocked_credentials()
-            .ok_or(DomainError::DecryptionFailed)?;
-        let local = vault.cloud_payload()?;
-        let hash = |payload: &SyncPayload| -> Result<String, DomainError> {
-            canonical_payload_hash(&self.migration_local_payload(payload)?)
-        };
+        let (key, _) = self.unlocked_credentials().ok_or(DomainError::DecryptionFailed)?;
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
         let records = self.read_replica_store(&key)?;
-        let base = if let Some(snapshot) = records
-            .local_snapshot
-            .as_ref()
-            .filter(|_| records.replica.is_some())
-        {
-            let snapshot: SyncPayload =
-                serde_json::from_value(strip(snapshot.clone())).map_err(storage)?;
-            Some(hash(&snapshot)?)
-        } else {
-            self.state
-                .last_synced_base
-                .as_ref()
-                .map(&hash)
-                .transpose()?
+        let base = match records.local_snapshot.filter(|_| records.replica.is_some()) {
+            Some(snapshot) => {
+                let payload = serde_json::from_value(strip(snapshot)).map_err(storage)?;
+                Some(self.migration_local(&payload)?)
+            }
+            None => self.state.last_synced_base.as_ref().map(|p| self.migration_local(p)).transpose()?,
         };
-        Ok((hash(&local)?, base))
+        let current = self.observed_hosts(self.migration_local(&local)?, base.as_ref().unwrap_or(&Value::Null))?;
+        // Apply the same content comparison as next_revision_if_changed after
+        // projecting both observations to this device's chat and host scope.
+        let hash = |value| canonical_payload_hash(&serde_json::from_value(value).map_err(storage)?);
+        Ok((hash(current)?, base.map(hash).transpose()?))
     }
 }

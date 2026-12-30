@@ -282,6 +282,11 @@ impl RenderOnce for NcMultiCombobox {
                 let cb = on_remove.clone();
                 let mut remove_btn = div()
                     .id((self.id.clone(), SharedString::from(format!("tag-{idx}"))))
+                    .debug_selector({
+                        let id = self.id.clone();
+                        move || format!("{id}-remove-{idx}")
+                    })
+                    .flex_shrink_0()
                     .w(px(16.0))
                     .h(px(16.0))
                     .rounded(px(3.0))
@@ -304,6 +309,8 @@ impl RenderOnce for NcMultiCombobox {
                 }
 
                 div()
+                    .max_w_full()
+                    .min_w_0()
                     .px(px(10.0))
                     .py(px(4.0))
                     .rounded(px(RADIUS_MD))
@@ -315,7 +322,7 @@ impl RenderOnce for NcMultiCombobox {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .child(tag)
+                    .child(div().min_w_0().child(tag))
                     .child(remove_btn)
                     .into_any_element()
             })
@@ -519,6 +526,7 @@ impl RenderOnce for NcMultiCombobox {
                         .id((self.id.clone(), "pop-create"))
                         .debug_selector({let id=self.id.clone();move||format!("{id}-create")})
                         .w_full()
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .py(px(7.0))
                         .rounded(px(RADIUS_MD))
@@ -532,8 +540,7 @@ impl RenderOnce for NcMultiCombobox {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.primary)
                         .child(Icon::new(IconName::Plus).size(px(13.0)))
-                        .child(div().text_color(t.muted_foreground).child(self.create_text.clone()))
-                        .child(div().text_color(t.foreground).child(candidate.clone()));
+                        .child(create_option_text(&self.create_text, &candidate, &t));
                     if let Some(cb) = on_create {
                         create_row = create_row.on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -585,4 +592,3 @@ impl RenderOnce for NcMultiCombobox {
 // ---------------------------------------------------------------------------
 // Switch (components/ui/switch.tsx & settings-ui.tsx Toggle)
 // ---------------------------------------------------------------------------
-

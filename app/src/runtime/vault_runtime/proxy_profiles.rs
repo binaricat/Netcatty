@@ -26,15 +26,25 @@ impl VaultRuntime {
         Ok(profile.config.password.clone())
     }
 
-    pub(crate) fn cloud_payload(&self)->Result<SyncPayload,DomainError>{
-        let mut data=self.portable_payload()?;
+    pub(crate) fn cloud_payload(&self) -> Result<SyncPayload, DomainError> {
+        self.cloud_payload_with_chats(true)
+    }
+
+    pub(crate) fn cloud_payload_with_chats(&self, include_chats: bool) -> Result<SyncPayload, DomainError> {
+        let (unread, _) = netcatty_domain::FileVaultStore::desktop_unread_hosts(self.root_dir())?;
+        let mut data = self.portable_collections(include_chats, &unread)?;
         crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(self.root_dir().into())?.export_cloud_preferences(&mut data)?;
         self.unseal_provider_preferences(&mut data)?;
         Ok(data)
     }
 
     pub fn portable_payload(&self) -> Result<SyncPayload, DomainError> {
-        let mut payload = self.payload_for_export(false)?;
+        self.portable_collections(true, &Default::default())
+    }
+
+    fn portable_collections(&self, include_chats: bool, omit: &std::collections::HashSet<String>) -> Result<SyncPayload, DomainError> {
+        let _guard = self.host_credential_lock()?;
+        let mut payload = self.export_collections(false, include_chats, omit)?;
         netcatty_domain::importers::managed_sources::strip_managed_sources(&mut payload);
         Ok(payload)
     }
@@ -48,11 +58,20 @@ impl VaultRuntime {
     }
 
     pub(super) fn payload_for_export_locked(&self, csv: bool) -> Result<SyncPayload, DomainError> {
+        self.export_collections(csv, !csv, &Default::default())
+    }
+
+    fn export_collections(&self, csv: bool, include_chats: bool, omit: &std::collections::HashSet<String>) -> Result<SyncPayload, DomainError> {
         let optional = |result: Result<Option<String>, DomainError>| match result {
             Err(_) if csv => Ok(Some(UNAVAILABLE.to_owned())),
             other => other,
         };
-        let mut payload = self.store.load_snapshot()?.payload;
+        let mut payload = if include_chats {
+            self.store.load_snapshot_with_chats()?.payload
+        } else {
+            self.store.load_snapshot()?.payload
+        };
+        payload.hosts.retain(|host| !omit.contains(&host.id));
         if csv {
             for identity in &mut payload.identities {
                 identity.password = optional(self.identity_password(identity))?;
@@ -169,6 +188,9 @@ impl VaultRuntime {
         &mut self,
         default_id: Option<String>,
     ) -> Result<(), DomainError> {
+        // SettingsRuntime already owns this key. A window refresh must not
+        // publish a default AppSettings over the mounted profile.
+        if self.shares_desktop() { return Ok(()); }
         let normalized = default_id.filter(|id| !id.is_empty());
         let current = self
             .snapshot
@@ -399,6 +421,7 @@ impl VaultRuntime {
     }
 
     pub(super) fn release_proxy_passwords(&self, previous: &BTreeSet<String>) {
+        if self.store.shares_desktop() { return; }
         let active = self.proxy_password_keys();
         let mut removed: BTreeSet<_> = previous.difference(&active).cloned().collect();
         if removed.is_empty() {

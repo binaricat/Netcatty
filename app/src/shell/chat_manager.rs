@@ -113,7 +113,7 @@ impl NetcattyShell {
                     self.reveal_chat_tab(tab, window, cx);
                 }
                 manager::Action::Focus(id, _) | manager::Action::Open(id) => {
-                    let Some(chat) = store.read()?.into_iter().find(|r| r["id"] == id) else {
+                    let Some(chat) = store.read_one(&id)? else {
                         return Err(netcatty_domain::DomainError::Storage(
                             "Chat was deleted.".into(),
                         ));
@@ -127,6 +127,7 @@ impl NetcattyShell {
                             || chat["scope"]["targetId"] != target.id
                             || chat["scopeDangling"] == true
                         {
+                            drop(chat);
                             self.move_chat(&store, &state, &id, target, cx)?;
                         }
                     }

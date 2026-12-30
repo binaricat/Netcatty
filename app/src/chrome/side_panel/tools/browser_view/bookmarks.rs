@@ -122,7 +122,7 @@ fn render_speed_dial_tile(
         .aria_label(bm.title.clone())
         .aria_description(bm.url.clone())
         .tooltip(move |w, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
+            netcatty_ui::controls::text_tooltip(tooltip.clone()).build(w, cx)
         })
         .track_focus(&stops.handles(idx, cx)[0])
         .focus_visible(move |s| s.bg(ring.alpha(0.18)))

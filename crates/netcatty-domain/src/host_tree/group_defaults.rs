@@ -95,6 +95,7 @@ pub(super) fn merge_layers(ancestors: &[&GroupConfig]) -> Fields {
             .expect("GroupConfig is an object");
         fields.remove("path");
         fields.remove("notes");
+        fields.remove("singleChannelSsh"); // Session state is never inherited.
         // A layer replaces the entire route, including when its profile ID is
         // explicitly empty. A false direct flag by itself leaves the parent intact.
         if group.direct_proxy == Some(true) {
@@ -109,7 +110,7 @@ pub(super) fn merge_layers(ancestors: &[&GroupConfig]) -> Fields {
                 }
             }
         }
-        // Older group records stored their sole password without an authMethod.
+        // Resolve a sole password for this connection without changing the group.
         if group.auth_method.is_none()
             && (group.password.as_deref().is_some_and(|p| !p.is_empty())
                 || fields.get(SEALED_SSH).is_some_and(Value::is_string))

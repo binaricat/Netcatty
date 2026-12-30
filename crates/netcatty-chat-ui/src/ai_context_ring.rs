@@ -66,7 +66,7 @@ impl RenderOnce for ContextRing {
             .flex_shrink_0()
             .debug_selector(|| "ai-context-usage".into())
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx)
             })
             .child(
                 canvas(

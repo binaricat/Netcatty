@@ -35,46 +35,8 @@ pub(super) fn font_weight_label(weight: u16) -> &'static str {
     }
 }
 
-// Share the exact spellings used by the execution layer for shell-specific matching.
-use netcatty_transport::ai::safety::{
-    COMMON_PATTERNS as BLOCKLIST_COMMON, POSIX_NATIVE_PATTERNS as BLOCKLIST_POSIX_NATIVE,
-    POSIX_PATTERNS as BLOCKLIST_POSIX, POWERSHELL_PATTERNS as BLOCKLIST_POWERSHELL,
-};
-
-pub fn official_legacy_command_blocklist() -> Vec<String> {
-    BLOCKLIST_COMMON
-        .iter()
-        .chain(BLOCKLIST_POSIX_NATIVE.iter())
-        .chain(BLOCKLIST_POSIX.iter())
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
 pub fn official_default_command_blocklist() -> Vec<String> {
     netcatty_transport::ai::safety::default_command_blocklist()
-}
-
-/// Port of `domain/commandBlocklist.ts:migrateLegacyCommandBlocklist` (tested against
-/// `application/state/commandBlocklistSettings.test.ts`).
-pub fn migrate_legacy_command_blocklist(stored: &[String]) -> Vec<String> {
-    let has_any_ps = stored
-        .iter()
-        .any(|p| BLOCKLIST_POWERSHELL.contains(&p.as_str()));
-    if has_any_ps {
-        return stored.to_vec();
-    }
-    let legacy = official_legacy_command_blocklist();
-    let has_all_legacy = legacy.iter().all(|req| stored.contains(req));
-    if !has_all_legacy {
-        return stored.to_vec();
-    }
-    let mut out = stored.to_vec();
-    for ps in BLOCKLIST_POWERSHELL {
-        if !out.iter().any(|p| p == ps) {
-            out.push((*ps).to_string());
-        }
-    }
-    out
 }
 
 pub use netcatty_domain::models::settings::http_proxy::sanitize_proxy_url;
@@ -459,9 +421,7 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
         }
         state.ai_providers = loaded;
     }
-    if !s.ai.command_blocklist.is_empty() {
-        state.ai_command_blocklist = migrate_legacy_command_blocklist(&s.ai.command_blocklist);
-    }
+    state.ai_command_blocklist = s.ai.command_blocklist.clone().unwrap_or_else(official_default_command_blocklist);
     state.ai_command_timeout_sec = normalize_command_timeout_sec(s.ai.command_timeout);
     state.ai_response_idle_sec = s.ai.response_idle_seconds();
     state.ai_max_iterations = normalize_max_iterations(s.ai.max_iterations);
@@ -640,15 +600,9 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                 })
                 .collect();
         }
-        if let Some(modes) = pp.get("permissionModes").and_then(Value::as_object) {
-            state.plugin_permission_modes = modes
-                .iter()
-                .filter_map(|(key, value)| value.as_str().map(|mode| (key.clone(), mode.to_owned())))
-                .collect();
-        }
     }
     state.sync_auto_enabled = sr.auto_sync_enabled();
-    if let Some(drafts) = sr.local_ui::<Value>("desktopSyncDrafts") {
+    if let Some(drafts) = netcatty_domain::storage::DesktopSync::at(sr.root_dir()).map(|s|s.drafts()) {
         for provider in state.sync_providers.iter_mut().filter(|p| !p.connected) {
             let draft = &drafts[&provider.id];
             let text = |key: &str| draft[key].as_str().unwrap_or_default().to_owned();
