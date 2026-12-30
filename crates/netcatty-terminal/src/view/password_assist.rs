@@ -293,7 +293,7 @@ impl TerminalView {
         }
         cx.notify();
     }
-    pub(super) fn password_assist_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(super) fn password_assist_key(&mut self, key: &Keystroke, is_held: bool, cx: &mut Context<Self>) -> bool {
         if self.password_assist.row.is_none() {
             return false;
         }
@@ -325,6 +325,8 @@ impl TerminalView {
                     (state.selected + if key.key == "down" { 1 } else { len - 1 }) % len;
                 state.scroll.scroll_to_item(state.selected);
             }
+            // The Enter that submitted the command may still be repeating.
+            ("enter", false) if is_held => return true,
             ("enter", false) if !state.options.is_empty() => {
                 let id = state.options[state.selected].0.clone();
                 self.confirm_password_choice(&id, cx);

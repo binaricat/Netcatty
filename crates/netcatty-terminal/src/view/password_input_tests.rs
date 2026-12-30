@@ -110,6 +110,29 @@ fn arm(
 }
 
 #[::core::prelude::v1::test]
+fn held_enter_is_not_password_confirmation() {
+    for picker in [false, true] {
+        with_window(|ui, view, session, sink| {
+            arm(ui, &view, &session, false, picker);
+            let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+            ui.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            ui.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            assert!(sink.written_utf8().is_empty());
+            ui.update(|w, cx| w.render_frame(cx));
+            assert!(ui.debug_bounds("terminal-password-assist").is_some());
+            if picker {
+                ui.simulate_keystrokes("down enter");
+                assert!(sink.written_utf8() == "fixture-two\n");
+            }
+        });
+    }
+}
+
+#[::core::prelude::v1::test]
 fn assist_modified_dismiss_and_picker_navigation_never_write_to_prompt() {
     for picker in [false, true] {
         with_window(|ui, view, session, sink| {
