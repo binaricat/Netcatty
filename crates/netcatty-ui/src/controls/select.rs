@@ -437,7 +437,7 @@ impl RenderOnce for NcSelectPopover {
                                     this.child(
                                         Icon::new(IconName::Check)
                                             .size(px(if settings_style { 16.0 } else { 13.0 }))
-                                            .text_color(match (settings_style, is_active) { (true, true) => t.accent_foreground, (true, false) => t.popover_foreground, _ => t.primary }),
+                                            .text_color(if settings_style { t.popover_foreground } else { t.primary }),
                                     )
                                 }),
                         )
@@ -450,7 +450,7 @@ impl RenderOnce for NcSelectPopover {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_color(if settings_style && is_active { t.accent_foreground } else { t.popover_foreground })
+                                        .text_color(t.popover_foreground)
                                         .when(settings_style, |label| {
                                             label.text_size(px(14.0)).line_height(px(19.25)).whitespace_normal()
                                         })
