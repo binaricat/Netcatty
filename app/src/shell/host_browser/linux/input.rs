@@ -129,6 +129,8 @@ pub(crate) fn viewport(
     let motion = page.clone();
     let scroll = page.clone();
     let key = page.clone();
+    let input = super::ime::Handler(std::rc::Rc::downgrade(&page));
+    let ime_focus = focus.clone();
     let mut el = div()
         .id("host-webkit-input")
         .absolute()
@@ -139,6 +141,16 @@ pub(crate) fn viewport(
         .key_context("Input")
         .track_focus(&focus)
         .children(frame)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, w, cx| {
+                    w.handle_input(&ime_focus, input, cx);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .on_any_mouse_down(move |e, w, cx| {
             focus.focus(w, cx);
             unsafe {

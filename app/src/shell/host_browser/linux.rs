@@ -2,6 +2,7 @@
 //! across Wayland connections, so composite its damaged surface in GPUI instead.
 mod downloads;
 mod gtk;
+mod ime;
 mod input;
 use super::{HostBrowserPanelState, HostBrowserWebState, NetcattyShell};
 pub(super) use downloads::{browser_download_command, browser_download_rows};
@@ -45,6 +46,7 @@ struct Page {
     icon_dirty: Cell<bool>,
     custom_icons: RefCell<Vec<String>>,
     focus: RefCell<Option<FocusHandle>>,
+    ime: ime::Composition,
     want_focus: Cell<bool>,
     owner: RefCell<Option<gpui_kit::WeakEntity<NetcattyShell>>>,
     slot: Cell<usize>,
@@ -200,6 +202,7 @@ impl Page {
             icon_dirty: Cell::new(false),
             custom_icons: Default::default(),
             focus: Default::default(),
+            ime: ime::Composition::install(g, view),
             want_focus: Cell::new(false),
             owner: Default::default(),
             slot: Cell::new(0),
@@ -303,6 +306,7 @@ impl NativeHostBrowser {
         }
         let g = p.site.gtk;
         cx.spawn(async move |_, cx| {
+            let mut draining_since = None;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(16))
@@ -328,7 +332,13 @@ impl NativeHostBrowser {
                     pages.is_empty()
                 });
                 if empty {
-                    break;
+                    // WebKit posts asynchronous process teardown to GLib after destroy.
+                    let start = draining_since.get_or_insert_with(std::time::Instant::now);
+                    if start.elapsed() >= std::time::Duration::from_secs(1) {
+                        break;
+                    }
+                } else {
+                    draining_since = None;
                 }
                 for shell in repaint {
                     let _ = shell.update(cx, |_, cx| cx.notify());

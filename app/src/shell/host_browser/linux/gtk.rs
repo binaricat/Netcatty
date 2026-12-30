@@ -5,15 +5,26 @@ pub type Ptr = *mut c_void;
 pub type Str = *const c_char;
 pub const NIL: Ptr = std::ptr::null_mut();
 
+#[repr(C)]
+#[derive(Default)]
+pub struct TypeQuery {
+    pub id: usize,
+    pub name: Str,
+    pub class_size: u32,
+    pub instance_size: u32,
+}
+
 macro_rules! library {
     ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
-        pub struct Gtk { $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+ }
+        pub struct Gtk { pub g_signal_emit_by_name: unsafe extern "C" fn(Ptr,Str,...), $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+ }
         impl Gtk {
             unsafe fn load() -> Option<Self> {
                 // GTK registers process-global GTypes; never dlclose the library.
                 let lib = libc::dlopen(c"libwebkit2gtk-4.1.so.0".as_ptr(), libc::RTLD_NOW);
                 if lib.is_null() { return None; }
-                Some(Self { $($name: {
+                let emit = libc::dlsym(lib,c"g_signal_emit_by_name".as_ptr());
+                if emit.is_null() { return None; }
+                Some(Self { g_signal_emit_by_name: std::mem::transmute::<Ptr,unsafe extern "C" fn(Ptr,Str,...)>(emit), $($name: {
                     let addr = libc::dlsym(lib, concat!(stringify!($name), "\0").as_ptr().cast());
                     if addr.is_null() { return None; }
                     std::mem::transmute::<Ptr, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(addr)
@@ -34,6 +45,15 @@ library! {
     g_main_context_iteration(Ptr,i32) -> i32;
     g_object_ref(Ptr) -> Ptr;
     g_object_unref(Ptr);
+    g_object_get_type() -> usize;
+    g_type_query(usize,*mut TypeQuery);
+    g_type_register_static_simple(usize,Str,u32,unsafe extern "C" fn(Ptr,Ptr),u32,Ptr,u32) -> usize;
+    g_object_new_with_properties(usize,u32,Ptr,Ptr) -> Ptr;
+    g_object_set_data_full(Ptr,Str,Ptr,unsafe extern "C" fn(Ptr));
+    g_object_get_data(Ptr,Str) -> Ptr;
+    g_strdup(Str) -> Str;
+    webkit_input_method_context_get_type() -> usize;
+    webkit_web_view_set_input_method_context(Ptr,Ptr);
     g_signal_connect_data(Ptr,Str,Ptr,Ptr,Ptr,u32) -> libc::c_ulong;
     g_signal_handlers_disconnect_matched(Ptr,u32,u32,u32,Ptr,Ptr,Ptr) -> u32;
     gtk_offscreen_window_new() -> Ptr;

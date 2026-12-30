@@ -30,7 +30,9 @@ async def check(binary, profile):
             writer.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n"
                          b"<title>Remote</title><body style='background:#" + color + b";height:2200px'>"
                          b"<input style='width:240px;height:64px' oninput=\"fetch('/typed-'+this.value)\">"
-                         b"<script>onscroll=()=>{if(scrollY>0)fetch('/scrolled')}</script>")
+                         b"<script>onscroll=()=>{if(scrollY>0)fetch('/scrolled')};"
+                         b"onresize=()=>fetch('/resize/'+innerWidth+'/'+matchMedia('(max-width:540px)').matches)"
+                         b"</script>")
             await writer.drain()
         finally:
             writer.close()
@@ -110,6 +112,19 @@ async def check(binary, profile):
             ui.click(945, 310)
             ui.key("ctrl+w")
             ui.wait("first page restored", visible)
+
+            # A stretched bitmap can look correct but will never change media queries.
+            for start, end, narrow in [(860, 538, b"false"), (538, 902, b"true")]:
+                first = len(requests)
+                ui.xdo("mousemove", "--window", ui.window, start, 460, "mousedown", 1)
+                for step in range(1, 11):
+                    ui.xdo("mousemove", "--window", ui.window, start + (end - start) * step // 10, 460)
+                    time.sleep(.06)
+                ui.xdo("mouseup", 1)
+                ui.wait("responsive browser viewport", lambda: any(
+                    path.startswith(b"/resize/") and path.endswith(b"/" + narrow)
+                    and abs(int(path.split(b"/")[2]) - (1280 - end)) <= 3
+                    for path in requests[first:]))
             assert not direct, direct
             assert set(forwards) == {(clients[1], "localhost"), (clients[1], "127.0.0.1")}, forwards
 
