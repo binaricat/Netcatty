@@ -146,16 +146,8 @@ impl Render for SettingsWindowView {
         self.state.terminal_font_weight = font_weight_label(appearance.terminal_font_weight);
         cjk_font::sync_closed_fields(self,window,cx);
         self.sync_live_inputs_and_persist(&*cx);
-        let (tokens, window_opacity, frosted_glass_active, ui_font_family) = {
-            let store = self.appearance.read(cx);
-            (
-                self.tokens(cx),
-                store.window_opacity,
-                store.frosted_glass_active(),
-                store.effective_ui_font_family(),
-            )
-        };
-        let is_translucent = window_opacity < 1.0;
+        let tokens = self.tokens(cx);
+        let ui_font_family = self.appearance.read(cx).effective_ui_font_family();
         let ui = to_ui_tokens(&tokens);
         let active_toasts = crate::chrome::overlays::ToastHub::global().snapshot();
         if !self.toast_hub_started {
@@ -195,7 +187,7 @@ impl Render for SettingsWindowView {
         let inner = self.lock_screen.track_activity(div().id("settings-window-content"))
             .relative()
             .size_full()
-            .when(!is_translucent, |this| this.bg(tokens.background))
+            .bg(tokens.background)
             .text_color(tokens.foreground)
             .font(ui_font(ui_font_family))
             .when(!cfg!(target_os = "macos"), |this| {
@@ -204,7 +196,6 @@ impl Render for SettingsWindowView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(is_translucent, |this| this.opacity(window_opacity))
             // Outside click anywhere in the window dismisses open select popovers & search dropdown
             .on_mouse_down(
                 MouseButton::Left,
@@ -360,11 +351,7 @@ impl Render for SettingsWindowView {
             .on_key_up(cx.listener(Self::handle_key_up))
             .relative()
             .size_full()
-            .bg(if is_translucent || frosted_glass_active {
-                transparent_black()
-            } else {
-                tokens.background
-            })
+            .bg(tokens.background)
             .child(inner)
             .when(!self.external_mcp_approvals.is_empty(), |root| {
                 let owner = self.plugin_settings_owner.clone();

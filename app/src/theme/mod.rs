@@ -62,6 +62,12 @@ pub use palettes::{
 mod mode_and_color;
 mod tokens;
 mod store;
+#[cfg(target_os = "linux")]
+mod linux_opacity;
+#[cfg(target_os = "windows")]
+mod windows_opacity;
+#[cfg(target_os = "macos")]
+mod macos_opacity;
 
 pub use mode_and_color::*;
 pub use tokens::*;

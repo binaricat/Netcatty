@@ -107,7 +107,7 @@ core-foundation = "0.10"
 objc2 = "0.6"
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["UTType"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSCell", "NSMenu", "NSMenuItem", "NSEvent", "NSAccessibility", "NSApplication", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSScreen", "NSButton", "NSControl", "NSWindow", "NSView", "NSTextInputContext", "NSGraphics"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSCell", "NSMenu", "NSMenuItem", "NSEvent", "NSAccessibility", "NSApplication", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSScreen", "NSButton", "NSControl", "NSWindow", "NSView", "NSVisualEffectView", "NSTextInputContext", "NSGraphics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "network_monitor"] }

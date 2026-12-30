@@ -128,17 +128,13 @@ impl SettingsWindowView {
             }
         }));
 
-        window.set_background_appearance(appearance.read(cx).window_background_appearance());
+        subscriptions.push(crate::theme::AppearanceStore::observe_window_opacity(&appearance, window, cx));
 
         subscriptions.push(cx.observe_in(
             &appearance,
             window,
-            |this, appearance, window, cx| {
+            |this, appearance, _, cx| {
                 this.theme_pack_picker.drop_stale_preview(appearance.read(cx));
-                let bg_appearance = appearance.read(cx).window_background_appearance();
-                window.set_background_appearance(bg_appearance);
-                window.refresh();
-                cx.notify();
             },
         ));
 

@@ -186,11 +186,7 @@ pub fn render_vault_view<V: 'static>(
         .flex_1()
         .min_h_0()
         .w_full()
-        .bg(if props.translucent_window {
-            transparent_black()
-        } else {
-            tokens.secondary
-        })
+        .bg(tokens.secondary)
         .flex()
         .flex_row()
         .when(rtl, |row| row.flex_row_reverse())
@@ -467,15 +463,11 @@ pub fn render_vault_view<V: 'static>(
                         // right before `vault-surface`'s 1px rounded border paints on top, so
                         // full-bleed plugin surfaces (Monitor, Database, SplitPane, status bars)
                         // never bleed sharp 90° corners outside the rounded surface.
-                        .when(!props.translucent_window, |this| {
-                            this.child(
-                                crate::chrome::plugins::remote_surface::render_rounded_surface_corner_mask(
-                                    VAULT_SURFACE_RADIUS,
-                                    1.0,
-                                    tokens.secondary,
-                                ),
-                            )
-                        })
+                        .child(crate::chrome::plugins::remote_surface::render_rounded_surface_corner_mask(
+                            VAULT_SURFACE_RADIUS,
+                            1.0,
+                            tokens.secondary,
+                        ))
                         // Floating dropdown overlay in a deferred top layer (`priority 10`) so it
                         // ALWAYS renders above every card, section title, and header!
                         .when_some(props.active_dropdown, |this, dropdown| {

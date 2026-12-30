@@ -169,12 +169,43 @@ impl AppearanceStore {
         (self.window_opacity * 100.0).round().clamp(50.0, 100.0) as u8
     }
 
-    pub fn frosted_glass_active(&self) -> bool {
-        is_window_background_blur_active(self.window_background_blur, self.window_opacity)
-    }
-
     pub fn window_background_appearance(&self) -> WindowBackgroundAppearance {
         window_background_appearance_for(self.window_background_blur, self.window_opacity)
+    }
+
+    pub(crate) fn observe_window_opacity<V: 'static>(
+        appearance: &Entity<Self>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<V>,
+    ) -> gpui_kit::Subscription {
+        // A palette or font change must not reconfigure native surfaces or do X11 I/O.
+        let mut previous = (1.0, WindowBackgroundAppearance::Opaque);
+        let mut apply = move |store: &Self, window: &gpui_kit::Window| {
+            let opacity = clamp_window_opacity(store.window_opacity);
+            let background = store.window_background_appearance();
+            if previous == (opacity, background) {
+                return;
+            }
+            if previous.1 != background {
+                window.set_background_appearance(background);
+            }
+            #[cfg(target_os = "macos")]
+            macos_opacity::apply(window, opacity, background == WindowBackgroundAppearance::Blurred);
+            #[cfg(target_os = "windows")]
+            windows_opacity::apply(window, opacity);
+            #[cfg(target_os = "linux")]
+            if let Err(error) = linux_opacity::apply(window, opacity) {
+                eprintln!("Could not set X11 window opacity: {error}");
+                return;
+            }
+            previous = (opacity, background);
+        };
+        apply(appearance.read(cx), window);
+        cx.observe_in(appearance, window, move |_, store, window, cx| {
+            apply(store.read(cx), window);
+            window.refresh();
+            cx.notify();
+        })
     }
 
     pub fn effective_ui_font_family(&self) -> SharedString {
@@ -829,4 +860,3 @@ pub fn init_appearance(cx: &mut App) -> Entity<AppearanceStore> {
     cx.set_global(initial_global);
     entity
 }
-
