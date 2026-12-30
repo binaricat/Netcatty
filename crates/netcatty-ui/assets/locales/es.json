@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "Protección de credenciales",
   "settings.system.credentials.unavailable": "No disponible (no se pueden descifrar las credenciales guardadas)",
   "settings.system.credentials.unavailableHint": "Las credenciales cifradas en otro perfil de usuario o máquina no se pueden descifrar aquí. Vuelve a ingresar y guarda las credenciales en este dispositivo.",
-  "settings.system.credentials.unknown": "Desconocido (no compatible con este entorno)",
+  "settings.system.credentials.unknown": "Sin verificar",
   "settings.system.description": "Información del sistema y gestión de archivos temporales.",
   "settings.system.fileCount": "Archivos",
   "settings.system.location": "Ubicación",

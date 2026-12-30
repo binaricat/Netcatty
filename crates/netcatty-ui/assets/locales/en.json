@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "Credential Protection",
   "settings.system.credentials.unavailable": "Unavailable (cannot decrypt saved credentials)",
   "settings.system.credentials.unavailableHint": "Credentials encrypted on another user profile or machine cannot be decrypted here. Re-enter and save credentials on this device.",
-  "settings.system.credentials.unknown": "Unknown (not supported in this environment)",
+  "settings.system.credentials.unknown": "Not yet verified",
   "settings.system.description": "System information and temporary file management.",
   "settings.system.fileCount": "Files",
   "settings.system.location": "Location",

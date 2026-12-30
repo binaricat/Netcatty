@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "凭据保护",
   "settings.system.credentials.unavailable": "不可用（无法解密已保存凭据）",
   "settings.system.credentials.unavailableHint": "在其他用户或机器上加密的凭据无法在此处解密。请在当前设备重新输入并保存凭据。",
-  "settings.system.credentials.unknown": "未知（当前环境不支持）",
+  "settings.system.credentials.unknown": "尚未确认",
   "settings.system.description": "系统信息与临时文件管理。",
   "settings.system.fileCount": "文件数量",
   "settings.system.location": "位置",

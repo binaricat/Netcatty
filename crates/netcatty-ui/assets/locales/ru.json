@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "Защита учётных данных",
   "settings.system.credentials.unavailable": "Недоступно (невозможно расшифровать сохранённые учётные данные)",
   "settings.system.credentials.unavailableHint": "Учётные данные, зашифрованные в другом профиле пользователя или на другой машине, здесь расшифровать нельзя. Повторно введите и сохраните их на этом устройстве.",
-  "settings.system.credentials.unknown": "Неизвестно (не поддерживается в этой среде)",
+  "settings.system.credentials.unknown": "Пока не проверено",
   "settings.system.description": "Системная информация и управление временными файлами.",
   "settings.system.fileCount": "Файлы",
   "settings.system.location": "Расположение",

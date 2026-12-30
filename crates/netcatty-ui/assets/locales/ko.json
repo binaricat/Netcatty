@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "자격 증명 보호",
   "settings.system.credentials.unavailable": "사용 불가(저장된 자격 증명을 복호화할 수 없음)",
   "settings.system.credentials.unavailableHint": "다른 사용자 프로필이나 다른 컴퓨터에서 암호화한 자격 증명은 여기서 복호화할 수 없습니다. 이 기기에서 자격 증명을 다시 입력하고 저장하세요.",
-  "settings.system.credentials.unknown": "알 수 없음(이 환경에서는 지원하지 않음)",
+  "settings.system.credentials.unknown": "아직 확인되지 않음",
   "settings.system.description": "시스템 정보 및 임시 파일 관리입니다.",
   "settings.system.fileCount": "파일 수",
   "settings.system.location": "위치",

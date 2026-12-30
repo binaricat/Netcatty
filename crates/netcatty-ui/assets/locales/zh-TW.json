@@ -3411,7 +3411,7 @@
   "settings.system.credentials.title": "憑證保護",
   "settings.system.credentials.unavailable": "不可用（無法解密已儲存憑證）",
   "settings.system.credentials.unavailableHint": "在其他使用者或機器上加密的憑證無法在此處解密。請在目前裝置重新輸入並儲存憑證。",
-  "settings.system.credentials.unknown": "未知（目前環境不支援）",
+  "settings.system.credentials.unknown": "尚未確認",
   "settings.system.description": "系統資訊與臨時檔案管理。",
   "settings.system.fileCount": "檔案數量",
   "settings.system.location": "位置",
