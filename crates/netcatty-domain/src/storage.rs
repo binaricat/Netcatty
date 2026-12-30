@@ -556,6 +556,10 @@ pub trait CredentialFields: Send + Sync {
 
 pub trait SecretStore: Send + Sync {
     #[cfg(target_os = "macos")]
+    fn add_if_absent(&self, _key: &str, _value: &str) -> Result<(), DomainError> {
+        Err(DomainError::SecretStore("Keychain unavailable".into()))
+    }
+    #[cfg(target_os = "macos")]
     fn get_without_prompt(&self, _key: &str) -> Result<Option<String>, DomainError> { Ok(None) }
     /// A passive status check must never prompt the OS. Only an explicit
     /// refresh can recheck existing protection, without creating a key.
@@ -621,6 +625,14 @@ impl KeyringSecretStore {
 
 impl SecretStore for KeyringSecretStore {
     #[cfg(target_os = "macos")]
+    fn add_if_absent(&self, key: &str, value: &str) -> Result<(), DomainError> {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let _interactive = KEYCHAIN_UI.read().map_err(|_| DomainError::SecretStore("Keychain unavailable".into()))?;
+        SecKeychain::default().and_then(|chain| chain.add_generic_password(&self.service, key, value.as_bytes()))
+            .map_err(|e| DomainError::SecretStore(e.to_string()))
+    }
+
+    #[cfg(target_os = "macos")]
     fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
         use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
         use security_framework::os::macos::keychain::SecKeychain;
@@ -672,6 +684,14 @@ pub struct MemorySecretStore {
 }
 
 impl SecretStore for MemorySecretStore {
+    #[cfg(all(test, target_os = "macos"))]
+    fn add_if_absent(&self, key: &str, value: &str) -> Result<(), DomainError> {
+        let mut entries = self.entries.lock().unwrap();
+        assert!(!entries.contains_key(key));
+        entries.insert(key.into(), value.into());
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     fn get_without_prompt(&self, key: &str) -> Result<Option<String>, DomainError> {
         self.get_secret(key)

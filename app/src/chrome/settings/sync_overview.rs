@@ -181,8 +181,9 @@ impl SettingsWindowView {
             None => (None, &p.creds),
         };
         if let Err(error) = cloud_connections::save_connection(settings, vault, &p.id, creds, display, slot) {
-            p.last_error = Some(error.to_string());
-            self.state.sync_last_status = "Could not save the sync connection.".into();
+            let reason = super::sync_feedback::save_error(&error);
+            p.last_error = Some(reason.into());
+            self.state.sync_last_status = reason.into();
         }
     }
     pub(super) fn disconnect_provider(&mut self, index: usize, cx: &mut Context<Self>) {

@@ -2,8 +2,13 @@ use super::*;
 
 #[test]
 fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
-    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
+    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar", "ko"] {
         let m = Messages::for_locale(locale);
+        let secret = netcatty_domain::DomainError::SecretStore("private decrypt HTTP 401".into());
+        let expected = m.text("cloudSync.provider.localCredentials");
+        assert_eq!(failure(save_error(&secret), m), expected);
+        assert_eq!(failure(&secret.to_string(), m), expected);
+        assert_eq!(failure(expected, m), expected);
         let local = netcatty_domain::DomainError::Storage(
             "Cannot safely read or update the Netcatty desktop profile.".into(),
         );

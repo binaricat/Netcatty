@@ -460,6 +460,10 @@ fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
     assert_eq!(row["account"]["id"], "example.invalid");
     assert!(row.get("config").is_none());
     assert!(sync.login(slot).unwrap().webdav_password.is_none());
+    for expected in [Some(slot.as_str()), None] {
+        assert!(sync.save_connection(provider, expected, Some(json!({"config":{}}))).is_err());
+        assert_eq!(sync.connections()[0].1, *slot);
+    }
     sync.save_connection(provider, Some(slot), None).unwrap();
     drop(sync);
 

@@ -1178,6 +1178,7 @@
   "cloudSync.provider.pull": "Загрузить и объединить",
   "cloudSync.webdav.targetAppeared": "По этому пути уже есть снимок WebDAV. Он не перезаписан. Нажмите «Загрузить и объединить» и проверьте данные перед отправкой.",
   "cloudSync.provider.push": "Отправить снимок",
+  "cloudSync.provider.localCredentials": "Нет доступа к локальным учётным данным синхронизации. Проверьте защищённое хранилище и права доступа на устройстве.",
   "cloudSync.provider.saveFailed": "Не удалось сохранить подключение синхронизации.",
   "cloudSync.provider.snapshotFile": "Имя файла снимка",
   "cloudSync.provider.test": "Проверить подключение",

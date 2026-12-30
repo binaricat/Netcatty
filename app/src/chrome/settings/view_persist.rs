@@ -610,24 +610,24 @@ impl SettingsWindowView {
                                 account: Some(label.clone()),
                                 ..Default::default()
                             };
-                            saved = match (view.settings_runtime.as_mut(), view.vault_runtime.as_ref()) {
+                            let result = match (view.settings_runtime.as_mut(), view.vault_runtime.as_ref()) {
                                 (Some(settings), Some(vault)) => cloud_connections::save_connection(
                                     settings, vault, &target, &credentials, connection,
                                     previous.as_ref().map(|c| c.credential_slot.as_str()),
-                                ).is_ok(),
-                                _ => false,
+                                ).map_err(|e| sync_feedback::save_error(&e)),
+                                _ => Err("cloudSync.provider.vaultUnavailable"),
                             };
-                            if saved {
+                            if let Err(reason) = result {
+                                p.last_error = Some(labels.text(reason).into());
+                                view.state.sync_last_status = labels.text(reason).into();
+                            } else {
+                                saved = true;
                                 p.creds = credentials;
                                 p.connected = true;
                                 p.account = Some(label.clone());
                                 p.last_error = None;
                                 view.state.sync_last_status =
                                     format!("{} · {} ({label})", labels.text("sync.connected"), p.name);
-                            } else {
-                                let error = labels.text("cloudSync.provider.saveFailed");
-                                p.last_error = Some(error.into());
-                                view.state.sync_last_status = error.into();
                             }
                         }
                         Ok(Err(err)) => {

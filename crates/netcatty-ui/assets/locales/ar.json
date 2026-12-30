@@ -3244,6 +3244,7 @@
   "cloudSync.provider.pull": "تنزيل ودمج",
   "cloudSync.webdav.targetAppeared": "توجد لقطة WebDAV في هذا المسار ولم يتم استبدالها. اختر «تنزيل ودمج» وراجع البيانات قبل الرفع.",
   "cloudSync.provider.push": "رفع لقطة",
+  "cloudSync.provider.localCredentials": "تعذّر الوصول إلى بيانات اعتماد المزامنة المحلية. تحقّق من التخزين الآمن وأذونات الوصول على هذا الجهاز.",
   "cloudSync.provider.saveFailed": "تعذّر حفظ اتصال المزامنة.",
   "cloudSync.provider.snapshotFile": "اسم ملف اللقطة",
   "cloudSync.provider.test": "اختبار الاتصال",

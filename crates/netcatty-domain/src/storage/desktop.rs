@@ -203,7 +203,11 @@ impl Desktop {
         partial |= unknown_proxy;
         drop(reader);
         #[cfg(target_os = "macos")]
-        let fields = Fields::new(keychain);
+        let fields = {
+            let mut fields = Fields::new(keychain);
+            fields.request = Mutex::new(Some((root.clone(), db.clone())));
+            fields
+        };
         #[cfg(windows)]
         let fields = Fields::new(&root, keychain);
         #[cfg(target_os = "linux")]

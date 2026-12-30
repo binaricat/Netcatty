@@ -30,10 +30,23 @@ fn http_code(message: &str) -> Option<u16> {
     .find(|v| (400..=599).contains(v))
 }
 
+pub(super) fn save_error(error: &netcatty_domain::DomainError) -> &'static str {
+    use netcatty_domain::DomainError;
+    match error {
+        DomainError::SecretStore(_) | DomainError::DecryptionFailed => "cloudSync.provider.localCredentials",
+        DomainError::Storage(_) => "cloudSync.localProfileError",
+        DomainError::SyncBlocked(_) => "cloudSync.task.connectionChanged",
+        _ => "cloudSync.provider.saveFailed",
+    }
+}
+
 pub(crate) fn failure(message: &str, m: Messages) -> String {
     use crate::runtime::cloud_connections::plugin::{FAILED, SAVE_FAILED, UNAVAILABLE};
     if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
         return m.text("profile.partialImport").into();
+    }
+    if message.starts_with("secret store error:") {
+        return m.text("cloudSync.provider.localCredentials").into();
     }
     if message == "storage error: Cannot safely read or update the Netcatty desktop profile." {
         return m.text("cloudSync.localProfileError").into();
@@ -41,6 +54,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     // Locally generated messages may have already gone through i18n.
     for key in [
         "cloudSync.localProfileError",
+        "cloudSync.provider.localCredentials",
         "cloudSync.conflict.decryptFailed",
         "cloudSync.revisionHistory.decryptFailed",
         "cloudSync.revisionHistory.revisionNotFound",
@@ -60,8 +74,8 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.unlock.empty",
         "cloudSync.task.busy",
     ] {
-        if message == m.text(key) {
-            return message.to_owned();
+        if message == key || message == m.text(key) {
+            return m.text(key).to_owned();
         }
     }
     for name in ["Google Drive", "Microsoft OneDrive", "GitHub Gist"] {

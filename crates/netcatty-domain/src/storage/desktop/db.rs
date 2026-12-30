@@ -42,7 +42,7 @@ impl db_key::Key for Key {
     }
 }
 const META: &[u8] = b"META:app://netcatty";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 const KEY_REQUEST: &[u8] = b"NETCATTY:pending-safe-storage-key";
 const PREFIX: &[u8] = b"_app://netcatty\0";
 fn key(name: &str) -> Key {
@@ -168,9 +168,9 @@ impl Db {
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
-        #[cfg(all(target_os = "linux", not(test)))]
+        #[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
         let request_key = crate::profile_directory::profile_directory().as_deref() == Some(root);
-        #[cfg(any(not(target_os = "linux"), test))]
+        #[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
         let request_key = false;
         Self::open_profile(root, request_key)
     }
@@ -202,7 +202,7 @@ impl Db {
             batch.put(Key(META.to_vec()), &[8, 1, 16, 0]);
             // Only the exclusive creator can request a first key. Keep the request
             // outside Chromium's origin so no preference or export can grant it.
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(any(target_os = "linux", target_os = "macos", test))]
             if _request_key && !root.join("Local State").try_exists().unwrap_or(true) {
                 batch.put(Key(KEY_REQUEST.to_vec()), b"pending");
             }
@@ -212,7 +212,7 @@ impl Db {
         }
         Ok(db)
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(super) fn finish_key_request(&self, root: &Path, provision: impl FnOnce() -> Result<(), DomainError>) -> Result<(), DomainError> {
         if self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() != Some(b"pending") {
             return Ok(());
@@ -291,6 +291,31 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_write_can_create_a_key_but_reopening_never_replaces_it() {
+        use super::super::{Desktop, MemorySecretStore, SecretStore, ELECTRON_KEYCHAIN_ACCOUNT};
+        use std::sync::Arc;
+        for existing in [false, true] {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            drop(Db::open_profile(&root, true).unwrap());
+            let store = Arc::new(MemorySecretStore::default());
+            if existing { store.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap(); }
+            let mount = || Desktop::mount(root.clone(), store.clone(), Arc::new(MemorySecretStore::default())).unwrap();
+            let desktop = mount();
+            assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_some(), existing);
+            let sealed = desktop.fields.seal("fixture").unwrap();
+            assert!(sealed.starts_with("enc:v1:"));
+            drop(desktop);
+            assert_eq!(mount().fields.open(&sealed).unwrap(), "fixture");
+            if existing { assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().unwrap(), "original"); }
+            store.delete_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap();
+            assert!(mount().fields.seal("replacement").is_err());
+            assert!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_none());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn only_an_unfinished_first_key_request_survives_reopening() {
         for electron in [false, true] {
