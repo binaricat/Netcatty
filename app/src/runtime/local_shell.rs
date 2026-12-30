@@ -122,21 +122,13 @@ pub(crate) fn configure_ssh_localhost(
     config.ssh_input_compatibility = Some(host.and_then(|host| host.ssh_input_compatibility).unwrap_or(true));
 }
 
-/// The workspace picker's temporary local row has no stored shell or arguments.
+/// The workspace picker's temporary local row inherits the globally configured
+/// default local shell, arguments, and start directory (matching `Ctrl+T`).
 pub(crate) fn configure_workspace_local(
     config: &mut LocalPtyConfig,
     settings: Option<&SettingsRuntime>,
 ) {
-    let directory = configured_target(None, settings).directory;
-    apply_target(
-        LocalLaunchTarget {
-            materialized: false,
-            program: None,
-            args: None,
-            directory,
-        },
-        config,
-    );
+    configure(config, None, settings);
 }
 
 /// The create picker snapshots the raw saved local host. A startup command belongs
