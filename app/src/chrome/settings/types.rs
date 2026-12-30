@@ -499,7 +499,6 @@ pub struct SettingsState {
     pub plugin_sources: Vec<netcatty_domain::plugin_market::PluginSource>,
     pub plugin_source_index: usize,
     pub plugin_source_consent: bool,
-    pub plugin_permission_modes: std::collections::BTreeMap<String, String>,
     pub plugin_catalog_selected: Option<String>,
     pub plugin_catalog_scroll: f32,
     pub plugin_catalog_saved_scroll: f32,

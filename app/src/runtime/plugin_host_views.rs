@@ -149,14 +149,6 @@ pub fn install(
     let service = controller.plugin_host_service();
     service.set_tokio_handle(crate::tokio_bridge::TokioRuntime::handle(cx));
     if let Some(prefs) = settings.and_then(|rt| rt.settings().extras.get("pluginPrefs")) {
-        if let Some(modes) = prefs.get("permissionModes").and_then(|m| m.as_object()) {
-            service.restore_permission_modes(
-                modes
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                    .collect(),
-            );
-        }
         let debug_logs = prefs
             .get("debugLogs")
             .and_then(|v| v.as_bool())

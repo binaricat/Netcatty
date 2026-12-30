@@ -698,11 +698,6 @@ impl SettingsWindowView {
                         if let Some(form)=view.plugin_removal.as_mut() {form.error=Some(error);}
                     } else {
                         view.plugin_removal=None;
-                        if clear_private {
-                            let prefix = format!("{id}:");
-                            view.state.plugin_permission_modes.retain(|key, _| !key.starts_with(&prefix));
-                            view.persist_settings(&*cx);
-                        }
                         if view.state.plugin_market.selected_installed_plugin_id.as_deref() == Some(id.as_str()) {
                             view.state.plugin_market.selected_installed_plugin_id = None;
                         }

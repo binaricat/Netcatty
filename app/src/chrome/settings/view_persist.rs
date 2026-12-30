@@ -278,7 +278,6 @@ impl SettingsWindowView {
             "debugLogs": state.plugin_debug_logs,
             "logLevel": state.plugin_log_level,
             "thirdPartyUrls": state.plugin_sources,
-            "permissionModes": state.plugin_permission_modes,
         });
         let strategy_str = match state.sync_strategy {
             netcatty_domain::sync::CloudSyncStrategy::SmartMerge => "smartMerge",

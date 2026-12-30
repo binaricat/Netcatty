@@ -20,6 +20,20 @@ impl Policy {
         }
     }
 
+    pub(super) fn load_modes(
+        &self,
+        root: &Path,
+        id: &str,
+        source: &netcatty_domain::plugin_market::InstalledPluginSource,
+    ) -> Result<(), TransportError> {
+        let modes = permission_db::read(root, id, source).map_err(TransportError::Io)?;
+        let prefix = format!("{id}:");
+        let mut preferences = self.preferences.write();
+        preferences.retain(|key, _| !key.starts_with(&prefix));
+        preferences.extend(modes);
+        Ok(())
+    }
+
     pub(super) fn sync(&self, id: &str, version: &str, enabled: bool, declarations: &Value) {
         self.panel.write().sync_declarations(
             id,
@@ -105,6 +119,7 @@ impl DefaultPluginHostService {
         *self.workers.sink.lock() = Some(tx);
         rx
     }
+    #[cfg(test)]
     pub fn restore_permission_modes(&self, modes: BTreeMap<String, String>) {
         *self.workers.policy.preferences.write() = modes;
     }
@@ -125,9 +140,21 @@ impl DefaultPluginHostService {
     ) -> Result<(), String> {
         let mut state = self.generation.write();
         {
+            let entries = self.plugins.read();
             let mut panel = self.workers.policy.panel.write();
-            panel.set_clock(audit_log::unix_millis_now());
-            panel.set_mode(id, permission, mode, revision)?;
+            let mut updated = panel.clone();
+            updated.set_clock(audit_log::unix_millis_now());
+            updated.set_mode(id, permission, mode, revision)?;
+            if let Some(entry) = entries.get(id) {
+                let source = serde_json::from_value(entry.manifest.extras["installSource"].clone())
+                    .map_err(|e| e.to_string())?;
+                permission_db::save(&self.plugins_root, id, &source, permission, mode)?;
+                self.workers.policy.preferences.write().insert(format!("{id}:{permission}"), mode.to_owned());
+            } else {
+                #[cfg(not(test))]
+                return Err("Plugin is no longer installed".into());
+            }
+            *panel = updated;
             if !self.plugins_root.as_os_str().is_empty() {
                 let _ = audit_log::save_plugin_audit(&self.plugins_root, id, &panel);
             }
@@ -240,12 +267,11 @@ async fn uninstall_releases_activation_and_clear_forgets_only_this_packages_perm
     let storage = format!("{id}:storage");
     let other = format!("{id}.other:storage");
     let spec = json!({"required":["storage"]});
-    host.restore_permission_modes(BTreeMap::from([
-        (storage.clone(), "ask".to_owned()),
-        (other.clone(), "deny".to_owned()),
-    ]));
+    host.restore_permission_modes(BTreeMap::from([(other.clone(), "deny".to_owned())]));
     let policy = &host.workers.policy;
     policy.sync(id, "1", true, &spec);
+    let revision = host.permission_snapshot(id, "1").unwrap().policy_revision;
+    host.set_permission_mode(id, "storage", "ask", &revision).unwrap();
     assert_eq!(policy.access(id, "1", "storage"), Access::Ask);
     host.uninstall_package(id, false).await.unwrap();
     assert_eq!(policy.access(id, "1", "storage"), Access::Deny);

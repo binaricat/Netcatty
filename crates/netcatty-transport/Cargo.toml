@@ -88,6 +88,7 @@ roxmltree = "0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 node-semver = "2.2.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

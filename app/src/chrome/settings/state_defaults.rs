@@ -21,7 +21,6 @@ impl Default for SettingsState {
             plugin_sources: Vec::new(),
             plugin_source_index: 0,
             plugin_source_consent: false,
-            plugin_permission_modes: std::collections::BTreeMap::new(),
             plugin_catalog_selected: None,
             plugin_catalog_scroll: 0.0,
             plugin_catalog_saved_scroll: 0.0,
@@ -551,4 +550,3 @@ pub(super) async fn download_with_reqwest(
     .await
     .map(|_| ())
 }
-
