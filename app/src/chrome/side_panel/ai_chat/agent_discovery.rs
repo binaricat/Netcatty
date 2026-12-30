@@ -171,6 +171,34 @@ impl SearchPaths {
         (first, false)
     }
 
+    // MCP status is read-only. Do not launch a client (even --version) on tab selection.
+    #[cfg(windows)]
+    pub(crate) async fn mcp_executable(self, command: &str, home: &Path) -> Option<PathBuf> {
+        let mut dirs = self.ordered().await;
+        dirs.push(home.join(".local/bin"));
+        if command == "grok" {
+            dirs.push(home.join(".grok/bin"));
+        }
+        for dir in dirs {
+            let exe = dir.join(format!("{command}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+            // npm's cmd shim is not a safe argv boundary for a user-owned install path.
+            if command == "codex" && dir.join("codex.cmd").is_file() {
+                let arch = std::env::consts::ARCH;
+                let npm = if arch == "aarch64" { "arm64" } else { "x64" };
+                let native = dir.join(format!("node_modules/@openai/codex/node_modules/@openai/codex-win32-{npm}/vendor/{arch}-pc-windows-msvc"));
+                for path in [native.join("bin/codex.exe"), native.join("codex/codex.exe")] {
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     #[cfg(any(test, not(windows)))]
     pub(crate) async fn resolve(self, command: &str, custom: &str) -> Option<(String, String)> {
         self.inspect(command, custom).await.0

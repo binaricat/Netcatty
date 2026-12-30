@@ -64,7 +64,72 @@ impl Setup {
             Client::Grok => "grok",
             Client::Other | Client::Cursor => return String::new(),
         };
+        #[cfg(windows)]
+        {
+            // PowerShell single-quoted literals preserve backslashes and dollar signs.
+            let scope = if client == Client::Claude {
+                " -s user"
+            } else {
+                ""
+            };
+            format!(
+                "{binary} mcp add{scope} {NAME} -- '{}' {}",
+                self.executable.replace('\'', "''"),
+                self.args().join(" ")
+            )
+        }
+        #[cfg(unix)]
         shell_words::join(std::iter::once(binary).chain(self.add_args(client)))
+    }
+
+    // CLI probes can start a configured server or create state. During Windows
+    // discovery read only the user config; the CLI remains the sole writer and
+    // rechecks its effective configuration inside the install lock.
+    #[cfg(windows)]
+    pub async fn windows_status(&self, client: Client, home: &Path) -> Status {
+        let (key, default, file, section) = match client {
+            Client::Codex => ("CODEX_HOME", ".codex", "config.toml", "mcp_servers"),
+            Client::Claude => ("CLAUDE_CONFIG_DIR", "", ".claude.json", "mcpServers"),
+            Client::Grok => ("GROK_HOME", ".grok", "config.toml", "mcp_servers"),
+            _ => return Status::Missing,
+        };
+        let mut dir = home.join(default);
+        if !cfg!(any(test, feature = "ui-tests")) {
+            if let Some(value) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                dir = value.into();
+            }
+        }
+        if !dir.is_absolute() || !self.valid() {
+            return Status::Error;
+        }
+        let input = match tokio::fs::File::open(dir.join(file)).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Status::Ready,
+            Err(_) => return Status::Error,
+        };
+        let Ok(raw) = bounded(input).await else {
+            return Status::Error;
+        };
+        let config = if client == Client::Claude {
+            serde_json::from_str::<Value>(&raw).ok()
+        } else {
+            toml::from_str::<toml::Table>(&raw)
+                .ok()
+                .and_then(|t| serde_json::to_value(t).ok())
+        };
+        let Some(config) = config.filter(Value::is_object) else {
+            return Status::Error;
+        };
+        let Some(entries) = config.get(section) else {
+            return Status::Ready;
+        };
+        let Some(entries) = entries.as_object() else {
+            return Status::Error;
+        };
+        let Some(entry) = entries.get(NAME) else {
+            return Status::Ready;
+        };
+        self.stdio_entry(entry, entry)
     }
 
     pub async fn check(&self, client: Client, cli: &Path) -> Status {
@@ -168,8 +233,14 @@ impl Setup {
 
     fn entry(&self, client: Client, entry: &Value) -> Status {
         let transport = entry.get("transport").unwrap_or(entry);
-        if (client == Client::Codex && entry["transport"]["type"] != "stdio")
-            || entry.get("enabled").is_some_and(|flag| flag != true)
+        if client == Client::Codex && entry["transport"]["type"] != "stdio" {
+            return Status::Conflict;
+        }
+        self.stdio_entry(entry, transport)
+    }
+
+    fn stdio_entry(&self, entry: &Value, transport: &Value) -> Status {
+        if entry.get("enabled").is_some_and(|flag| flag != true)
             || transport.get("type").is_some_and(|t| t != "stdio")
             || !entry["url"].is_null()
             || !transport["url"].is_null()
@@ -298,6 +369,8 @@ async fn run(cli: &Path, args: &[&str]) -> Result<Output, Status> {
         return Err(Status::Missing);
     }
     let mut cmd = Command::new(cli);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     cmd.args(args)
         .kill_on_drop(true)
         .env_clear()
@@ -323,11 +396,24 @@ async fn run(cli: &Path, args: &[&str]) -> Result<Output, Status> {
     {
         // Locate the client's own configuration without forwarding API keys or
         // inherited loader/runtime overrides. Never inspect a project's MCP files.
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(Status::Error)?;
         cmd.current_dir(&home).env("HOME", &home);
+        #[cfg(windows)]
+        for key in [
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         for key in [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
@@ -379,6 +465,54 @@ async fn run(cli: &Path, args: &[&str]) -> Result<Output, Status> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "mcp_clients_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn windows_inspection_is_read_only_and_distinguishes_profiles() {
+    let home = tempfile::tempdir().unwrap();
+    let setup = Setup {
+        executable: r"C:\Bob's Apps\Netcatty.exe".into(),
+        profile: uuid::Uuid::new_v4().to_string(),
+    };
+    assert!(setup
+        .command(Client::Claude)
+        .contains(r"-s user netcatty-external -- 'C:\Bob''s Apps\Netcatty.exe'"));
+    for (client, file) in [
+        (Client::Codex, ".codex/config.toml"),
+        (Client::Grok, ".grok/config.toml"),
+        (Client::Claude, ".claude.json"),
+    ] {
+        let path = home.path().join(file);
+        assert_eq!(
+            setup.windows_status(client, home.path()).await,
+            Status::Ready
+        );
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let config = if client == Client::Claude {
+            json!({"mcpServers":{(NAME):{"command":setup.executable,"args":setup.args()}}})
+                .to_string()
+        } else {
+            format!(
+                "[mcp_servers.{NAME}]\ncommand = {}\nargs = {}",
+                json!(setup.executable),
+                json!(setup.args())
+            )
+        };
+        for (text, expected) in [
+            (config.clone(), Status::Configured),
+            (
+                config.replace(&setup.profile, "different"),
+                Status::Conflict,
+            ),
+            ("[".into(), Status::Error),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(setup.windows_status(client, home.path()).await, expected);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+}

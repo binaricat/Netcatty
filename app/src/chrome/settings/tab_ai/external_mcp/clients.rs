@@ -170,10 +170,19 @@ async fn inspect(
     let Some(command) = binary(client) else {
         return (Status::Missing, false);
     };
+    #[cfg(unix)]
     let Some((path, _)) = paths.resolve(command, "").await else {
         return (Status::Missing, false);
     };
+    #[cfg(unix)]
     let cli = PathBuf::from(path);
+    #[cfg(windows)]
+    let Some(cli) = paths.mcp_executable(command, &home).await else {
+        return (Status::Missing, false);
+    };
+    #[cfg(windows)]
+    let status = setup.windows_status(client, &home).await;
+    #[cfg(unix)]
     let status = setup.check(client, &cli).await;
     if !matches!(status, Status::Ready | Status::Configured) {
         return (status, false);
@@ -241,7 +250,7 @@ fn probe(view: &mut SettingsWindowView, action: Action, cx: &mut Context<Setting
         .as_ref()
         .map(|r| r.root_dir().to_owned());
     #[cfg(not(any(test, feature = "ui-tests")))]
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     // Another settings window may have activated a profile since opening.
     // Use the settings directory (not the CLI's home) and never create an ID.
     let active_profile = if refresh { active_profile(view) } else { None };
