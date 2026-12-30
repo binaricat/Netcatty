@@ -61,17 +61,17 @@ impl LogEchoFilter {
         if output.is_empty() {
             return String::new();
         }
-        let readable = self.rewrite_commands(output);
+        let readable = self.rewrite_commands(output, false);
         self.rewrite_sudo(readable, false)
     }
 
     /// Release any incomplete echo in the original order when this recording stops.
     pub fn finish(mut self) -> String {
-        let tail = std::mem::take(&mut self.command_tail);
+        let tail = self.rewrite_commands("", true);
         self.rewrite_sudo(tail, true)
     }
 
-    fn rewrite_commands(&mut self, input: &str) -> String {
+    fn rewrite_commands(&mut self, input: &str, final_chunk: bool) -> String {
         let mut data = std::mem::take(&mut self.command_tail);
         data.push_str(input);
         if self.commands.is_empty() {
@@ -80,26 +80,32 @@ impl LogEchoFilter {
         let mut rest = data.as_str();
         let mut result = String::new();
         while !rest.is_empty() && !self.commands.is_empty() {
+            // Rank partial echoes alongside complete ones. A chunk ending in "private"
+            // may still be the start of "private-long", even if both are queued.
             let first = self
                 .commands
                 .iter()
                 .enumerate()
-                .filter_map(|(index, (sent, _))| rest.find(sent).map(|at| (at, index)))
+                .filter_map(|(index, (sent, _))| {
+                    let at = rest.find(sent).or_else(|| {
+                        if final_chunk {
+                            return None;
+                        }
+                        let keep = retained_prefix(rest, sent);
+                        (keep > 0).then_some(rest.len() - keep)
+                    })?;
+                    Some((at, std::cmp::Reverse(sent.len()), index))
+                })
                 .min();
-            let Some((at, index)) = first else {
-                let keep = self
-                    .commands
-                    .iter()
-                    .map(|(sent, _)| retained_prefix(rest, sent))
-                    .max()
-                    .unwrap_or(0);
-                let split = rest.len() - keep;
-                result.push_str(&rest[..split]);
-                self.command_tail.push_str(&rest[split..]);
-                return result;
+            let Some((at, _, index)) = first else {
+                break;
             };
-            let (sent, display) = self.commands.remove(index);
             result.push_str(&rest[..at]);
+            if self.commands[index].0.len() > rest.len() - at {
+                self.command_tail.push_str(&rest[at..]);
+                return result;
+            }
+            let (sent, display) = self.commands.remove(index);
             result.push_str(&display);
             rest = &rest[at + sent.len()..];
         }
@@ -158,6 +164,31 @@ mod tests {
         }
         let mut other = LogEchoFilter::default();
         assert_eq!(other.append(sent), sent);
+    }
+
+    #[test]
+    fn overlapping_echoes_do_not_depend_on_chunk_boundaries() {
+        for lines in [
+            ["private-long", "private"],
+            ["private", "private-long"],
+            ["a-private-long", "private"],
+        ] {
+            let echo = format!("$ {}\r\n{}", lines[0], lines[1]);
+            for split in 0..=echo.len() {
+                let mut log = LogEchoFilter::default();
+                log.register_command(lines[0].into(), "first".into());
+                log.register_command(lines[1].into(), "second".into());
+                let mut out = log.append(&echo[..split]);
+                out += &log.append(&echo[split..]);
+                out += &log.finish();
+                assert_eq!(out, "$ first\r\nsecond", "split at {split}");
+            }
+        }
+        let mut log = LogEchoFilter::default();
+        log.register_command("private-long".into(), "first".into());
+        log.register_command("private".into(), "second".into());
+        assert_eq!(log.append("private"), "");
+        assert_eq!(log.finish(), "second");
     }
 
     #[test]

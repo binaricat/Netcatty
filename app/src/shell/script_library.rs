@@ -252,6 +252,7 @@ impl NetcattyShell {
         let Some(view) = workspace.panes.get(&workspace.focused_session_id).cloned() else {
             return;
         };
+        let focused_command = mode == RunMode::Focused && snippet.kind != Some(Kind::Script);
         let ids = if mode == RunMode::Focused {
             vec![workspace.focused_session_id.clone()]
         } else {
@@ -264,9 +265,11 @@ impl NetcattyShell {
             let Some(session) = self.workspace_controller.sessions.get_session(&sid) else {
                 continue;
             };
-            match session.read(cx).status {
+            let pane = session.read(cx);
+            match pane.status {
                 SessionStatus::Connecting | SessionStatus::Reconnecting => connecting += 1,
-                SessionStatus::Connected if session.read(cx).accepts_script_input() => {
+                SessionStatus::Connected if pane.accepts_script_input()
+                    || (focused_command && pane.active_prompt.is_none()) => {
                     available.push((sid, session))
                 }
                 SessionStatus::Connected => sensitive += 1,
@@ -294,9 +297,13 @@ impl NetcattyShell {
                 command: snippet.command,
                 package: snippet.package,
             };
-            let recipients = available.into_iter().map(|(_, entity)| entity).collect();
             view.update(cx, |v, cx| {
-                v.send_library_command(command, recipients, w, cx)
+                if focused_command {
+                    v.send_focused_command(command, w, cx);
+                } else {
+                    let recipients = available.into_iter().map(|(_, entity)| entity).collect();
+                    v.send_library_command(command, recipients, w, cx);
+                }
             });
         } else if mode == RunMode::Sequential {
             let rt = TokioRuntime::handle(cx);

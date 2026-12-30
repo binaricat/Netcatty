@@ -90,7 +90,7 @@ impl LiveTerminalAdapter {
                     AdapterCommand::Visible(write) => {
                         write.submit(t, &log, &context_bg).await;
                     }
-                    AdapterCommand::Write { bytes, per_character, rewrite, local_echo, startup, on_written, completed, paced_version } => {
+                    AdapterCommand::Write { bytes, per_character, rewrites, local_echo, startup, on_written, completed, paced_version } => {
                         // A line may still be queued behind a slow write when the
                         // user types or interrupts. Cancel only paced input.
                         let superseded = || paced_version.is_some_and(|version| {
@@ -118,7 +118,7 @@ impl LiveTerminalAdapter {
                         } else if bytes.is_empty() {
                             true
                         } else {
-                            log.before_write(&bytes, rewrite).await;
+                            log.before_write(&bytes, &rewrites).await;
                             !superseded() && write_terminal_input(t.as_ref(), &log, bytes, per_character).await
                         };
                         if wrote {
@@ -267,11 +267,26 @@ impl LiveTerminalAdapter {
                     _ => None,
                 }
             };
+            // PTYs may echo LF as CRLF and consume bracketed-paste framing.
+            // Register each visible line separately for replay and file logs.
+            let rewrites = match kind {
+                TerminalWrite::Editable { sensitive: true } | TerminalWrite::Automated { sensitive: true } => {
+                    let text = std::str::from_utf8(&bytes).unwrap_or_default().trim_end_matches(['\r', '\n']);
+                    let visible = text.strip_prefix("\x1b[200~")
+                        .and_then(|body| body.strip_suffix("\x1b[201~"))
+                        .unwrap_or(text);
+                    visible.split(['\r', '\n'])
+                        .filter(|line| !line.is_empty())
+                        .map(|line| (line.to_owned(), "[sensitive]".to_owned()))
+                        .collect()
+                }
+                _ => rewrite.into_iter().collect(),
+            };
             let _ = self.write_tx.try_send(AdapterCommand::Write {
                 paced_version,
                 bytes: wire.unwrap_or(bytes),
                 per_character: matches!(kind, TerminalWrite::User { per_character: true, .. }),
-                rewrite,
+                rewrites,
                 local_echo,
                 startup: matches!(kind, TerminalWrite::Startup),
                 on_written,
