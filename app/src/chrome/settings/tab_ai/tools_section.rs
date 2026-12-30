@@ -392,20 +392,10 @@ pub(super) fn render_tools_subtab(
                 .enumerate()
                 .map(|(idx, srv)| {
                     let srv_clone = srv.clone();
-                    let detail = match srv.transport {
-                        McpServerTransport::Stdio => {
-                            if srv.args.is_empty() {
-                                format!("stdio · {}", srv.command)
-                            } else {
-                                format!("stdio · {} {}", srv.command, netcatty_domain::shell_args::format(&srv.args))
-                            }
-                        }
-                        McpServerTransport::Http => format!("http · {}", srv.url),
-                    };
                     setting_row(
                         &tokens,
                         srv.name.clone(),
-                        Some(&detail),
+                        None,
                         div()
                             .flex()
                             .flex_row()
