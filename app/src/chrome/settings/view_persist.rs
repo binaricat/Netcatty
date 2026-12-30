@@ -941,7 +941,7 @@ impl SettingsWindowView {
     /// `UiInputRegistry` and persist automatically when changed, matching official
     /// `DebouncedTextarea` / live-input behavior (`settings-982`, `settings-264`).
     pub(super) fn sync_live_inputs_and_persist(&mut self, cx: &App) {
-        let mut dirty = tab_sftp::editor_inputs::sync(self, cx);
+        let mut dirty = false;
         if self.state.network_proxy_mode == "Custom proxy" {
             if UiInputRegistry::contains(self.input_owner, "settings.system.proxy.url", cx) {
                 let raw_url = UiInputRegistry::value(self.input_owner, "settings.system.proxy.url", cx);

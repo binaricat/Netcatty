@@ -657,6 +657,7 @@ pub struct SettingsState {
     pub sftp_associations: Vec<LocalSftpAssociation>,
     pub sftp_assoc_error: Option<String>,
     pub sftp_assoc_adding: bool,
+    pub sftp_editor_open: bool,
     pub sftp_assoc_picking: bool,
 
     // AI (All 5 sub-tabs)

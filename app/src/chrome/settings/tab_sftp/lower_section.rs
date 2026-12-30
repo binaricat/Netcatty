@@ -1,6 +1,6 @@
 use super::*;
 use crate::chrome::i18n::Messages;
-use crate::chrome::settings::sections::{render_settings_select, SelectLayout};
+use crate::chrome::settings::sections::{SelectLayout, render_settings_select};
 use crate::theme::NetcattyTokens;
 
 const EXT: &str = "settings.sftp.assoc.ext";
@@ -42,6 +42,7 @@ fn choose_application(
     }
     view.state.sftp_assoc_picking = true;
     cx.notify();
+    let field = UiInputRegistry::input(view.input_owner, OPENER, cx);
     let picker = crate::chrome::editor::application_picker::choose(w, cx);
     cx.spawn_in(w, async move |view, cx| {
         let result = picker.await;
@@ -74,6 +75,11 @@ fn choose_application(
                     row.opener = path;
                 }
                 ChooseFor::New => {
+                    if !view.state.sftp_assoc_adding
+                        || field != UiInputRegistry::input(view.input_owner, OPENER, cx)
+                    {
+                        return;
+                    }
                     UiInputRegistry::set_value(OPENER, &path, w, cx);
                     view.state.sftp_assoc_error = None;
                     return;
@@ -128,12 +134,12 @@ fn confirm_remove(
     .detach();
 }
 
-fn create_rule(
+pub(super) fn create_rule(
     view: &mut SettingsWindowView,
-    owner: WindowId,
     w: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
+    let owner = view.input_owner;
     let m = Messages::current(cx);
     let raw = UiInputRegistry::value(owner, EXT, cx);
     let input = UiInputRegistry::value(owner, OPENER, cx);
@@ -180,12 +186,8 @@ fn create_rule(
             opener: opener.to_string(),
         },
     );
-    view.state.sftp_assoc_error = None;
-    view.state.sftp_assoc_adding = false;
-    UiInputRegistry::set_value(EXT, "", w, cx);
-    UiInputRegistry::set_value(OPENER, "", w, cx);
     view.persist_settings(cx);
-    cx.notify();
+    view.finish_sftp_dialog(false, w, cx);
 }
 
 fn default_opener(
@@ -476,7 +478,6 @@ pub(super) fn attach_sftp_lower_section(
     m: Messages,
     ext: Entity<gpui_kit::component::input::InputState>,
     opener: Entity<gpui_kit::component::input::InputState>,
-    input_owner: WindowId,
     cx: &mut Context<SettingsWindowView>,
 ) -> Div {
     let header = div()
@@ -498,16 +499,9 @@ pub(super) fn attach_sftp_lower_section(
                     .variant(NcButtonVariant::Ghost)
                     .size(NcButtonSize::Sm)
                     .height(px(20.))
-                    .label(m.text(if view.state.sftp_assoc_adding {
-                        "common.cancel"
-                    } else {
-                        "common.add"
-                    }))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.state.sftp_assoc_adding = !v.state.sftp_assoc_adding;
-                        v.state.sftp_assoc_error = None;
-                        cx.notify();
-                    })),
+                    .track_focus(&view.select_trigger("sftp-assoc-toggle", cx))
+                    .label(m.text("common.add"))
+                    .on_click(cx.listener(|v, _, w, cx| v.open_sftp_dialog(false, w, cx))),
             ),
         );
     let list = div()
@@ -530,65 +524,66 @@ pub(super) fn attach_sftp_lower_section(
         )
         .when(view.state.sftp_assoc_adding, |list| {
             list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
+                view.sftp_dialog(vec![ext.focus_handle(cx), opener.focus_handle(cx)], ui, cx)
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(8.))
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().flex().gap(px(8.)).text_size(px(13.))
+                                .child(div().w(px(112.)).child(m.text("settings.sftpFileAssociations.extension")))
+                                .child(m.text("settings.sftpFileAssociations.application")))
                             .child(
                                 div()
-                                    .w(px(96.))
-                                    .debug_selector(|| "sftp-assoc-ext".into())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
                                     .child(
-                                        NcInput::new(&ext, ui)
-                                            .size(NcInputSize::Compact)
-                                            .monospace(true),
+                                        div()
+                                            .w(px(112.))
+                                            .debug_selector(|| "sftp-assoc-ext".into())
+                                            .child(
+                                                NcInput::new(&ext, ui)
+                                                    .size(NcInputSize::Compact)
+                                                    .monospace(true),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .debug_selector(|| "sftp-assoc-opener".into())
+                                            .child(
+                                                NcInput::new(&opener, ui)
+                                                    .size(NcInputSize::Compact),
+                                            ),
+                                    )
+                                    .child(
+                                        div().debug_selector(|| "sftp-assoc-browse".into()).child(
+                                            NcButton::new("sftp-assoc-browse", ui)
+                                                .variant(NcButtonVariant::Outline)
+                                                .size(NcButtonSize::IconXs)
+                                                .icon(IconName::Folder)
+                                                .accessibility_label(
+                                                    m.text("sftp.opener.systemApp"),
+                                                )
+                                                .disabled(view.state.sftp_assoc_picking)
+                                                .on_click(cx.listener(|v, _, w, cx| {
+                                                    choose_application(v, ChooseFor::New, w, cx)
+                                                })),
+                                        ),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .debug_selector(|| "sftp-assoc-opener".into())
-                                    .child(NcInput::new(&opener, ui).size(NcInputSize::Compact)),
-                            )
-                            .child(
-                                div().debug_selector(|| "sftp-assoc-browse".into()).child(
-                                    NcButton::new("sftp-assoc-browse", ui)
-                                        .variant(NcButtonVariant::Outline)
-                                        .size(NcButtonSize::IconXs)
-                                        .icon(IconName::Folder)
-                                        .accessibility_label(m.text("sftp.opener.systemApp"))
-                                        .disabled(view.state.sftp_assoc_picking)
-                                        .on_click(cx.listener(|v, _, w, cx| {
-                                            choose_application(v, ChooseFor::New, w, cx)
-                                        })),
-                                ),
-                            )
-                            .child(
-                                div().debug_selector(|| "sftp-assoc-add-btn".into()).child(
-                                    NcButton::new("sftp-assoc-add-btn", ui)
-                                        .size(NcButtonSize::Compact)
-                                        .label(m.text("common.add"))
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            create_rule(v, input_owner, w, cx)
-                                        })),
-                                ),
-                            ),
-                    )
-                    .when_some(view.state.sftp_assoc_error.clone(), |el, err| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "sftp-assoc-error".into())
-                                .text_size(px(12.))
-                                .text_color(t.destructive)
-                                .child(err),
-                        )
-                    }),
+                            .when_some(view.state.sftp_assoc_error.clone(), |el, err| {
+                                el.child(
+                                    div()
+                                        .debug_selector(|| "sftp-assoc-error".into())
+                                        .text_size(px(12.))
+                                        .text_color(t.destructive)
+                                        .child(err),
+                                )
+                            }),
+                    ),
             )
         })
         .child(association_list(view, t, ui, m, cx));

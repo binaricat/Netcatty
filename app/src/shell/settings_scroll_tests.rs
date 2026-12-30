@@ -395,9 +395,10 @@ fn settings_editor_approval_remove_and_path_input() {
     }));
     wait(&mut ui, "trusted host row", |ui| ui.debug_bounds("sftp-trust-remove-0").is_some());
     let path = "settings.sftp.external_editor.bin";
+    scroll_click(&mut ui, "sftp-editor-edit");
     ui.update(|w,cx| UiInputRegistry::focus(path,w,cx));
     ui.simulate_input("/tmp/testing-editor");
-    ui.simulate_keystrokes("enter");
+    scroll_click(&mut ui, "sftp-editor-save");
     ui.run_until_parked();
     let saved = open().settings().extras["externalEditor"].clone();
     assert_eq!(saved["editors"]["zed"]["executablePath"], "/tmp/testing-editor");
