@@ -512,10 +512,14 @@ mod tests {
             assert!(adapter.write_compose(block, true).recv().await.unwrap());
             recording.decode(Some(b"private-first\r\nprivate-se"), 13).await;
             recording.decode(Some(b"cond\r\n"), 14).await;
+            let overlap = Bytes::from_static(b"private-long\nprivate\r");
+            assert!(adapter.write_compose(overlap, true).recv().await.unwrap());
+            recording.decode(Some(b"private"), 15).await;
+            recording.decode(Some(b"-long\r\nprivate\r\n"), 16).await;
         });
         let history = recording.finish_history();
-        assert!(!history.contains("private-"));
-        assert_eq!(history.matches("[sensitive]").count(), 4);
+        assert!(!history.contains("private") && !history.contains("-long"));
+        assert_eq!(history.matches("[sensitive]").count(), 6);
 
         // Enabling local_echo via TransportEvent::TelnetEchoMode updates the flag and emits to UI.
         rt.block_on(async {
@@ -566,8 +570,8 @@ mod tests {
         let logged = std::fs::read_to_string(&log_path).unwrap();
         assert!(logged.contains("ls\x08 \x08\r\n"));
         assert!(!logged.contains("secret"));
-        assert!(!logged.contains("private-"));
-        assert_eq!(logged.matches("[sensitive]").count(), 4);
+        assert!(!logged.contains("private") && !logged.contains("-long"));
+        assert_eq!(logged.matches("[sensitive]").count(), 6);
 
         // Turning local_echo off suppresses subsequent LocalEcho events.
         rt.block_on(async {
