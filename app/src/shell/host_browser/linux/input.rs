@@ -135,6 +135,8 @@ pub(crate) fn viewport(
         .inset_0()
         .size_full()
         .overflow_hidden()
+        // Keep the terminal interceptor from consuming browser shortcuts before capture.
+        .key_context("Input")
         .track_focus(&focus)
         .children(frame)
         .on_any_mouse_down(move |e, w, cx| {
