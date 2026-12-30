@@ -510,7 +510,9 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
         let mut incoming = view["ai"].clone();
         incoming["providers"][0]["name"] = "after".into();
         ai::stage(data, &mut view["ai"], incoming.as_object_mut().unwrap(), &mut updates).unwrap();
+        let before = data.db.settings_modified();
         data.db.commit(&updates).unwrap();
+        assert_ne!(before, data.db.settings_modified(), "provider-only sync must refresh open settings and chats");
     }
     for _ in 0..2 {
         let store = open();

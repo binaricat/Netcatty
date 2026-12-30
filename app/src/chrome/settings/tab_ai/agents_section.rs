@@ -182,7 +182,7 @@ pub(super) fn probe_agent_command(
             }));
             apply(&mut row);
             if let Some(sr) = view.settings_runtime.as_mut().filter(|_| Some(&row) != agent.source.as_ref()) {
-                let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
+                let saved = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
                     if delay_ms == 0 {
                         if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
                     } else if drafts.get(&key).is_some() {
@@ -198,10 +198,14 @@ pub(super) fn probe_agent_command(
                         }
                     }
                 });
-                if let Err(error) = result {
+                if let Err(error) = saved {
                     crate::chrome::overlays::toast_error(error.to_string(), None);
                     return;
                 }
+                netcatty_domain::FileVaultStore::record_agent_probe(
+                    sr.root_dir(), &format!("discovered_{key}"), if manual { "manual" } else { "auto" },
+                    result.as_ref().map(|(path, _)| path.as_str()),
+                );
             }
             if let Some(name)=row["name"].as_str(){agent.name=name.to_owned();}
             agent.enabled = row["enabled"].as_bool().unwrap_or(false);

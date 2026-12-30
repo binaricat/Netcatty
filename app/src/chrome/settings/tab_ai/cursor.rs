@@ -182,6 +182,9 @@ impl SettingsWindowView {
                 row = sr
                     .update_cursor_agent(agent.source.as_ref(), &row)
                     .map_err(|e| e.to_string())?;
+                netcatty_domain::FileVaultStore::record_agent_probe(
+                    sr.root_dir(), ID, "auto", Some(path).filter(|_| row["available"] == true),
+                );
             }
             agent.enabled = row["enabled"] == true;
             agent.cli_path = path.to_string();

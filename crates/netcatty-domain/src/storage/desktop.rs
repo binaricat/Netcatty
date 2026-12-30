@@ -126,6 +126,8 @@ pub(super) struct Desktop {
     db: Arc<Db>,
     root: PathBuf,
     fields: Fields,
+    // Probe results belong to this open profile, never to a saved or synced launch grant.
+    agent_probes: Mutex<BTreeMap<String, (String, String)>>,
     slots: Mutex<records::Slots>,
     other: Arc<dyn SecretStore>,
     view: Mutex<Value>,
@@ -138,6 +140,12 @@ pub(super) struct Desktop {
     incomplete_outside_hosts: std::sync::atomic::AtomicBool,
 }
 impl seed::Reader for Desktop {
+    fn agent_verified(&self, row: &Value) -> bool {
+        let Some(id) = row["id"].as_str() else { return false };
+        self.agent_probes.lock().unwrap().get(id).is_some_and(|(source, path)| {
+            row["commandSource"] == *source && row["command"] == *path && row["available"] == true
+        })
+    }
     fn malformed(&self) {
         self.incomplete_outside_hosts.store(true, std::sync::atomic::Ordering::Release);
         self.incomplete.store(true, std::sync::atomic::Ordering::Release);
@@ -246,6 +254,7 @@ impl Desktop {
             db,
             root,
             fields,
+            agent_probes: Mutex::default(),
             slots: Mutex::new(slots),
             other,
             view: Mutex::new(view),

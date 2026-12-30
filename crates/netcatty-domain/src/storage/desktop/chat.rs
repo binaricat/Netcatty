@@ -14,8 +14,20 @@ pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
 ];
 
-/// Expose references to known managed CLIs, never an executable path, shell
-/// arguments, environment or credentials. The native scanner must resolve
+impl super::FileVaultStore {
+    /// Only call after a local CLI probe. A saved `available` flag alone is never proof.
+    pub fn record_agent_probe(root: &std::path::Path, id: &str, source: &str, path: Option<&str>) {
+        let Some(data) = super::active(root) else { return };
+        let mut probes = data.agent_probes.lock().unwrap();
+        if let Some(path) = path.filter(|p| std::path::Path::new(p).is_absolute()) {
+            probes.insert(id.into(), (source.into(), path.into()));
+        } else {
+            probes.remove(id);
+        }
+    }
+}
+
+/// Expose only references to managed CLIs. The native scanner must resolve
 /// the program on this device before the composer can use it.
 fn managed_agent(row: &Value) -> Option<Value> {
     let id = row["id"].as_str()?;
@@ -103,9 +115,13 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         let mut seen = std::collections::HashSet::new();
         let mut agents = Vec::new();
         for row in &rows {
-            let Some(agent) = managed_agent(row) else { continue };
+            let Some(mut agent) = managed_agent(row) else { continue };
             if !seen.insert(agent["id"].clone()) { continue; }
-            if let Some(path) = manual_path(row) {
+            if db.agent_verified(row) {
+                agent["available"] = true.into();
+                agent["command"] = row["command"].clone();
+                agent["cliVersion"] = row["cliVersion"].clone();
+            } else if let Some(path) = manual_path(row) {
                 drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
             }
             agents.push(agent);

@@ -73,7 +73,6 @@ impl Found {
                     == Some(self.command))
     }
     fn populate(&self, row: &mut Value) {
-        row["args"] = json!([]);
         row["sdkBackend"] = json!(self.command);
         row["cliVersion"] = json!(self.version);
         if let Some(key) = self.env_key() {
@@ -89,6 +88,10 @@ impl Found {
     }
     fn create(&self) -> Value {
         let mut row = json!({"id":format!("discovered_{}",self.command),"name":self.name,"icon":self.icon,"command":self.path,"commandSource":"auto","available":true,"enabled":true});
+        row["args"] = json!([]);
+        if self.command == "cursor" {
+            row["cursorAuthMode"] = json!("cli-login");
+        }
         self.populate(&mut row);
         row
     }
@@ -490,7 +493,7 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                     .cloned()
                     .unwrap_or_default();
                 if reconcile(&mut preview, &found) {
-                    let _ = settings.update_settings(|s| {
+                    let saved = settings.update_settings(|s| {
                         if let Some(rows) =
                             s.ai.extras
                                 .get_mut("externalAgents")
@@ -499,6 +502,14 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                             reconcile(rows, &found);
                         }
                     });
+                    if saved.is_ok() {
+                        for row in preview.iter().filter(|r| r["commandSource"] == "auto") {
+                            let Some(id) = row["id"].as_str() else { continue };
+                            let path = found.iter().find(|a| id.strip_prefix("discovered_") == Some(a.command))
+                                .map(|a| a.path.as_str());
+                            netcatty_domain::FileVaultStore::record_agent_probe(&key, id, "auto", path);
+                        }
+                    }
                 }
             }
             cx.global_mut::<Results>().0.insert(
@@ -536,7 +547,9 @@ fn enable(dir: &Path, agent: &Found) -> Result<String, String> {
             rows.push(row);
         })
         .map_err(|e| e.to_string())?;
-    selected.ok_or_else(|| "Assistant configuration changed.".to_owned())
+    let id = selected.ok_or_else(|| "Assistant configuration changed.".to_owned())?;
+    netcatty_domain::FileVaultStore::record_agent_probe(dir, &id, "auto", Some(&agent.path));
+    Ok(id)
 }
 
 pub(super) fn set_enabled(dir: &Path, id: &str, on: bool) -> Result<(), String> {
