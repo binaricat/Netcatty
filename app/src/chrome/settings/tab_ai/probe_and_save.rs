@@ -562,7 +562,7 @@ pub(super) fn render_provider_card(
             tokens.border
         })
         .bg(if is_active {
-            tokens.primary.alpha(0.05)
+            tokens.list_item_active_bg()
         } else {
             tokens.card
         })

@@ -271,8 +271,8 @@ pub(super) fn render(
             .py(px(4.))
             .rounded(px(6.))
             .cursor_pointer()
-            .when(i == index, |r| r.bg(t.muted.alpha(0.4)))
-            .when(i != index, |r| r.hover(move |s| s.bg(t.muted.alpha(0.3))))
+            .when(i == index, |r| r.bg(t.list_item_active_bg()))
+            .when(i != index, |r| r.hover(move |s| s.bg(t.list_item_hover_bg())))
             .on_hover(move |inside, _, cx| {
                 if *inside && hover_view.lock().note_picker.selected != i {
                     hover_view.lock().note_picker.selected = i;

@@ -318,7 +318,7 @@ fn render(
                 } else {
                     tokens.background
                 })
-                .hover(|row| row.bg(tokens.muted.alpha(0.5)).border_color(tokens.border))
+                .hover(move |row| row.bg(tokens.list_item_hover_bg()).border_color(tokens.border))
                 .flex()
                 .items_center()
                 .justify_between()

@@ -572,8 +572,8 @@ pub(super) fn menu(
                         .py(px(6.))
                         .rounded(px(netcatty_ui::tokens::RADIUS_MD))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.muted.alpha(0.3)))
-                        .when(i == active, |s| s.bg(t.muted.alpha(0.4)))
+                        .when(i == active, |s| s.bg(t.list_item_active_bg()))
+                        .when(i != active, |s| s.hover(move |s| s.bg(t.list_item_hover_bg())))
                         .on_hover(move |inside, _, cx| {
                             if *inside {
                                 let mut p = rt_hover.lock();

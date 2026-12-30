@@ -630,7 +630,7 @@ pub(super) fn render_context_menu_entries(
                     .text_color(t.popover_foreground)
                     .when(disabled, |this| this.opacity(0.5).cursor_default())
                     .when(!disabled, |this| {
-                        this.cursor_pointer().hover(move |s| s.bg(t.accent))
+                        this.cursor_pointer().hover(move |s| s.bg(t.list_item_hover_bg()))
                     })
                     .child(
                         div()
@@ -665,7 +665,7 @@ pub(super) fn render_context_menu_entries(
                         row = keyboard.click_item(row, &label, Rc::new(move |ev, w, cx| {
                             root.restore_after_selection(w, cx);
                             cb(ev, w, cx);
-                        }), false, t.accent, cx);
+                        }), false, t.list_item_active_bg(), cx);
                     }
                 }
                 row.into_any_element()
@@ -694,7 +694,7 @@ pub(super) fn render_context_menu_entries(
                     .text_color(t.popover_foreground)
                     .when(disabled, |this| this.opacity(0.5).cursor_default())
                     .when(!disabled, |this| {
-                        this.cursor_pointer().hover(move |s| s.bg(t.accent))
+                        this.cursor_pointer().hover(move |s| s.bg(t.list_item_hover_bg()))
                     })
                     .child(
                         div()
@@ -731,7 +731,7 @@ pub(super) fn render_context_menu_entries(
                         row = keyboard.click_item(row, &label, Rc::new(move |ev, w, cx| {
                             root.restore_after_selection(w, cx);
                             cb(ev, w, cx);
-                        }), false, t.accent, cx);
+                        }), false, t.list_item_active_bg(), cx);
                     }
                 }
                 row.into_any_element()
@@ -767,10 +767,10 @@ pub(super) fn render_context_menu_entries(
                     .gap(px(8.0))
                     .text_size(px(13.0))
                     .text_color(t.popover_foreground)
-                    .when(open, |this| this.bg(t.accent))
+                    .when(open, |this| this.bg(t.list_item_active_bg()))
                     .when(disabled, |this| this.opacity(0.5).cursor_default())
                     .when(!disabled, |this| {
-                        this.cursor_pointer().hover(move |s| s.bg(t.accent))
+                        this.cursor_pointer().hover(move |s| s.bg(t.list_item_hover_bg()))
                     })
                     .when_some(icon, |this, ic| {
                         this.child(Icon::new(ic).size(px(13.0)).text_color(t.muted_foreground))
@@ -855,9 +855,9 @@ pub(super) fn render_context_menu_entries(
                     t.popover_foreground
                 };
                 let hover_bg = if destructive {
-                    t.destructive.alpha(0.12)
+                    t.destructive.alpha(0.14)
                 } else {
-                    t.accent
+                    t.list_item_hover_bg()
                 };
                 let shortcut_id = id.clone();
                 let state_id = id.clone();
@@ -912,7 +912,7 @@ pub(super) fn render_context_menu_entries(
                         row = keyboard.click_item(row, &label, Rc::new(move |ev, w, cx| {
                             root.restore_after_selection(w, cx);
                             cb(ev, w, cx);
-                        }), false, t.accent, cx);
+                        }), false, t.list_item_active_bg(), cx);
                     }
                 }
                 row.into_any_element()
