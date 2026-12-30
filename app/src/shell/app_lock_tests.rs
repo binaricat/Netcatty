@@ -473,7 +473,7 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
     }
     impl SystemAuthProvider for MockBioProvider {
         fn get_status(&self) -> SystemAuthStatus {
-            normalize_system_auth_status(true, true, None, SystemAuthPlatform::Darwin)
+            normalize_system_auth_status(true, true, None, SystemAuthPlatform::Win32)
         }
         fn request_unlock(&self, _reason: &str) -> SystemAuthUnlockResult {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
@@ -526,11 +526,12 @@ fn biometric_unlock_settings_toggle_and_auto_prompt_one_shot_per_epoch() {
     let disable = settings_ui.debug_bounds("sys-applock-disable-btn").unwrap();
     assert!(change.bottom() < disable.top());
 
-    // Inject mock Touch ID provider, toggle biometric unlock + auto-prompt, and verify persistence
+    // Inject mock Windows Hello provider, toggle system unlock + auto-prompt, and verify persistence
     settings_ui.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.system_auth_provider = Arc::clone(&provider);
             v.refresh_system_unlock_status();
+            assert_eq!(v.state.system_unlock_label.as_deref(), Some("Windows Hello"));
             v.toggle_system_unlock(cx);
             cx.notify();
         });
