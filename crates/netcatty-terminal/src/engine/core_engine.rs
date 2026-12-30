@@ -188,9 +188,6 @@ impl TerminalEngine {
             inner
                 .output_pressure
                 .note_data_at(bytes, pressure_now_ms, scrollback_saturated);
-            let skip_timestamps = inner
-                .output_pressure
-                .should_skip_line_timestamps_at(pressure_now_ms);
             let is_alt_before = inner.term.mode().contains(TermMode::ALT_SCREEN);
             let before_cursor_line = inner.term.grid().cursor.point.line.0;
             let before_history = inner.term.grid().history_size() as i32;
@@ -278,21 +275,16 @@ impl TerminalEngine {
                 } else {
                     line_timestamps.prune_before(first_retained);
                 }
-                if !skip_timestamps {
-                    let lo = start_abs.min(end_abs).max(first_retained);
-                    let hi = start_abs.max(end_abs);
-                    // Landing on an empty row doesn't date its future output. A
-                    // subsequent newline still stamps it as an internal blank.
-                    let cursor = term.grid().cursor.point;
-                    let empty_end = cursor.column.0 == 0 && term.grid()[cursor.line].line_length().0 == 0;
-                    let now_secs = now.timestamp();
-                    for abs_line in lo..=hi {
-                        if abs_line == end_abs && empty_end {
-                            continue;
-                        }
-                        line_timestamps.insert_if_absent(abs_line, now_secs);
-                    }
-                }
+                let lo = start_abs.min(end_abs).max(first_retained);
+                let hi = start_abs.max(end_abs);
+                // Landing on an empty row doesn't date its future output. A
+                // subsequent newline still stamps it as an internal blank.
+                let cursor = term.grid().cursor.point;
+                let empty_end = cursor.column.0 == 0 && term.grid()[cursor.line].line_length().0 == 0;
+                let now_secs = now.timestamp();
+                let range_hi = if empty_end && end_abs == hi { hi - 1 } else { hi };
+                let range_lo = if empty_end && end_abs == lo { lo + 1 } else { lo };
+                line_timestamps.insert_range_if_absent(range_lo, range_hi, now_secs);
             }
             if std::mem::take(&mut screen_switch.history_trimmed) {
                 selection_edges::after_history_trim(&mut inner);
@@ -707,18 +699,19 @@ impl TerminalEngine {
         if let Some(old)=inner.screen_switch.primary.take(){
             inner.screen_switch.primary=Some(Arc::new(old.resize(dims.cols,dims.rows)));
         }
-        let old_cols = inner.term.grid().columns();
-        let old_history = inner.term.grid().history_size() as i64;
+        let old_cursor = inner.term.grid().cursor.point.line.0;
         let in_alt_screen = inner.term.mode().contains(TermMode::ALT_SCREEN);
         inner.screen_switch.archive_markers = Default::default();
         inner.screen_switch.reset_completion();
         grid_resize::resize(&mut inner,dims);
-        if !in_alt_screen && dims.cols != old_cols {
-            let new_history = inner.term.grid().history_size() as i64;
-            let delta = new_history - old_history;
-            let first_retained = (inner.total_scrolled_lines - new_history).max(0);
-            let last_valid = inner.total_scrolled_lines + inner.term.grid().screen_lines() as i64;
-            inner.line_timestamps.rebase_after_cols_change(delta, first_retained, last_valid);
+        if !in_alt_screen {
+            // Timestamps are screen-relative. Growing the window pulls history
+            // DOWN into view, even when the history size decreases or is capped.
+            let grid = inner.term.grid();
+            let delta = i64::from(grid.cursor.point.line.0 - old_cursor);
+            let first_retained = inner.total_scrolled_lines - grid.history_size() as i64;
+            let last_valid = inner.total_scrolled_lines + grid.screen_lines() as i64 - 1;
+            inner.line_timestamps.rebase_after_resize(delta, first_retained, last_valid);
         }
         inner.screen_switch.scroll_region = None;
         let grid=inner.term.grid();
@@ -936,7 +929,7 @@ impl TerminalEngine {
             .should_degrade_keyword_highlight_at(chunk_len, now_ms)
     }
 
-    /// True when per-line timestamp stamping is suppressed by a true output flood (`04d3-063`).
+    /// Legacy timestamp pressure signal; in-memory line timestamps remain active under flood.
     pub fn should_skip_line_timestamps(&self) -> bool {
         let inner = self.inner.lock();
         let now_ms = inner.pressure_epoch.elapsed().as_millis() as u64;
