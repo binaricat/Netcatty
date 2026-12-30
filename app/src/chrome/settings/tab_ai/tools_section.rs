@@ -29,7 +29,7 @@ pub(super) fn open_mcp_editor(
         );
         let _ = UiInputRegistry::ensure(
             "settings.ai.mcp.args",
-            &shell_words::join(&m.args),
+            &netcatty_domain::shell_args::format(&m.args),
             "-y @modelcontextprotocol/server-filesystem /tmp",
             window,
             &mut *cx,
@@ -317,7 +317,7 @@ pub(super) fn render_tools_subtab(
                                         return;
                                     }
                                     let args = if transport == McpServerTransport::Stdio {
-                                        let Ok(argv) = shell_words::split(&args) else {
+                                        let Some(argv) = netcatty_domain::shell_args::parse_balanced(&args) else {
                                             this.state.ai_mcp_editor_error = Some(messages.text("ai.mcpServers.invalidArgs").to_string());
                                             cx.notify();
                                             return;
@@ -397,7 +397,7 @@ pub(super) fn render_tools_subtab(
                             if srv.args.is_empty() {
                                 format!("stdio · {}", srv.command)
                             } else {
-                                format!("stdio · {} {}", srv.command, shell_words::join(&srv.args))
+                                format!("stdio · {} {}", srv.command, netcatty_domain::shell_args::format(&srv.args))
                             }
                         }
                         McpServerTransport::Http => format!("http · {}", srv.url),
