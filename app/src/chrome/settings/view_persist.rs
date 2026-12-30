@@ -436,10 +436,12 @@ impl SettingsWindowView {
             s.extras.insert("sftpExtras".to_string(), sftp_extras);
             s.extras
                 .insert("externalEditor".to_string(), external_editor);
-            s.extras.insert(
-                "fileAssociations".to_string(),
-                Value::Array(file_associations),
-            );
+            // Match the desktop reader so an empty form and its next disk snapshot agree.
+            if file_associations.is_empty() {
+                s.extras.remove("fileAssociations");
+            } else {
+                s.extras.insert("fileAssociations".into(), Value::Array(file_associations));
+            }
 
             // AI
             // Only the provider editor saves the full records.
