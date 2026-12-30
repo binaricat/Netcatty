@@ -568,7 +568,7 @@ pub fn compute_top_tabs_overflow_for(
     let utility_btn_w = sizing.utility_button_size();
     let root_count = if show_sftp_tab { 2.0 } else { 1.0 };
     let root_w = root_count * if root_tabs_compact {
-        COMPACT_ROOT_TAB_WIDTH.max(utility_btn_w)
+        COMPACT_ROOT_TAB_WIDTH.max(sizing.top_tab_icon_size() + 16.0)
     } else {
         (EXPANDED_ROOT_TABS_WIDTH / 2.0) + (sizing.root_tab_label_max_width() - 72.0).max(0.0)
     };
