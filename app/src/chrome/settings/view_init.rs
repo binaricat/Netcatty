@@ -130,14 +130,6 @@ impl SettingsWindowView {
 
         subscriptions.push(crate::theme::AppearanceStore::observe_window_opacity(&appearance, window, cx));
 
-        subscriptions.push(cx.observe_in(
-            &appearance,
-            window,
-            |this, appearance, _, cx| {
-                this.theme_pack_picker.drop_stale_preview(appearance.read(cx));
-            },
-        ));
-
         if !cx.has_global::<NavigationBindings>() {
             cx.bind_keys(["tab", "shift-tab"].map(|key|
                 KeyBinding::new(key, NoAction, Some("SettingsNavigation"))
@@ -358,7 +350,7 @@ impl SettingsWindowView {
             update_badge_timer: None,
             credential_check: false,
             credential_availability: None,
-            theme_pack_picker: Default::default(),
+            theme_pack_error: None,
             theme_transition: Default::default(),
             displayed_palette:None,
             recording_storage:Default::default(),
@@ -548,8 +540,7 @@ impl SettingsWindowView {
     }
 
     pub(super) fn target_tokens(&self,cx:&App)->NetcattyTokens{
-        let store=self.appearance.read(cx);
-        self.theme_pack_picker.preview(store).and_then(|r|store.plugin_pack_tokens(Some(r))).unwrap_or_else(||store.tokens())
+        self.appearance.read(cx).tokens()
     }
 
     pub(super) fn select_trigger(&self, id: &str, cx: &App) -> FocusHandle {

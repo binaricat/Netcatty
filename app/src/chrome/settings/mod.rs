@@ -193,7 +193,7 @@ pub struct SettingsWindowView {
     update_badge_timer: Option<Task<()>>,
     credential_check: bool,
     credential_availability: Option<bool>,
-    theme_pack_picker: theme_pack_picker::Picker,
+    theme_pack_error: Option<(crate::theme::ResolvedThemeMode, String)>,
     theme_transition: crate::theme::transition::WindowTheme,
     displayed_palette:Option<NetcattyTokens>,
     recording_storage:desktop_recording_preferences::RecordingStorage,

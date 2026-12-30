@@ -37,7 +37,48 @@ pub(super) fn render_appearance_tab(
     let messages = crate::chrome::i18n::Messages::for_locale(ui_language);
     let is_dark = resolved_mode == ResolvedThemeMode::Dark;
     let visible_palettes = ui_themes_for_mode(resolved_mode);
-    let active_palette_id = if tokens.plugin_security_contrast().is_some(){""}else{active_palette.id};
+    let packs = &view.appearance.read(cx).plugin_packs;
+    let selected_pack = packs.selected(resolved_mode);
+    let swatch = |id: String, name: SharedString, bg: Hsla, check: Hsla, selected: bool| {
+        let ring = tokens.ring;
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .focusable().tab_index(0).role(Role::Button)
+            .aria_label(name.clone()).aria_selected(selected)
+            .size(px(24.)).rounded(px(RADIUS_FULL)).bg(bg)
+            .when(selected, |el| el.border_2().border_color(tokens.foreground))
+            .when(!selected, |el| el.border_1().border_color(tokens.border.alpha(0.75)))
+            .focus_visible(move |el| el.border_2().border_color(ring))
+            .flex().items_center().justify_center().cursor_pointer()
+            .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(name.clone()).build(window, cx))
+            .when(selected, |el| el.child(Icon::new(IconName::Check).size(px(11.)).text_color(check)))
+    };
+    let mut swatches = Vec::new();
+    for preset in visible_palettes {
+        let id = preset.id;
+        let check = resolve_readable_foreground_for_hsl(
+            preset.tokens.background,
+            if is_dark { "0 0% 100%" } else { "0 0% 0%" },
+        );
+        swatches.push(swatch(
+            format!("ui-theme-swatch-{id}"), preset.name.into(),
+            hsl_from_token(preset.tokens.background), hsl_from_token(check),
+            selected_pack.is_none() && active_palette.id == id,
+        ).on_click(cx.listener(move |this, _, _, cx| this.choose_builtin(id, cx))));
+    }
+    if view.sidepanel_controller.is_some() {
+        for entry in packs.entries.iter().filter(|e| e.palette.dark == is_dark) {
+            let reference = entry.reference.clone();
+            swatches.push(swatch(
+                format!("plugin-theme-swatch-{}", entry.key()), entry.name().into(),
+                rgb(entry.palette.colors["background"]).into(), rgb(entry.palette.colors["foreground"]).into(),
+                selected_pack == Some(&reference),
+            ).on_click(cx.listener(move |this, _, _, cx| {
+                this.apply_theme_pack(Some(reference.clone()), cx);
+            })));
+        }
+    }
 
     let opacity_presets: &[(u8, f32, &str)] = &[
         (100, 1.0, "100%"),
@@ -82,7 +123,7 @@ pub(super) fn render_appearance_tab(
                 this.persist_settings(&*cx);
             })),
         ).at_setting("appearance-theme", view, cx),
-        // Official 62-swatch palette grid
+        // Built-in and enabled plugin palettes for the resolved mode.
         div()
             .w_full()
             .py(px(12.0))
@@ -104,47 +145,7 @@ pub(super) fn render_appearance_tab(
                     .flex_wrap()
                     .justify_end()
                     .gap(px(8.0))
-                    .children(visible_palettes.iter().map(|preset| {
-                        let id = preset.id;
-                        let name = preset.name;
-                        let selected = active_palette_id == id;
-                        let swatch_bg = hsl_from_token(preset.tokens.background);
-                        let check_fg = hsl_from_token(resolve_readable_foreground_for_hsl(
-                            preset.tokens.background,
-                            if is_dark { "0 0% 100%" } else { "0 0% 0%" },
-                        ));
-                        div()
-                            .id(SharedString::from(format!(
-                                "ui-theme-swatch-{}-{id}",
-                                if is_dark { "dark" } else { "light" }
-                            )))
-                            .debug_selector(move ||format!("ui-theme-swatch-{id}"))
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(RADIUS_FULL))
-                            .bg(swatch_bg)
-                            .when(selected, |el| {
-                                el.border_2().border_color(tokens.foreground)
-                            })
-                            .when(!selected, |el| {
-                                el.border_1().border_color(tokens.border.alpha(0.75))
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .tooltip(move |window, cx| netcatty_ui::controls::text_tooltip(name).build(window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.choose_builtin(id,cx);
-                            }))
-                            .when(selected, |el| {
-                                el.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(11.0))
-                                        .text_color(check_fg),
-                                )
-                            })
-                    })),
+                    .children(swatches),
             )
             .at_setting("appearance-theme-color", view, cx),
         setting_row(
@@ -171,7 +172,11 @@ pub(super) fn render_appearance_tab(
         ).at_setting("appearance-accent-mode", view, cx),
     ];
 
-    if view.sidepanel_controller.is_some(){ui_theme_rows.insert(2,super::super::theme_pack_picker::render(view,&tokens,cx));}
+    if view.sidepanel_controller.is_some() {
+        if let Some(row) = super::super::theme_pack_picker::feedback(view, &tokens, cx) {
+            ui_theme_rows.insert(2, row);
+        }
+    }
     if accent_mode == AccentMode::Custom {
         let custom_accent_state = UiInputRegistry::ensure(
             "settings.appearance.custom_accent_hex",
