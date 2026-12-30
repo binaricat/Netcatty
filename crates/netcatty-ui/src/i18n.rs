@@ -83,6 +83,7 @@ impl Messages {
         let direct = match self.0 {
             "ar" => AR,
             "es" => ES,
+            "ko" => KO,
             "ru" => RU,
             "zh-CN" => ZH_CN,
             "zh-TW" => ZH_TW,
@@ -156,7 +157,7 @@ mod tests {
         // Arabic also has distinct zero and dual plural forms.
         assert!(EN.iter().all(|&(key, value)| if value.is_empty() { AR.binary_search_by_key(&key, |&(k, _)| k).is_ok() } else { dict_get(AR, key).is_some() }));
         assert_eq!(Messages::for_locale("ar-EG").text("action.copy"), "نسخ");
-        for dict in [ES, RU, ZH_CN, ZH_TW] {
+        for dict in [ES, KO, RU, ZH_CN, ZH_TW] {
             assert_eq!(dict.len(), EN.len());
             assert!(EN.iter().all(|&(key, _)| dict.binary_search_by_key(&key, |&(k, _)| k).is_ok()));
         }
@@ -165,6 +166,10 @@ mod tests {
             dict_get(ZH_TW, "common.close").unwrap()
         );
         assert_eq!(Messages::for_locale("es-MX").text("common.close"), "Cerrar");
+        assert_eq!(
+            Messages::for_locale("ko-KR").text("common.close"),
+            dict_get(KO, "common.close").unwrap()
+        );
         assert_eq!(Messages::for_locale("de").text("common.close"), "Close");
         assert_eq!(
             Messages::for_locale("ru").text("missing.example"),

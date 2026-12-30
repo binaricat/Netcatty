@@ -564,9 +564,11 @@ fn shortcut_recorder_handles_keyup_modifier_only_and_official_key_symbols() {
 fn supported_ui_locales_match_official_i18n_config() {
     // Port of `infrastructure/config/i18n.ts:9-60`
     let ids: Vec<&str> = SUPPORTED_UI_LOCALES.iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids, vec!["en", "es", "ru", "zh-CN", "zh-TW", "ar"]);
+    assert_eq!(ids, vec!["en", "es", "ru", "zh-CN", "zh-TW", "ar", "ko"]);
     assert_eq!(match_supported_locale("ar_EG"), Some("ar"));
     assert_eq!(match_supported_locale("العربية"), Some("ar"));
+    assert_eq!(match_supported_locale("ko-KR"), Some("ko"));
+    assert_eq!(match_supported_locale("한국어"), Some("ko"));
     assert_eq!(match_supported_locale("en-US"), Some("en"));
     assert_eq!(match_supported_locale("es-MX"), Some("es"));
     assert_eq!(match_supported_locale("ru_RU"), Some("ru"));
