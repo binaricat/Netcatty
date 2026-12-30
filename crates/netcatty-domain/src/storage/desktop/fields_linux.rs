@@ -30,7 +30,13 @@ impl Fields {
     }
 
     pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
-        refresh.then(|| profile_key().is_ok())
+        refresh.then(|| {
+            let Ok(request) = self.request.lock() else { return false };
+            let fresh = request.as_ref().is_some_and(|db| matches!(db.key_request_pending(), Ok(true)))
+                && matches!(self.root.join("Local State").try_exists(), Ok(false));
+            let check = std::thread::spawn(move || super::first_run::credentials::protection_ready(fresh));
+            matches!(check.join(), Ok(Ok(true)))
+        })
     }
 
     fn blob(text: &str) -> Option<Vec<u8>> {
