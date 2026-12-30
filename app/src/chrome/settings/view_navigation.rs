@@ -679,6 +679,11 @@ impl SettingsWindowView {
         let fg = tokens.foreground;
         let muted = tokens.muted_foreground;
         let tab_hover_bg = tokens.secondary.alpha(0.65);
+        let tab_active_bg = if ui.is_dark {
+            tokens.background.blend(fg.alpha(0.16))
+        } else {
+            tokens.background
+        };
         let ring = ui.ring;
         let focus_bg = tokens.background;
         let messages = crate::chrome::i18n::Messages::current(cx);
@@ -933,7 +938,7 @@ impl SettingsWindowView {
                             .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .when(active, |this| {
-                                this.bg(tokens.background)
+                                this.bg(tab_active_bg)
                                     .shadow(ui.card_shadow())
                                     .text_color(fg)
                                     .font_weight(FontWeight::MEDIUM)
