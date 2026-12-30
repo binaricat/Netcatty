@@ -449,7 +449,7 @@ pub(super) fn append_provider_config_tail(
                             .right_0()
                             .child(list_box),
                     )
-                    .with_priority(Z_POPOVER),
+                    .with_priority(netcatty_ui::overlay::Z_DIALOG_POPOVER),
                 )
             }),
     );
