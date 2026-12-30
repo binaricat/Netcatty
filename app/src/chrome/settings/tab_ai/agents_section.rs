@@ -717,16 +717,24 @@ pub(super) fn render_agents_subtab(
         });
         if view.agent_dialog == Some(key) {
             let body = window.use_keyed_state("agent-dialog-body", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            // A non-tabbable boundary lets GPUI find the last enabled control even as sections expand.
+            let end = window.use_keyed_state("agent-dialog-end", cx, |_, cx| cx.focus_handle()).read(cx).clone();
             dialog = Some(NcDialog::new(SharedString::from(format!("ai-agent-dialog-{key}")), title, &ui)
                 .width(640.).title_prefix(icon()).scroll_within_viewport(32.)
                 .content_padding(4., 20., 20., 20.)
                 .dismiss_on_escape(false)
                 .confirm_keyboard(&view.agent_close, cx.listener({
                     let body = body.clone();
+                    let end = end.clone();
                     move |v, e: &KeyDownEvent, w, cx| {
                         if v.open_select_id.is_some() { return; }
                         if e.keystroke.key == "tab" {
-                            if e.keystroke.modifiers.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
+                            if e.keystroke.modifiers.shift {
+                                if v.agent_close.is_focused(w) { w.focus(&end, cx); }
+                                w.focus_prev(cx);
+                            } else {
+                                w.focus_next(cx);
+                            }
                             if !body.contains_focused(w, cx) { w.focus(&v.agent_close, cx); }
                         } else if v.agent_close.is_focused(w) && matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
                             v.close_agent_dialog(w, cx);
@@ -737,7 +745,8 @@ pub(super) fn render_agents_subtab(
                 }))
                 .on_close(cx.listener(|v, _, w, cx| v.close_agent_dialog(w, cx)))
                 .child(div().debug_selector(|| "ai-agent-details".into()).track_focus(&body)
-                    .child(render_agent_details(view, idx, window, cx))));
+                    .child(render_agent_details(view, idx, window, cx))
+                    .child(div().track_focus(&end).h(px(0.)))));
         }
     }
 

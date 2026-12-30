@@ -183,6 +183,14 @@ fn managed_agent_settings_manual_failure_preserves_saved_command_and_reset_redis
     }));
     assert!(ui.debug_bounds("ai-default-agent").is_some());
     open_agent(&mut ui, "ai-agent-row-copilot");
+    let close = ui.update(|w, cx| w.focused(cx).unwrap());
+    ui.simulate_keystrokes("shift-tab");
+    ui.update(|w, cx| {
+        let path = UiInputRegistry::input(w.window_handle().window_id(), "settings.ai.agent.copilot.path", cx).unwrap();
+        assert!(path.focus_handle(cx).is_focused(w), "reverse wrap should reach the only tab stop in the body");
+    });
+    ui.simulate_keystrokes("tab");
+    ui.update(|w, _| assert!(close.is_focused(w)));
     ui.update(|w, cx| {
         UiInputRegistry::set_value("settings.ai.agent.copilot.path", custom.to_str().unwrap(), w, cx);
         UiInputRegistry::focus("settings.ai.agent.copilot.path", w, cx);
