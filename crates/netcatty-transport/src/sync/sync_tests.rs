@@ -1730,6 +1730,70 @@ mod tests {
         assert!(validate_relative_object_key("nested/blob.json").is_err());
         assert!(validate_relative_object_key("").is_err());
     }
+
+    #[test]
+    fn sibling_webdav_href_normalization_matches_encoded_non_ascii_and_xml_escaped_names() {
+        // Spaces percent-encoded by DAV server vs unencoded configured filename.
+        let xml_spaces = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/vault%20backup.json</D:href></D:response>
+  <D:response><D:href>/dav/vault%20backup.json.ncshard.ai-blob-aaa-11111111.enc.json</D:href></D:response>
+  <D:response><D:href>https://example.invalid/dav/vault%20backup.json.ncshard.config-bbb-22222222.enc.json</D:href></D:response>
+  <D:response><D:href>/dav/vault%20backup.ncvault.json.ncshard.ai-blob-other.enc.json</D:href></D:response>
+</D:multistatus>"#;
+        let matched = parse_webdav_sibling_hrefs(xml_spaces, "dav/vault backup.json", "").unwrap();
+        assert_eq!(
+            matched,
+            vec![
+                "ai-blob-aaa-11111111.enc.json".to_owned(),
+                "config-bbb-22222222.enc.json".to_owned(),
+            ]
+        );
+        // Configured filename already percent-encoded should normalize identically.
+        let matched_pre_encoded =
+            parse_webdav_sibling_hrefs(xml_spaces, "dav/vault%20backup.json", "").unwrap();
+        assert_eq!(matched_pre_encoded, matched);
+
+        // Non-ASCII lowercase percent-encoding + XML-escaped `&amp;` + literal `+`.
+        let xml_unicode = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/%e5%a4%87%e4%bb%bd%20a&amp;b+c.json.ncshard.ai-manifest-ccc-33333333.enc.json</d:href></d:response>
+</d:multistatus>"#;
+        let matched_unicode =
+            parse_webdav_sibling_hrefs(xml_unicode, "dav/备份 a&b+c.json", "").unwrap();
+        assert_eq!(
+            matched_unicode,
+            vec!["ai-manifest-ccc-33333333.enc.json".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn sibling_webdav_put_object_refuses_catch_all_endpoint_without_mutating_backup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let put_seen = std::sync::Arc::new(AtomicBool::new(false));
+        let put_flag = put_seen.clone();
+        // Simulated catch-all endpoint that serves the existing backup on every GET path.
+        let base = spawn_mock_http_server(move |method, _path, _headers, _body| match method.as_str() {
+            "GET" => (200, vec![], b"{\"existing\":\"primary-backup\"}".to_vec()),
+            "PUT" => {
+                put_flag.store(true, Ordering::SeqCst);
+                (200, vec![], vec![])
+            }
+            _ => (405, vec![], vec![]),
+        })
+        .await;
+
+        let dav = WebDavSyncProvider::new(base, "vault.json".into(), None, None).unwrap();
+        let err = dav
+            .put_object("ai-blob-deadbeef-12345678.enc.json", b"{}")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TransportError::Unsupported(_)));
+        assert!(
+            !put_seen.load(Ordering::SeqCst),
+            "must never PUT a shard onto a catch-all WebDAV endpoint that routes unknown paths to the primary backup"
+        );
+    }
 }
 
 #[cfg(test)]

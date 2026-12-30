@@ -489,15 +489,23 @@ impl SyncRuntime {
         // Once per session per provider, perform a best-effort orphan discovery sweep so
         // sibling objects left behind by a previously crashed/killed process enter the
         // 7-day delayed GC ledger cleanly (never deleted immediately).
+        // Wrap in `stop::read` so Stop requests cancel slow paginated listings immediately.
         let needs_sweep = !self.domain_cache.lock().swept_providers.contains(id);
         if needs_sweep {
-            if let Ok(listed) = provider.list_objects("").await {
-                for object_key in listed {
-                    if is_sharded_domain_object_key(&object_key) {
-                        extra_orphans.entry(object_key).or_insert(now_ms);
+            stop::checkpoint()?;
+            match stop::read(provider.list_objects("")).await? {
+                Ok(listed) => {
+                    for object_key in listed {
+                        if is_sharded_domain_object_key(&object_key) {
+                            extra_orphans.entry(object_key).or_insert(now_ms);
+                        }
                     }
+                    self.domain_cache.lock().swept_providers.insert(id.to_owned());
                 }
-                self.domain_cache.lock().swept_providers.insert(id.to_owned());
+                Err(TransportError::Cancelled) => return Err(DomainError::SyncStopped),
+                Err(_) => {
+                    stop::checkpoint()?;
+                }
             }
         }
 
