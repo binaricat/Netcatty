@@ -1,0 +1,86 @@
+[
+  {
+    "name": "dark",
+    "foreground": "#c9d1d9",
+    "background": "#0d1117",
+    "expected": {
+      "borderColor": "#1c2027",
+      "mutedFg": "#747b82",
+      "hoverBg": "#20242a",
+      "chipBg": "#181d23",
+      "chipHoverBg": "#24282e"
+    }
+  },
+  {
+    "name": "light",
+    "foreground": "#24292f",
+    "background": "#f6f8fa",
+    "expected": {
+      "borderColor": "#e5e7ea",
+      "mutedFg": "#83868a",
+      "hoverBg": "#e1e3e6",
+      "chipBg": "#e9ecee",
+      "chipHoverBg": "#dddfe2"
+    }
+  },
+  {
+    "name": "short hex",
+    "foreground": "#ace",
+    "background": "#123",
+    "expected": {
+      "borderColor": "#1d3042",
+      "mutedFg": "#65809a",
+      "hoverBg": "#203346",
+      "chipBg": "#1a2c3e",
+      "chipHoverBg": "#233649"
+    }
+  },
+  {
+    "name": "two translucent colors",
+    "foreground": "#f008",
+    "background": "#00ff0055",
+    "expected": {
+      "borderColor": "#1fe00059",
+      "mutedFg": "#a9560071",
+      "hoverBg": "#26d9005a",
+      "chipBg": "#18e70058",
+      "chipHoverBg": "#2ed1005b"
+    }
+  },
+  {
+    "name": "transparent foreground",
+    "foreground": "#fedcba00",
+    "background": "#12345678",
+    "expected": {
+      "borderColor": "#1234566e",
+      "mutedFg": "#12345636",
+      "hoverBg": "#1234566c",
+      "chipBg": "#12345671",
+      "chipHoverBg": "#1234566a"
+    }
+  },
+  {
+    "name": "transparent background",
+    "foreground": "#fff",
+    "background": "#1230",
+    "expected": {
+      "borderColor": "#ffffff14",
+      "mutedFg": "#ffffff8c",
+      "hoverBg": "#ffffff1a",
+      "chipBg": "#ffffff0f",
+      "chipHoverBg": "#ffffff1f"
+    }
+  },
+  {
+    "name": "fully transparent",
+    "foreground": "#fedcba00",
+    "background": "#12345600",
+    "expected": {
+      "borderColor": "#00000000",
+      "mutedFg": "#00000000",
+      "hoverBg": "#00000000",
+      "chipBg": "#00000000",
+      "chipHoverBg": "#00000000"
+    }
+  }
+]

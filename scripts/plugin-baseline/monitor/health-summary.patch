@@ -1,0 +1,9 @@
+--- a/src/ui/tabs/HealthChecksTab.tsx
++++ b/src/ui/tabs/HealthChecksTab.tsx
+@@ -132,5 +132,5 @@
+             <span className="nm-micro-label">{t('healthChecksTitle')}</span>
+             <span className="nm-micro-val">
+-              {Object.values(results).filter((r) => r.ok).length} / {hostChecks.length} OK
++              {hostChecks.filter((check) => results[check.id]?.ok).length} / {hostChecks.length} OK
+             </span>
+           </div>

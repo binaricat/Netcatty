@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.schedule",
+  "name": "schedule",
+  "displayName": "Independent clocks",
+  "version": "0.1.0",
+  "publisher": "example",
+  "license": "MIT",
+  "engines": { "netcatty": ">=0.0.0", "api": ">=0.2.0 <0.3.0" },
+  "features": { "required": ["views.vault-pages", "views.host-drawn"] },
+  "main": { "browser": "browser.js" },
+  "activationEvents": ["onView:com.example.schedule.a", "onView:com.example.schedule.b"],
+  "permissions": { "required": ["views"] },
+  "contributes": {
+    "views": [
+      { "id": "com.example.schedule.a", "title": "First clock", "location": "vault-page" },
+      { "id": "com.example.schedule.b", "title": "Second clock", "location": "vault-page" }
+    ]
+  }
+}

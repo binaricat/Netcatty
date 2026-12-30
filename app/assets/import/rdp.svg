@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+    
+    <path
+      d="M11 6.5A3.5 3.5 0 0 1 14.5 3h13.75L37 11.75V41.5A3.5 3.5 0 0 1 33.5 45h-19A3.5 3.5 0 0 1 11 41.5v-35Z"
+      fill="#3B82F6"
+      fill-opacity="0.12"
+      stroke="#3B82F6"
+      stroke-width="2"
+      stroke-linejoin="round"
+    />
+    
+    <path
+      d="M28 3.25V10a2 2 0 0 0 2 2h6.75"
+      fill="#3B82F6"
+      fill-opacity="0.2"
+      stroke="#3B82F6"
+      stroke-width="2"
+      stroke-linejoin="round"
+    />
+    
+    <rect
+      x="16.5"
+      y="14.5"
+      width="15"
+      height="10.5"
+      rx="2"
+      fill="#3B82F6"
+      fill-opacity="0.16"
+      stroke="#2563EB"
+      stroke-width="1.75"
+    />
+    <path
+      d="M20.5 18.25h7m-2-2L27.5 18.25L25.5 20.25"
+      stroke="#2563EB"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M27.5 21.5h-7m2-2L20.5 21.5L22.5 23.5"
+      stroke="#2563EB"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M21.5 27.5h5"
+      stroke="#2563EB"
+      stroke-width="1.75"
+      stroke-linecap="round"
+    />
+    
+    <rect x="7" y="30.5" width="34" height="11.5" rx="3.5" fill="#2563EB" />
+    <text
+      x="24"
+      y="38.75"
+      text-anchor="middle"
+      fill="#FFFFFF"
+      font-size="8.5"
+      font-weight="700"
+      font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+      letter-spacing="0.5"
+    >
+      .RDP
+    </text>
+  </svg>

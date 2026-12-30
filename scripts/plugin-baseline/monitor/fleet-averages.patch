@@ -1,0 +1,121 @@
+diff --git a/src/ui/FleetOverview.tsx b/src/ui/FleetOverview.tsx
+--- a/src/ui/FleetOverview.tsx
++++ b/src/ui/FleetOverview.tsx
+@@ -191,9 +191,11 @@
+     let memSum = 0;
+     let memCount = 0;
+     for (const item of enriched) {
+-      if (item.effectiveStatus === 'live') online += 1;
+       if (item.health.level === 'warning') warnings += 1;
+       if (item.health.level === 'critical' || item.health.level === 'offline') critical += 1;
++      // Keep cached charts and alerts, but average only the hosts counted as online.
++      if (item.effectiveStatus !== 'live') continue;
++      online += 1;
+       const cpu = item.state?.stats?.cpu;
+       if (typeof cpu === 'number' && Number.isFinite(cpu)) {
+         cpuSum += cpu;
+diff --git a/tests/ui.test.tsx b/tests/ui.test.tsx
+--- a/tests/ui.test.tsx
++++ b/tests/ui.test.tsx
+@@ -115,12 +115,13 @@
+   async saveStorage() {},
+ };
+ 
+-test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, and Remove Host on Cards', () => {
+-  const html = renderToStaticMarkup(
++function renderFleetCard(state: HostRuntimeState, now = Date.now()) {
++  return renderToStaticMarkup(
+     <FleetOverview
+       panel={samplePanel}
+       hosts={[sampleHost]}
+-      runtimeHosts={{ hb_prod_1: sampleState }}
++      runtimeHosts={{ hb_prod_1: state }}
++      now={now}
+       pinnedHostIds={new Set(['hb_prod_1'])}
+       hiddenColumns={[]}
+       thresholds={DEFAULT_ALERT_THRESHOLDS}
+@@ -142,6 +143,25 @@
+       onExportSnapshot={() => {}}
+     />,
+   );
++}
++
++test('Fleet averages exclude expired and unavailable samples but keep history', () => {
++  const updatedAt = 100_000;
++  const summary = (status: HostRuntimeState['status'], age: number) => {
++    const html = renderFleetCard({ ...sampleState, status, updatedAt }, updatedAt + age);
++    const values = [...html.matchAll(/<span class="nm-kpi-value[^"]*"[^>]*>([^<]+)<\/span>/g)].map(m => m[1]);
++    assert.match(html, /data-plugin-widget="metric-chart"/);
++    return [values[1], values[4], values[5]];
++  };
++  assert.deepEqual(summary('live', 12_500), ['1', '41.0%', '61.0%']);
++  assert.deepEqual(summary('live', 12_501), ['0', '--', '--']);
++  for (const status of ['error', 'offline', 'login', 'unsupported', 'connecting', 'disconnected', 'queued', 'idle'] as const) {
++    assert.deepEqual(summary(status, 0), ['0', '--', '--'], status);
++  }
++});
++
++test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, and Remove Host on Cards', () => {
++  const html = renderFleetCard(sampleState);
+   assert.doesNotMatch(html, /<svg\b|<canvas\b/i, 'Plugin markup must never emit inline <svg> or <canvas>');
+   assert.match(html, /data-plugin-widget="metric-chart"/);
+   assert.match(html, /title="Remove Host"/);
+diff --git a/src/domain/parsers.ts b/src/domain/parsers.ts
+--- a/src/domain/parsers.ts
++++ b/src/domain/parsers.ts
+@@ -168,12 +168,13 @@
+ ): PrimaryStatsParseResult | PrimaryStatsParseError {
+   const now = options.now ?? Date.now();
+   let combined = String(rawStdout || '').trim().replace(/^NC_LATENCY_MARK\|?/, '');
++  // A cached disk sample cannot replace a missing primary SSH response.
++  if (!combined) {
++    return { ok: false, error: 'Empty telemetry response' };
++  }
+   if (options.linuxDiskStdout) {
+     const diskTrim = String(options.linuxDiskStdout).trim();
+     if (diskTrim) combined = `${combined}|${diskTrim}`;
+-  }
+-  if (!combined) {
+-    return { ok: false, error: 'Empty telemetry response' };
+   }
+   if (combined.startsWith('UNSUPPORTED_OS:')) {
+     return {
+diff --git a/tests/engine.test.ts b/tests/engine.test.ts
+--- a/tests/engine.test.ts
++++ b/tests/engine.test.ts
+@@ -351,3 +351,35 @@
+     engine.dispose();
+   }
+ });
++
++test('empty replies from a known Linux host retry without a Windows probe', async () => {
++  let probes = 0;
++  let empty = false;
++  const bridge = createMockBridge((cmd) => {
++    if (cmd.includes('powershell')) probes++;
++    if (cmd.includes('DISKS:$disks')) return { stdout: 'DISKS:/:40.0:100.0:40:fs=ext4:/dev/sda1' };
++    if (!empty && cmd.includes('OSFAM:linux')) {
++      return { stdout: 'OSFAM:linux|CPURAW:1000 500 4 0|CORES:4|MEMINFO:8192 2048 256 1024 1024 1024 2048 512 4096|HOST:node-1|OS:Debian 12|UPTIME:5000' };
++    }
++    return { stdout: '' };
++  });
++  const engine = new MonitorEngine(bridge);
++  const host = { hostId: 'node', hostBindingToken: 'node', label: 'Node', hostname: '10.0.0.10' };
++  const status = async () => {
++    await new Promise((resolve) => setTimeout(resolve, 30));
++    return engine.getSnapshot().hosts.node?.status;
++  };
++  try {
++    engine.reconcileHosts([host], { running: true, interval: 60 });
++    assert.equal(await status(), 'live');
++    empty = true;
++    engine.refreshAllNow();
++    assert.equal(await status(), 'error');
++    assert.equal(probes, 0);
++    empty = false;
++    engine.refreshAllNow();
++    assert.equal(await status(), 'live');
++  } finally {
++    engine.dispose();
++  }
++});

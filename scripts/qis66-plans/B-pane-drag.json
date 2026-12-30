@@ -1,0 +1,35 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "click", "at": [287, 22], "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 3.0,
+   "path": [{"to": [1390, 468]}]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "B0-workspace"},
+  {"op": "eval", "save": "B0-state", "file": "scripts/qis66-plans/state.js"},
+
+  {"op": "drag", "from": {"sel": "[data-terminal-detach-drag-handle]", "near": [14, 50]}, "steps": 3, "release": true, "wait": 2.5,
+   "path": [
+     {"to": [17, 50], "settle": 0.4, "mid": [{"op": "eval", "save": "B1-below-threshold", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [20, 50], "settle": 0.4, "mid": [{"op": "eval", "save": "B1-above-threshold", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1390, 468], "steps": 12, "mid": [{"op": "shot", "name": "B2-mid-right"}, {"op": "eval", "save": "B2-mid-right", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [710, 468], "steps": 8, "mid": [{"op": "eval", "save": "B2-mid-left", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1050, 890], "steps": 8, "mid": [{"op": "eval", "save": "B2-mid-bottom", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1050, 468], "steps": 8, "mid": [{"op": "eval", "save": "B2-mid-center", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [350, 468], "steps": 10, "mid": [{"op": "shot", "name": "B2-mid-self"}, {"op": "eval", "save": "B2-mid-self", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1050, 46], "steps": 12, "mid": [{"op": "shot", "name": "B2-mid-top"}, {"op": "eval", "save": "B2-mid-top", "file": "scripts/qis66-plans/state.js"}]}
+   ]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "B3-after-rearrange-top"},
+  {"op": "eval", "save": "B3-state", "file": "scripts/qis66-plans/state.js"},
+
+  {"op": "drag", "from": {"sel": "[data-terminal-detach-drag-handle]", "near": [14, 50]}, "steps": 12, "release": true, "wait": 2.5,
+   "path": [
+     {"to": [700, 20], "mid": [{"op": "shot", "name": "B4-mid-topbar"}, {"op": "eval", "save": "B4-mid-topbar", "file": "scripts/qis66-plans/state.js"}]}
+   ]},
+  {"op": "park", "wait": 1.5},
+  {"op": "shot", "name": "B5-after-detach"},
+  {"op": "eval", "save": "B5-state", "file": "scripts/qis66-plans/state.js"}
+]

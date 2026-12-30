@@ -1,0 +1,115 @@
+[
+  {
+    "label": "Relay",
+    "hostname": "2001:db8::8",
+    "username": "ops",
+    "tags": [],
+    "os": "linux",
+    "id": "jump",
+    "port": 2222,
+    "protocol": "ssh"
+  },
+  {
+    "label": "=示例",
+    "hostname": "commit.invalid",
+    "username": "staff",
+    "tags": [
+      "甲",
+      "beta"
+    ],
+    "os": "linux",
+    "id": "work",
+    "protocol": "ssh",
+    "group": "Ops/日班",
+    "notes": "line one, quoted \"word\"\r\nline two",
+    "password": "+fixture only",
+    "identityFilePaths": [
+      "=path with spaces"
+    ],
+    "hostChain": {
+      "hostIds": [
+        "jump"
+      ]
+    },
+    "sshInputCompatibility": false,
+    "proxyConfig": {
+      "type": "socks5",
+      "host": "2001:db8::4",
+      "port": 1080,
+      "username": "a@b",
+      "password": "p:?"
+    }
+  },
+  {
+    "label": "Custom Shell",
+    "hostname": "localhost",
+    "username": "",
+    "tags": [],
+    "os": "macos",
+    "id": "local",
+    "protocol": "local",
+    "localShell": "/bin/bash",
+    "localShellArgs": [
+      "--norc",
+      "-i"
+    ],
+    "localShellName": "Work Shell",
+    "localShellIcon": "bash",
+    "localStartDir": "/tmp/with space"
+  },
+  {
+    "label": "Desktop",
+    "hostname": "rdp.invalid",
+    "username": "demo",
+    "tags": [],
+    "os": "linux",
+    "id": "rdp",
+    "protocol": "rdp",
+    "rdpConfig": {
+      "port": 3398,
+      "domain": "LAB"
+    }
+  },
+  {
+    "label": "Desk",
+    "hostname": "vnc.invalid",
+    "username": "",
+    "tags": [],
+    "os": "linux",
+    "id": "vnc",
+    "protocol": "vnc",
+    "vncConfig": {
+      "port": 5902
+    }
+  },
+  {
+    "label": "Switch",
+    "hostname": "device.invalid",
+    "username": "ssh-account",
+    "tags": [],
+    "os": "linux",
+    "id": "telnet",
+    "protocol": "telnet",
+    "port": 1234,
+    "telnetPort": 23,
+    "telnetUsername": "console"
+  },
+  {
+    "label": "Serial never exported",
+    "hostname": "device",
+    "username": "",
+    "tags": [],
+    "os": "linux",
+    "id": "serial",
+    "protocol": "serial"
+  },
+  {
+    "label": "Plugin never exported",
+    "hostname": "plugin.invalid",
+    "username": "",
+    "tags": [],
+    "os": "linux",
+    "id": "plugin",
+    "protocol": "plugin:com.example.transport.connection"
+  }
+]

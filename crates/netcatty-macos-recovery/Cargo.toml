@@ -1,0 +1,25 @@
+[package]
+name = "netcatty-macos-recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Independent macOS Netcatty update and recovery launcher."
+
+[[bin]]
+name = "macos_recovery"
+path = "src/main.rs"
+
+# Keep the installer independent of the GPUI application's dependency graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+dirs.workspace = true
+# The former app graph implicitly enabled flate2's decompression backend.
+flate2.workspace = true
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSView", "NSGraphics"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry", "NSString"] }
+sha2.workspace = true
+tempfile = "3"
+zip.workspace = true

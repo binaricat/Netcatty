@@ -27,10 +27,10 @@ N/A
 
 ## Testing
 
-- [ ] I have tested these changes locally (`npm run dev`)
-- [ ] Linting passes (`npm run lint`)
-- [ ] Tests pass (`npm test`)
-- [ ] Generated capability tool specs are updated when applicable (`npm run generate:capability-tools`)
+- [ ] Native build checked on the listed platforms
+- [ ] Relevant Cargo tests pass
+- [ ] Plugin tests pass (`npm test`)
+- [ ] Packaging or migration changes include artifact and recovery checks
 - [ ] No new console errors or warnings, if this affects app behavior
 
 ## Checklist

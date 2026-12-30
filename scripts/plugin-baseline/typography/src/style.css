@@ -1,0 +1,40 @@
+section { width:100%; height:100%; background-color:#fff; color:#000; font-size:22px; line-height:36px; }
+.gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(184px,1fr)); gap:8px; }
+.photo, aside { height:32px; background-color:#0948b2; }
+aside { background-color:#ff2255; }
+.before aside { grid-column:1/-1; }
+.word, .listing, .row { height:36px; white-space:nowrap; }
+.before .word { font-style:italic; }
+.before .listing { text-decoration:line-through; }
+.row { display:flex; align-items:center; }
+.before .row { font-variant-numeric:tabular-nums; }
+.marker { width:12px; height:12px; background-color:#00cc44; }
+.frame { height:112px; }
+button { width:120px; height:36px; display:block; border:0; background-color:#fff; font:inherit; padding:0; }
+input { display:block; width:280px; height:32px; padding:0; border:0; background-color:#fff; color:#000; font-size:12px; }
+input::placeholder { color:#444; }
+input[type="search"] { width:202px; }
+
+.strip { display:flex; align-items:center; width:216px; height:32px; }
+.fixed { width:80px; flex-shrink:0; }
+.slot { position:relative; display:flex; align-items:center; padding:0 4px; }
+.decoration { position:absolute; width:14px; height:10px; background-color:#1177ee; }
+.slot input { width:164px; min-width:0; }
+.edge { width:8px; height:20px; background-color:#0cbd55; flex-shrink:0; }
+.after .slot { min-width:0; }
+.track { width:240px; height:24px; }
+.fill { background-color:#11b163; }
+table { width:316px; border-collapse:separate; border-spacing:4px 7px; }
+.after table { border-spacing:0; width:300px; }
+th, td { background-color:#bd21cc; height:12px; padding:0; }
+
+.checks { display:flex; gap:12px; }
+.checks div { display:flex; flex-direction:column; gap:6px; }
+input[type=checkbox] { margin:0; }
+input[type=checkbox].violet { accent-color:#8055d5; }
+input[type=checkbox].bright { accent-color:#ffff00; }
+.size-13 input { width:13px; height:13px; }
+.size-14 input { width:14px; height:14px; }
+.size-16 input { width:16px; height:16px; }
+.size-20 input { width:20px; height:20px; }
+.size-50 input { width:50px; height:50px; }

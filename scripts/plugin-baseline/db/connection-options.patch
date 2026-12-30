@@ -1,0 +1,249 @@
+diff --git a/src/ui/storage.ts b/src/ui/storage.ts
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -15,4 +15,5 @@
+ const BI_DASHBOARD_PREFIX = 'netcatty.database.bi.dashboards.v1.';
+ const SECRET_PREFIX = 'netcatty.database.password.v1.';
++const API_KEY_PREFIX = 'netcatty.database.token.v1.';
+ const MAX_HISTORY = 200;
+ const MAX_BI_CARDS = 24;
+@@ -41,8 +42,30 @@
+     // Strip any ephemeral handles and all `undefined` properties before storing over wire IPC.
+     const clean = connections.map((c) => {
+-      const { sqliteFileHandleId: _ephemeral, ...rest } = c;
++      const { apiKey: _token, sqliteFileHandleId: _ephemeral, ...rest } = c;
+       return rest;
+     });
+     await this.context.storage.set(CONNECTIONS_KEY, toWireJson(clean));
++  }
++
++  async saveApiKey(conn: SavedConnection): Promise<SavedConnection> {
++    const { apiKey, ...rest } = conn;
++    if (apiKey === undefined) return rest;
++    const secrets = this.context.secrets;
++    if (!secrets) throw new Error('Secret storage unavailable');
++    const key = API_KEY_PREFIX + conn.id;
++    if (apiKey) await secrets.set(key, apiKey);
++    else if (conn.hasApiKey) await secrets.delete(key);
++    return { ...rest, hasApiKey: Boolean(apiKey) };
++  }
++
++  async readApiKey(conn: SavedConnection): Promise<string | undefined> {
++    if (conn.apiKey !== undefined || !conn.hasApiKey) return conn.apiKey || undefined;
++    const secrets = this.context.secrets;
++    const key = API_KEY_PREFIX + conn.id;
++    const value = secrets?.getPlaintext
++      ? await secrets.getPlaintext(key)
++      : await secrets?.readOwn?.(key);
++    if (!value) throw new Error('Saved API key unavailable');
++    return value;
+   }
+ 
+@@ -193,4 +216,14 @@
+     }
+   }
++}
++
++export function connectionOptions(raw: Record<string, unknown>): Partial<SavedConnection> {
++  const result: Partial<SavedConnection> = {};
++  for (const key of ['org', 'namespace', 'region', 'accountId', 'warehouseId', 'vhost', 'variant'] as const) {
++    const value = raw[key];
++    if (typeof value === 'string') result[key] = value;
++  }
++  if (raw.protocol === 'bolt' || raw.protocol === 'http') result.protocol = raw.protocol;
++  return result;
+ }
+ 
+@@ -216,4 +249,6 @@
+     redisDb: typeof raw.redisDb === 'number' ? raw.redisDb : 0,
+     authSource: String(raw.authSource ?? 'admin'),
++    ...connectionOptions(raw),
++    ...(raw.hasApiKey === true ? { hasApiKey: true } : {}),
+     httpPath: String(raw.httpPath ?? '/'),
+     sqliteMode: (typeof raw.sqliteMode === 'string' ? raw.sqliteMode : 'demo') as SavedConnection['sqliteMode'],
+diff --git a/src/ui/connectionTransfer.ts b/src/ui/connectionTransfer.ts
+--- a/src/ui/connectionTransfer.ts
++++ b/src/ui/connectionTransfer.ts
+@@ -6,4 +6,5 @@
+ import type { DriverId } from '../driverRegistry';
+ import { driverById } from '../driverRegistry';
++import { connectionOptions } from './storage';
+ import { makeDefaultConnection } from './sessionManager';
+ import type { SavedConnection } from './types';
+@@ -13,5 +14,5 @@
+   version: 1;
+   exportedAt: string;
+-  connections: Array<Omit<SavedConnection, 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
++  connections: Array<Omit<SavedConnection, 'hasApiKey' | 'apiKey' | 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
+ }
+ 
+@@ -22,5 +23,5 @@
+     exportedAt: new Date().toISOString(),
+     connections: connections.map((c) => {
+-      const { sqliteFileHandleId: _ignored, sqliteFileBindingToken: _ignoredBinding, ...rest } = c;
++      const { hasApiKey: _hasKey, apiKey: _key, sqliteFileHandleId: _ignored, sqliteFileBindingToken: _ignoredBinding, ...rest } = c;
+       return {
+         ...rest,
+@@ -92,4 +93,5 @@
+         redisDb: typeof obj.redisDb === 'number' ? obj.redisDb : base.redisDb,
+         authSource: typeof obj.authSource === 'string' ? obj.authSource : base.authSource,
++        ...connectionOptions(obj),
+         httpPath: typeof obj.httpPath === 'string' ? obj.httpPath : base.httpPath,
+         sqliteMode: (typeof obj.sqliteMode === 'string' ? obj.sqliteMode : base.sqliteMode) as SavedConnection['sqliteMode'],
+diff --git a/src/ui/sessionManager.ts b/src/ui/sessionManager.ts
+--- a/src/ui/sessionManager.ts
++++ b/src/ui/sessionManager.ts
+@@ -4,4 +4,5 @@
+  */
+ 
++import { WorkbenchStorage } from './storage';
+ import type { PluginContext } from '@netcatty/plugin-sdk';
+ import type { PluginCodeEditorCompletionSchema } from '@netcatty/plugin-sdk/host-react';
+@@ -245,6 +246,7 @@
+     };
+   }
++  const apiKey = await new WorkbenchStorage(context).readApiKey(conn);
++  const config = buildDriverConfig({ ...conn, apiKey }, password, sqliteBytes);
+   const driver = await createDriverAsync(conn.engine);
+-  const config = buildDriverConfig(conn, password, sqliteBytes);
+   const transport = createWorkbenchTransport(context.network, {
+     sshTunnel: config.sshTunnel,
+@@ -284,6 +286,7 @@
+     throw new Error(`${label} is not supported in this build (no packaged runtime driver).`);
+   }
++  const apiKey = await new WorkbenchStorage(context).readApiKey(conn);
++  const config = buildDriverConfig({ ...conn, apiKey }, password, sqliteBytes);
+   const driver = await createDriverAsync(conn.engine);
+-  const config = buildDriverConfig(conn, password, sqliteBytes);
+   const transport = createWorkbenchTransport(context.network, {
+     sshTunnel: config.sshTunnel,
+diff --git a/src/ui/DatabaseWorkbench.tsx b/src/ui/DatabaseWorkbench.tsx
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -1835,4 +1835,5 @@
+         throw new Error('Disconnect before changing the SQLite source.');
+       }
++      if (conn.apiKey !== undefined) conn = await storage.saveApiKey(conn);
+       let hasPassword = conn.hasPassword;
+       if (password !== undefined) {
+@@ -3667,4 +3668,6 @@
+                   name: `${conn.name} (Copy)`,
+                   hasPassword: false,
++                  apiKey: undefined,
++                  hasApiKey: false,
+                   sqliteFileHandleId: undefined,
+                   sshTunnel: { ...conn.sshTunnel, hostBindingToken: undefined },
+@@ -3683,4 +3686,5 @@
+                 }
+                 clearSqliteRuntimeCache(conn.id);
++                if (conn.hasApiKey) await storage.saveApiKey({ ...conn, apiKey: '' });
+                 await storage.deletePassword(conn.id);
+                 await storage.deleteTabDrafts(conn.id);
+diff --git a/src/ui/types.ts b/src/ui/types.ts
+--- a/src/ui/types.ts
++++ b/src/ui/types.ts
+@@ -114,4 +114,5 @@
+   /** Optional API key / token stored in secret or inline config (InfluxDB, Qdrant, Turso, Meilisearch, Consul). */
+   apiKey?: string;
++  hasApiKey?: boolean;
+   /** Optional organization / tenant (InfluxDB v2, ChromaDB). */
+   org?: string;
+diff --git a/src/ui/viewOpen.ts b/src/ui/viewOpen.ts
+--- a/src/ui/viewOpen.ts
++++ b/src/ui/viewOpen.ts
+@@ -143,4 +143,5 @@
+ ): Promise<SavedConnection> {
+   const existing = await storage.loadConnections();
++  if (conn.apiKey !== undefined) conn = await storage.saveApiKey(conn);
+   let hasPassword = conn.hasPassword;
+   if (password !== undefined) {
+diff --git a/src/ui/components/ConnectionDrawer.tsx b/src/ui/components/ConnectionDrawer.tsx
+--- a/src/ui/components/ConnectionDrawer.tsx
++++ b/src/ui/components/ConnectionDrawer.tsx
+@@ -764,8 +764,11 @@
+                     type="password"
+                     className="ndb-mono"
+-                    placeholder="Optional bearer token or API key"
++                    placeholder={draft.hasApiKey && draft.apiKey === undefined ? t('Saved API key') : 'Optional bearer token or API key'}
+                     value={draft.apiKey ?? ''}
+                     onChange={(e) => setDraft({ ...draft, apiKey: e.currentTarget.value })}
+                   />
++                  {draft.hasApiKey && draft.apiKey === undefined && (
++                    <button type="button" onClick={() => setDraft({ ...draft, apiKey: '' })}>{t('Clear')}</button>
++                  )}
+                 </label>
+               )}
+diff --git a/tests/connectionRoundtrip.test.ts b/tests/connectionRoundtrip.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/connectionRoundtrip.test.ts
+@@ -0,0 +1,69 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { WorkbenchStorage } from '../src/ui/storage';
++import { exportConnectionsJson, importConnectionsJson } from '../src/ui/connectionTransfer';
++import { makeDefaultConnection } from '../src/ui/sessionManager';
++
++const fields = {
++  org: '数据组', namespace: 'tenant-a', region: 'eu-west-1', accountId: '0012',
++  warehouseId: 'wh1', vhost: '/dev', variant: 'kingbase-pg', protocol: 'http',
++} as const;
++
++test('extended connection fields survive reopening and native JSON transfer', async () => {
++  let wire = '';
++  const context = { storage: {
++    set: async (_key: string, value: unknown) => { wire = JSON.stringify(value); },
++    get: async () => JSON.parse(wire),
++  } } as unknown as PluginContext;
++  await new WorkbenchStorage(context).saveConnections([{ ...makeDefaultConnection('neo4j'), ...fields }]);
++  const [loaded] = await new WorkbenchStorage(context).loadConnections();
++  const [imported] = importConnectionsJson(exportConnectionsJson([loaded]));
++  for (const row of [loaded, imported]) {
++    for (const key of Object.keys(fields) as Array<keyof typeof fields>) assert.equal(row[key], fields[key], key);
++  }
++  wire = JSON.stringify([{ ...loaded, org: {}, protocol: 'unrecognized' }]);
++  for (const row of [...await new WorkbenchStorage(context).loadConnections(), ...importConnectionsJson(wire)]) {
++    assert.equal(row.org, undefined);
++    assert.ok(row.protocol === undefined || row.protocol === 'bolt');
++  }
++});
++
++test('connection exports omit API keys and imports ignore inline keys', () => {
++  const row = { ...makeDefaultConnection('influxdb'), apiKey: 'fixture-only' };
++  assert.ok(!exportConnectionsJson([row]).includes('fixture-only'));
++  assert.equal(importConnectionsJson(JSON.stringify([row]))[0].apiKey, undefined);
++});
++
++test('API keys stay in plugin secrets through reopen, replacement, denial and deletion', async () => {
++  const secrets = new Map<string, string>();
++  let wire = '';
++  const context = {
++    storage: {
++      set: async (_key: string, value: unknown) => { wire = JSON.stringify(value); },
++      get: async () => JSON.parse(wire),
++    },
++    secrets: {
++      set: async (id: string, value: string) => { secrets.set(id, value); },
++      getPlaintext: async (id: string) => secrets.get(id),
++      delete: async (id: string) => { secrets.delete(id); },
++    },
++  } as unknown as PluginContext;
++  const store = new WorkbenchStorage(context);
++  const row = await store.saveApiKey({ ...makeDefaultConnection('influxdb'), apiKey: 'fixture-only' });
++  await store.saveConnections([row, { ...row, id: 'other', apiKey: 'fixture-other' }]);
++  assert.ok(!wire.includes('fixture-'));
++  assert.ok(!exportConnectionsJson([row]).includes('hasApiKey'));
++  const reopened = new WorkbenchStorage(context);
++  const [saved, other] = await reopened.loadConnections();
++  assert.equal(await reopened.readApiKey(saved), 'fixture-only');
++  await assert.rejects(reopened.readApiKey(other), /unavailable/);
++  const denied = new WorkbenchStorage({} as PluginContext);
++  await assert.rejects(denied.readApiKey(saved), /unavailable/);
++  await assert.rejects(denied.saveApiKey({ ...saved, apiKey: 'new' }), /unavailable/);
++  await reopened.saveApiKey({ ...saved, apiKey: 'new' });
++  assert.equal(await reopened.readApiKey(saved), 'new');
++  const cleared = await reopened.saveApiKey({ ...saved, apiKey: '' });
++  assert.equal(await reopened.readApiKey(cleared), undefined);
++  assert.equal(secrets.size, 0);
++});

@@ -1,0 +1,39 @@
+[package]
+name = "ironrdp-connector"
+version = "0.12.0"
+readme = "README.md"
+description = "State machines to drive an RDP connection sequence"
+edition.workspace = true
+rust-version = "1.94"
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[features]
+default = []
+qoi = ["ironrdp-pdu/qoi"]
+qoiz = ["ironrdp-pdu/qoiz"]
+
+[dependencies]
+ironrdp-svc = { path = "../ironrdp-svc", version = "0.10" } # public
+ironrdp-core = { path = "../ironrdp-core", version = "0.3" } # public
+ironrdp-error = { path = "../ironrdp-error", version = "0.2" } # public
+ironrdp-pdu = { path = "../ironrdp-pdu", version = "0.11", features = ["std"] } # public
+sspi = { version = "0.23", features = ["scard"] } # public
+url = "2.5" # public
+rand = { version = "0.9", features = ["std"] } # TODO: dependency injection?
+tracing = { version = "0.1", features = ["log"] }
+picky-asn1-der = "0.5"
+picky-asn1-x509 = "0.15"
+picky = "=7.0.0-rc.26" # FIXME: We are pinning with = because the candidate version number counts as the minor number by Cargo, and will be automatically bumped in the Cargo.lock.
+serde_json = "1"
+
+[lints]
+workspace = true

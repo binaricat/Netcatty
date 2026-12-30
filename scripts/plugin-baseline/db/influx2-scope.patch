@@ -1,0 +1,58 @@
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -895,7 +895,11 @@
+     // reporting success for a saved or newly entered v2 credential.
+     if (!config.apiKey && !config.password) return;
+     const org = config.org ? `&org=${encodeURIComponent(config.org)}` : '';
+-    const resp = await sendHttpRequest(transport, endpoint, `/api/v2/buckets?limit=1${org}`, {
++    // A scoped token can receive HTTP 200 with no visible rows. Influx
++    // applies the page limit before filtering inaccessible buckets.
++    const bucket = config.database;
++    const name = bucket ? `&name=${encodeURIComponent(bucket)}` : '';
++    const resp = await sendHttpRequest(transport, endpoint, `/api/v2/buckets?limit=1${org}${name}`, {
+       method: 'GET', headers: this.buildInfluxHeaders(2), timeoutMs: config.timeoutMs ?? 15000,
+     });
+     if (resp.status === 401 || resp.status === 403) {
+@@ -903,6 +907,12 @@
+     }
+     if (resp.status < 200 || resp.status >= 300) {
+       throw new Error(`InfluxDB bucket lookup failed (HTTP ${resp.status})`);
++    }
++    if (bucket) {
++      const result = decodeResponseJson<{ buckets?: Array<{ name?: string }> }>(resp);
++      if (!Array.isArray(result?.buckets) || !result.buckets.some(item => item?.name === bucket)) {
++        throw new Error('InfluxDB bucket not found or not accessible');
++      }
+     }
+   }
+ 
+--- a/tests/drivers/httpEnginesDriver.test.ts
++++ b/tests/drivers/httpEnginesDriver.test.ts
+@@ -1524,3 +1524,27 @@
+   await assert.rejects(driver.connect(config, transport), /authorization failed/);
+   assert.equal(driver.connected, false);
+ });
++
++test('InfluxDB 2 verifies the named bucket for a scoped reader even when list returns 200', async () => {
++  const config = { engine: 'influxdb' as const, host: 'fixture.invalid', org: 'team & lab',
++    database: '传感器 & temp', apiKey: 'reader' };
++  let buckets: { name: string }[] = [];
++  const { transport } = createMockHttpTransport(req => {
++    if (req.path === '/health') return { json: { version: '2.7.11' } };
++    assert.equal(req.headers.authorization, 'Token reader');
++    assert.equal(req.path, '/api/v2/buckets?limit=1&org=team%20%26%20lab&name=' + encodeURIComponent(config.database));
++    return { json: { buckets } };
++  });
++  const driver = new HttpSqlDriver('influxdb');
++  for (const result of [[], [{ name: 'unrelated' }]]) {
++    buckets = result;
++    await assert.rejects(driver.connect(config, transport), /bucket not found or not accessible/);
++    assert.equal(driver.connected, false);
++  }
++  buckets = [{ name: config.database }];
++  await driver.connect(config, transport);
++  assert.equal((await driver.testConnection()).ok, true);
++  buckets = [];
++  assert.equal((await driver.testConnection()).ok, false);
++  await driver.close();
++});

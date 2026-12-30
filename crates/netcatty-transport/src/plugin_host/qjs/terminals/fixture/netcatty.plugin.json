@@ -1,0 +1,80 @@
+{
+  "manifestVersion": 1,
+  "name": "terminals",
+  "id": "example.terminals",
+  "version": "1.0.0",
+  "publisher": "Example",
+  "displayName": "Terminal and workspace fixture",
+  "engines": {"api": ">=0.1.0-internal.1 <0.2.0", "netcatty": ">=0.0.0"},
+  "main": {"browser": "main.js"},
+  "activationEvents": [
+    "onCommand:example.terminals.listSessions",
+    "onCommand:example.terminals.readScreen",
+    "onCommand:example.terminals.sendInput",
+    "onCommand:example.terminals.openLocal",
+    "onCommand:example.terminals.listTabs",
+    "onCommand:example.terminals.focusTab",
+    "onCommand:example.terminals.flow",
+    "onCommand:example.terminals.send",
+    "onCommand:example.terminals.verify",
+    "onCommand:example.terminals.focusSession",
+    "onCommand:example.terminals.focusUnknown",
+    "onCommand:example.terminals.focusMember",
+    "onCommand:example.terminals.focusWorkspace",
+    "onCommand:example.terminals.focusLog",
+    "onCommand:example.terminals.readMember",
+    "onCommand:example.terminals.readUnknown",
+    "onCommand:example.terminals.readLog",
+    "onCommand:example.terminals.tabOnly"
+  ],
+  "features": {"required": ["terminal.session-control", "workspace.tabs"]},
+  "permissions": {
+    "required": [
+      "commands",
+      "terminal.metadata",
+      "terminal.output",
+      "terminal.input",
+      "ui.interact",
+      "workspace.read",
+      "workspace.navigate"
+    ]
+  },
+  "contributes": {
+    "keybindings": [
+      {"key": "Ctrl+Shift+U", "command": "example.terminals.flow"},
+      {"key": "Ctrl+Shift+V", "command": "example.terminals.send"},
+      {"key": "Ctrl+Shift+W", "command": "example.terminals.verify"},
+      {"key": "Ctrl+Shift+X", "command": "example.terminals.openLocal"},
+      {"key": "Ctrl+Shift+Y", "command": "example.terminals.listTabs"},
+      {"key": "Ctrl+Shift+Z", "command": "example.terminals.focusSession"},
+      {"key": "Ctrl+Shift+T", "command": "example.terminals.focusUnknown"},
+      {"key": "Ctrl+Shift+M", "command": "example.terminals.focusMember"},
+      {"key": "Ctrl+Shift+N", "command": "example.terminals.focusWorkspace"},
+      {"key": "Ctrl+Shift+L", "command": "example.terminals.focusLog"},
+      {"key": "Ctrl+Shift+R", "command": "example.terminals.readMember"},
+      {"key": "Ctrl+Shift+Q", "command": "example.terminals.readUnknown"},
+      {"key": "Ctrl+Shift+G", "command": "example.terminals.readLog"},
+      {"key": "Ctrl+Shift+B", "command": "example.terminals.tabOnly"}
+    ],
+    "commands": [
+      {"id": "example.terminals.listSessions", "title": "List terminal sessions"},
+      {"id": "example.terminals.readScreen", "title": "Read one terminal screen"},
+      {"id": "example.terminals.sendInput", "title": "Send input to one terminal"},
+      {"id": "example.terminals.openLocal", "title": "Open a local terminal"},
+      {"id": "example.terminals.listTabs", "title": "List open tabs"},
+      {"id": "example.terminals.focusTab", "title": "Focus one tab"},
+      {"id": "example.terminals.flow", "title": "List, read, list tabs and focus the vault"},
+      {"id": "example.terminals.send", "title": "Send one marker line to a local terminal"},
+      {"id": "example.terminals.verify", "title": "Read back one local terminal screen"},
+      {"id": "example.terminals.focusSession", "title": "Focus the first local session tab"},
+      {"id": "example.terminals.focusUnknown", "title": "Focus a tab that does not exist"},
+      {"id": "example.terminals.focusMember", "title": "Focus a workspace through one member session"},
+      {"id": "example.terminals.focusWorkspace", "title": "Focus an explicit workspace"},
+      {"id": "example.terminals.focusLog", "title": "Focus the first log tab"},
+      {"id": "example.terminals.readMember", "title": "Read three rows of a workspace session"},
+      {"id": "example.terminals.readUnknown", "title": "Read a session that does not exist"},
+      {"id": "example.terminals.readLog", "title": "Read a log tab as if it were a session"},
+      {"id": "example.terminals.tabOnly", "title": "Read and write a session without a terminal"}
+    ]
+  }
+}

@@ -1,0 +1,99 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -49,7 +49,7 @@
+ import { classifySqlRisk, evaluateExplainRiskGuard } from '../sql/riskClassifier';
+ import { formatSql } from '../sql/formatter';
+ import { extractSqlParameters } from '../sql/parameters';
+-import { exportConnectionsJson, importConnectionsJson } from './connectionTransfer';
++import { connectionImportKey, exportConnectionsJson, importConnectionsJson } from './connectionTransfer';
+ import { hasPendingGridEdits, pushGridUndo, redoGridEdit, undoGridEdit } from './gridHistory';
+ import { createUiTranslator } from './i18n';
+ import {
+@@ -2004,13 +2004,9 @@
+         notify('warning', 'No valid connections found in file');
+         return;
+       }
+-      // Names and IPv6 hosts both contain colons. Preserve the existing
+-      // four-field identity without relying on a delimiter. First row wins.
+-      const identity = (row: SavedConnection) =>
+-        JSON.stringify([row.engine, row.name, row.host, row.port]);
+-      const seen = new Set(connectionsRef.current.map(identity));
++      const seen = new Set(connectionsRef.current.map(connectionImportKey));
+       const toAdd = parsed.filter(row => {
+-        const key = identity(row);
++        const key = connectionImportKey(row);
+         if (seen.has(key)) return false;
+         seen.add(key);
+         return true;
+--- a/src/ui/connectionTransfer.ts
++++ b/src/ui/connectionTransfer.ts
+@@ -14,6 +14,22 @@
+   version: 1;
+   exportedAt: string;
+   connections: Array<Omit<SavedConnection, 'tokenRevision' | 'passwordRevision' | 'hasApiKey' | 'apiKey' | 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
++}
++
++// Compare portable connection settings, never local IDs or credentials.
++// Tuple boundaries matter because names, paths and IPv6 addresses may contain colons.
++export function connectionImportKey(row: SavedConnection): string {
++  const variant = row.variant || driverById(row.engine)?.variants?.[0]?.id;
++  const protocol = row.protocol ?? (row.engine === 'neo4j' ? 'bolt' : undefined);
++  return JSON.stringify([
++    row.engine, row.name, row.host, row.port, row.database, row.schema, row.username,
++    variant, protocol, Boolean(row.readOnly), row.tlsMode, Boolean(row.allowSelfSigned),
++    row.redisDb, row.authSource || 'admin', row.httpPath || '/',
++    row.org || '', row.namespace || '', row.accountId || '', row.region || '',
++    row.warehouseId || '', row.vhost || '',
++    row.sshTunnel.enabled ? [row.sshTunnel.hostLabel ?? ''] : null,
++    row.engine === 'sqlite' ? [row.sqliteMode, row.sqliteMode === 'file' ? row.sqliteFileName : null] : null,
++  ]);
+ }
+ 
+ export function exportConnectionsJson(connections: readonly SavedConnection[]): string {
+diff --git a/tests/importIdentity.test.ts b/tests/importIdentity.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/importIdentity.test.ts
+@@ -0,0 +1,42 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { connectionImportKey, exportConnectionsJson, importConnectionsJson } from '../src/ui/connectionTransfer';
++import { makeDefaultConnection } from '../src/ui/sessionManager';
++
++test('same-label connections preserve different targets and policies', () => {
++  const base = makeDefaultConnection('postgres');
++  for (const change of [
++    { username: 'report' }, { database: 'db2' }, { schema: 'hidden' }, { readOnly: true },
++    { tlsMode: 'require' as const }, { allowSelfSigned: true },
++    { sshTunnel: { enabled: true } }, { authSource: 'tenant' }, { httpPath: '/v2' },
++    { redisDb: 3 }, { org: 'org' }, { namespace: 'ns' }, { accountId: 'abc' },
++    { region: 'region' }, { warehouseId: 'warehouse' }, { vhost: '/virtual' },
++  ]) {
++    assert.notEqual(connectionImportKey(base), connectionImportKey({ ...base, ...change }));
++  }
++  for (const [engine, change] of [
++    ['gaussdb', { variant: 'gaussdb-mysql' }],
++    ['neo4j', { protocol: 'http' }],
++    ['sqlite', { sqliteMode: 'memory' }],
++  ] as const) {
++    const row = makeDefaultConnection(engine);
++    assert.notEqual(connectionImportKey(row), connectionImportKey({ ...row, ...change }));
++  }
++  const file = { ...makeDefaultConnection('sqlite'), sqliteMode: 'file' as const, sqliteFileName: 'a.db' };
++  assert.notEqual(connectionImportKey(file), connectionImportKey({ ...file, sqliteFileName: 'b.db' }));
++  const relay = { ...base, sshTunnel: { enabled: true, hostLabel: 'one' } };
++  assert.notEqual(connectionImportKey(relay), connectionImportKey({ ...relay, sshTunnel: { enabled: true, hostLabel: 'two' } }));
++});
++
++test('regenerated IDs, labels for disabled tunnels, credentials and local handles are not import keys', () => {
++  const row = {
++    ...makeDefaultConnection('gaussdb'), hasPassword: true, passwordRevision: 'private',
++    apiKey: 'private', hasApiKey: true, tokenRevision: 'private', sqliteFileBindingToken: 'private',
++    sshTunnel: { enabled: false, hostLabel: 'unused', hostBindingToken: 'private' },
++  };
++  const [copy] = importConnectionsJson(exportConnectionsJson([row]));
++  assert.notEqual(row.id, copy.id);
++  assert.equal(connectionImportKey(row), connectionImportKey({ ...copy, sshTunnel: { enabled: false } }));
++  assert.ok(!connectionImportKey(row).includes('private'));
++  assert.equal(connectionImportKey(row), connectionImportKey({ ...copy, variant: undefined }));
++});

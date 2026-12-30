@@ -1,0 +1,28 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -1980,10 +1980,21 @@
+         notify('warning', 'No valid connections found in file');
+         return;
+       }
+-      const existingNames = new Set(connectionsRef.current.map((c) => `${c.engine}:${c.name}:${c.host}:${c.port}`));
+-      const toAdd = parsed.filter(
+-        (c) => !existingNames.has(`${c.engine}:${c.name}:${c.host}:${c.port}`),
+-      );
++      // Names and IPv6 hosts both contain colons. Preserve the existing
++      // four-field identity without relying on a delimiter. First row wins.
++      const identity = (row: SavedConnection) =>
++        JSON.stringify([row.engine, row.name, row.host, row.port]);
++      const seen = new Set(connectionsRef.current.map(identity));
++      const toAdd = parsed.filter(row => {
++        const key = identity(row);
++        if (seen.has(key)) return false;
++        seen.add(key);
++        return true;
++      });
++      if (!toAdd.length) {
++        notify('success', 'Imported 0 connection(s)');
++        return;
++      }
+       const merged = [...connectionsRef.current, ...toAdd];
+       await storage.saveConnections(merged);
+       connectionsRef.current = merged;

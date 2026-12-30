@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /dev /sys /proc
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+modprobe virtio_pci
+modprobe virtio_net
+modprobe fuse
+chmod 666 /dev/fuse
+busybox ip link set lo up
+busybox ip addr add 10.0.2.15/24 dev eth0
+busybox ip link set eth0 up
+busybox ip route add default via 10.0.2.2
+echo '127.0.0.1 localhost' >/etc/hosts
+ln -sf /proc/mounts /etc/mtab
+mkdir -p /run/user/1000
+chown 1000:1000 /run/user/1000
+chmod 700 /run/user/1000
+mount -t tmpfs tmpfs /home
+ln -s /proc/self/fd /dev/fd
+sed -i 's/^rdpsnd=false/rdpsnd=true/' /etc/xrdp/xrdp.ini
+stty -F /dev/ttyS1 raw -echo
+sh /boot.sh &
+until test -s /run/xrdp/xrdp-sesman.pid; do sleep .2; done
+python3 /check.py &
+wait

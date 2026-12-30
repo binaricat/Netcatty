@@ -1,0 +1,51 @@
+{
+  "manifestVersion": 1,
+  "name": "offline",
+  "id": "example.offline",
+  "version": "1.0.0",
+  "publisher": "Example",
+  "displayName": "Offline",
+  "engines": {
+    "api": ">=0.1.0-internal.1 <0.2.0",
+    "netcatty": ">=0.0.0"
+  },
+  "main": {
+    "browser": "store.js"
+  },
+  "activationEvents": [
+    "onProvider:example.offline.store"
+  ],
+  "permissions": {
+    "required": [
+      "provider.sync",
+      "storage",
+      "secrets"
+    ]
+  },
+  "contributes": {
+    "providers": [
+      {
+        "id": "example.offline.store",
+        "label": "Store",
+        "kind": "sync",
+        "configurationSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "user",
+            "token"
+          ],
+          "properties": {
+            "user": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string",
+              "minLength": 4
+            }
+          }
+        }
+      }
+    ]
+  }
+}

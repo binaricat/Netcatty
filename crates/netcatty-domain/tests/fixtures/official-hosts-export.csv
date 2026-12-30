@@ -1,0 +1,8 @@
+﻿Groups,Label,Tags,Notes,Hostname/IP,Protocol,Port,Username,Password,KeyPath,Passphrase,Proxy,ProxyJump,LocalShell,SshInputCompatibility
+,Relay,,,[2001:db8::8],ssh,2222,ops,,,,,,,true
+Ops/日班,'=示例,"甲,beta","line one, quoted ""word""
+line two",commit.invalid,ssh,22,staff,+fixture only,__netcatty_csv_keypath_v1__:%3Dpath%20with%20spaces,,socks5://a%40b:p%3A%3F@[2001:db8::4]:1080,ops@[2001:db8::8]:2222,,false
+,Custom Shell,,,localhost,local,22,,,,,,,"{""shell"":""/bin/bash"",""shellArgs"":[""--norc"",""-i""],""shellName"":""Work Shell"",""shellIcon"":""bash"",""startDir"":""/tmp/with space"",""os"":""macos""}",
+,Desktop,,,rdp.invalid,rdp,3398,LAB\demo,,,,,,,
+,Desk,,,vnc.invalid,vnc,5902,,,,,,,,
+,Switch,,,device.invalid,telnet,23,console,,,,,,,

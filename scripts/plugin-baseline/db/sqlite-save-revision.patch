@@ -1,0 +1,183 @@
+--- a/src/ui/types.ts
++++ b/src/ui/types.ts
+@@ -189,6 +189,7 @@
+   redisInfo?: RedisInfoParsed;
+   sqliteFileHandleId?: string;
+   sqliteDirty?: boolean;
++  sqliteEditRevision?: number;
+   /** True if a network drop was detected; displays 1-click Reconnect banner. */
+   disconnected?: boolean;
+   error?: string;
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -323,7 +323,9 @@
+     (connectionId: string) => {
+       const sess = sessionsRef.current[connectionId];
+       if (!sess || sess.family !== 'sqlite') return;
+-      updateSession(connectionId, (cur) => ({ ...cur, sqliteDirty: true }));
++      updateSession(connectionId, (cur) => ({
++        ...cur, sqliteDirty: true, sqliteEditRevision: (cur.sqliteEditRevision ?? 0) + 1,
++      }));
+     },
+     [updateSession],
+   );
+@@ -2087,16 +2089,27 @@
+   }, [openGraphTab]);
+ 
+   // Save SQLite file back via `ui.writeFileHandle` (in-place) or `ui.saveFile` (Save As) (P0-10)
++  const pendingSqliteSaves = useRef(new Set<string>());
+   const handleSaveSqliteFile = useCallback(
+     async (connectionId: string, forceSaveAs = false) => {
+       const sess = sessionsRef.current[connectionId];
+       if (!sess || !isSqliteExportableDriver(sess.driver)) return;
++      const pending = pendingSqliteSaves.current;
++      if (pending.has(connectionId)) {
++        notify('info', t('Wait for the current SQLite file save to finish.'));
++        return;
++      }
++      pending.add(connectionId);
++      const current = () => sessionsRef.current[connectionId]?.driver === sess.driver;
++      // Only the exported revision has reached disk. Keep later writes dirty.
++      const newerEdits = (cur: ActiveSession) => cur.sqliteEditRevision !== sess.sqliteEditRevision;
+       try {
+         const bytes = sess.driver.exportBytes();
+         if (!forceSaveAs && sess.sqliteFileHandleId && typeof context.ui.writeFileHandle === 'function') {
+           await context.ui.writeFileHandle(sess.sqliteFileHandleId, bytes);
++          if (!current()) return;
+           cacheSqliteRuntimeFile(connectionId, { bytes, handleId: sess.sqliteFileHandleId });
+-          updateSession(connectionId, (cur) => ({ ...cur, sqliteDirty: false }));
++          updateSession(connectionId, (cur) => ({ ...cur, sqliteDirty: newerEdits(cur) }));
+           notify('success', `Saved ${sess.connection.sqliteFileName || 'database.sqlite'}`);
+         } else {
+           const saved = await context.ui.saveFile({
+@@ -2106,6 +2119,10 @@
+             data: bytes,
+           });
+           if (!saved.cancelled) {
++            if (!current()) {
++              await context.ui.closeFileHandle?.(saved.handleId).catch(() => {});
++              return;
++            }
+             const bindingToken = await tryBindSqliteFileHandle(context.ui, saved.handleId);
+             const nextHandleId = saved.handleId;
+             const updatedConn: SavedConnection = {
+@@ -2117,6 +2134,10 @@
+               sqliteFileBindingToken: bindingToken,
+               updatedAt: Date.now(),
+             };
++            if (!current()) {
++              await releaseUnusedSqliteFile(updatedConn);
++              return;
++            }
+             try {
+               await persistUpdatedConnection(updatedConn);
+             } catch {
+@@ -2124,12 +2145,13 @@
+               notify('error', 'SQLite file exported. Could not update the connection.');
+               return;
+             }
++            if (!current()) return;
+             clearSqliteRuntimeCache(connectionId);
+             cacheSqliteRuntimeFile(connectionId, { bytes, handleId: nextHandleId });
+             updateSession(connectionId, (cur) => ({
+               ...cur,
+               connection: updatedConn,
+-              sqliteDirty: false,
++              sqliteDirty: newerEdits(cur),
+               sqliteFileHandleId: nextHandleId,
+             }));
+             notify('success', `Saved ${saved.name}`);
+@@ -2137,9 +2159,11 @@
+         }
+       } catch (err) {
+         notify('error', t(err instanceof Error ? err.message : String(err)));
++      } finally {
++        pending.delete(connectionId);
+       }
+     },
+-    [context.ui, notify, persistUpdatedConnection, t, updateSession],
++    [context.ui, notify, persistUpdatedConnection, releaseUnusedSqliteFile, t, updateSession],
+   );
+ 
+   // Switch active database (uses RelationalDriver.switchDatabase for PG/MySQL/ClickHouse — P0-1)
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -203,6 +203,7 @@
+   'Analyze Schema': '分析文档结构',
+   'Open Redis Browser': '打开 Redis 浏览器',
+   'Schema Diff': '结构对比',
++  'Wait for the current SQLite file save to finish.': '请等待当前 SQLite 文件保存完成。',
+   'Save SQLite File': '保存 SQLite 文件',
+   'Commit or roll back the SQLite transaction before saving.': '请先提交或回滚 SQLite 事务，再保存文件。',
+   'Detach attached databases before saving the SQLite file.': '请先分离附加数据库，再保存 SQLite 文件。',
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -1035,3 +1035,68 @@
+     await h.dispose();
+   }
+ });
++
++test('SQLite file save keeps later edits dirty and ignores repeated clicks while writing', async () => {
++  const h = await mountWorkbenchHarness();
++  let release!: () => void;
++  const pending = new Promise<void>(resolve => { release = resolve; });
++  let finishWrite!: () => void;
++  const writing = new Promise<void>(resolve => { finishWrite = resolve; });
++  const snapshots: Uint8Array[] = [];
++  let saves = 0;
++  Object.assign(h.context.ui, {
++    writeFileHandle: async (handle: string, bytes: Uint8Array) => {
++      assert.equal(handle, 'file-1');
++      snapshots.push(bytes.slice());
++      await writing;
++    },
++    saveFile: async () => {
++      saves++;
++      await pending;
++      return { cancelled: false, name: 'fixture.sqlite', handleId: 'file-1' };
++    },
++  });
++  try {
++    const { edit, save } = await stagedCustomer(h);
++    await save();
++    const button = () => h.find(n => n.element === 'button' && n.attributes?.title === 'Save SQLite File');
++    await h.settle(() => !getPendingRegion(h) && !!button(), 'first file edit');
++    await h.fireEvent(button()!, { type: 'click' });
++    await h.settle(() => saves === 1, 'save in progress');
++    await h.fireEvent(button()!, { type: 'click' });
++    assert.equal(saves, 1);
++    await edit('Later edit');
++    await save();
++    await h.settle(() => !getPendingRegion(h) && h.getGridProps().rows[0]?.[1] === 'Later edit', 'second file edit');
++    release();
++    await h.settle(() => h.text(h.tree).includes('Saved fixture.sqlite'), 'first snapshot saved');
++    assert.ok(button(), 'later edit still needs a file save');
++    await h.fireEvent(button()!, { type: 'click' });
++    await h.settle(() => snapshots.length === 1, 'in-place save in progress');
++    await edit('Last edit');
++    await save();
++    await h.settle(() => !getPendingRegion(h) && h.getGridProps().rows[0]?.[1] === 'Last edit', 'third file edit');
++    finishWrite();
++    await h.settle(() => h.text(h.tree).split('Saved fixture.sqlite').length === 3, 'second snapshot saved');
++    assert.ok(button(), 'new edit during in-place write must stay dirty');
++    await h.fireEvent(button()!, { type: 'click' });
++    await h.settle(() => !button(), 'dirty marker cleared after latest save');
++    assert.equal(saves, 1);
++    assert.equal(snapshots.length, 2);
++    const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++    for (const [index, sqliteBytes] of snapshots.entries()) {
++      const copy = new SqliteDriver();
++      await copy.connect({ engine: 'sqlite', sqliteBytes });
++      try {
++        const rows = (await copy.query('SELECT name FROM customers WHERE id=1')).results[0].rows;
++        assert.deepEqual(rows, [[index === 0 ? 'Later edit' : 'Last edit']]);
++      } finally {
++        await copy.close();
++      }
++    }
++  } finally {
++    release();
++    finishWrite();
++    await h.dispose();
++  }
++});

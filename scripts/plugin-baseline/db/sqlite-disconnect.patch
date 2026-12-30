@@ -1,0 +1,183 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -1718,12 +1718,32 @@
+     [appendTab, t],
+   );
+ 
++  const pendingSqliteSaves = useRef(new Set<string>());
++  const pendingDisconnects = useRef(new Set<string>());
++  const sqliteCloseState = useCallback((session: ActiveSession) => {
++    const id = session.connectionId;
++    const tabs = tabsRef.current.filter(tab => tab.connectionId === id);
++    const busy = pendingSqliteSaves.current.has(id) ||
++      tabs.some(tab => (tab.kind === 'table' && tab.committing) || (tab.kind === 'sql' && tab.running));
++    const edits = tabs.filter(tab => tab.kind === 'table' && hasPendingGridEdits(tab));
++    const transaction = isRelationalDriver(session.driver) && session.driver.inTransaction;
++    return { busy, edits, transaction, dirty: session.sqliteDirty || transaction || edits.length > 0 };
++  }, []);
++
+   // Connect to a SavedConnection
+   const connectTo = useCallback(
+     async (conn: SavedConnection, overridePassword?: string, overrideSqliteBytes?: Uint8Array) => {
+       if (sessionsRef.current[conn.id] && !sessionsRef.current[conn.id].disconnected) {
+         setActiveConnectionId(conn.id);
+         return;
++      }
++      const previous = sessionsRef.current[conn.id];
++      if (previous?.family === 'sqlite') {
++        const state = sqliteCloseState(previous);
++        if (state.busy || state.dirty || pendingDisconnects.current.has(conn.id)) {
++          notify('warning', t('Disconnect SQLite before reconnecting.'));
++          return;
++        }
+       }
+       setConnectingId(conn.id);
+       try {
+@@ -1848,6 +1868,7 @@
+       openSqlTab,
+       persistBindingToken,
+       persistUpdatedConnection,
++      sqliteCloseState,
+       storage,
+       t,
+     ],
+@@ -1857,8 +1878,43 @@
+   const disconnectConnection = useCallback(
+     async (connectionId: string) => {
+       const sess = sessionsRef.current[connectionId];
+-      if (!sess) return;
++      if (!sess || pendingDisconnects.current.has(connectionId)) return;
++      if (sess.family === 'sqlite') {
++        const before = sqliteCloseState(sess);
++        if (before.busy) {
++          notify('warning', t('Wait for the SQLite operation to finish.'));
++          return;
++        }
++        if (before.dirty) {
++          pendingDisconnects.current.add(connectionId);
++          try {
++            const discard = await context.ui.confirm({
++              title: t('Discard unsaved SQLite changes?'),
++              message: t('Disconnecting {name} discards unsaved changes and rolls back any open transaction.', { name: sess.connection.name }),
++              confirmLabel: t('Discard and disconnect'),
++              cancelLabel: t('Cancel'),
++              destructive: true,
++            });
++            if (!discard) return;
++            const current = sessionsRef.current[connectionId];
++            if (current?.driver !== sess.driver) return;
++            const after = sqliteCloseState(current);
++            if (after.busy || current.sqliteEditRevision !== sess.sqliteEditRevision ||
++                after.transaction !== before.transaction || before.edits.length !== after.edits.length ||
++                before.edits.some((tab, i) => tab !== after.edits[i])) {
++              notify('warning', t('SQLite data changed. Review it before disconnecting.'));
++              return;
++            }
++          } catch (error) {
++            notify('error', error instanceof Error ? error.message : String(error));
++            return;
++          } finally {
++            pendingDisconnects.current.delete(connectionId);
++          }
++        }
++      }
+       await sess.driver.close().catch(() => {});
++      if (sessionsRef.current[connectionId]?.driver !== sess.driver) return;
+       const nextSessions = { ...sessionsRef.current };
+       delete nextSessions[connectionId];
+       sessionsRef.current = nextSessions;
+@@ -1878,7 +1934,7 @@
+       }
+       notify('info', `${t('Disconnected')}: ${sess.connection.name}`);
+     },
+-    [activeConnectionId, notify, t],
++    [activeConnectionId, context.ui, notify, sqliteCloseState, t],
+   );
+ 
+   // Save connection handler
+@@ -2089,7 +2145,6 @@
+   }, [openGraphTab]);
+ 
+   // Save SQLite file back via `ui.writeFileHandle` (in-place) or `ui.saveFile` (Save As) (P0-10)
+-  const pendingSqliteSaves = useRef(new Set<string>());
+   const handleSaveSqliteFile = useCallback(
+     async (connectionId: string, forceSaveAs = false) => {
+       const sess = sessionsRef.current[connectionId];
+@@ -3859,6 +3914,14 @@
+               }}
+               onExportUri={(conn) => void copyText(exportConnectionUri(conn), `${conn.name} URI`)}
+               onDeleteConnection={async (conn) => {
++                const active = sessionsRef.current[conn.id];
++                if (active?.family === 'sqlite') {
++                  const state = sqliteCloseState(active);
++                  if (state.busy || state.dirty || pendingDisconnects.current.has(conn.id)) {
++                    notify('warning', t('Disconnect SQLite before deleting this connection.'));
++                    return;
++                  }
++                }
+                 try {
+                   const next = await storage.commitConnection(connectionsRef.current, conn, undefined, true);
+                   connectionsRef.current = next;
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -28,6 +28,13 @@
+   'Connect': '连接',
+   'Reconnect': '重新连接',
+   'Disconnect': '断开连接',
++  'Disconnect SQLite before reconnecting.': '请先断开 SQLite 连接，再重新连接。',
++  'Disconnect SQLite before deleting this connection.': '请先断开 SQLite 连接，再删除连接记录。',
++  'Wait for the SQLite operation to finish.': '请等待 SQLite 操作完成。',
++  'Discard unsaved SQLite changes?': '放弃未保存的 SQLite 修改？',
++  'Disconnecting {name} discards unsaved changes and rolls back any open transaction.': '断开 {name} 将放弃未保存的修改，并回滚未结束的事务。',
++  'Discard and disconnect': '放弃修改并断开',
++  'SQLite data changed. Review it before disconnecting.': 'SQLite 数据已变化，请重新检查后再断开连接。',
+   'Connected': '已连接',
+   'Connecting...': '正在连接...',
+   'Disconnected': '未连接',
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -1063,6 +1063,9 @@
+     await h.settle(() => !getPendingRegion(h) && !!button(), 'first file edit');
+     await h.fireEvent(button()!, { type: 'click' });
+     await h.settle(() => saves === 1, 'save in progress');
++    await h.fireEvent(h.find(n => n.element === 'button' && n.attributes?.title === 'Disconnect')!, { type: 'click' });
++    assert.ok(h.text(h.tree).includes('Wait for the SQLite operation to finish.'));
++    assert.ok(button());
+     await h.fireEvent(button()!, { type: 'click' });
+     assert.equal(saves, 1);
+     await edit('Later edit');
+@@ -1100,3 +1103,34 @@
+     await h.dispose();
+   }
+ });
++
++test('SQLite disconnect cannot discard later grid edits or reuse a pending confirmation', async () => {
++  const h = await mountWorkbenchHarness();
++  let approve!: (value: boolean) => void;
++  const pending = new Promise<boolean>(resolve => { approve = resolve; });
++  let prompts = 0;
++  Object.assign(h.context.ui, {
++    confirm: async () => {
++      prompts++;
++      return pending;
++    },
++  });
++  try {
++    const { edit } = await stagedCustomer(h);
++    const disconnect = () => h.find(n => n.element === 'button' && n.attributes?.title === 'Disconnect');
++    await h.fireEvent(disconnect()!, { type: 'click' });
++    await h.settle(() => prompts === 1, 'pending disconnect');
++    await h.fireEvent(disconnect()!, { type: 'click' });
++    assert.equal(prompts, 1);
++    await edit('Later edit');
++    approve(true);
++    await h.settle(() => h.text(h.tree).includes('SQLite data changed.'), 'stale approval rejected');
++    assert.equal(h.getGridProps().dirtyCells['0:name'], 'Later edit');
++    await h.fireEvent(disconnect()!, { type: 'click' });
++    await h.settle(() => !disconnect(), 'new approval closed session');
++    assert.equal(prompts, 2);
++  } finally {
++    approve(false);
++    await h.dispose();
++  }
++});

@@ -1,0 +1,263 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -433,14 +433,36 @@
+     [storage],
+   );
+ 
++  // A duplicate connection may still own the previous binding.
++  const releaseUnusedSqliteFile = useCallback(async (previous?: SavedConnection) => {
++    const token = previous?.sqliteFileBindingToken;
++    const handle = previous?.sqliteFileHandleId;
++    if (token && !connectionsRef.current.some(c => c.sqliteFileBindingToken === token)) {
++      await context.ui.revokeFileBinding?.(token).catch(() => {});
++    }
++    if (handle && !connectionsRef.current.some(c => c.sqliteFileHandleId === handle)) {
++      await context.ui.closeFileHandle?.(handle).catch(() => {});
++    }
++  }, [context.ui]);
++
+   const persistUpdatedConnection = useCallback(
+     async (updatedConn: SavedConnection) => {
++      const previous = connectionsRef.current.find(c => c.id === updatedConn.id);
+       const next = connectionsRef.current.map((c) => (c.id === updatedConn.id ? updatedConn : c));
++      try {
++        if (previous?.sqliteFileBindingToken && !updatedConn.sqliteFileBindingToken) {
++          throw new Error('Could not bind SQLite file. The connection was not changed.');
++        }
++        await storage.saveConnections(next);
++      } catch (error) {
++        await releaseUnusedSqliteFile(updatedConn);
++        throw error;
++      }
+       connectionsRef.current = next;
+       setConnections(next);
+-      await storage.saveConnections(next);
++      await releaseUnusedSqliteFile(previous);
+     },
+-    [storage],
++    [storage, releaseUnusedSqliteFile],
+   );
+ 
+   // Toggle Read-Only Safe Mode on active connection
+@@ -1716,16 +1738,17 @@
+             }
+             sqlBytes = picked.data instanceof Uint8Array ? picked.data : new Uint8Array(0);
+             const bindingToken = await tryBindSqliteFileHandle(context.ui, picked.handleId);
+-            cacheSqliteRuntimeFile(conn.id, { bytes: sqlBytes, handleId: picked.handleId });
+             conn = {
+               ...conn,
+               sqliteFileName: picked.name,
+               database: picked.name,
+               sqliteFileHandleId: picked.handleId,
+-              sqliteFileBindingToken: bindingToken ?? conn.sqliteFileBindingToken,
++              sqliteFileBindingToken: bindingToken,
+               updatedAt: Date.now(),
+             };
+             await persistUpdatedConnection(conn);
++            clearSqliteRuntimeCache(conn.id);
++            cacheSqliteRuntimeFile(conn.id, { bytes: sqlBytes, handleId: picked.handleId });
+           }
+         } else {
+           sqlBytes = overrideSqliteBytes;
+@@ -1834,20 +1857,27 @@
+       connectNow: boolean,
+       sqliteBytes?: Uint8Array,
+     ) => {
++      const previous = connectionsRef.current.find(c => c.id === conn.id);
++      const changedFile = previous?.engine === 'sqlite' && (sqliteBytes || previous.sqliteMode !== conn.sqliteMode);
++      if (changedFile && sessionsRef.current[conn.id]) {
++        throw new Error('Disconnect before changing the SQLite source.');
++      }
+       let hasPassword = conn.hasPassword;
+       if (password !== undefined) {
+         hasPassword = await storage.savePassword(conn.id, password);
+-      }
+-      if (sqliteBytes) {
+-        cacheSqliteRuntimeFile(conn.id, { bytes: sqliteBytes, handleId: conn.sqliteFileHandleId });
+       }
+       const finalConn: SavedConnection = { ...conn, hasPassword };
+       const next = connectionsRef.current.some((c) => c.id === finalConn.id)
+         ? connectionsRef.current.map((c) => (c.id === finalConn.id ? finalConn : c))
+         : [...connectionsRef.current, finalConn];
++      await storage.saveConnections(next);
+       connectionsRef.current = next;
+       setConnections(next);
+-      await storage.saveConnections(next);
++      if (changedFile) clearSqliteRuntimeCache(conn.id);
++      if (sqliteBytes) {
++        cacheSqliteRuntimeFile(conn.id, { bytes: sqliteBytes, handleId: conn.sqliteFileHandleId });
++      }
++      await releaseUnusedSqliteFile(previous);
+       if (sessionsRef.current[finalConn.id]) {
+         updateSession(finalConn.id, (cur) => ({ ...cur, connection: finalConn }));
+       }
+@@ -1858,7 +1888,7 @@
+         notify('success', `Saved connection: ${finalConn.name}`);
+       }
+     },
+-    [connectTo, notify, storage, updateSession],
++    [connectTo, notify, storage, updateSession, releaseUnusedSqliteFile],
+   );
+ 
+   useEffect(() => {
+@@ -2025,24 +2055,31 @@
+           });
+           if (!saved.cancelled) {
+             const bindingToken = await tryBindSqliteFileHandle(context.ui, saved.handleId);
+-            const nextHandleId = saved.handleId || sess.sqliteFileHandleId;
+-            cacheSqliteRuntimeFile(connectionId, { bytes, handleId: nextHandleId });
++            const nextHandleId = saved.handleId;
+             const updatedConn: SavedConnection = {
+               ...sess.connection,
+               sqliteMode: 'file',
+               sqliteFileName: saved.name,
+               database: saved.name,
+               sqliteFileHandleId: nextHandleId,
+-              sqliteFileBindingToken: bindingToken ?? sess.connection.sqliteFileBindingToken,
++              sqliteFileBindingToken: bindingToken,
+               updatedAt: Date.now(),
+             };
++            try {
++              await persistUpdatedConnection(updatedConn);
++            } catch {
++              // The selected copy exists, but the live session still owns the old file.
++              notify('error', 'SQLite file exported. Could not update the connection.');
++              return;
++            }
++            clearSqliteRuntimeCache(connectionId);
++            cacheSqliteRuntimeFile(connectionId, { bytes, handleId: nextHandleId });
+             updateSession(connectionId, (cur) => ({
+               ...cur,
+               connection: updatedConn,
+               sqliteDirty: false,
+               sqliteFileHandleId: nextHandleId,
+             }));
+-            await persistUpdatedConnection(updatedConn);
+             notify('success', `Saved ${saved.name}`);
+           }
+         }
+@@ -3679,15 +3716,14 @@
+                   await disconnectConnection(conn.id);
+                 }
+                 clearSqliteRuntimeCache(conn.id);
+-                if (conn.sqliteFileBindingToken) {
+-                  void context.ui.revokeFileBinding?.(conn.sqliteFileBindingToken).catch(() => {});
+-                }
+                 await storage.deletePassword(conn.id);
+                 await storage.deleteTabDrafts(conn.id);
+                 await storage.deleteBiDashboard(conn.id);
+                 const next = connectionsRef.current.filter((c) => c.id !== conn.id);
++                connectionsRef.current = next;
+                 setConnections(next);
+                 await storage.saveConnections(next);
++                await releaseUnusedSqliteFile(conn);
+                 notify('info', `Deleted ${conn.name}`);
+               }}
+               onSaveSqlite={(id, saveAs) => void handleSaveSqliteFile(id, saveAs)}
+--- a/src/ui/components/ConnectionDrawer.tsx
++++ b/src/ui/components/ConnectionDrawer.tsx
+@@ -10,7 +10,7 @@
+  * - Live Test Connection (version + latency ms) + Save + Save & Connect
+  */
+ 
+-import React, { useEffect, useMemo, useState } from 'react';
++import React, { useEffect, useMemo, useRef, useState } from 'react';
+ import type { PluginContext } from '@netcatty/plugin-sdk';
+ import { Icon } from '../../Icon';
+ import { driverById, drivers, type DriverId } from '../../driverRegistry';
+@@ -92,6 +92,19 @@
+   const [uriError, setUriError] = useState<string | null>(null);
+   const [sqliteBytes, setSqliteBytes] = useState<Uint8Array | undefined>(undefined);
+ 
++  // The picker owns a temporary handle until Save hands it to the connection.
++  const pending = useRef<string | undefined>(undefined);
++  const live = useRef(true);
++  const discardPick = () => {
++    const id = pending.current;
++    pending.current = undefined;
++    if (id) void context.ui.closeFileHandle?.(id).catch(() => {});
++  };
++  useEffect(() => {
++    live.current = true;
++    return () => { live.current = false; discardPick(); };
++  }, []);
++
+   const [testing, setTesting] = useState(false);
+   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+   const [saving, setSaving] = useState(false);
+@@ -136,6 +149,8 @@
+   const isNetworkEngine = !isSqlite;
+ 
+   const selectEngine = (engineId: DriverId) => {
++    discardPick();
++    setSqliteBytes(undefined);
+     const defaults = makeDefaultConnection(engineId);
+     setDraft((prev) => ({
+       ...defaults,
+@@ -225,14 +240,16 @@
+       });
+       if (res.cancelled) return;
+       const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(0);
+-      const bindingToken = await tryBindSqliteFileHandle(context.ui, res.handleId);
++      discardPick();
++      pending.current = res.handleId;
++      if (!live.current) { discardPick(); return; }
+       setSqliteBytes(bytes);
+       setDraft((prev) => ({
+         ...prev,
+         sqliteMode: 'file',
+         sqliteFileName: res.name,
+         sqliteFileHandleId: res.handleId,
+-        sqliteFileBindingToken: bindingToken ?? prev.sqliteFileBindingToken,
++        sqliteFileBindingToken: undefined,
+         database: res.name,
+         name: prev.name === 'Sample SQLite' || !prev.name ? deriveSqliteConnectionName(res.name) : prev.name,
+       }));
+@@ -286,12 +303,29 @@
+         hasPassword: passwordTouched ? password.length > 0 : draft.hasPassword,
+         updatedAt: Date.now(),
+       };
+-      await onSave(
+-        nextConn,
+-        passwordTouched ? password : undefined,
+-        connectNow,
+-        sqliteBytes,
+-      );
++      const picked = pending.current;
++      pending.current = undefined;
++      try {
++        if (picked) {
++          nextConn.sqliteFileBindingToken = await tryBindSqliteFileHandle(context.ui, picked);
++          if (editingConnection?.sqliteFileBindingToken && !nextConn.sqliteFileBindingToken) {
++            throw new Error('Could not bind SQLite file. The connection was not changed.');
++          }
++        }
++        await onSave(
++          nextConn,
++          passwordTouched ? password : undefined,
++          connectNow,
++          sqliteBytes,
++        );
++      } catch (err) {
++        if (picked && nextConn.sqliteFileBindingToken) {
++          await context.ui.revokeFileBinding?.(nextConn.sqliteFileBindingToken).catch(() => {});
++        }
++        if (picked && live.current && !pending.current) pending.current = picked;
++        else if (picked) await context.ui.closeFileHandle?.(picked).catch(() => {});
++        throw err;
++      }
+     } catch (err) {
+       setFormError(err instanceof Error ? err.message : String(err));
+     } finally {
+@@ -568,8 +602,9 @@
+                   value={draft.sqliteMode}
+                   onChange={(e) => {
+                     const nextMode = e.currentTarget.value as SavedConnection['sqliteMode'];
+-                    if (nextMode !== 'file' && draft.sqliteFileBindingToken) {
+-                      void context.ui.revokeFileBinding?.(draft.sqliteFileBindingToken).catch(() => {});
++                    if (nextMode !== 'file') {
++                      discardPick();
++                      setSqliteBytes(undefined);
+                     }
+                     setDraft({
+                       ...draft,

@@ -4,7 +4,7 @@ import test from "node:test";
 import { validateManifestValue } from "./manifest.js";
 import { checkPluginCompatibility } from "./compatibility.js";
 
-const manifest = JSON.parse(await readFile(new URL("../../../examples/plugins/database-minimal/netcatty.plugin.json", import.meta.url), "utf8"));
+const manifest = JSON.parse(await readFile(new URL("../test/fixtures/database-minimal.json", import.meta.url), "utf8"));
 
 test("byte stream packages require negotiated features and exact resources in optional grants", () => {
   assert.equal(validateManifestValue(manifest).valid, true);

@@ -1,0 +1,10 @@
+FROM debian:trixie
+RUN --mount=type=secret,id=apt_ca,mode=0444 \
+    set -eu; \
+    if [ -r /run/secrets/apt_ca ]; then \
+      sed -i 's#http://deb.debian.org#https://deb.debian.org#g' /etc/apt/sources.list.d/debian.sources; \
+      set -- -o Acquire::https::CaInfo=/run/secrets/apt_ca; \
+    fi; \
+    apt-get "$@" update; \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" install --no-install-recommends -y mosh openssh-server; \
+    rm -rf /var/lib/apt/lists/*

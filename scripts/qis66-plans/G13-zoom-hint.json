@@ -1,0 +1,105 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "click",
+    "at": [
+      350,
+      250
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 0.5
+  },
+  {
+    "op": "shot",
+    "name": "G13-0-before"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 0.25
+  },
+  {
+    "op": "shot",
+    "name": "G13-1-hint-early"
+  },
+  {
+    "op": "sleep",
+    "seconds": 0.6
+  },
+  {
+    "op": "shot",
+    "name": "G13-2-hint-mid"
+  },
+  {
+    "op": "sleep",
+    "seconds": 1.6
+  },
+  {
+    "op": "shot",
+    "name": "G13-3-hint-late"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.5
+  },
+  {
+    "op": "shot",
+    "name": "G13-4-restored"
+  }
+]

@@ -6,7 +6,7 @@ import { checkPluginCompatibility } from "./compatibility.js";
 const manifest = JSON.parse(
   await readFile(
     new URL(
-      "../../../examples/plugins/forest-theme-pack/netcatty.plugin.json",
+      "../test/fixtures/forest-theme-pack.json",
       import.meta.url,
     ),
     "utf8",

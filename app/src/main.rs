@@ -1,0 +1,411 @@
+//! Netcatty native desktop application.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app_icon;
+mod assets;
+mod chrome;
+mod external_editor;
+#[cfg(any(windows, test))]
+mod explorer;
+#[cfg(target_os = "linux")]
+mod linux_prompt;
+#[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+mod locked_import;
+#[cfg(target_os = "linux")]
+mod linux_ssh;
+#[cfg(target_os = "macos")]
+mod mac_fonts;
+mod main_window;
+#[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
+mod migration_recovery;
+mod model;
+mod runtime;
+mod shell;
+mod theme;
+mod tokio_bridge;
+mod ui_bridge;
+#[cfg(windows)]
+mod windows_cli_console;
+#[cfg(all(target_os = "macos", not(all(test, feature = "ui-tests"))))]
+mod upgrade_macos;
+mod upgrade_startup;
+
+fn upgrade_pending() -> bool {
+    upgrade_startup::pending()
+}
+
+#[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
+fn upgrade_failed() -> ! { std::process::exit(1) }
+
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+fn launch_failed(reason: upgrade_macos::LaunchFailure) -> ! {
+    use upgrade_macos::LaunchFailure;
+    let message = match reason {
+        LaunchFailure::Startup =>
+            "Netcatty could not access its application files.\n\nNetcatty 无法访问本机应用文件。",
+        LaunchFailure::UnverifiedBuild =>
+            "Netcatty could not verify this copy as an official release. Please use an official download.\n\n无法确认这份 Netcatty 来自官方。请使用官方下载的版本。",
+        LaunchFailure::InterruptedRestore =>
+            "The previous vault restore was interrupted. Netcatty has preserved the original data.\n\n上次恢复资料库时意外中断。Netcatty 已保留原资料。",
+        LaunchFailure::Storage =>
+            "Netcatty could not open the local vault or settings. No empty vault was substituted.\n\nNetcatty 无法读取本地资料库或设置，未用空资料库替换原资料。",
+        LaunchFailure::Update => upgrade_failed(),
+    };
+    show_startup_error(message)
+}
+
+#[cfg(all(any(windows, target_os = "linux"), not(feature = "ui-tests")))]
+fn profile_failed() -> ! {
+    show_startup_error("Netcatty could not open the local vault or settings.\n\nNetcatty 无法读取本地资料库或设置。")
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn show_startup_error(message: &str) -> ! {
+    rfd::MessageDialog::new().set_title("Netcatty")
+        .set_description(message)
+        .set_level(rfd::MessageLevel::Error).show();
+    std::process::exit(1)
+}
+
+#[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+fn upgrade_failed() -> ! {
+    show_startup_error("Netcatty could not finish starting the updated application.\n\n更新后的 Netcatty 未能完成启动。")
+}
+
+use gpui_kit::*;
+#[allow(unused_imports)]
+use {netcatty_domain as _, netcatty_terminal as _, netcatty_transport as _, netcatty_ui as _};
+
+use crate::assets::{AppAssets, register_startup_fonts};
+use crate::shell::{NetcattyShell, bind_global_keybindings};
+use crate::theme::init_appearance;
+use crate::tokio_bridge::TokioRuntime;
+use crate::ui_bridge::{ResizeLayoutGlobal, UiInputRegistry};
+
+const WINDOW_TITLE: &str = "Netcatty";
+
+/// Return freed heap pages from glibc `ptmalloc2` arenas back to the OS on Linux.
+pub(crate) fn trim_allocator_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        let _ = malloc_trim(0);
+    }
+}
+
+/// Return unused pages once GPUI has dropped closed views and windows.
+pub(crate) fn schedule_allocator_trim(_cx: &App) {
+    trim_allocator_heap();
+    #[cfg(target_os = "macos")]
+    {
+        // Coalesce simultaneous pane closes, and never scan malloc zones on
+        // the event loop. A null zone and zero goal request best-effort relief.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SCHEDULED: AtomicBool = AtomicBool::new(false);
+        if !SCHEDULED.swap(true, Ordering::Relaxed) {
+            let timer = _cx.background_executor().timer(std::time::Duration::from_millis(750));
+            _cx.background_executor().spawn(async move {
+                timer.await;
+                SCHEDULED.store(false, Ordering::Relaxed);
+                unsafe extern "C" {
+                    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+                }
+                // SAFETY: macOS explicitly supports NULL to examine all zones.
+                unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0); }
+            }).detach();
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let timer = _cx.background_executor().timer(std::time::Duration::from_millis(150));
+        _cx.background_executor()
+            .spawn(async move {
+                timer.await;
+                trim_allocator_heap();
+            })
+            .detach();
+    }
+}
+
+/// Tune Linux glibc `ptmalloc2` before worker threads spawn:
+/// - cap arenas to 2 (prevents 8*N_CPU per-thread dirty arena bloat)
+/// - fix M_MMAP_THRESHOLD to 128 KiB so large transient buffers (`scrollback`,
+///   renderbuffers, settings windows) are `munmap`ped back to the OS immediately
+/// - fix M_TRIM_THRESHOLD to 128 KiB so the main arena trims promptly
+pub(crate) fn configure_linux_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        extern "C" {
+            fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
+        const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        let _ = mallopt(M_ARENA_MAX, 2);
+        let _ = mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+        let _ = mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Official macOS traffic-light origin matching `electron/bridges/windowManager/mainWindow.cjs:504`
+/// (`trafficLightPosition: { x: 12, y: 12 }`). In GPUI's macOS backend, `y = 12` centers the
+/// ~12pt traffic lights vertically inside the 36px (`h-9`) top tab bar (`12 + 12 + 12 = 36`).
+pub fn macos_traffic_light_position() -> Option<Point<Pixels>> {
+    cfg!(target_os = "macos").then(|| point(px(12.0), px(12.0)))
+}
+
+#[cfg(all(feature = "native-successor-lab", any(feature = "ui-tests", not(target_os = "macos"))))]
+compile_error!("native-successor-lab requires macOS with the normal production startup gate");
+
+fn main() {
+    #[cfg(windows)]
+    windows_cli_console::attach_for_cli();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native-successor-lab")) {
+        #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+        {
+            if let Err(error) = runtime::app_update::native_lab::initialize() {
+                eprintln!("Private native successor lab refused: {error}");
+                std::process::exit(2);
+            }
+        }
+        #[cfg(not(all(target_os = "macos", feature = "native-successor-lab")))]
+        {
+            eprintln!("Private native successor lab is unavailable in this build");
+            std::process::exit(2);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-successor-lab"))]
+    if !runtime::app_update::native_lab::active()
+        && std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--check-bundled-assets"))
+    {
+        eprintln!("Private lab build requires explicit --native-successor-lab");
+        std::process::exit(2);
+    }
+    #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--upgrade-window-probe")) {
+        return upgrade_startup::probe::run();
+    }
+    #[cfg(windows)]
+    if let Some(code) = netcatty_transport::ssh::fido::run_fido_helper() {
+        std::process::exit(code);
+    }
+    // libmalloc has already consumed the launch setting. Don't pass it to
+    // local shells, terminal commands, or external editors.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MallocLargeCache").as_deref() == Some(std::ffi::OsStr::new("0")) {
+        // SAFETY: this is the first action in main, before starting any workers.
+        unsafe { std::env::remove_var("MallocLargeCache") };
+    }
+    configure_linux_allocator();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-bundled-assets")) {
+        #[cfg(target_os = "macos")]
+        if std::env::current_exe().ok().is_some_and(|path| {
+            path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+        }) && !netcatty_transport::remote_desktop::legacy_tls::is_available() {
+            eprintln!("Netcatty missing packaged RDP TLS runtime");
+            std::process::exit(1);
+        }
+        match assets::check_bundled_assets() {
+            Ok(count) => println!("Verified {count} embedded interface assets"),
+            Err(error) => {
+                eprintln!("Netcatty resource check failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(code)=netcatty_transport::run_et_helper(){std::process::exit(code); }
+    if let Some(code) = netcatty_transport::ssh::try_run_ssh_bridge_proxy() {
+        std::process::exit(code);
+    }
+    netcatty_transport::init_tls_crypto_provider();
+    if let Some(mode) = std::env::args_os().nth(1).and_then(|v|v.into_string().ok())
+        .filter(|v| matches!(v.as_str(), "--tool-cli" | "--mcp-stdio"))
+    {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        if let Err(error) = netcatty_transport::external_mcp_loopback::cli::run(mode == "--mcp-stdio", &args) {
+            eprintln!("{}",serde_json::json!({"ok":false,"error":error}));
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    let explorer = explorer::start();
+    #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+    runtime::app_update::register_installer(|path, version, sha256| {
+        let prepared = upgrade_macos::install::prepare(path, version, sha256)?;
+        Ok(Box::new(move || prepared.authorize()))
+    });
+    crate::runtime::crash_logs::install_panic_hook(
+        crate::runtime::crash_logs::default_crash_logs_dir(),
+    );
+    #[cfg(windows)]
+    std::thread::spawn(netcatty_transport::local_pty::discover_local_shells);
+    #[cfg(target_os = "linux")]
+    let inbox = match linux_ssh::start() {
+        Ok(inbox) => inbox,
+        Err(error) => {
+            eprintln!("SSH link delivery unavailable: {error}");
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open-ssh")) {
+                std::process::exit(1);
+            }
+            None
+        }
+    };
+    let application = gpui_kit::application().with_assets(AppAssets);
+    // Subscribe before run so opening a URL while the app is starting is also delivered.
+    #[cfg(target_os = "macos")]
+    let native_links = {
+        let (send, receive) = async_channel::unbounded();
+        application.on_open_urls(move |urls| {
+            for url in netcatty_domain::deep_link::collect_scheme_deep_links(urls) {
+                let _ = send.try_send(url);
+            }
+        });
+        Some(receive)
+    };
+    // On macOS the native delegate also handles Dock clicks with visible auxiliary windows.
+    #[cfg(not(target_os = "macos"))]
+    application.on_reopen(crate::shell::tray::show_main);
+    application.run(move |cx| {
+            // The login Apple Event is available during didFinishLaunching.
+            let start_hidden = crate::shell::auto_launch::hidden_launch_requested();
+            gpui_kit::init(cx);
+            #[cfg(target_os = "linux")]
+            linux_prompt::init(cx);
+            #[cfg(any(windows, target_os = "linux"))]
+            crate::app_icon::track_new_windows(cx);
+            netcatty_ui::init_markdown_editor(cx);
+            UiInputRegistry::init(cx);
+            ResizeLayoutGlobal::init(cx);
+            bind_global_keybindings(cx);
+            crate::chrome::settings::bind_settings_keybindings(cx);
+            TokioRuntime::init(cx);
+            #[cfg(target_os = "macos")]
+            cx.set_global(assets::MacFallbackFonts::default());
+            register_startup_fonts(cx);
+
+            // The normal shell creates settings, vault data and runtime services.
+            // Do not start them before the installed profile is authorized.
+            let continue_boot = move |existing: Option<MainWindow>, pass: Option<zeroize::Zeroizing<String>>, cx: &mut App| {
+                let start_hidden = start_hidden && existing.is_none() && pass.is_none();
+                #[cfg(windows)]
+                if let Some(launch) = &explorer { launch.init(cx); }
+                let (main, shell) = if let Some((main, shell)) = existing {
+                    if main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.attach_profile(window, cx));
+                    }).is_err() { return; }
+                    (main, shell)
+                } else {
+                    open_main_window(init_appearance(cx), start_hidden, cx).expect("Failed to open Netcatty window")
+                };
+                #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+                if upgrade_pending() {
+                    let _ = main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
+                    });
+                }
+                if let Some(pass) = pass {
+                    let _ = main.update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.resume_lock_password(pass, window, cx));
+                    });
+                }
+                #[cfg(target_os = "linux")]
+                let native_links = inbox.map(|inbox| inbox.receive());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let startup_request = native_links.as_ref().is_some_and(|queue| !queue.is_empty());
+                #[cfg(windows)]
+                let startup_request = explorer.as_ref().is_some_and(|launch| launch.has_startup_requests());
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                let startup_request = false;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(links) = native_links {
+                    let owner = shell.downgrade();
+                    cx.spawn(async move |cx| {
+                        while let Ok(url) = links.recv().await {
+                            cx.update(crate::shell::tray::show_main);
+                            if owner.update(cx, |shell, cx| shell.enqueue_ssh_link(url, cx)).is_err() {
+                                break;
+                            }
+                        }
+                    }).detach();
+                }
+                #[cfg(windows)]
+                if let Some(launch) = explorer { launch.listen(&shell, cx); }
+                NetcattyShell::schedule_startup_landing(&shell, startup_request, cx);
+                crate::shell::tray::install(main, shell, cx);
+                if start_hidden {
+                    crate::shell::auto_launch::ensure_recoverable(cx);
+                }
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                {
+                    let timer = cx.background_executor().timer(std::time::Duration::from_millis(350));
+                    cx.background_executor()
+                        .spawn(async move {
+                            timer.await;
+                            trim_allocator_heap();
+                        })
+                        .detach();
+                }
+            };
+            #[cfg(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests")))]
+            migration_recovery::start(continue_boot, start_hidden, cx);
+            #[cfg(not(all(any(windows, target_os = "linux", target_os = "macos"), not(feature = "ui-tests"))))]
+            continue_boot(None, None, cx);
+        });
+}
+
+// Reopen uses the same window, storage, session restore and startup lock as a cold
+// start. Process-wide services (tray, hotkeys, runtime) are installed only once.
+type MainWindow = (AnyWindowHandle, Entity<NetcattyShell>);
+fn open_main_window(
+    appearance: Entity<theme::AppearanceStore>,
+    start_hidden: bool,
+    cx: &mut App,
+) -> anyhow::Result<MainWindow> {
+    let window_background = appearance.read(cx).window_background_appearance();
+
+    let (mut options, startup) = main_window::options(window_background, cx);
+    if start_hidden {
+        options.show = false;
+        options.focus = false;
+    }
+    gpui_kit::open_window(options, cx, |window, cx| {
+        #[cfg(windows)]
+        {
+            main_window::fit_outer_frame(window, startup.get_bounds());
+            if matches!(startup, WindowBounds::Maximized(_)) {
+                window.zoom_window();
+            }
+            // The synchronous WM_SIZE arrives before GPUI registers this window.
+            window.bounds_changed(cx);
+        }
+        cx.new(|cx| {
+            main_window::track(startup, window, cx);
+            NetcattyShell::new(appearance, window, cx)
+        })
+    })
+}
+
+fn shell_window_options(title: &str, bounds: WindowBounds, minimum: Size<Pixels>, window_background: WindowBackgroundAppearance) -> WindowOptions {
+    WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("netcatty".into()),
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.to_owned().into()),
+            appears_transparent: true,
+            traffic_light_position: macos_traffic_light_position(),
+        }),
+        window_background,
+        window_decorations: Some(WindowDecorations::Client),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(minimum),
+        ..WindowOptions::default()
+    }
+}

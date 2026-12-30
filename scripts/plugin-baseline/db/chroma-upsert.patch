@@ -1,0 +1,35 @@
+--- a/src/drivers/searchVectorDriver.ts
++++ b/src/drivers/searchVectorDriver.ts
+@@ -6,5 +6,5 @@
+  * - couchdb (GET /, /_all_dbs, /{db}/_find & /_all_docs?include_docs=true, doc CRUD, Basic Auth)
+  * - qdrant (GET /, /collections, /points/scroll & /points/search, upsert/delete points, api-key)
+- * - chromadb (/api/v2/version fallback /api/v1/version, collections CRUD, get/query/add/delete)
++ * - chromadb (/api/v2/version fallback /api/v1/version, collections CRUD, get/query/upsert/delete)
+  * - weaviate (GET /v1/meta, /v1/schema, POST /v1/graphql, /v1/objects CRUD, Bearer auth)
+  *
+@@ -1687,5 +1687,5 @@
+         await this.requestJson(
+           'POST',
+-          `${this.chromaBasePath()}/collections/${enc(colId)}/add`,
++          `${this.chromaBasePath()}/collections/${enc(colId)}/upsert`,
+           body,
+         );
+--- a/tests/drivers/httpEnginesDriver.test.ts
++++ b/tests/drivers/httpEnginesDriver.test.ts
+@@ -1066,5 +1066,5 @@
+ });
+ 
+-test('SearchVectorDriver: ChromaDB v2 & v1 fallback, collections CRUD, get/query/add/delete', async () => {
++test('SearchVectorDriver: ChromaDB v2 & v1 fallback, collections CRUD, get/query/upsert/delete', async () => {
+   // v2 path
+   const v2Mock = createMockHttpTransport((req) => {
+@@ -1079,5 +1079,8 @@
+       return { json: { ids: [['r1']], documents: [['hello chroma']], metadatas: [[{ tag: 'a' }]], distances: [[0.12]] } };
+     }
+-    if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/add') {
++    if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/upsert') {
++      assert.deepEqual(JSON.parse(req.body), {
++        ids: ['r2'], documents: ['new doc'], metadatas: [{ tag: 'b' }], embeddings: [[0.1, 0.9]],
++      });
+       return { json: true };
+     }

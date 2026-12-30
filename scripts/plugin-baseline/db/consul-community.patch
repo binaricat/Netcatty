@@ -1,0 +1,74 @@
+--- a/src/drivers/kvHttpDriver.ts
++++ b/src/drivers/kvHttpDriver.ts
+@@ -220,4 +220,12 @@
+   }
+ 
++  private consulCommunity = false;
++
++  private consulNamespace(requested?: string): string | undefined {
++    const configured = this.config?.namespace;
++    if (this.consulCommunity && !configured && requested === 'default') return undefined;
++    return requested || configured;
++  }
++
+   private buildConsulHeaders(): Record<string, string> {
+     const headers: Record<string, string> = {};
+@@ -238,4 +246,5 @@
+   async connect(config: ConnectionConfig, transport: ByteStreamTransport): Promise<ConnectionInfo> {
+     const started = performance.now();
++    this.consulCommunity = false;
+     this._engine = normalizeKvEngine(config.engine);
+     const port = config.port ?? DEFAULT_PORTS[this._engine];
+@@ -469,4 +478,17 @@
+           }
+         }
++        // A missing endpoint alone could also be a proxy or an ACL restriction.
++        // Only omit the synthetic default on a confirmed Community response.
++        if (resp?.status === 404 && !config.namespace) {
++          const probe = await sendHttpRequest(transport, endpoint, '/v1/catalog/services?ns=default', {
++            method: 'GET',
++            headers: this.buildConsulHeaders(),
++            timeoutMs: config.timeoutMs ?? 15000,
++          }).catch(() => null);
++          if (this.config === config && probe?.status === 400) {
++            this.consulCommunity = decodeResponseText(probe).trim() ===
++              'Invalid query parameter: "ns" - Namespaces are a Consul Enterprise feature';
++          }
++        }
+         const defNs = config.namespace || 'default';
+         return [{ id: defNs, name: defNs }];
+@@ -566,5 +588,5 @@
+         const params = new URLSearchParams();
+         params.set('keys', '');
+-        const ns = options?.namespace || config.namespace;
++        const ns = this.consulNamespace(options?.namespace);
+         if (ns) params.set('ns', ns);
+         const query = params.toString().replace('keys=', 'keys');
+@@ -700,5 +722,5 @@
+ 
+       case 'consul': {
+-        const ns = options?.namespace || config.namespace;
++        const ns = this.consulNamespace(options?.namespace);
+         const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
+         const resp = await sendHttpRequest(
+@@ -806,5 +828,5 @@
+ 
+       case 'consul': {
+-        const ns = options?.namespace || config.namespace;
++        const ns = this.consulNamespace(options?.namespace);
+         const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
+         const resp = await sendHttpRequest(
+@@ -889,5 +911,5 @@
+ 
+       case 'consul': {
+-        const ns = options?.namespace || config.namespace;
++        const ns = this.consulNamespace(options?.namespace);
+         const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
+         const resp = await sendHttpRequest(
+@@ -1170,5 +1192,5 @@
+     const { transport, config, endpoint } = this.requireConnected();
+     if (this._engine === 'consul') {
+-      const ns = options?.namespace || config.namespace;
++      const ns = this.consulNamespace(options?.namespace);
+       const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
+       const resp = await sendHttpRequest(transport, endpoint, `/v1/catalog/services${query}`, {

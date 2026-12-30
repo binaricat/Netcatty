@@ -1,0 +1,579 @@
+{
+  "claude": [
+    {
+      "id": "default",
+      "name": "Default (recommended)",
+      "description": "Recommended",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "claude-opus-5-5",
+      "name": "Opus 5.5",
+      "description": "Flagship",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-fable-5-1",
+      "name": "Fable 5.1",
+      "description": "Latest Fable"
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "name": "Sonnet 5.5",
+      "description": "Everyday tasks",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "name": "Haiku 5.5",
+      "description": "Fastest current",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "low",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-haiku-4-5",
+      "name": "Haiku 4.5",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "low",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-sonnet-5",
+      "name": "Sonnet 5"
+    },
+    {
+      "id": "claude-opus-5",
+      "name": "Opus 5"
+    },
+    {
+      "id": "claude-fable-5",
+      "name": "Fable 5"
+    },
+    {
+      "id": "claude-opus-4-8",
+      "name": "Opus 4.8"
+    },
+    {
+      "id": "claude-opus-4-7",
+      "name": "Opus 4.7"
+    },
+    {
+      "id": "claude-opus-4-6",
+      "name": "Opus 4.6"
+    },
+    {
+      "id": "claude-sonnet-4-6",
+      "name": "Sonnet 4.6"
+    },
+    {
+      "id": "sonnet",
+      "name": "Sonnet",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "haiku",
+      "name": "Haiku",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "defaultThinkingLevel": "low"
+    }
+  ],
+  "codex": [
+    {
+      "id": "gpt-5.6-sol",
+      "name": "GPT-5.6 Sol",
+      "description": "Latest",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "defaultThinkingLevel": "low",
+      "minCliVersion": "0.144.0"
+    },
+    {
+      "id": "gpt-5.6-terra",
+      "name": "GPT-5.6 Terra",
+      "description": "Balanced",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "defaultThinkingLevel": "medium",
+      "minCliVersion": "0.144.0"
+    },
+    {
+      "id": "gpt-5.6-luna",
+      "name": "GPT-5.6 Luna",
+      "description": "Fast",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "minCliVersion": "0.144.0"
+    },
+    {
+      "id": "gpt-5.5",
+      "name": "GPT-5.5",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.4",
+      "name": "GPT-5.4",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "name": "GPT-5.4 Mini",
+      "description": "Small & fast",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.2",
+      "name": "GPT-5.2",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultThinkingLevel": "medium"
+    }
+  ],
+  "agy": [
+    {
+      "id": "gemini-4-neon-high",
+      "name": "Gemini 4 Neon (High)"
+    },
+    {
+      "id": "gemini-4-neon-medium",
+      "name": "Gemini 4 Neon (Medium)"
+    },
+    {
+      "id": "gemini-4-carbon-high",
+      "name": "Gemini 4 Carbon (High)"
+    },
+    {
+      "id": "claude-opus-5-5-high",
+      "name": "Claude Opus 5.5 (High)"
+    },
+    {
+      "id": "claude-sonnet-5-5-high",
+      "name": "Claude Sonnet 5.5 (High)"
+    }
+  ],
+  "cursor": [
+    {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Recommended for CLI login / subscription quota"
+    },
+    {
+      "id": "composer-2.5",
+      "name": "Composer 2.5",
+      "description": "Recommended for API key"
+    },
+    {
+      "id": "gpt-5",
+      "name": "GPT-5",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.5",
+      "name": "GPT-5.5",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.2",
+      "name": "GPT-5.2",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-5.1",
+      "name": "GPT-5.1",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "claude-opus-4.6",
+      "name": "Claude Opus 4.6",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "claude-sonnet-4.6",
+      "name": "Claude Sonnet 4.6",
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultThinkingLevel": "medium"
+    }
+  ],
+  "codebuddy": [
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "deepseek-v4-flash",
+      "name": "DeepSeek V4 Flash",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "deepseek-v3-2-volc",
+      "name": "DeepSeek V3.2",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "glm-5.1",
+      "name": "GLM 5.1",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "glm-5.0",
+      "name": "GLM 5.0",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "glm-5.0-turbo",
+      "name": "GLM 5.0 Turbo",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "glm-5v-turbo",
+      "name": "GLM 5V Turbo",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "glm-4.7",
+      "name": "GLM 4.7",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "minimax-m3-pay",
+      "name": "MiniMax M3",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "minimax-m2.7",
+      "name": "MiniMax M2.7",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "kimi-k2.6",
+      "name": "Kimi K2.6",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "hy3-preview",
+      "name": "Hy3 Preview",
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultThinkingLevel": "medium",
+      "encodeDefaultThinking": false
+    }
+  ],
+  "opencode": [
+    {
+      "id": "openai/gpt-5.1",
+      "name": "OpenAI GPT-5.1"
+    },
+    {
+      "id": "anthropic/claude-sonnet-4-6",
+      "name": "Claude Sonnet 4.6"
+    },
+    {
+      "id": "deepseek/deepseek-chat",
+      "name": "DeepSeek Chat"
+    },
+    {
+      "id": "openrouter/openai/gpt-5.1",
+      "name": "OpenRouter GPT-5.1"
+    },
+    {
+      "id": "ollama/llama3.3",
+      "name": "Ollama Llama 3.3"
+    }
+  ],
+  "grok": [
+    {
+      "id": "grok-4.7",
+      "name": "Grok 4.7",
+      "description": "Latest",
+      "thinkingLevels": [
+        "xhigh",
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultThinkingLevel": "high"
+    },
+    {
+      "id": "grok-4.7-build-fast",
+      "name": "Grok 4.7 Build Fast",
+      "thinkingLevels": [
+        "xhigh",
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultThinkingLevel": "high"
+    },
+    {
+      "id": "grok-4.5",
+      "name": "Grok 4.5",
+      "description": "Default",
+      "thinkingLevels": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultThinkingLevel": "high"
+    },
+    {
+      "id": "grok-4.6",
+      "name": "Grok 4.6",
+      "thinkingLevels": [
+        "xhigh",
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultThinkingLevel": "high"
+    }
+  ],
+  "mimo": [
+    {
+      "id": "xiaomi/mimo-v2.6-pro-ultraspeed",
+      "name": "MiMo V2.6 Pro UltraSpeed"
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-pro",
+      "name": "MiMo V2.6 Pro"
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-flash",
+      "name": "MiMo V2.6 Flash"
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-pro-ultraspeed",
+      "name": "MiMo V2.5 Pro UltraSpeed"
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-pro",
+      "name": "MiMo V2.5 Pro"
+    },
+    {
+      "id": "xiaomi/mimo-v2.5",
+      "name": "MiMo V2.5"
+    }
+  ],
+  "copilot": [
+    {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Automatic model selection"
+    }
+  ]
+}

@@ -2,12 +2,12 @@
 
 This development-only target checks whether unchanged V1 TSX can drive basic GPUI interactions. It is outside the published SDK entry points. Never distribute the output as a replacement for an installed plugin. It retains the source package identity and only covers a subset of the UI.
 
-Build the SDK and CLI with `npm run build:plugin-runtime-deps` from the repository root. The companion GPUI checkout runs `bash scripts/test-plugin-react-source.sh` with pinned sources, temporary directories and isolated profiles. See `research/PLUGIN-REACT-DESIGN.md` there for the baseline and acceptance criteria.
+Build the SDK and CLI with `npm run build:plugin-runtime-deps` from the repository root. From the same GPUI checkout run `bash scripts/test-plugin-react-source.sh` with pinned sources, temporary directories and isolated profiles. See `research/PLUGIN-REACT-DESIGN.md` there for the baseline and acceptance criteria.
 
 The bundler redirects the JSX and host-react entries to the same React instance, compiles a limited stylesheet subset and emits a fresh semantic package. Basic layout, resizable panes, text, image, button, overlay and input behavior are the scope of this test. Layout, event and CSS support are incomplete. Unsupported advanced controls throw when mounted. Do not forward these to host widgets or branch on plugin identity.
 
 Run `node --test packages/plugin-sdk/experiments/react-source/*.test.mjs` after building the SDK.
-The probe writes a diagnostics file next to the requested output with source paths, lines and columns. Repeated uses are counted separately. The static scan assists review and cannot establish that dynamic code is compatible. The release path therefore fails closed while the preview is incomplete. The normal author-facing CLI is unchanged.
+The probe writes a diagnostics file next to the requested output with source paths, lines and columns. Repeated uses are counted separately. The static scan assists review and cannot establish that dynamic code is compatible. The release path rejects blocking diagnostics. The normal author-facing CLI is unchanged.
 
 For intrinsic JSX inline styles, the preview can check single numeric expressions
 in fixed-unit templates for width, height, their min/max variants (px or %),
@@ -184,7 +184,7 @@ PluginBiChart compose these facilities and ordinary text, layout, input and
 pointer events inside the plugin. The host receives neither chart datasets
 nor a query or table model as a special widget. Exercise the source tests
 with `node --test packages/plugin-sdk/experiments/react-source/*.test.mjs`
-from the Electron checkout. Routing a control to a native view does not
+from the GPUI checkout. Routing a control to a native view does not
 certify parity. In particular, the editor minimap and full keyboard
 coverage still need verification.
 

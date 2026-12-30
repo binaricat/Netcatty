@@ -1,0 +1,165 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G9-0-workspace"
+  },
+  {
+    "op": "drag",
+    "from": [
+      16,
+      52
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 2.0,
+    "path": [
+      {
+        "to": [
+          22,
+          52
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          700,
+          468
+        ],
+        "settle": 0.5,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G9-1-mid-inside"
+          }
+        ]
+      },
+      {
+        "to": [
+          1450,
+          950
+        ],
+        "absolute": true,
+        "steps": 10,
+        "settle": 0.6,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G9-2-mid-outside"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G9-3-after-outside-release"
+  },
+  {
+    "op": "drag",
+    "from": [
+      16,
+      52
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 2.5,
+    "path": [
+      {
+        "to": [
+          22,
+          52
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1050,
+          46
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G9-4-mid-top-after-outside"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G9-5-after-rearrange"
+  }
+]

@@ -1,0 +1,99 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1215,
+      65
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "click",
+    "at": [
+      1360,
+      782
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 4.0
+  },
+  {
+    "op": "drag",
+    "from": {
+      "sel": "[data-tab-id][draggable]",
+      "i": 0,
+      "fx": 0.3,
+      "fy": 0.5
+    },
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "park",
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 0.8
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 0.05
+  },
+  {
+    "op": "shot",
+    "name": "E14-0-right-after"
+  },
+  {
+    "op": "sleep",
+    "seconds": 1.4
+  },
+  {
+    "op": "shot",
+    "name": "E14-1-t-1.5"
+  },
+  {
+    "op": "sleep",
+    "seconds": 0.4
+  },
+  {
+    "op": "shot",
+    "name": "E14-2-t-2.0"
+  },
+  {
+    "op": "sleep",
+    "seconds": 0.4
+  },
+  {
+    "op": "shot",
+    "name": "E14-3-t-2.4"
+  }
+]

@@ -1,0 +1,315 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      464
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "click",
+    "at": [
+      150,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-0-workspace-active"
+  },
+  {
+    "op": "drag",
+    "from": [
+      317,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          323,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          350,
+          890
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G6-1-mid-left-pane-bottom"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G6-1-after-drop"
+  },
+  {
+    "op": "drag",
+    "from": [
+      700,
+      300
+    ],
+    "steps": 10,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          706,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          800,
+          300
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-2-resize-done"
+  },
+  {
+    "op": "drag",
+    "from": [
+      800,
+      300
+    ],
+    "steps": 14,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          806,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          0,
+          300
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-3-clamp-left"
+  },
+  {
+    "op": "drag",
+    "from": [
+      120,
+      300
+    ],
+    "steps": 14,
+    "release": true,
+    "wait": 1.5,
+    "path": [
+      {
+        "to": [
+          126,
+          300
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1300,
+          300
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-4-clamp-right"
+  },
+  {
+    "op": "click",
+    "at": [
+      350,
+      250
+    ],
+    "wait": 1.5
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-5-focus-left-top"
+  },
+  {
+    "op": "restart",
+    "wait": 8.0
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-6-after-restart"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G6-7-after-restart-magnified"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 1.5
+  },
+  {
+    "op": "shot",
+    "name": "G6-8-after-restart-restored"
+  },
+  {
+    "op": "click",
+    "at": [
+      350,
+      250
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G6-9-after-restart-click"
+  }
+]

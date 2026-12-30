@@ -1,0 +1,298 @@
+--- a/src/ui/components/DocsAndModelDrawer.tsx
++++ b/src/ui/components/DocsAndModelDrawer.tsx
+@@ -3,10 +3,10 @@
+  * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+  */
+ 
+-import React, { useCallback, useEffect, useMemo, useState } from 'react';
++import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
+ import { Icon } from '../../Icon';
+-import type { RelationalDriver, TableStructure } from '../../drivers/types';
++import { readDictionary, type DictionarySnapshot } from '../dictionaryTables';
+ import {
+   MODEL_CODE_FORMATS,
+   exportDataDictionaryDbml,
+@@ -15,7 +15,7 @@
+   generateModelCode,
+   type ModelCodeFormat,
+ } from '../../sql/dataDictionary';
+-import { isRelationalDriver, schemaCacheKey } from '../sessionManager';
++import { isRelationalDriver } from '../sessionManager';
+ import type { ActiveSession } from '../types';
+ 
+ export interface DocsAndModelDrawerProps {
+@@ -46,7 +46,6 @@
+ }: DocsAndModelDrawerProps) {
+   const db = session.activeDatabase;
+   const schema = session.activeSchema || session.schemas[0]?.name || 'main';
+-  const cache = session.objectsBySchema[schemaCacheKey(db, schema)];
+ 
+   const [activeTab, setActiveTab] = useState<'dictionary' | 'model'>(initialTab);
+   const [dictFormat, setDictFormat] = useState<'markdown' | 'html' | 'dbml'>('markdown');
+@@ -55,47 +54,44 @@
+   const [includeComments, setIncludeComments] = useState(true);
+   const [camelCaseFields, setCamelCaseFields] = useState(false);
+ 
+-  const [structures, setStructures] = useState<TableStructure[]>([]);
++  const generation = useRef(0);
++  const [snapshot, setSnapshot] = useState<DictionarySnapshot>();
++  const structures = snapshot?.tables ?? [];
++  const failed = snapshot?.failed ?? [];
++  const incomplete = activeTab === 'dictionary' && (failed.length > 0 || !!snapshot?.metadataFailed);
+   const [loading, setLoading] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+ 
+   const loadSchemaStructures = useCallback(async () => {
+-    if (!isRelationalDriver(session.driver)) return;
++    const request = ++generation.current;
++    const current = () => request === generation.current;
++    setSnapshot(undefined);
++    setError(null);
++    if (!isRelationalDriver(session.driver)) {
++      setLoading(false);
++      return;
++    }
+     setLoading(true);
+-    setError(null);
+-    const drv = session.driver as RelationalDriver;
+     try {
+-      const tableList = cache?.tables.length ? cache.tables : await drv.listTables(db, schema);
+-      const cachedMap = cache?.structures ?? {};
+-      const loaded: TableStructure[] = [];
+-      for (const tb of tableList.slice(0, 60)) {
+-        const existing = cachedMap[tb.name];
+-        if (existing) {
+-          loaded.push(existing);
+-        } else {
+-          try {
+-            const st = await drv.getTableStructure(db, schema, tb.name);
+-            loaded.push(st);
+-          } catch {
+-            // Skip unreadable table
+-          }
+-        }
+-      }
+-      setStructures(loaded);
++      const next = await readDictionary(session.driver, db, schema, current);
++      if (!next || !current()) return;
++      setSnapshot(next);
++      const loaded = next.tables;
+       setSelectedTable((cur) => {
+         if (cur && loaded.some((s) => s.table === cur)) return cur;
+         if (initialTable && loaded.some((s) => s.table === initialTable)) return initialTable;
+         return loaded[0]?.table ?? '';
+       });
+     } catch (err) {
+-      setError(err instanceof Error ? err.message : String(err));
++      if (current()) setError(err instanceof Error ? err.message : String(err));
+     } finally {
+-      setLoading(false);
++      if (current()) setLoading(false);
+     }
+-  }, [cache, db, initialTable, schema, session.driver]);
++  }, [db, initialTable, schema, session.driver]);
+ 
+   useEffect(() => {
+     void loadSchemaStructures();
++    return () => { generation.current++; };
+   }, [loadSchemaStructures]);
+ 
+   const dictionaryOutput = useMemo(() => {
+@@ -106,13 +102,13 @@
+       database: db || 'main',
+       schema,
+       tables: structures,
+-      views: cache?.views ?? [],
+-      routines: cache?.routines ?? [],
++      views: snapshot?.views ?? [],
++      routines: snapshot?.routines ?? [],
+     };
+     if (dictFormat === 'html') return exportDataDictionaryHtml(input);
+     if (dictFormat === 'dbml') return exportDataDictionaryDbml(input);
+     return exportDataDictionaryMarkdown(input);
+-  }, [cache?.routines, cache?.views, db, dictFormat, schema, session.connection.engine, session.connection.name, structures]);
++  }, [snapshot?.routines, snapshot?.views, db, dictFormat, schema, session.connection.engine, session.connection.name, structures]);
+ 
+   const selectedStruct = useMemo(
+     () => structures.find((s) => s.table === selectedTable) ?? structures[0] ?? null,
+@@ -131,13 +127,13 @@
+   const activeCode = activeTab === 'dictionary' ? dictionaryOutput : generatedModel?.code ?? '';
+ 
+   const handleCopy = async () => {
+-    if (loading || !activeCode) return;
++    if (loading || incomplete || !activeCode) return;
+     const label = activeTab === 'dictionary' ? t('Data Dictionary') : generatedModel?.fileName;
+     await onCopyText(activeCode, label || modelLabel);
+   };
+ 
+   const handleDownload = async () => {
+-    if (loading || !activeCode || !onSaveExportFile) return;
++    if (loading || incomplete || !activeCode || !onSaveExportFile) return;
+     if (activeTab === 'dictionary') {
+       const ext = dictFormat === 'markdown' ? 'md' : dictFormat;
+       const slug = (db || schema || 'schema').replace(/[^a-zA-Z0-9_-]+/g, '_');
+@@ -191,6 +187,24 @@
+           </button>
+         </div>
+ 
++        {snapshot?.metadataFailed && (
++          <div className="ndb-banner ndb-banner-error" role="alert">
++            {t('Cannot read views or routines. Reload before copying or exporting the dictionary.')}
++          </div>
++        )}
++        {snapshot?.missingFts5 && (
++          <div className="ndb-banner ndb-banner-error" role="alert">
++            {t('This SQLite engine does not support FTS5. Reloading cannot enable it.')}
++          </div>
++        )}
++        {failed.length > 0 && (
++          <div className="ndb-banner ndb-banner-error" role="alert">
++            {t('Unreadable tables ({count}) include {names}. Dictionary copy and export are disabled.', {
++              count: failed.length,
++              names: failed.slice(0, 5).join(', ') + (failed.length > 5 ? '…' : ''),
++            })}
++          </div>
++        )}
+         {error && (
+           <div className="ndb-banner ndb-banner-error" role="alert">
+             <Icon name="alert-circle" />
+@@ -262,13 +276,13 @@
+       </div>
+ 
+       <footer className="ndb-drawer-footer">
+-        <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={loading || !activeCode} onClick={() => void handleCopy()}>
++        <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={loading || incomplete || !activeCode} onClick={() => void handleCopy()}>
+           <Icon name="file-code" />
+           {t('Copy')}
+         </button>
+         <div className="ndb-spacer" />
+         {onSaveExportFile && (
+-          <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={loading || !activeCode} onClick={() => void handleDownload()}>
++          <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={loading || incomplete || !activeCode} onClick={() => void handleDownload()}>
+             <Icon name="book-open" />
+             {activeTab === 'dictionary'
+               ? `${t('Export')} .${dictFormat === 'markdown' ? 'md' : dictFormat}`
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -56,6 +56,9 @@
+   'Previous': '上一页',
+   'Copy': '复制',
+   'Copy cancelled. No clipboard change was confirmed.': '复制已取消，未更改剪贴板。',
++  'Cannot read views or routines. Reload before copying or exporting the dictionary.': '无法读取视图或例程。请重新加载后再复制或导出数据字典。',
++  'This SQLite engine does not support FTS5. Reloading cannot enable it.': '当前 SQLite 引擎不支持 FTS5，重新加载也无法启用。',
++  'Unreadable tables ({count}) include {names}. Dictionary copy and export are disabled.': '有 {count} 张表无法读取（{names}），已停用数据字典的复制和导出。',
+   'Data Dictionary & Model Generator': '数据字典与模型生成器',
+   'Data Dictionary': '数据字典',
+   'Model Code ({count} formats)': '模型代码（{count} 种格式）',
+diff --git a/src/ui/dictionaryTables.ts b/src/ui/dictionaryTables.ts
+new file mode 100644
+--- /dev/null
++++ b/src/ui/dictionaryTables.ts
+@@ -0,0 +1,33 @@
++import type { RelationalDriver, TableStructure, ViewSummary, RoutineSummary } from '../drivers/types';
++
++type Metadata = Pick<RelationalDriver, 'listTables' | 'listViews' | 'listRoutines' | 'getTableStructure'>;
++
++export interface DictionarySnapshot {
++  tables: TableStructure[];
++  views: ViewSummary[];
++  routines: RoutineSummary[];
++  failed: string[];
++  metadataFailed?: boolean;
++  missingFts5?: boolean;
++}
++
++// Read a fresh snapshot on every reload. Keep at most one metadata request in flight.
++export async function readDictionary(driver: Metadata, db: string, schema: string, current: () => boolean) {
++  const result: DictionarySnapshot = { tables: [], views: [], routines: [], failed: [] };
++  const tables = await driver.listTables(db, schema);
++  for (const { name } of tables) {
++    if (!current()) return;
++    try {
++      result.tables.push(await driver.getTableStructure(db, schema, name));
++    } catch (err) {
++      result.failed.push(name);
++      // Do not forward arbitrary driver error text to the preview.
++      if (err instanceof Error && /^no such module: fts5$/i.test(err.message)) result.missingFts5 = true;
++    }
++  }
++  if (!current()) return;
++  try { result.views = await driver.listViews(db, schema); } catch { result.metadataFailed = true; }
++  if (!current()) return;
++  try { result.routines = await driver.listRoutines(db, schema); } catch { result.metadataFailed = true; }
++  return current() ? result : undefined;
++}
+diff --git a/tests/dictionaryTables.test.ts b/tests/dictionaryTables.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/dictionaryTables.test.ts
+@@ -0,0 +1,68 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readDictionary } from '../src/ui/dictionaryTables';
++import type { TableStructure } from '../src/drivers/types';
++
++function fixture(names: string[]) {
++  return {
++    async listTables() {
++      return names.map(name => ({ name, database: 'demo', schema: 'main', kind: 'table' as const }));
++    },
++    async listViews() { return []; },
++    async listRoutines() { return []; },
++    async getTableStructure(database: string, schema: string, table: string): Promise<TableStructure> {
++      return { database, schema, table, columns: [], indexes: [], foreignKeys: [], checkConstraints: [], createDdl: '' };
++    },
++  };
++}
++
++test('reload discovers new and dropped tables beyond the old limit and refreshes existing DDL', async () => {
++  const names = Array.from({ length: 65 }, (_, i) => 't' + i);
++  const driver = fixture(names);
++  const read = () => readDictionary(driver, 'demo', 'main', () => true);
++  assert.deepEqual((await read())?.tables.map(t => t.table), names);
++  names.splice(0, 1, 'replacement');
++  const original = driver.getTableStructure;
++  driver.getTableStructure = async (...args) => ({ ...await original(...args), createDdl: 'changed' });
++  const next = await read();
++  assert.deepEqual(next?.tables.map(t => t.table), names);
++  assert.equal(next?.tables[64].createDdl, 'changed');
++});
++
++test('failed reads are distinguished from empty results and do not discard valid model inputs', async () => {
++  const driver = fixture(['private', 'visible']);
++  const original = driver.getTableStructure;
++  driver.getTableStructure = async (...args) => {
++    if (args[2] === 'private') throw new Error('denied');
++    return original(...args);
++  };
++  driver.listViews = async () => { throw new Error('denied'); };
++  const result = await readDictionary(driver, 'demo', 'main', () => true);
++  assert.deepEqual(result?.failed, ['private']);
++  assert.equal(result?.metadataFailed, true);
++  assert.deepEqual(result?.tables.map(t => t.table), ['visible']);
++  driver.listTables = async () => { throw new Error('offline'); };
++  await assert.rejects(readDictionary(driver, 'demo', 'main', () => true), /offline/);
++});
++
++test('closing a drawer during a read stops subsequent metadata requests and drops the result', async () => {
++  const driver = fixture(['first', 'second']);
++  let calls = 0;
++  const original = driver.getTableStructure;
++  driver.getTableStructure = async (...args) => {
++    calls++;
++    return original(...args);
++  };
++  assert.equal(await readDictionary(driver, 'demo', 'main', () => calls === 0), undefined);
++  assert.equal(calls, 1);
++});
++
++test('missing SQLite FTS5 is distinguished from other table errors', async () => {
++  const driver = fixture(['unavailable']);
++  driver.getTableStructure = async () => { throw new Error('no such module: fts5'); };
++  assert.equal((await readDictionary(driver, 'demo', 'main', () => true))?.missingFts5, true);
++  driver.getTableStructure = async () => { throw new Error('denied'); };
++  const result = await readDictionary(driver, 'demo', 'main', () => true);
++  assert.equal(result?.missingFts5, undefined);
++  assert.equal(JSON.stringify(result).includes('denied'), false);
++});

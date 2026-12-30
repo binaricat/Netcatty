@@ -1,0 +1,181 @@
+//! Managed external agent registry (9 agents) and command matching helpers
+//! ported 1:1 from `infrastructure/ai/managedAgents.ts` and
+//! `infrastructure/ai/shared/pathLikeCommand.ts`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedAgentKey {
+    Codex,
+    Claude,
+    Copilot,
+    Agy,
+    Cursor,
+    Opencode,
+    Grok,
+    Codebuddy,
+    Mimo,
+}
+
+impl ManagedAgentKey {
+    pub const ALL: &'static [ManagedAgentKey] = &[
+        Self::Codex,
+        Self::Claude,
+        Self::Copilot,
+        Self::Agy,
+        Self::Cursor,
+        Self::Opencode,
+        Self::Grok,
+        Self::Codebuddy,
+        Self::Mimo,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Copilot => "copilot",
+            Self::Agy => "agy",
+            Self::Cursor => "cursor",
+            Self::Opencode => "opencode",
+            Self::Grok => "grok",
+            Self::Codebuddy => "codebuddy",
+            Self::Mimo => "mimo",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "copilot" => Some(Self::Copilot),
+            "agy" => Some(Self::Agy),
+            "cursor" => Some(Self::Cursor),
+            "opencode" => Some(Self::Opencode),
+            "grok" => Some(Self::Grok),
+            "codebuddy" => Some(Self::Codebuddy),
+            "mimo" => Some(Self::Mimo),
+            _ => None,
+        }
+    }
+}
+
+/// Returns true if `command` looks like a path (`/`, `\`, or Windows drive `C:`).
+pub fn is_path_like_command(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Lowercased basename split on `/` or `\`.
+pub fn get_command_basename(command: &str) -> String {
+    command
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Official `isSettingsManagedDiscoveredAgent` (`managedAgents.ts:20-32`).
+pub fn is_settings_managed_discovered_agent(command: &str) -> Option<ManagedAgentKey> {
+    ManagedAgentKey::parse(command)
+}
+
+pub fn get_external_agent_sdk_backend<'a>(
+    sdk_backend: Option<&'a str>,
+    acp_command: Option<&'a str>,
+) -> Option<&'a str> {
+    sdk_backend
+        .filter(|s| !s.is_empty())
+        .or_else(|| acp_command.filter(|s| !s.is_empty()))
+}
+
+pub fn get_manual_agent_command<'a>(
+    command: Option<&'a str>,
+    command_source: Option<&'a str>,
+) -> Option<&'a str> {
+    let trimmed = command?.trim();
+    (command_source == Some("manual") && !trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Official `matchesManagedAgentConfig` (`managedAgents.ts:34-52`).
+pub fn matches_managed_agent_config(
+    id: &str,
+    command: &str,
+    sdk_backend: Option<&str>,
+    acp_command: Option<&str>,
+    agent_key: ManagedAgentKey,
+) -> bool {
+    let key_str = agent_key.as_str();
+    let basename = get_command_basename(command);
+    if agent_key == ManagedAgentKey::Claude {
+        return id == "discovered_claude" || basename == "claude" || basename.starts_with("claude.");
+    }
+    id == format!("discovered_{key_str}")
+        || get_external_agent_sdk_backend(sdk_backend, acp_command) == Some(key_str)
+        || basename == key_str
+        || basename.starts_with(&format!("{key_str}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_all_nine_managed_agents_and_matches_configs() {
+        assert_eq!(ManagedAgentKey::ALL.len(), 9);
+        for key in [
+            "codex",
+            "claude",
+            "copilot",
+            "agy",
+            "cursor",
+            "opencode",
+            "grok",
+            "codebuddy",
+            "mimo",
+        ] {
+            assert!(
+                is_settings_managed_discovered_agent(key).is_some(),
+                "missing managed agent {key}"
+            );
+        }
+        assert!(is_settings_managed_discovered_agent("unknown").is_none());
+
+        assert!(matches_managed_agent_config(
+            "custom-id",
+            "/usr/local/bin/codex.cmd",
+            None,
+            None,
+            ManagedAgentKey::Codex
+        ));
+        assert!(matches_managed_agent_config(
+            "discovered_mimo",
+            "",
+            None,
+            None,
+            ManagedAgentKey::Mimo
+        ));
+        assert!(matches_managed_agent_config(
+            "c1",
+            "custom",
+            Some("codebuddy"),
+            None,
+            ManagedAgentKey::Codebuddy
+        ));
+        assert!(!matches_managed_agent_config(
+            "c1",
+            "custom",
+            Some("claude"),
+            None,
+            ManagedAgentKey::Claude
+        ));
+        assert!(is_path_like_command("C:\\Program Files\\codex.exe"));
+        assert!(!is_path_like_command("codex"));
+    }
+}

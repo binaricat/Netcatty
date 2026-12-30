@@ -1,0 +1,24 @@
+[env]
+# aws-lc-sys uses bundled objects only on Windows x64 without NASM.
+AWS_LC_SYS_PREBUILT_NASM = { value = "1", force = false }
+# leveldb-sys 2.0.9 enables Clang's -Wthread-safety even under GCC.
+CXX_x86_64_unknown_linux_gnu = { value = "clang++", force = false }
+CXX_aarch64_unknown_linux_gnu = { value = "clang++", force = false }
+
+[profile.dev]
+debug = "line-tables-only"
+# Reuse local work after an edit. Do not store incremental state for dependencies.
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+incremental = false
+
+# Opt-in edit/build loop. Inherit dev's diagnostics and manifest package
+# optimizations; don't generate incremental records for external dependencies.
+[profile.dev-fast]
+inherits = "dev"
+incremental = true
+
+[profile.dev-fast.package."*"]
+incremental = false

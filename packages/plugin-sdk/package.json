@@ -22,13 +22,17 @@
       "types": "./dist/hostDom.d.ts",
       "import": "./dist/hostDom.js"
     },
+    "./semantic-gpui": {
+      "types": "./dist/gpui.d.ts",
+      "import": "./dist/gpui.js"
+    },
     "./semantic": {
       "types": "./dist/hostReconciler.d.ts",
       "import": "./dist/hostReconciler.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node build-gpui.mjs",
     "test": "node --test --import tsx src/*.test.ts src/*.test.tsx"
   },
   "dependencies": {
@@ -48,6 +52,6 @@
   "devDependencies": {
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@types/react-reconciler": "^0.33.0"
+    "@types/react-reconciler": "0.33.0"
   }
 }

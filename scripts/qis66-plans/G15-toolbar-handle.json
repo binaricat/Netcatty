@@ -1,0 +1,23 @@
+[
+  {"op":"click","at":[1192,73],"wait":6},
+  {"op":"click","at":[287,22],"wait":2.5},
+  {"op":"click","at":[424,416],"wait":5},
+  {"op":"drag","from":[152,22],"steps":12,"release":true,"wait":3,"path":[{"to":[158,22],"steps":1},{"to":[1390,468]}]},
+  {"op":"move","at":[350,450],"wait":1},
+  {"op":"shot","name":"G15-0-workspace"},
+  {"op":"drag","from":[14,50],"steps":8,"path":[{"to":[20,50],"steps":1},{"to":[1200,468],"mid":[{"op":"shot","name":"G15-1-title"}]},{"to":[350,300],"mid":[{"op":"shot","name":"G15-2-self"}]}]},
+  {"op":"move","at":[350,450],"wait":0.7},
+  {"op":"shot","name":"G15-3-after"},
+  {"op":"drag","from":[14,50],"steps":8,"release":false,"path":[{"to":[20,50],"steps":1},{"to":[1200,468],"mid":[{"op":"shot","name":"G16-0-active"}]}]},
+  {"op":"blur"},
+  {"op":"shot","name":"G16-1-blurred"},
+  {"op":"refocus"},
+  {"op":"move","at":[1050,70],"wait":0.7},
+  {"op":"shot","name":"G16-2-refocused"},
+  {"op":"release"},
+  {"op":"move","at":[350,450],"wait":0.7},
+  {"op":"shot","name":"G16-3-released"},
+  {"op":"drag","from":[14,50],"steps":8,"path":[{"to":[20,50],"steps":1},{"to":[1050,70],"mid":[{"op":"shot","name":"G16-4-fresh"}]}]},
+  {"op":"move","at":[350,450],"wait":0.7},
+  {"op":"shot","name":"G16-5-reordered"}
+]

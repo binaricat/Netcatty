@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+name=netcatty-rdp-$UID
+owned() {
+    docker ps -aq --no-trunc --filter "name=^/${name}$" --filter label=netcatty.lab=rdp
+}
+stop() {
+    local id
+    id=$(owned)
+    if [[ -n $id ]]; then docker rm -f "$id" >/dev/null; fi
+    id=$(docker network ls --filter label=netcatty.lab=rdp --format '{{.Name}}' | grep -Fx "$name" || true)
+    if [[ -n $id ]]; then docker network rm "$name" >/dev/null; fi
+}
+ready() {
+    local id
+    id=$(owned)
+    [[ -n $id && $(docker port "$id" 3389/tcp) == 127.0.0.1:23389 ]] || return 1
+    docker exec "$id" sh -c 'kill -0 "$(cat /run/xrdp/xrdp-sesman.pid)"' || return 1
+    python3 - <<'PY'
+import socket, ssl
+with socket.create_connection(('127.0.0.1', 23389), timeout=3) as s:
+    s.sendall(bytes.fromhex('030000130ee000000000000100080001000000'))
+    if s.recv(19, socket.MSG_WAITALL)[11:12] != b'\x02':
+        raise SystemExit('RDP negotiation failed')
+    with ssl._create_unverified_context().wrap_socket(s) as tls:
+        print('127.0.0.1:23389 RDP', tls.version())
+PY
+}
+case ${1:-} in
+    stop) stop; exit ;;
+    ready) ready; exit ;;
+    reset) stop ;;
+    start) ;;
+    *) echo 'usage: lab start|ready|reset|stop' >&2; exit 2 ;;
+esac
+docker build -q -t netcatty-rdp:1 "$(dirname "$0")"
+docker network create --label netcatty.lab=rdp -o com.docker.network.bridge.enable_icc=false "$name" >/dev/null
+trap stop ERR
+docker run -d --network "$name" --name "$name" --label netcatty.lab=rdp --init --memory 512m --cpus 1 \
+    --pids-limit 128 --tmpfs /run --log-driver none -p 127.0.0.1:23389:3389 netcatty-rdp:1
+for i in {1..30}; do
+    sleep .3
+    if ready 2>/dev/null; then exit; fi
+done
+stop
+exit 1

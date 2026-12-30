@@ -1,0 +1,51 @@
+--- a/src/domain/reauthorize.ts
++++ b/src/domain/reauthorize.ts
+@@ -1,7 +1,9 @@
+ import type { MonitorHostRef } from './types';
+ 
+ const key = (h: MonitorHostRef) => JSON.stringify([
+-  h.label, h.hostname, h.port, h.username, h.protocol, h.group,
++  // Match the native picker's projection of an ungrouped host. Keep
++  // every nonempty group path exact, including whitespace and case.
++  h.label, h.hostname, h.port, h.username, h.protocol, h.group ?? '',
+ ]);
+ 
+ // The native picker issues durable grants on confirmation. If no visible
+diff --git a/tests/legacyGroup.test.ts b/tests/legacyGroup.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/legacyGroup.test.ts
+@@ -0,0 +1,33 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { uniqueCandidates, reauthorizedHosts } from '../src/domain/reauthorize';
++
++const saved = {
++  hostId: 'prior', label: 'West', hostname: 'west.invalid', username: 'demo',
++  protocol: 'ssh', port: 22,
++};
++const fresh = { ...saved, group: '', hostId: 'new', hostBindingToken: 'new' };
++
++test('ungrouped records match an explicitly reselected ungrouped host only', () => {
++  assert.equal(reauthorizedHosts([saved], [fresh]).get('prior'), fresh);
++  for (const group of ['West', ' ', 'parent/child']) {
++    assert.equal(reauthorizedHosts([saved], [{ ...fresh, group }]).size, 0);
++  }
++});
++
++test('an omitted and an empty group cannot disambiguate two saved bindings', () => {
++  const duplicate = { ...saved, hostId: 'another', group: '' };
++  const all = [saved, duplicate];
++  assert.deepEqual(uniqueCandidates([saved], all), []);
++  assert.deepEqual(uniqueCandidates([duplicate], all), []);
++  assert.equal(reauthorizedHosts([duplicate], [fresh], all).size, 0);
++  assert.equal(reauthorizedHosts([saved], [fresh], all).size, 0);
++});
++
++test('different explicit groups still require an exact match', () => {
++  const prod = { ...saved, group: 'prod' };
++  const qa = { ...saved, hostId: 'another', group: 'qa' };
++  assert.deepEqual(uniqueCandidates([prod], [prod, qa]), [prod]);
++  assert.equal(reauthorizedHosts([prod], [{ ...fresh, group: 'qa' }], [prod, qa]).size, 0);
++  assert.equal(reauthorizedHosts([prod], [{ ...fresh, group: 'prod' }], [prod, qa]).size, 1);
++});

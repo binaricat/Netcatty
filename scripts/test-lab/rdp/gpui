@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+binary=${1:?pass an absolute GPUI executable path}
+"$(dirname "$0")/lab" ready
+profile=$(mktemp -d /dev/shm/netcatty-rdp.XXXXXXXX)
+trap 'rm -rf "$profile"' EXIT
+mkdir -p "$profile/data/netcatty-gpui" "$profile/run"
+docker exec "netcatty-rdp-$UID" cat /run/password | jq -Rs '
+    rtrimstr("\n") as $p | {schemaVersion:1,payload:{hosts:[{
+        id:"rdp",label:"RDP Lab",hostname:"127.0.0.1",username:"lab",password:$p,
+        protocol:"rdp",authMethod:"password",tags:[],port:23389,
+        rdpConfig:{username:"lab",password:$p,port:23389}
+    }],syncedAt:0},connectionLogs:[],shellHistory:[],completionHistory:[],
+    completionSeededHosts:[],completionHistoryCleared:false}' > "$profile/data/netcatty-gpui/vault.json"
+unset WAYLAND_DISPLAY AT_SPI_BUS_ADDRESS DBUS_SESSION_BUS_ADDRESS
+export HOME=$profile XDG_DATA_HOME=$profile/data XDG_CONFIG_HOME=$profile/config
+export XDG_CACHE_HOME=$profile/cache XDG_RUNTIME_DIR=$profile/run LP_NUM_THREADS=2
+xvfb-run -a -s '-screen 0 1400x900x24 -nolisten tcp' dbus-run-session bash -c '
+    echo "DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY" >&2
+    exec "$1" >/dev/null 2>&1
+' bash "$binary"

@@ -1,0 +1,32 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "click", "at": [287, 22], "wait": 2.5},
+  {"op": "click", "at": [424, 416], "wait": 4.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 3.0,
+   "path": [{"to": [1390, 468]}]},
+  {"op": "park", "wait": 1.5},
+  {"op": "eval", "save": "E8-0-workspace", "file": "scripts/qis66-plans/state.js"},
+  {"op": "drag", "from": {"sel": "[data-terminal-detach-drag-handle]", "i": 0}, "steps": 12, "release": true, "wait": 2.0,
+   "path": [
+     {"to": [700, 468], "settle": 0.5, "mid": [{"op": "eval", "save": "E8-1-mid-inside", "file": "scripts/qis66-plans/state.js"}, {"op": "shot", "name": "E8-1-mid-inside"}]},
+     {"to": [1450, 950], "absolute": true, "steps": 10, "settle": 0.6, "mid": [{"op": "eval", "save": "E8-2-mid-outside", "file": "scripts/qis66-plans/state.js"}, {"op": "shot", "name": "E8-2-mid-outside"}]}
+   ]},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "E8-3-after-outside", "file": "scripts/qis66-plans/state.js"},
+  {"op": "shot", "name": "E8-3-after-outside"},
+  {"op": "drag", "from": {"sel": "[data-terminal-detach-drag-handle]", "i": 0}, "steps": 12, "release": true, "wait": 2.5,
+   "path": [{"to": [1050, 46], "mid": [{"op": "eval", "save": "E8-4-mid-top", "file": "scripts/qis66-plans/state.js"}]}]},
+  {"op": "park", "wait": 1.5},
+  {"op": "eval", "save": "E8-5-after-rearrange", "file": "scripts/qis66-plans/state.js"},
+  {"op": "shot", "name": "E8-5-after-rearrange"},
+  {"op": "drag", "from": {"sel": "[data-tab-id][draggable]", "i": 0, "fx": 0.3, "fy": 0.5}, "steps": 12, "release": true, "wait": 2.0,
+   "path": [
+     {"to": [700, 468], "settle": 0.5, "mid": [{"op": "eval", "save": "E8-6-tab-mid-inside", "file": "scripts/qis66-plans/state.js"}]},
+     {"to": [1450, 950], "absolute": true, "steps": 10, "settle": 0.6, "mid": [{"op": "eval", "save": "E8-7-tab-mid-outside", "file": "scripts/qis66-plans/state.js"}, {"op": "shot", "name": "E8-7-tab-mid-outside"}]}
+   ]},
+  {"op": "park", "wait": 1.0},
+  {"op": "eval", "save": "E8-8-after-tab-outside", "file": "scripts/qis66-plans/state.js"},
+  {"op": "shot", "name": "E8-8-after-tab-outside"}
+]

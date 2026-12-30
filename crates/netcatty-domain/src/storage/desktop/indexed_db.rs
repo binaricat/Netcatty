@@ -1,0 +1,504 @@
+//! Read Chromium records under the origin lock. Live edits use an exclusive
+//! lock and a single WriteBatch, never a bytewise LevelDB comparator.
+use super::*;
+#[cfg(unix)]
+use rustix::fs::{FlockOperation, Mode, OFlags, fcntl_lock};
+use std::{collections::BTreeSet, io::Read};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+pub(super) use super::windows_io::open;
+#[cfg(windows)]
+use super::windows_io::{lock_database, wait_for_database, check_directory};
+#[cfg(test)]
+mod attachments;
+mod blink;
+mod chat_blobs;
+mod encode;
+pub(super) mod live;
+mod level;
+#[cfg(test)]
+mod tests;
+
+type Result<T> = std::result::Result<T, ()>;
+const MAX_TOTAL: usize = 64 << 20;
+#[cfg(test)]
+const MAX_ROW: usize = 8 << 20;
+const MAX_VALUE: usize = 32 << 20;
+// One session contains many messages, each with its own attachments. Bound
+// the materialized snapshot separately from the LevelDB tables and WAL.
+const MAX_CHAT: usize = 192 << 20;
+const MAX_CHATS: usize = 512 << 20;
+pub(super) const PATH: &str = "IndexedDB/app_netcatty_0.indexeddb.leveldb";
+
+fn ensure(valid: bool) -> Result<()> {
+    valid.then_some(()).ok_or(())
+}
+fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+    let (head, tail) = input.split_at_checked(len).ok_or(())?;
+    *input = tail;
+    Ok(head)
+}
+fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
+    take(input, N)?.try_into().map_err(|_| ())
+}
+fn byte(input: &mut &[u8]) -> Result<u8> {
+    Ok(array::<1>(input)?[0])
+}
+fn varint(input: &mut &[u8]) -> Result<usize> {
+    let mut value = 0;
+    for shift in (0..63).step_by(7) {
+        let octet = byte(input)?;
+        value |= usize::from(octet & 127) << shift;
+        if octet & 128 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(())
+}
+fn sized<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let len = varint(input)?;
+    take(input, len)
+}
+fn utf16(bytes: &[u8], decode: fn([u8; 2]) -> u16) -> Result<String> {
+    ensure(bytes.len() % 2 == 0)?;
+    char::decode_utf16(bytes.chunks_exact(2).map(|b| decode([b[0], b[1]])))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| ())
+}
+fn string(input: &mut &[u8]) -> Result<String> {
+    let len = varint(input)?;
+    ensure(len <= 2048)?;
+    utf16(take(input, 2 * len)?, u16::from_be_bytes)
+}
+
+#[cfg(unix)]
+fn check_directory(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    ensure(meta.is_dir() && meta.mode() & 0o022 == 0 && meta.uid() == rustix::process::geteuid().as_raw())
+}
+
+#[cfg(unix)]
+fn lock_database(path: &Path) -> Result<File> {
+    let file = open(path)?;
+    fcntl_lock(&file, FlockOperation::NonBlockingLockShared).map_err(|_| ())?;
+    Ok(file)
+}
+
+// electron-updater starts the replacement AppImage before app.quit() releases
+// Chromium's exclusive LevelDB locks. Wait only for real fcntl lock contention
+// on an already checked, read-only file; never wait for failed opens, invalid
+// ownership, an unsupported database, or any other error.
+#[cfg(unix)]
+fn wait_for_database(path: &Path) -> Result<File> {
+    let file = open(path)?;
+    rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared)).map_err(|_| ())?;
+    // Closing another fd for this inode releases process-associated POSIX locks.
+    let pinned = file.metadata().map_err(|_| ())?;
+    let current = fs::symlink_metadata(path).map_err(|_| ())?;
+    ensure(current.is_file() && current.nlink() == 1
+        && current.mode() & 0o022 == 0
+        && current.uid() == rustix::process::geteuid().as_raw()
+        && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+pub(super) fn open(path: &Path) -> Result<File> {
+    checked_open(path, OFlags::RDONLY)
+}
+
+#[cfg(unix)]
+fn checked_open(path: &Path, access: OFlags) -> Result<File> {
+    let flags = access | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    #[cfg(target_os="macos")]
+    let file = File::from(rustix::fs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty()).map_err(|_| ())?);
+    #[cfg(target_os="linux")]
+    let file = File::from(rustix::fs::openat2(
+        rustix::fs::CWD, path, flags, Mode::empty(), rustix::fs::ResolveFlags::NO_SYMLINKS
+    ).map_err(|_| ())?);
+    let meta = file.metadata().map_err(|_| ())?;
+    ensure(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.mode() & 0o022 == 0
+            && meta.uid() == rustix::process::geteuid().as_raw(),
+    )?;
+    Ok(file)
+}
+
+pub(super) struct Source {
+    comparator: &'static [u8],
+    path: PathBuf,
+    _lock: File,
+    remaining: usize,
+    external: usize,
+}
+impl Source {
+    #[cfg(test)]
+    fn new(root: &Path) -> Result<Self> {
+        Self::database_with_lock(root, PATH, b"idb_cmp1", false)
+    }
+    fn database_with_lock(root: &Path, relative: &str, comparator: &'static [u8],
+        wait: bool) -> Result<Self> {
+        let path = root.join(relative);
+        let check_dirs = || -> Result<()> {
+            for dir in [root, path.parent().ok_or(())?, &path] {
+                check_directory(dir)?;
+            }
+            Ok(())
+        };
+        check_dirs()?;
+        #[cfg(unix)]
+        let identities = || -> Result<Vec<(u64, u64)>> {
+            [root, path.parent().ok_or(())?, &path].iter().map(|dir| {
+                let meta = fs::symlink_metadata(dir).map_err(|_| ())?;
+                Ok((meta.dev(), meta.ino()))
+            }).collect()
+        };
+        #[cfg(unix)]
+        let before = wait.then(identities).transpose()?;
+        let lock = if wait {
+            wait_for_database(&path.join("LOCK"))?
+        } else {
+            lock_database(&path.join("LOCK"))?
+        };
+        // A wait must not allow a directory replacement/permission
+        // change to bypass the original source checks.
+        #[cfg(unix)]
+        if let Some(before) = before {
+            check_dirs()?;
+            ensure(identities()? == before)?;
+        }
+        Ok(Self {
+            path,
+            comparator,
+            _lock: lock,
+            remaining: MAX_TOTAL,
+            external: MAX_TOTAL,
+        })
+    }
+
+    fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>> {
+        Self::copy(&self.path.join(name), limit, &mut self.remaining)
+    }
+    fn copy(path: &Path, limit: usize, remaining: &mut usize) -> Result<Vec<u8>> {
+        let file = open(path)?;
+        let meta = file.metadata().map_err(|_| ())?;
+        let len = usize::try_from(meta.len()).map_err(|_| ())?;
+        ensure(len <= limit)?;
+        *remaining = remaining.checked_sub(len).ok_or(())?;
+        let mut bytes = vec![0; len];
+        (&file).read_exact(&mut bytes).map_err(|_| ())?;
+        let after = file.metadata().map_err(|_| ())?;
+        ensure(
+            len == bytes.len()
+                && meta.len() == after.len()
+                && meta.modified().ok() == after.modified().ok(),
+        )?;
+        Ok(bytes)
+    }
+
+    fn blob(&mut self, db: u8, mut link: &[u8], mut wrapper: &[u8], max: usize) -> Result<Vec<u8>> {
+        ensure(byte(&mut link)? == 0)?;
+        let number = varint(&mut link)?;
+        // Chromium partitions external objects by the next byte of
+        // their number. Once the counter passes 255, files move to 01/.
+        ensure(number >= 2)?;
+        ensure(string(&mut link)? == chat_blobs::MIME)?;
+        let size = varint(&mut link)?;
+        ensure(
+            size <= max
+                && link.is_empty()
+                && varint(&mut wrapper)? == size
+                && varint(&mut wrapper)? == 0
+                && wrapper.is_empty(),
+        )?;
+        let path = chat_blobs::path(&self.path, db, number);
+        let data = Self::copy(&path, size, &mut self.external)?;
+        ensure(data.len() == size)?;
+        Ok(data)
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn wait_for_handoff(root: &Path, has_indexed_db: bool) -> Result<()> {
+    drop(Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", true)?);
+    if has_indexed_db {
+        wait_for_history(root)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn wait_for_history(root: &Path) -> Result<()> {
+    Source::database_with_lock(root, PATH, b"idb_cmp1", true).map(drop)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn wait_for_manifest(root: &Path) -> Result<()> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let storage = root.join("Local Storage");
+    let db = storage.join("leveldb");
+    let current = db.join("CURRENT");
+    if !current.try_exists().map_err(|_| ())? { return Ok(()); }
+    let missing = || -> Result<bool> {
+        if !current.try_exists().map_err(|_| ())? { return Ok(true); }
+        let mut bytes = Vec::new();
+        open(&current)?.take(129).read_to_end(&mut bytes).map_err(|_| ())?;
+        ensure(bytes.len() <= 128)?;
+        let path = db.join(level::manifest_name(&bytes)?);
+        Ok(matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+    };
+    if !missing()? { return Ok(()); }
+    // Restore can swap entire directories. Subscribe parent first and rebuild
+    // the watches on change, without holding the database lock or polling.
+    let dirs = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::DONT_FOLLOW | WatchFlags::ONLYDIR;
+    loop {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(|_| ())?;
+        inotify::add_watch(&fd, root.parent().ok_or(())?, dirs).map_err(|_| ())?;
+        for path in [root, &storage, &db] {
+            let flags = if path == db { (dirs - WatchFlags::CREATE) | WatchFlags::CLOSE_WRITE } else { dirs };
+            match inotify::add_watch(&fd, path, flags) {
+                Ok(_) => (),
+                Err(rustix::io::Errno::NOENT) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        if !missing()? { return Ok(()); }
+        let events = async_io::Async::new(fd).map_err(|_| ())?;
+        events.read_with(|fd| rustix::io::read(fd, &mut [0u8; 4096]).map_err(Into::into))
+            .await.map_err(|_| ())?;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
+    let mut source = Source::database_with_lock(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", false)?;
+    let mut rows = level::live(&mut source)?;
+    ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
+    // The autocomplete store predates the netcatty_ convention. Keep
+    // the origin check and admit only its known colon-style keys.
+    rows.retain(|key, _| {
+        key.strip_prefix(b"_app://netcatty\0\x01").is_some_and(|name| {
+            name.starts_with(b"netcatty_")
+                || name == completions::HISTORY.as_bytes()
+                || name == completions::CLEARED.as_bytes()
+                || name.starts_with(completions::SEEDED_PREFIX.as_bytes())
+        })
+    });
+    Ok((source,rows))
+}
+
+type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+fn store(rows: &Rows, name: &str, store: &str) -> Result<Option<(u8, u8)>> {
+    let mut database = None;
+    for (key, value) in rows {
+        let Some(mut input) = key.strip_prefix(&[0, 0, 0, 0, 201]) else {
+            continue;
+        };
+        let origin = string(&mut input)?;
+        let db = string(&mut input)?;
+        if db == name {
+            ensure(
+                input.is_empty()
+                    && matches!(origin.as_str(), "app_netcatty_0@1" | "app_netcatty_0"),
+            )?;
+            let [id] = value.as_slice() else {
+                return Err(());
+            };
+            ensure(*id != 0 && database.replace(*id).is_none())?;
+        }
+    }
+    let Some(database) = database else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for (key, value) in rows {
+        if let [0, id, 0, 0, 50, table, 0] = key.as_slice() {
+            if *id == database && utf16(value, u16::from_be_bytes)? == store {
+                ensure(*table > 0 && *table < 128 && found.replace((database, *table)).is_none())?;
+            }
+        }
+    }
+    found.map(Some).ok_or(())
+}
+
+pub(super) fn blocked(recovery: Option<&str>) -> Result<BTreeSet<String>> {
+    let Some(raw) = recovery else {
+        return Ok(BTreeSet::new());
+    };
+    let recovery: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let pending = recovery.get("pendingReadId").and_then(Value::as_str);
+    Ok(recovery
+        .get("quarantinedIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(pending)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(super) fn sync_blob(root:&Path,key:&str)->std::result::Result<Option<String>,DomainError>{
+    if !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(None)}
+    live::Transaction::open(root,live::BLOBS,false)
+        .and_then(|mut tx|tx.get(key)).map_err(|_|invalid())?
+        .map(|row|row["value"].as_str().map(str::to_owned).ok_or_else(invalid)).transpose()
+}
+
+pub(super) fn write_sync_blob(root:&Path,key:&str,value:Option<&str>)->std::result::Result<(),DomainError>{
+    if value.is_none() && !root.join(PATH).try_exists().map_err(|_|invalid())? {return Ok(())}
+    let change=value.map(|v|json!({"key":key,"value":v}));
+    live::Transaction::open(root,live::BLOBS,true)
+        .and_then(|tx|tx.commit(BTreeMap::from([(key.to_owned(),change)]))).map_err(|_|invalid())
+}
+
+// Only isolate individual values after level::live validated the manifest,
+// checksums, record versions and deletions. Never retry a failed decode with
+// fresh budgets or an older version of the key.
+struct Decoder<'a> {
+    source: &'a mut Source,
+    rows: &'a Rows,
+    limit: usize,
+    nodes: usize,
+}
+
+impl Decoder<'_> {
+    fn decode(&mut self, key: &[u8], mut data: &[u8], max: usize) -> Result<Value> {
+        varint(&mut data)?;
+        let separate;
+        let data = if let Some(wrapper) = data.strip_prefix(&[0xff, 0x11, 1]) {
+            let mut blob_key = key.to_owned();
+            blob_key[3] = 3;
+            separate =
+                self.source
+                    .blob(key[1], self.rows.get(&blob_key).ok_or(())?, wrapper, max)?;
+            separate.as_slice()
+        } else {
+            data
+        };
+        ensure(data.len() <= max)?;
+        blink::decode(data, &mut self.limit, &mut self.nodes, max)
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct Imported {
+    report: crate::models::DesktopHistoryImport,
+    chats: Option<Vec<Value>>,
+    replay: BTreeMap<String, String>,
+}
+#[cfg(test)]
+impl Imported {
+    fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
+        let mut source = Source::database_with_lock(root, PATH, b"idb_cmp1", false)?;
+        let rows = level::live(&mut source)?;
+        let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
+        let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
+        // Profiles can lack the optional mirror. A broken recovery
+        // marker must not allow a chat read or suppress unrelated replays.
+        let meta = store(&rows, "netcatty_ai_sessions", "meta").ok().flatten();
+        let excluded = blocked(recovery);
+        let mut output = Self {
+            chats: chats.map(|_| Vec::new()),
+            ..Default::default()
+        };
+        let mut decoder = Decoder {
+            source: &mut source,
+            rows: &rows,
+            limit: MAX_TOTAL,
+            nodes: 500_000,
+        };
+        let mut mirror = None;
+        for (key, value) in &rows {
+            let [0, db, table, 1, tail @ ..] = key.as_slice() else {
+                continue;
+            };
+            let source_id = Some((*db, *table));
+            if source_id != chats && source_id != replay && source_id != meta {
+                continue;
+            }
+            let mut tail = tail;
+            ensure(byte(&mut tail)? == 1)?;
+            let id = string(&mut tail)?;
+            ensure(tail.is_empty() && !id.is_empty())?;
+            if source_id == meta {
+                if id == "activeSessionMap" {
+                    mirror = Some((key, value));
+                }
+                continue;
+            }
+            let chat = source_id == chats;
+            if chat && excluded.as_ref().map_or(true, |ids| ids.contains(&id)) {
+                output.report.skipped_chats += 1;
+                continue;
+            }
+            let decoded = decoder
+                .decode(key, value, if chat { MAX_CHAT } else { MAX_ROW })
+                .ok()
+                .filter(|item| item["id"].as_str() == Some(&id));
+            if chat {
+                if let Some(mut item) = decoded.filter(|item| {
+                    item["messages"].is_array()
+                        && item["updatedAt"].is_u64()
+                        && item["title"].is_string()
+                        && item["agentId"].is_string()
+                        && matches!(
+                            item["scope"]["type"].as_str(),
+                            Some("terminal" | "workspace" | "global")
+                        )
+                }) {
+                    attachments::strip_oversized(&mut item);
+                    output.chats.as_mut().ok_or(())?.push(item);
+                } else {
+                    output.report.skipped_chats += 1;
+                }
+            } else if let Some(Value::String(text)) = decoded.map(|mut row| row["data"].take()) {
+                output.replay.insert(id, text);
+            } else {
+                output.report.skipped_replays += 1;
+            }
+        }
+        // Decode optional metadata last so it cannot displace actual history.
+        if let (Some((key, value)), Some(chats)) = (mirror, output.chats.as_ref()) {
+            if let Ok(row) = decoder.decode(key, value, MAX_ROW) {
+                if let Some(map) = row["value"]
+                    .as_object()
+                    .filter(|_| row["key"] == "activeSessionMap")
+                {
+                    let live = chats
+                        .iter()
+                        .filter_map(|c| c["id"].as_str())
+                        .collect::<BTreeSet<_>>();
+                    for (scope, id) in map {
+                        if scope.len() > 2048 {
+                            continue;
+                        }
+                        let Some((kind, target)) = scope.split_once(':') else {
+                            continue;
+                        };
+                        if !matches!(kind, "global" | "workspace" | "terminal")
+                            || (kind != "global" && target.is_empty())
+                        {
+                            continue;
+                        }
+                        if id.is_null() || id.as_str().is_some_and(|s| live.contains(s)) {
+                            output
+                                .report
+                                .selections
+                                .insert(scope.clone(), id.as_str().map(str::to_owned));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(chats) = &mut output.chats {
+            chats.sort_by_key(|row| std::cmp::Reverse(row["updatedAt"].as_u64().unwrap_or(0)));
+        }
+        Ok(output)
+    }
+}

@@ -1,0 +1,172 @@
+{"actions":[["append","a\tb\n"],["append","abc\td\n"]],"expected":["a       b","abc     d"]}
+{"actions":[["append","中\tb\n"]],"expected":["中      b"]}
+{"actions":[["append","downloading 100%\rdownloading 5%\u001b[K\n"]],"expected":["downloading 5%"]}
+{"actions":[["append","keep\r\u001b[2Knew\n"]],"expected":["new"]}
+{"actions":[["append","\tb\n"]],"expected":["        b"]}
+{"actions":[["append","downloading 10%\r"],["append","downloading 55%\r"],["append","downloading 100%\r\n"],["append","done\n"]],"expected":["downloading 100%","done"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\n"]],"expected":["abcde","f"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde\u001b[DX"]],"expected":["abcXe"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde\u001b[CX"]],"expected":["abcdX"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcd🖥X"]],"expected":["abcd🖥","X"]}
+{"actions":[["append","\u001b[3"]],"expected":[]}
+{"actions":[["append",""],["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b"],["append","[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b["],["append","2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2"],["append",";1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;"],["append","1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1"],["append","HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1H"],["append","SMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HS"],["append","MOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSM"],["append","OKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMO"],["append","KE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOK"],["append","E-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE"],["append","-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-"],["append","VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-V"],["append","IM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VI"],["append","M-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM"],["append","-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-"],["append","002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-0"],["append","02\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-00"],["append","2\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002"],["append","\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b"],["append","[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b["],["append","2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2"],["append",";14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;"],["append","14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;1"],["append","4H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14"],["append","H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H"],["append","\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b"],["append","[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b["],["append","K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K"],["append","\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b"],["append","[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b["],["append","3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3"],["append",";1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;"],["append","1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1"],["append","HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1H"],["append","SMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HS"],["append","MOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSM"],["append","OKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMO"],["append","KE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOK"],["append","E-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE"],["append","-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-"],["append","VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-V"],["append","IM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VI"],["append","M-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM"],["append","-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-"],["append","003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-0"],["append","03\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-00"],["append","3\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003"],["append","\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b"],["append","[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b["],["append","3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3"],["append",";14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;"],["append","14H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;1"],["append","4H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14"],["append","H\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H"],["append","\u001b[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b"],["append","[K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b["],["append","K\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K"],["append","\u001b[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b"],["append","[4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b["],["append","4;1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4"],["append",";1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;"],["append","1HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1"],["append","HSMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1H"],["append","SMOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HS"],["append","MOKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSM"],["append","OKE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMO"],["append","KE-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOK"],["append","E-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE"],["append","-VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-"],["append","VIM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-V"],["append","IM-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VI"],["append","M-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM"],["append","-004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-"],["append","004"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-0"],["append","04"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-00"],["append","4"]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[2;1HSMOKE-VIM-002\u001b[2;14H\u001b[K\u001b[3;1HSMOKE-VIM-003\u001b[3;14H\u001b[K\u001b[4;1HSMOKE-VIM-004"],["append",""]],"expected":["SMOKE-VIM-002","SMOKE-VIM-003","SMOKE-VIM-004"]}
+{"actions":[["append","\u001b[1;1Hprogress 0\u001b[K"],["append","\u001b[1;1Hprogress 1\u001b[K"],["append","\u001b[1;1Hprogress 2\u001b[K"],["append","\u001b[1;1Hprogress 3\u001b[K"],["append","\u001b[1;1Hprogress 4\u001b[K"],["append","\u001b[1;1Hprogress 5\u001b[K"],["append","\u001b[1;1Hprogress 6\u001b[K"],["append","\u001b[1;1Hprogress 7\u001b[K"],["append","\u001b[1;1Hprogress 8\u001b[K"],["append","\u001b[1;1Hprogress 9\u001b[K"],["append","\u001b[1;1Hprogress 10\u001b[K"],["append","\u001b[1;1Hprogress 11\u001b[K"],["append","\u001b[1;1Hprogress 12\u001b[K"],["append","\u001b[1;1Hprogress 13\u001b[K"],["append","\u001b[1;1Hprogress 14\u001b[K"],["append","\u001b[1;1Hprogress 15\u001b[K"],["append","\u001b[1;1Hprogress 16\u001b[K"],["append","\u001b[1;1Hprogress 17\u001b[K"],["append","\u001b[1;1Hprogress 18\u001b[K"],["append","\u001b[1;1Hprogress 19\u001b[K"],["append","\u001b[1;1Hprogress 20\u001b[K"],["append","\u001b[1;1Hprogress 21\u001b[K"],["append","\u001b[1;1Hprogress 22\u001b[K"],["append","\u001b[1;1Hprogress 23\u001b[K"],["append","\u001b[1;1Hprogress 24\u001b[K"],["append","\u001b[1;1Hprogress 25\u001b[K"],["append","\u001b[1;1Hprogress 26\u001b[K"],["append","\u001b[1;1Hprogress 27\u001b[K"],["append","\u001b[1;1Hprogress 28\u001b[K"],["append","\u001b[1;1Hprogress 29\u001b[K"],["append","\u001b[1;1Hprogress 30\u001b[K"],["append","\u001b[1;1Hprogress 31\u001b[K"],["append","\u001b[1;1Hprogress 32\u001b[K"],["append","\u001b[1;1Hprogress 33\u001b[K"],["append","\u001b[1;1Hprogress 34\u001b[K"],["append","\u001b[1;1Hprogress 35\u001b[K"],["append","\u001b[1;1Hprogress 36\u001b[K"],["append","\u001b[1;1Hprogress 37\u001b[K"],["append","\u001b[1;1Hprogress 38\u001b[K"],["append","\u001b[1;1Hprogress 39\u001b[K"],["append","\u001b[1;1Hprogress 40\u001b[K"],["append","\u001b[1;1Hprogress 41\u001b[K"],["append","\u001b[1;1Hprogress 42\u001b[K"],["append","\u001b[1;1Hprogress 43\u001b[K"],["append","\u001b[1;1Hprogress 44\u001b[K"],["append","\u001b[1;1Hprogress 45\u001b[K"],["append","\u001b[1;1Hprogress 46\u001b[K"],["append","\u001b[1;1Hprogress 47\u001b[K"],["append","\u001b[1;1Hprogress 48\u001b[K"],["append","\u001b[1;1Hprogress 49\u001b[K"],["append","\u001b[1;1Hprogress 50\u001b[K"],["append","\u001b[1;1Hprogress 51\u001b[K"],["append","\u001b[1;1Hprogress 52\u001b[K"],["append","\u001b[1;1Hprogress 53\u001b[K"],["append","\u001b[1;1Hprogress 54\u001b[K"],["append","\u001b[1;1Hprogress 55\u001b[K"],["append","\u001b[1;1Hprogress 56\u001b[K"],["append","\u001b[1;1Hprogress 57\u001b[K"],["append","\u001b[1;1Hprogress 58\u001b[K"],["append","\u001b[1;1Hprogress 59\u001b[K"],["append","\u001b[1;1Hprogress 60\u001b[K"],["append","\u001b[1;1Hprogress 61\u001b[K"],["append","\u001b[1;1Hprogress 62\u001b[K"],["append","\u001b[1;1Hprogress 63\u001b[K"],["append","\u001b[1;1Hprogress 64\u001b[K"],["append","\u001b[1;1Hprogress 65\u001b[K"],["append","\u001b[1;1Hprogress 66\u001b[K"],["append","\u001b[1;1Hprogress 67\u001b[K"],["append","\u001b[1;1Hprogress 68\u001b[K"],["append","\u001b[1;1Hprogress 69\u001b[K"],["append","\u001b[1;1Hprogress 70\u001b[K"],["append","\u001b[1;1Hprogress 71\u001b[K"],["append","\u001b[1;1Hprogress 72\u001b[K"],["append","\u001b[1;1Hprogress 73\u001b[K"],["append","\u001b[1;1Hprogress 74\u001b[K"],["append","\u001b[1;1Hprogress 75\u001b[K"],["append","\u001b[1;1Hprogress 76\u001b[K"],["append","\u001b[1;1Hprogress 77\u001b[K"],["append","\u001b[1;1Hprogress 78\u001b[K"],["append","\u001b[1;1Hprogress 79\u001b[K"],["append","\u001b[1;1Hprogress 80\u001b[K"],["append","\u001b[1;1Hprogress 81\u001b[K"],["append","\u001b[1;1Hprogress 82\u001b[K"],["append","\u001b[1;1Hprogress 83\u001b[K"],["append","\u001b[1;1Hprogress 84\u001b[K"],["append","\u001b[1;1Hprogress 85\u001b[K"],["append","\u001b[1;1Hprogress 86\u001b[K"],["append","\u001b[1;1Hprogress 87\u001b[K"],["append","\u001b[1;1Hprogress 88\u001b[K"],["append","\u001b[1;1Hprogress 89\u001b[K"],["append","\u001b[1;1Hprogress 90\u001b[K"],["append","\u001b[1;1Hprogress 91\u001b[K"],["append","\u001b[1;1Hprogress 92\u001b[K"],["append","\u001b[1;1Hprogress 93\u001b[K"],["append","\u001b[1;1Hprogress 94\u001b[K"],["append","\u001b[1;1Hprogress 95\u001b[K"],["append","\u001b[1;1Hprogress 96\u001b[K"],["append","\u001b[1;1Hprogress 97\u001b[K"],["append","\u001b[1;1Hprogress 98\u001b[K"],["append","\u001b[1;1Hprogress 99\u001b[K"]],"expected":["progress 99"]}
+{"actions":[["append","one\r\n\u001b[2;1Htwo\u001b[1Bthree4;1Hfour"],["append","\u001b]titleH\u0007\u001b[999999999Bfive"]],"expected":["one","two","   three","four","    five"]}
+{"actions":[["append","\u001b[Hnew\u001b[HNEW\u001b[K"]],"expected":["NEW"]}
+{"actions":[["append","\u001b[2;10Htext\u001b[1Bnext\u001b[6dlast\u001b[1Eleft"]],"expected":["         text","             next","                 last","left"]}
+{"actions":[["append","2;3fAB\u001b[2;3HXY"]],"expected":["  XY"]}
+{"actions":[["append","abcde\u001b[1GX"]],"expected":["Xbcde"]}
+{"actions":[["append","ab\u001b[3CX"]],"expected":["ab   X"]}
+{"actions":[["append","abcde\u001b[2DX"]],"expected":["abcXe"]}
+{"actions":[["append","foo\u001bEbar"]],"expected":["foo","bar"]}
+{"actions":[["append","foo\u001bDbar"]],"expected":["foo","   bar"]}
+{"actions":[["append","\u001b[r\u001b[3;1Hfoo\u001bMbar"]],"expected":["foo","   bar"]}
+{"actions":[["append","\u001b[2;3r\u001b[2;1Hfoo\u001bMbar"]],"expected":["foo","   bar"]}
+{"actions":[["append","abc\u001b[2;4H\u001b[1B\u001b[1B"]],"expected":["abc"]}
+{"actions":[["append","abc\u001b[2;4H\u001b[1B\u001b[1B"],["append","X"]],"expected":["abc","   X"]}
+{"actions":[["append","A😀B\u001b[1;2HX"]],"expected":["AX B"]}
+{"actions":[["append","A😀B\u001b[1;3HX"]],"expected":["A XB"]}
+{"actions":[["append","A👩‍💻B\u001b[1;2HX"]],"expected":["AX B"]}
+{"actions":[["append","A👩‍💻B\u001b[1;3HX"]],"expected":["A XB"]}
+{"actions":[["append","A中B\u001b[1;2HX"]],"expected":["AX B"]}
+{"actions":[["append","A中B\u001b[1;3HX"]],"expected":["A XB"]}
+{"actions":[["append","AéB\u001b[1;2HX"]],"expected":["AXB"]}
+{"actions":[["append","中A\u001b[1G\u001b[1K"]],"expected":["  A"]}
+{"actions":[["append","A中B\u001b[1;3H\u001b[1K"]],"expected":["   B"]}
+{"actions":[["setViewportRows",24],["append","\u001b[24;1Hstatus\u001b[1BNEW"]],"expected":["statusNEW"]}
+{"actions":[["setViewportRows",24],["append","\u001b[24;1Hrow24\u001b[999;1Hredraw"]],"expected":["redraw"]}
+{"actions":[["append","\u001b[24;1Hstatus\u001b[1BNEW"]],"expected":["status","      NEW"]}
+{"actions":[["setViewportRows",24],["setViewportCols",80],["append","\u001b[1;999HX"]],"expected":["                                                                               X"]}
+{"actions":[["setViewportRows",24],["append","\u001b[24;1Hstatus\r\nnew\u001b[24;1HNEW"]],"expected":["status","NEW"]}
+{"actions":[["setViewportRows",24],["append","\u001b[24;1Hbottom"],["setViewportRows",10],["append","\u001b[1BX"]],"expected":["bottomX"]}
+{"actions":[["setViewportRows",24],["append","\u001b[1;20r\u001b[20;1Hstatus\u001b[1BNEW"]],"expected":["statusNEW"]}
+{"actions":[["setViewportRows",24],["append","\u001b[5;1Hbefore\u001b[20;10rafter"]],"expected":["beforeafter"]}
+{"actions":[["setViewportRows",24],["append","\u001b[5;1Hbefore\u001b[30;40rafter"]],"expected":["beforeafter"]}
+{"actions":[["setViewportRows",24],["append","\u001b[1;999r\u001b[24;1Hstatus\u001b[999BNEW"]],"expected":["statusNEW"]}
+{"actions":[["setViewportRows",24],["append","\u001b[1;24r"],["setViewportRows",40],["append","\u001b[24;1Hrow24\u001b[1Brow25"]],"expected":["row24","     row25"]}
+{"actions":[["setViewportRows",24],["setViewportRows",24],["append","\u001b[20;1Hrow20\u001b[1Brow21"]],"expected":["row20","     row21"]}
+{"actions":[["setViewportRows",24],["setViewportCols",80],["append","\u001b[1;80H"],["setViewportCols",10],["append","X"]],"expected":["         X"]}
+{"actions":[["setViewportRows",24],["setViewportCols",10],["append","abcdefgh"],["setViewportCols",5],["append","X"]],"expected":["abcdX"]}
+{"actions":[["setViewportRows",24],["setViewportCols",6],["append","中文"],["setViewportCols",3]],"expected":["中"]}
+{"actions":[["setViewportRows",24],["setViewportCols",6],["append","中文"],["setViewportCols",3],["append","X"]],"expected":["中X"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append",""],["append","abcdef\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","a"],["append","bcdef\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","ab"],["append","cdef\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abc"],["append","def\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcd"],["append","ef\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde"],["append","f\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef"],["append","\u001b[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b"],["append","[2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b["],["append","2;1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2"],["append",";1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2;"],["append","1HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2;1"],["append","HXY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2;1H"],["append","XY"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2;1HX"],["append","Y"]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdef\u001b[2;1HXY"],["append",""]],"expected":["abcde","XY"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde\rXYZ"]],"expected":["XYZde"]}
+{"actions":[["setViewportRows",24],["setViewportCols",4],["append","中文中文中文\n"]],"expected":["中文","中文","中文"]}
+{"actions":[["setViewportRows",24],["append","\u001b[5;20r\u001b[?6h\u001b[16;1Hstatus\u001b[99;1HNEW"]],"expected":["NEWtus"]}
+{"actions":[["setViewportRows",24],["setViewportRows",24],["append","\u001b[5;20r\u001b[?6h\u001b[?6l\u001b[5;1Habsolute"]],"expected":["absolute"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[?7labcd中Z"]],"expected":["abcdZ"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[?7labcd👩‍💻Z"]],"expected":["abcdZ"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[?7labcd界界Z"]],"expected":["abcdZ"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde"],["setViewportRows",24],["setViewportCols",5],["append","f"]],"expected":["abcde","f"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde"],["append","́Z\n"]],"expected":["abcdé","Z"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde\u001b[31m"],["append","́Z\n"]],"expected":["abcde","́Z"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["setViewportRows",24],["setViewportCols",5],["append","abcde\u001b[31ḿZ\n"]],"expected":["abcde","́Z"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[5;20r\u001b[?6;7l\u001b[5;1Habcdef"]],"expected":["abcdf"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[5;20r\u001b[?6;7l\u001b[5;1Habcdef"],["append","\u001b[?6;7h\u001b[99;1HNEW"]],"expected":["abcdf","NEW"]}
+{"actions":[["setViewportRows",24],["append","\u001b[5;20r\u001b[?6;25h\u001b[16;1Hstatus\u001b[99;1HOLD"]],"expected":["OLDtus"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcdé́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́Z"]],"expected":["abcdé́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́","Z"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[?7l\u001b[1;5H中Z"]],"expected":["    Z"]}
+{"actions":[["setViewportRows",24],["append","\u001b[24;1Hsaved\u001b7"],["setViewportRows",10],["append","\u001b8X"],["append","\u001b[10;1HY"]],"expected":["saved","Y    X"]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","\u001b[?7l\u001bcabcdef"]],"expected":["abcde","f"]}
+{"actions":[["setViewportRows",24],["append","\u001b[5;20r\u001b[?6h\u001b7\u001bc\u001b[99;1HOLD"]],"expected":["OLD"]}
+{"actions":[["setViewportRows",24],["setViewportCols",20],["append","LONG\u001bcX"]],"expected":["LONG","X"]}
+{"actions":[["setViewportRows",5],["setViewportCols",4],["append","👩"],["append","‍💻Z"]],"expected":["👩‍💻Z"]}
+{"actions":[["setViewportRows",5],["setViewportCols",4],["append","👩‍💻Z"]],"expected":["👩‍💻Z"]}
+{"actions":[["setViewportRows",5],["setViewportCols",5],["append","👩"],["append","\u001b[31m"],["append","‍💻ZQ"]],"expected":["👩‍💻Z","Q"]}
+{"actions":[["setViewportRows",5],["setViewportCols",5],["append","👩\u001b[31m‍💻ZQ"]],"expected":["👩‍💻Z","Q"]}
+{"actions":[["setViewportRows",24],["setViewportCols",80],["append","\u001b[1;20r"],["append","row20content"],["setViewportRows",24],["setViewportCols",40],["append","\u001b[20;1HX\u001b[BY"]],"expected":["row20content","X"," Y"]}
+{"actions":[["setViewportCols",5],["append","\nabcdef\n\n\nend\n\n"]],"expected":["","abcde","f","","","end",""]}
+{"actions":[["setViewportRows",24],["setViewportCols",5],["append","abcde\u001b[2KX"]],"expected":["","X"]}
+{"actions":[["setViewportRows",24],["setViewportCols",1],["append","中X"]],"expected":["中","X"]}
+{"actions":[["setViewportRows",24],["setViewportCols",10],["append","abcdefgh"],["setViewportCols",5],["setViewportCols",10]],"expected":["abcde"]}

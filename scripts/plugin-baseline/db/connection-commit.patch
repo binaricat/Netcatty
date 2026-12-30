@@ -1,0 +1,591 @@
+diff --git a/src/ui/storage.ts b/src/ui/storage.ts
+--- a/src/ui/storage.ts
++++ b/src/ui/storage.ts
+@@ -26,6 +26,8 @@
+ export class WorkbenchStorage {
+   constructor(private readonly context: PluginContext) {}
+ 
++  private baseline: JsonValue | undefined;
++
+   private loading?: Promise<SavedConnection[]>;
+ 
+   async loadConnections(): Promise<SavedConnection[]> {
+@@ -40,14 +42,20 @@
+ 
+   private async loadAndUpgrade(): Promise<SavedConnection[]> {
+     const raw = await this.context.storage.get<JsonValue>(CONNECTIONS_KEY);
+-    if (raw == null) return [];
++    if (raw === undefined) {
++      this.baseline = undefined;
++      return [];
++    }
+     const failed = new Error('Could not protect saved connections');
+     if (!Array.isArray(raw)) throw failed;
+     const rows = raw.filter((item): item is Record<string, JsonValue> =>
+       Boolean(item && typeof item === 'object' && !Array.isArray(item)));
+     if (rows.length !== raw.length) throw failed;
+     // Only upgrade this plugin's own persisted list, never imported JSON.
+-    if (!rows.some(row => 'apiKey' in row)) return rows.map(sanitizeConnection);
++    if (!rows.some(row => 'apiKey' in row)) {
++      this.baseline = raw;
++      return rows.map(sanitizeConnection);
++    }
+     const ids = new Set<string>();
+     for (const row of rows) {
+       if (typeof row.id !== 'string' || !row.id || ids.has(row.id)) throw failed;
+@@ -78,16 +86,89 @@
+       upgraded.push(row);
+     }
+     if (!await storage.compareAndSet(CONNECTIONS_KEY, raw, upgraded)) throw failed;
++    this.baseline = upgraded;
+     return upgraded.map(sanitizeConnection);
+   }
+ 
+-  async saveConnections(connections: SavedConnection[]): Promise<void> {
++  async saveConnections(connections: SavedConnection[], expected = this.baseline): Promise<void> {
+     // Strip any ephemeral handles and all `undefined` properties before storing over wire IPC.
+     const clean = connections.map((c) => {
+       const { apiKey: _token, sqliteFileHandleId: _ephemeral, ...rest } = c;
+       return rest;
+     });
+-    await this.context.storage.set(CONNECTIONS_KEY, toWireJson(clean));
++    const storage = this.context.storage as PluginContext['storage'] & {
++      setIfAbsent(key: string, next: JsonValue): Promise<boolean>;
++      compareAndSet(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
++    };
++    if (typeof (expected === undefined ? storage.setIfAbsent : storage.compareAndSet) !== 'function') {
++      throw new Error('Update the host to save connections safely');
++    }
++    const next = toWireJson(clean);
++    const saved = expected === undefined
++      ? await storage.setIfAbsent(CONNECTIONS_KEY, next)
++      : await storage.compareAndSet(CONNECTIONS_KEY, expected, next);
++    if (!saved) throw new Error('Connections changed elsewhere. Reopen the workbench and retry.');
++    this.baseline = next;
++  }
++
++  // New credentials are private to this edit until the list points at them.
++  // A rejected edit may clean up only its own newly allocated records.
++  async commitConnection(current: SavedConnection[], input: SavedConnection, password?: string, remove = false): Promise<SavedConnection[]> {
++    const expected = this.baseline;
++    const old = current.find(row => row.id === input.id);
++    const { apiKey, ...saved } = input;
++    const secrets = this.context.secrets as PluginContext['secrets'] & {
++      setIfAbsent(key: string, value: string): Promise<boolean>;
++    };
++    const staged: string[] = [];
++    const retired: string[] = [];
++    const discard = async (keys: string[]) => {
++      for (const key of keys) {
++        try { await secrets.delete(key); }
++        catch { this.context.logger?.warn('Could not remove unused connection credential'); }
++      }
++    };
++    const update = async (prefix: string, prior: boolean | undefined, version: string | undefined, value: string) => {
++      if (prior) {
++        const key = prefix + input.id + (version ? '.' + version : '');
++        await secrets.get(key);
++        retired.push(key);
++      }
++      if (!value) return undefined;
++      const revision = crypto.randomUUID();
++      const key = prefix + input.id + '.' + revision;
++      if (!await secrets.setIfAbsent(key, value)) throw new Error('Credential already exists');
++      staged.push(key);
++      return revision;
++    };
++    let next: SavedConnection[];
++    try {
++      if (remove || apiKey !== undefined) {
++        saved.tokenRevision = await update(API_KEY_PREFIX, old?.hasApiKey, old?.tokenRevision, remove ? '' : apiKey!);
++        saved.hasApiKey = Boolean(saved.tokenRevision);
++      }
++      if (remove || password !== undefined) {
++        saved.passwordRevision = await update(SECRET_PREFIX, old?.hasPassword, old?.passwordRevision, remove ? '' : password!);
++        saved.hasPassword = Boolean(saved.passwordRevision);
++      }
++      next = remove ? current.filter(c => c.id !== input.id)
++        : old ? current.map(c => c.id === input.id ? saved : c) : [...current, saved];
++      if (this.baseline !== expected) throw new Error('Connections changed during save');
++      await this.saveConnections(next, expected);
++    } catch (error) {
++      // If delivery failed after the durable write, do not discard any
++      // credential which is now referenced. On read failure keep it intact.
++      if (staged.length) {
++        try {
++          const raw = await this.context.storage.get<JsonValue>(CONNECTIONS_KEY);
++          const wire = JSON.stringify(raw ?? []);
++          await discard(staged.filter(key => !wire.includes(key.slice(key.lastIndexOf('.') + 1))));
++        } catch { this.context.logger?.warn('Could not verify connection credential cleanup'); }
++      }
++      throw error;
++    }
++    await discard(retired);
++    return next;
+   }
+ 
+   async saveApiKey(conn: SavedConnection): Promise<SavedConnection> {
+@@ -104,7 +185,7 @@
+   async readApiKey(conn: SavedConnection): Promise<string | undefined> {
+     if (conn.apiKey !== undefined || !conn.hasApiKey) return conn.apiKey || undefined;
+     const secrets = this.context.secrets;
+-    const key = API_KEY_PREFIX + conn.id;
++    const key = API_KEY_PREFIX + conn.id + (conn.tokenRevision ? '.' + conn.tokenRevision : '');
+     const value = secrets?.getPlaintext
+       ? await secrets.getPlaintext(key)
+       : await secrets?.readOwn?.(key);
+@@ -126,8 +207,9 @@
+     }
+   }
+ 
+-  async readPassword(connectionId: string): Promise<string | undefined> {
++  async readPassword(connectionId: string, revision?: string): Promise<string | undefined> {
+     if (!this.context.secrets) return undefined;
++    if (revision) connectionId += '.' + revision;
+     try {
+       if (typeof this.context.secrets.getPlaintext === 'function') {
+         return await this.context.secrets.getPlaintext(`${SECRET_PREFIX}${connectionId}`);
+@@ -286,6 +368,8 @@
+     schema: String(raw.schema ?? ''),
+     username: String(raw.username ?? ''),
+     hasPassword: Boolean(raw.hasPassword),
++    passwordRevision: typeof raw.passwordRevision === 'string' ? raw.passwordRevision : undefined,
++    tokenRevision: typeof raw.tokenRevision === 'string' ? raw.tokenRevision : undefined,
+     readOnly: Boolean(raw.readOnly),
+     tlsMode: (typeof raw.tlsMode === 'string' ? raw.tlsMode : 'prefer') as SavedConnection['tlsMode'],
+     allowSelfSigned: Boolean(raw.allowSelfSigned),
+diff --git a/src/ui/DatabaseWorkbench.tsx b/src/ui/DatabaseWorkbench.tsx
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -424,18 +424,18 @@
+ 
+   // Persist durable SSH tunnel binding token
+   const persistBindingToken = useCallback(
+-    (connectionId: string, token: string) => {
+-      setConnections((prev) => {
+-        const next = prev.map((c) =>
+-          c.id === connectionId
+-            ? { ...c, sshTunnel: { ...c.sshTunnel, hostBindingToken: token } }
+-            : c,
+-        );
+-        void storage.saveConnections(next);
+-        return next;
+-      });
++    async (connectionId: string, token: string) => {
++      const next = connectionsRef.current.map(c => c.id === connectionId
++        ? { ...c, sshTunnel: { ...c.sshTunnel, hostBindingToken: token } } : c);
++      try {
++        await storage.saveConnections(next);
++        connectionsRef.current = next;
++        setConnections(next);
++      } catch (error) {
++        notify('error', error instanceof Error ? error.message : String(error));
++      }
+     },
+-    [storage],
++    [storage, notify],
+   );
+ 
+   // A duplicate connection may still own the previous binding.
+@@ -472,7 +472,7 @@
+ 
+   // Toggle Read-Only Safe Mode on active connection
+   const handleToggleReadOnly = useCallback(
+-    (connectionId: string) => {
++    async (connectionId: string) => {
+       const sess = sessionsRef.current[connectionId];
+       if (!sess) return;
+       if (connectionId === SYNTHETIC_GRAPH_CONNECTION_ID) {
+@@ -481,15 +481,16 @@
+       }
+       const nextRo = !sess.connection.readOnly;
+       const updatedConn: SavedConnection = { ...sess.connection, readOnly: nextRo, updatedAt: Date.now() };
++      try {
++        await persistUpdatedConnection(updatedConn);
++      } catch (error) {
++        notify('error', error instanceof Error ? error.message : String(error));
++        return;
++      }
+       updateSession(connectionId, (cur) => ({ ...cur, connection: updatedConn }));
+-      setConnections((prev) => {
+-        const next = prev.map((c) => (c.id === connectionId ? updatedConn : c));
+-        void storage.saveConnections(next);
+-        return next;
+-      });
+       notify(nextRo ? 'warning' : 'info', `${updatedConn.name}: ${nextRo ? t('Read-Only Mode') : 'Read/Write'}`);
+     },
+-    [notify, storage, t, updateSession],
++    [notify, persistUpdatedConnection, t, updateSession],
+   );
+ 
+   // Lazy load schema objects
+@@ -1702,7 +1703,7 @@
+         }
+         let pw = overridePassword;
+         if (pw === undefined && conn.hasPassword) {
+-          pw = await storage.readPassword(conn.id);
++          pw = await storage.readPassword(conn.id, conn.passwordRevision);
+         }
+         let sqlBytes: Uint8Array | undefined;
+         if (conn.engine === 'sqlite' && conn.sqliteMode === 'file') {
+@@ -1871,16 +1872,8 @@
+         notify('warning', t('Loading...'));
+         return;
+       }
+-      if (conn.apiKey !== undefined) conn = await storage.saveApiKey(conn);
+-      let hasPassword = conn.hasPassword;
+-      if (password !== undefined) {
+-        hasPassword = await storage.savePassword(conn.id, password);
+-      }
+-      const finalConn: SavedConnection = { ...conn, hasPassword };
+-      const next = connectionsRef.current.some((c) => c.id === finalConn.id)
+-        ? connectionsRef.current.map((c) => (c.id === finalConn.id ? finalConn : c))
+-        : [...connectionsRef.current, finalConn];
+-      await storage.saveConnections(next);
++      const next = await storage.commitConnection(connectionsRef.current, conn, password);
++      const finalConn = next.find(c => c.id === conn.id)!;
+       connectionsRef.current = next;
+       setConnections(next);
+       if (changedFile) clearSqliteRuntimeCache(conn.id);
+@@ -1991,8 +1984,9 @@
+         (c) => !existingNames.has(`${c.engine}:${c.name}:${c.host}:${c.port}`),
+       );
+       const merged = [...connectionsRef.current, ...toAdd];
++      await storage.saveConnections(merged);
++      connectionsRef.current = merged;
+       setConnections(merged);
+-      await storage.saveConnections(merged);
+       notify('success', `Imported ${toAdd.length} connection(s)`);
+     } catch (err) {
+       notify('error', err instanceof Error ? err.message : String(err));
+@@ -3004,7 +2998,7 @@
+       setEditingPassword(undefined);
+       setDrawer({ kind: 'connection', editingId: conn.id });
+       if (conn.hasPassword) {
+-        const pw = await storage.readPassword(conn.id);
++        const pw = await storage.readPassword(conn.id, conn.passwordRevision);
+         setEditingPassword(pw);
+       }
+     },
+@@ -3738,6 +3732,8 @@
+                   hasPassword: false,
+                   apiKey: undefined,
+                   hasApiKey: false,
++                  passwordRevision: undefined,
++                  tokenRevision: undefined,
+                   sqliteFileHandleId: undefined,
+                   sshTunnel: { ...conn.sshTunnel, hostBindingToken: undefined },
+                   createdAt: Date.now(),
+@@ -3747,18 +3743,18 @@
+               }}
+               onExportUri={(conn) => void copyText(exportConnectionUri(conn), `${conn.name} URI`)}
+               onDeleteConnection={async (conn) => {
+-                if (sessionsRef.current[conn.id]) {
+-                  await disconnectConnection(conn.id);
++                try {
++                  const next = await storage.commitConnection(connectionsRef.current, conn, undefined, true);
++                  connectionsRef.current = next;
++                  setConnections(next);
++                } catch (error) {
++                  notify('error', error instanceof Error ? error.message : String(error));
++                  return;
+                 }
++                if (sessionsRef.current[conn.id]) await disconnectConnection(conn.id);
+                 clearSqliteRuntimeCache(conn.id);
+-                if (conn.hasApiKey) await storage.saveApiKey({ ...conn, apiKey: '' });
+-                await storage.deletePassword(conn.id);
+                 await storage.deleteTabDrafts(conn.id);
+                 await storage.deleteBiDashboard(conn.id);
+-                const next = connectionsRef.current.filter((c) => c.id !== conn.id);
+-                connectionsRef.current = next;
+-                setConnections(next);
+-                await storage.saveConnections(next);
+                 await releaseUnusedSqliteFile(conn);
+                 notify('info', `Deleted ${conn.name}`);
+               }}
+diff --git a/src/ui/viewOpen.ts b/src/ui/viewOpen.ts
+--- a/src/ui/viewOpen.ts
++++ b/src/ui/viewOpen.ts
+@@ -142,18 +142,8 @@
+   password: string | undefined,
+ ): Promise<SavedConnection> {
+   const existing = await storage.loadConnections();
+-  if (conn.apiKey !== undefined) conn = await storage.saveApiKey(conn);
+-  let hasPassword = conn.hasPassword;
+-  if (password !== undefined) {
+-    hasPassword = await storage.savePassword(conn.id, password);
+-  }
+-  const saved: SavedConnection = { ...conn, hasPassword };
+-  await storage.saveConnections(
+-    existing.some((c) => c.id === conn.id)
+-      ? existing.map((c) => (c.id === conn.id ? saved : c))
+-      : [...existing, saved],
+-  );
+-  return saved;
++  const next = await storage.commitConnection(existing, conn, password);
++  return next.find(c => c.id === conn.id)!;
+ }
+ 
+ export interface SaveStandaloneModalOptions {
+diff --git a/src/ui/types.ts b/src/ui/types.ts
+--- a/src/ui/types.ts
++++ b/src/ui/types.ts
+@@ -114,6 +114,8 @@
+   /** Optional API key / token stored in secret or inline config (InfluxDB, Qdrant, Turso, Meilisearch, Consul). */
+   apiKey?: string;
+   hasApiKey?: boolean;
++  passwordRevision?: string;
++  tokenRevision?: string;
+   /** Optional organization / tenant (InfluxDB v2, ChromaDB). */
+   org?: string;
+   /** Optional namespace (Nacos, Consul, ChromaDB, Pulsar). */
+diff --git a/src/ui/connectionTransfer.ts b/src/ui/connectionTransfer.ts
+--- a/src/ui/connectionTransfer.ts
++++ b/src/ui/connectionTransfer.ts
+@@ -13,7 +13,7 @@
+   format: 'netcatty-database-connections';
+   version: 1;
+   exportedAt: string;
+-  connections: Array<Omit<SavedConnection, 'hasApiKey' | 'apiKey' | 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
++  connections: Array<Omit<SavedConnection, 'tokenRevision' | 'passwordRevision' | 'hasApiKey' | 'apiKey' | 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
+ }
+ 
+ export function exportConnectionsJson(connections: readonly SavedConnection[]): string {
+@@ -22,7 +22,7 @@
+     version: 1,
+     exportedAt: new Date().toISOString(),
+     connections: connections.map((c) => {
+-      const { hasApiKey: _hasKey, apiKey: _key, sqliteFileHandleId: _ignored, sqliteFileBindingToken: _ignoredBinding, ...rest } = c;
++      const { passwordRevision: _password, tokenRevision: _token, hasApiKey: _hasKey, apiKey: _key, sqliteFileHandleId: _ignored, sqliteFileBindingToken: _ignoredBinding, ...rest } = c;
+       return {
+         ...rest,
+         hasPassword: false,
+diff --git a/tests/connectionRoundtrip.test.ts b/tests/connectionRoundtrip.test.ts
+--- a/tests/connectionRoundtrip.test.ts
++++ b/tests/connectionRoundtrip.test.ts
+@@ -13,7 +13,7 @@
+ test('extended connection fields survive reopening and native JSON transfer', async () => {
+   let wire = '';
+   const context = { storage: {
+-    set: async (_key: string, value: unknown) => { wire = JSON.stringify(value); },
++    setIfAbsent: async (_key: string, value: unknown) => { if (wire) return false; wire = JSON.stringify(value); return true; },
+     get: async () => JSON.parse(wire),
+   } } as unknown as PluginContext;
+   await new WorkbenchStorage(context).saveConnections([{ ...makeDefaultConnection('neo4j'), ...fields }]);
+@@ -40,7 +40,7 @@
+   let wire = '';
+   const context = {
+     storage: {
+-      set: async (_key: string, value: unknown) => { wire = JSON.stringify(value); },
++      setIfAbsent: async (_key: string, value: unknown) => { if (wire) return false; wire = JSON.stringify(value); return true; },
+       get: async () => JSON.parse(wire),
+     },
+     secrets: {
+diff --git a/tests/viewOpen.test.ts b/tests/viewOpen.test.ts
+--- a/tests/viewOpen.test.ts
++++ b/tests/viewOpen.test.ts
+@@ -1,10 +1,10 @@
+ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+ import test from 'node:test';
+-import type { PluginViews } from '@netcatty/plugin-sdk';
++import type { PluginContext, PluginViews } from '@netcatty/plugin-sdk';
+ import { createModalBridge } from '../src/ui/sessionManager';
+ import type { SavedConnection } from '../src/ui/types';
+-import type { WorkbenchStorage } from '../src/ui/storage';
++import { WorkbenchStorage } from '../src/ui/storage';
+ import {
+   DATABASE_WORKBENCH_VIEW_ID,
+   STANDALONE_CONNECT_UNAVAILABLE_MESSAGE,
+@@ -28,21 +28,25 @@
+ }
+ 
+ function memoryStorage(initial: SavedConnection[] = []): WorkbenchStorage {
+-  const state = {
+-    connections: [...initial],
+-    passwords: new Map<string, string>(),
+-  };
+-  return {
+-    loadConnections: async () => [...state.connections],
+-    saveConnections: async (next: SavedConnection[]) => {
+-      state.connections = [...next];
++  let rows = initial.length ? initial : undefined;
++  const passwords = new Map<string, string>();
++  return new WorkbenchStorage({
++    storage: {
++      get: async () => rows,
++      setIfAbsent: async (_: string, next: SavedConnection[]) => {
++        if (rows) return false;
++        rows = next;
++        return true;
++      },
+     },
+-    savePassword: async (id: string, password: string) => {
+-      state.passwords.set(id, password);
+-      return true;
++    secrets: {
++      setIfAbsent: async (key: string, value: string) => {
++        if (passwords.has(key)) return false;
++        passwords.set(key, value);
++        return true;
++      },
+     },
+-    readPassword: async (id: string) => state.passwords.get(id),
+-  } as unknown as WorkbenchStorage;
++  } as unknown as PluginContext);
+ }
+ 
+ test('canStandaloneModalConnect is true when views.open exists even without a bridge handler', () => {
+diff --git a/tests/sqlitePersistence.test.ts b/tests/sqlitePersistence.test.ts
+--- a/tests/sqlitePersistence.test.ts
++++ b/tests/sqlitePersistence.test.ts
+@@ -99,6 +99,11 @@
+   const kv = new Map<string, JsonValue>();
+   const mockCtx = {
+     storage: {
++      async setIfAbsent(key: string, value: JsonValue) {
++        if (kv.has(key)) return false;
++        kv.set(key, value);
++        return true;
++      },
+       get: async (k: string) => kv.get(k),
+       set: async (k: string, v: JsonValue) => {
+         kv.set(k, v);
+diff --git a/tests/ui/databaseWorkbench.test.ts b/tests/ui/databaseWorkbench.test.ts
+--- a/tests/ui/databaseWorkbench.test.ts
++++ b/tests/ui/databaseWorkbench.test.ts
+@@ -101,6 +101,11 @@
+       onDidChange: () => ({ dispose() {} }),
+     },
+     storage: {
++      async setIfAbsent(key: string, value: unknown) {
++        if (kv.has(key)) return false;
++        kv.set(key, value);
++        return true;
++      },
+       async get(key: string) {
+         return kv.get(key);
+       },
+diff --git a/tests/connectionCommit.test.ts b/tests/connectionCommit.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/connectionCommit.test.ts
+@@ -0,0 +1,98 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { WorkbenchStorage } from '../src/ui/storage';
++import { makeDefaultConnection } from '../src/ui/sessionManager';
++import { exportConnectionsJson } from '../src/ui/connectionTransfer';
++
++function fixture() {
++  const keys = new Map<string, string>();
++  let wire: string | undefined;
++  const mode = { full: false, denied: false, lostReply: false };
++  const context = {
++    storage: {
++      get: async () => wire && JSON.parse(wire),
++      set: async (_: string, next: unknown) => { wire = JSON.stringify(next); },
++      setIfAbsent: async (_: string, next: unknown) => {
++        if (wire) return false;
++        wire = JSON.stringify(next);
++        if (mode.lostReply) throw Error('reply lost');
++        return true;
++      },
++      compareAndSet: async (_: string, old: unknown, next: unknown) => {
++        if (mode.full) throw Error('quota');
++        if (wire !== JSON.stringify(old)) return false;
++        wire = JSON.stringify(next);
++        if (mode.lostReply) throw Error('reply lost');
++        return true;
++      },
++    },
++    secrets: {
++      get: async (id: string) => {
++        if (mode.denied) throw Error('denied');
++        return keys.has(id) ? { key: id } : undefined;
++      },
++      setIfAbsent: async (id: string, value: string) => {
++        if (keys.has(id)) return false;
++        keys.set(id, value);
++        return true;
++      },
++      getPlaintext: async (id: string) => keys.get(id),
++      delete: async (id: string) => keys.delete(id),
++    },
++  } as unknown as PluginContext;
++  return { open: () => new WorkbenchStorage(context), keys, mode, wire: () => wire! };
++}
++
++test('concurrent initial saves, stale overwrites and stale removals fail closed', async () => {
++  const { open } = fixture();
++  const first = open(), second = open();
++  await Promise.all([first.loadConnections(), second.loadConnections()]);
++  const conn = makeDefaultConnection('postgres');
++  await first.saveConnections([conn]);
++  await assert.rejects(second.saveConnections([]), /changed/);
++  const stale = await second.loadConnections();
++  await first.saveConnections([{ ...conn, name: 'external' }]);
++  await assert.rejects(second.saveConnections(stale), /changed/);
++  await assert.rejects(second.saveConnections([]), /changed/);
++  assert.equal((await open().loadConnections())[0].name, 'external');
++});
++
++test('replacement and deletion preserve the committed credentials on conflict or quota failure', async () => {
++  const { open, keys, mode, wire } = fixture();
++  const first = open(), second = open();
++  const conn = { ...makeDefaultConnection('influxdb'), apiKey: 'fixture-key' };
++  const initial = await first.commitConnection(await first.loadConnections(), conn, 'fixture-password');
++  const stale = await second.loadConnections();
++  const current = await first.commitConnection(initial, { ...initial[0], apiKey: 'new-key' }, 'new-password');
++  assert.equal(keys.size, 2);
++  assert.ok(!wire().includes('new-key') && !wire().includes('new-password'));
++  assert.ok(!exportConnectionsJson(current).includes('Revision'));
++  await assert.rejects(second.commitConnection(stale, { ...stale[0], apiKey: 'stale' }, 'bad'), /changed/);
++  await assert.rejects(second.commitConnection(stale, stale[0], undefined, true), /changed/);
++  mode.full = true;
++  await assert.rejects(first.commitConnection(current, { ...current[0], apiKey: 'lost' }, 'lost'), /quota/);
++  await assert.rejects(first.commitConnection(current, current[0], undefined, true), /quota/);
++  mode.full = false;
++  mode.denied = true;
++  await assert.rejects(first.commitConnection(current, current[0], undefined, true), /denied/);
++  mode.denied = false;
++  const reader = open();
++  const [saved] = await reader.loadConnections();
++  assert.equal(keys.size, 2);
++  assert.equal(await reader.readApiKey(saved), 'new-key');
++  assert.equal(await reader.readPassword(saved.id, saved.passwordRevision), 'new-password');
++  await first.commitConnection(current, current[0], undefined, true);
++  assert.equal(keys.size, 0);
++  assert.deepEqual(await reader.loadConnections(), []);
++});
++
++test('lost storage reply never deletes the secret referenced by a committed row', async () => {
++  const { open, mode } = fixture();
++  mode.lostReply = true;
++  const writer = open();
++  const input = { ...makeDefaultConnection('influxdb'), apiKey: 'fixture-key' };
++  await assert.rejects(writer.commitConnection(await writer.loadConnections(), input), /reply lost/);
++  const reader = open();
++  assert.equal(await reader.readApiKey((await reader.loadConnections())[0]), 'fixture-key');
++});
+diff --git a/tests/issue7TablePendingChanges.test.ts b/tests/issue7TablePendingChanges.test.ts
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -402,6 +402,16 @@
+     subscriptions: { add() {} },
+     storage: {
+       keys: async () => [...storageMap.keys()],
++      setIfAbsent: async (key: string, val: unknown) => {
++        if (storageMap.has(key)) return false;
++        storageMap.set(key, structuredClone(val));
++        return true;
++      },
++      compareAndSet: async (key: string, expected: unknown, val: unknown) => {
++        if (!storageMap.has(key) || JSON.stringify(storageMap.get(key)) !== JSON.stringify(expected)) return false;
++        storageMap.set(key, structuredClone(val));
++        return true;
++      },
+       get: async (key: string) => structuredClone(storageMap.get(key)),
+       set: async (key: string, val: unknown) => {
+         storageMap.set(key, structuredClone(val));

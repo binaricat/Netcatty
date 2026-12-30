@@ -17,9 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
-          # Same PAT used for releases — needs stargazers read (admin/collaborator)
-          # plus contents/PR write so we can open an update PR against protected main.
-          token: ${{ secrets.RELEASE_TOKEN }}
+          persist-credentials: false
 
       - name: Generate star history SVGs
         env:
@@ -39,11 +37,11 @@ jobs:
             --output "$out_dir/star-history-dark.svg"
 
       # main is protected (require PR + enforce_admins), so direct pushes fail with GH006.
-      # Push the chart branch with RELEASE_TOKEN (checkout credentials), then open/merge
+      # Push the chart branch with RELEASE_TOKEN, then open/merge
       # the PR with GITHUB_TOKEN — RELEASE_TOKEN is not granted createPullRequest.
       - name: Commit via pull request
         env:
-          # Prefer GITHUB_TOKEN for PR API; fall back is not used for git push auth.
+          PUSH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -62,8 +60,8 @@ jobs:
 
           git checkout -B "$branch"
           git commit -m "chore: update star history charts [skip ci]"
-          # Auth comes from actions/checkout (RELEASE_TOKEN), not GH_TOKEN above.
-          git push -u origin "HEAD:${branch}" --force
+          GH_TOKEN="$PUSH_TOKEN" git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push -u origin "HEAD:${branch}" --force
 
           existing="$(
             gh pr list \

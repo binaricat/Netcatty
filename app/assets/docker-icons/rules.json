@@ -1,0 +1,867 @@
+{
+  "fallback": {
+    "path": "docker-icons/container.svg",
+    "background": 2397933
+  },
+  "rules": [
+    {
+      "pattern": "nacos",
+      "path": "docker-icons/nacos.svg",
+      "background": 16738816
+    },
+    {
+      "pattern": "polaris",
+      "path": "docker-icons/polaris.svg",
+      "background": 28415
+    },
+    {
+      "pattern": "mosquitto",
+      "path": "docker-icons/mosquitto.svg",
+      "background": 3953280
+    },
+    {
+      "pattern": "kong",
+      "path": "docker-icons/kong.svg",
+      "background": 13401
+    },
+    {
+      "pattern": "istio",
+      "path": "docker-icons/istio.svg",
+      "background": 4615088
+    },
+    {
+      "pattern": "linkerd",
+      "path": "docker-icons/linkerd.svg",
+      "background": 2878887
+    },
+    {
+      "pattern": "cilium",
+      "path": "docker-icons/cilium.svg",
+      "background": 16303383
+    },
+    {
+      "pattern": "envoy",
+      "path": "docker-icons/envoy.svg",
+      "background": 11297177
+    },
+    {
+      "pattern": "kubernetes|k8s",
+      "path": "docker-icons/kubernetes.svg",
+      "background": 3304677
+    },
+    {
+      "pattern": "k3s",
+      "path": "docker-icons/k3s.svg",
+      "background": 16762396
+    },
+    {
+      "pattern": "helm",
+      "path": "docker-icons/helm.svg",
+      "background": 988809
+    },
+    {
+      "pattern": "rancher",
+      "path": "docker-icons/rancher.svg",
+      "background": 30120
+    },
+    {
+      "pattern": "argo-?cd|argocd",
+      "path": "docker-icons/argo.svg",
+      "background": 15694669
+    },
+    {
+      "pattern": "nomad",
+      "path": "docker-icons/nomad.svg",
+      "background": 51854
+    },
+    {
+      "pattern": "terraform",
+      "path": "docker-icons/terraform.svg",
+      "background": 8671162
+    },
+    {
+      "pattern": "ansible",
+      "path": "docker-icons/ansible.svg",
+      "background": 15597568
+    },
+    {
+      "pattern": "pulumi",
+      "path": "docker-icons/pulumi.svg",
+      "background": 9057169
+    },
+    {
+      "pattern": "packer",
+      "path": "docker-icons/packer.svg",
+      "background": 174319
+    },
+    {
+      "pattern": "containerd",
+      "path": "docker-icons/containerd.svg",
+      "background": 5723991
+    },
+    {
+      "pattern": "podman",
+      "path": "docker-icons/podman.svg",
+      "background": 8989856
+    },
+    {
+      "pattern": "nginx",
+      "path": "docker-icons/nginx.svg",
+      "background": 38457
+    },
+    {
+      "pattern": "traefik",
+      "path": "docker-icons/traefik.svg",
+      "background": 2400705
+    },
+    {
+      "pattern": "caddy",
+      "path": "docker-icons/caddy.svg",
+      "background": 2066624
+    },
+    {
+      "pattern": "apache|httpd",
+      "path": "docker-icons/apache.svg",
+      "background": 13771048
+    },
+    {
+      "pattern": "tomcat",
+      "path": "docker-icons/tomcat.svg",
+      "background": 3155484
+    },
+    {
+      "pattern": "wordpress",
+      "path": "docker-icons/wordpress.svg",
+      "background": 2192795
+    },
+    {
+      "pattern": "ghost",
+      "path": "docker-icons/ghost.svg",
+      "background": 1382170
+    },
+    {
+      "pattern": "drupal",
+      "path": "docker-icons/drupal.svg",
+      "background": 424126
+    },
+    {
+      "pattern": "golang|^go$|^go[-:]",
+      "path": "docker-icons/golang.svg",
+      "background": 44504
+    },
+    {
+      "pattern": "node|nodedotjs",
+      "path": "docker-icons/nodejs.svg",
+      "background": 3381555
+    },
+    {
+      "pattern": "python",
+      "path": "docker-icons/python.svg",
+      "background": 3634859
+    },
+    {
+      "pattern": "temurin|corretto|azul|openjdk|(?-u:\\b)java(?-u:\\b)",
+      "path": "docker-icons/openjdk.svg",
+      "background": 4420241
+    },
+    {
+      "pattern": "springboot|spring-boot|spring",
+      "path": "docker-icons/springboot.svg",
+      "background": 7189311
+    },
+    {
+      "pattern": "rust",
+      "path": "docker-icons/rust.svg",
+      "background": 0
+    },
+    {
+      "pattern": "deno",
+      "path": "docker-icons/deno.svg",
+      "background": 0
+    },
+    {
+      "pattern": "php",
+      "literal": "php",
+      "exclude_suffix": "myadmin",
+      "path": "docker-icons/php.svg",
+      "background": 7830452
+    },
+    {
+      "pattern": "ruby",
+      "path": "docker-icons/ruby.svg",
+      "background": 13382701
+    },
+    {
+      "pattern": "postgres|postgresql",
+      "path": "docker-icons/postgresql.svg",
+      "background": 4286945
+    },
+    {
+      "pattern": "mariadb|galera|percona",
+      "path": "docker-icons/mariadb.svg",
+      "background": 13637
+    },
+    {
+      "pattern": "mysql",
+      "path": "docker-icons/mysql.svg",
+      "background": 4487585
+    },
+    {
+      "pattern": "mongo",
+      "path": "docker-icons/mongodb.svg",
+      "background": 4694600
+    },
+    {
+      "pattern": "valkey",
+      "path": "docker-icons/container.svg",
+      "background": 2397933
+    },
+    {
+      "pattern": "dragonfly",
+      "path": "docker-icons/container.svg",
+      "background": 2397933
+    },
+    {
+      "pattern": "redis",
+      "path": "docker-icons/redis.svg",
+      "background": 14432301
+    },
+    {
+      "pattern": "memcached",
+      "path": "docker-icons/memcached.png",
+      "background": 43520
+    },
+    {
+      "pattern": "clickhouse",
+      "path": "docker-icons/clickhouse.svg",
+      "background": 16763905
+    },
+    {
+      "pattern": "cockroach",
+      "path": "docker-icons/cockroachdb.svg",
+      "background": 6894591
+    },
+    {
+      "pattern": "neo4j",
+      "path": "docker-icons/neo4j.svg",
+      "background": 4555203
+    },
+    {
+      "pattern": "cassandra",
+      "path": "docker-icons/cassandra.svg",
+      "background": 1214385
+    },
+    {
+      "pattern": "couchdb",
+      "path": "docker-icons/couchdb.svg",
+      "background": 14951720
+    },
+    {
+      "pattern": "couchbase",
+      "path": "docker-icons/couchbase.svg",
+      "background": 15344424
+    },
+    {
+      "pattern": "arangodb",
+      "path": "docker-icons/arangodb.svg",
+      "background": 13708335
+    },
+    {
+      "pattern": "tidb",
+      "path": "docker-icons/tidb.svg",
+      "background": 15138954
+    },
+    {
+      "pattern": "vitess",
+      "path": "docker-icons/vitess.svg",
+      "background": 15820584
+    },
+    {
+      "pattern": "duckdb",
+      "path": "docker-icons/duckdb.svg",
+      "background": 16773120
+    },
+    {
+      "pattern": "scylla",
+      "path": "docker-icons/scylladb.svg",
+      "background": 7089113
+    },
+    {
+      "pattern": "singlestore",
+      "path": "docker-icons/singlestore.svg",
+      "background": 11141375
+    },
+    {
+      "pattern": "trino",
+      "path": "docker-icons/trino.svg",
+      "background": 14483617
+    },
+    {
+      "pattern": "presto",
+      "path": "docker-icons/presto.svg",
+      "background": 5804287
+    },
+    {
+      "pattern": "influx",
+      "path": "docker-icons/influxdb.svg",
+      "background": 2272758
+    },
+    {
+      "pattern": "timescale",
+      "path": "docker-icons/timescaledb.svg",
+      "background": 16626965
+    },
+    {
+      "pattern": "snowflake",
+      "path": "docker-icons/snowflake.svg",
+      "background": 2733544
+    },
+    {
+      "pattern": "databricks",
+      "path": "docker-icons/databricks.svg",
+      "background": 16725537
+    },
+    {
+      "pattern": "rabbitmq",
+      "path": "docker-icons/rabbitmq.svg",
+      "background": 16737792
+    },
+    {
+      "pattern": "kafka",
+      "path": "docker-icons/kafka.svg",
+      "background": 2301728
+    },
+    {
+      "pattern": "pulsar",
+      "path": "docker-icons/pulsar.svg",
+      "background": 1609727
+    },
+    {
+      "pattern": "rocketmq",
+      "path": "docker-icons/rocketmq.svg",
+      "background": 14119696
+    },
+    {
+      "pattern": "nats",
+      "path": "docker-icons/nats.svg",
+      "background": 2599649
+    },
+    {
+      "pattern": "emqx",
+      "path": "docker-icons/container.svg",
+      "background": 2397933
+    },
+    {
+      "pattern": "hivemq",
+      "path": "docker-icons/hivemq.svg",
+      "background": 16764160
+    },
+    {
+      "pattern": "flink",
+      "path": "docker-icons/flink.svg",
+      "background": 15094383
+    },
+    {
+      "pattern": "nifi",
+      "path": "docker-icons/nifi.svg",
+      "background": 7507611
+    },
+    {
+      "pattern": "temporal",
+      "path": "docker-icons/temporal.svg",
+      "background": 0
+    },
+    {
+      "pattern": "opensearch",
+      "path": "docker-icons/opensearch.svg",
+      "background": 24248
+    },
+    {
+      "pattern": "elasticsearch",
+      "path": "docker-icons/elasticsearch.svg",
+      "background": 21873
+    },
+    {
+      "pattern": "meilisearch",
+      "path": "docker-icons/meilisearch.svg",
+      "background": 16735402
+    },
+    {
+      "pattern": "kibana",
+      "path": "docker-icons/kibana.svg",
+      "background": 21873
+    },
+    {
+      "pattern": "logstash",
+      "path": "docker-icons/logstash.svg",
+      "background": 21873
+    },
+    {
+      "pattern": "solr",
+      "path": "docker-icons/solr.svg",
+      "background": 14237982
+    },
+    {
+      "pattern": "druid",
+      "path": "docker-icons/druid.svg",
+      "background": 2748923
+    },
+    {
+      "pattern": "hadoop",
+      "path": "docker-icons/hadoop.svg",
+      "background": 6737151
+    },
+    {
+      "pattern": "hbase",
+      "path": "docker-icons/hbase.svg",
+      "background": 12457487
+    },
+    {
+      "pattern": "hive",
+      "literal": "hive",
+      "exclude_suffix": "mq",
+      "path": "docker-icons/hive.svg",
+      "background": 16641569
+    },
+    {
+      "pattern": "grafana",
+      "path": "docker-icons/grafana.svg",
+      "background": 16017408
+    },
+    {
+      "pattern": "prometheus",
+      "path": "docker-icons/prometheus.svg",
+      "background": 15094316
+    },
+    {
+      "pattern": "victoria(?:metrics)?|vmagent|vmalert",
+      "path": "docker-icons/victoriametrics.svg",
+      "background": 6428531
+    },
+    {
+      "pattern": "thanos",
+      "path": "docker-icons/thanos.svg",
+      "background": 7160319
+    },
+    {
+      "pattern": "jaeger",
+      "path": "docker-icons/jaeger.svg",
+      "background": 2960685
+    },
+    {
+      "pattern": "opentelemetry|otel",
+      "path": "docker-icons/opentelemetry.svg",
+      "background": 0
+    },
+    {
+      "pattern": "fluent-?bit",
+      "path": "docker-icons/fluentbit.svg",
+      "background": 4832677
+    },
+    {
+      "pattern": "fluentd",
+      "path": "docker-icons/fluentd.svg",
+      "background": 951240
+    },
+    {
+      "pattern": "sentry",
+      "path": "docker-icons/sentry.svg",
+      "background": 3550553
+    },
+    {
+      "pattern": "datadog",
+      "path": "docker-icons/datadog.svg",
+      "background": 6499494
+    },
+    {
+      "pattern": "netdata",
+      "path": "docker-icons/netdata.svg",
+      "background": 43844
+    },
+    {
+      "pattern": "icinga",
+      "path": "docker-icons/icinga.svg",
+      "background": 394758
+    },
+    {
+      "pattern": "sonarqube",
+      "path": "docker-icons/sonarqube.svg",
+      "background": 5151693
+    },
+    {
+      "pattern": "ollama",
+      "path": "docker-icons/ollama.svg",
+      "background": 0
+    },
+    {
+      "pattern": "milvus",
+      "path": "docker-icons/milvus.svg",
+      "background": 41450
+    },
+    {
+      "pattern": "qdrant",
+      "path": "docker-icons/qdrant.svg",
+      "background": 14427212
+    },
+    {
+      "pattern": "pytorch",
+      "path": "docker-icons/pytorch.svg",
+      "background": 15617068
+    },
+    {
+      "pattern": "tensorflow",
+      "path": "docker-icons/tensorflow.svg",
+      "background": 16740096
+    },
+    {
+      "pattern": "vaultwarden",
+      "path": "docker-icons/vaultwarden.svg",
+      "background": 1531356
+    },
+    {
+      "pattern": "vault",
+      "path": "docker-icons/vault.svg",
+      "background": 1777443
+    },
+    {
+      "pattern": "consul",
+      "path": "docker-icons/consul.svg",
+      "background": 15879251
+    },
+    {
+      "pattern": "etcd",
+      "path": "docker-icons/etcd.svg",
+      "background": 4300506
+    },
+    {
+      "pattern": "zookeeper|zoo-?keeper",
+      "path": "docker-icons/container.svg",
+      "background": 2397933
+    },
+    {
+      "pattern": "portainer",
+      "path": "docker-icons/portainer.svg",
+      "background": 1294073
+    },
+    {
+      "pattern": "harbor",
+      "path": "docker-icons/harbor.svg",
+      "background": 6338866
+    },
+    {
+      "pattern": "jfrog|artifactory|nexus",
+      "path": "docker-icons/jfrog.svg",
+      "background": 4243014
+    },
+    {
+      "pattern": "keycloak",
+      "path": "docker-icons/keycloak.svg",
+      "background": 5066061
+    },
+    {
+      "pattern": "authelia",
+      "path": "docker-icons/authelia.svg",
+      "background": 1126741
+    },
+    {
+      "pattern": "authentik",
+      "path": "docker-icons/authentik.svg",
+      "background": 16599853
+    },
+    {
+      "pattern": "tailscale",
+      "path": "docker-icons/tailscale.svg",
+      "background": 2368548
+    },
+    {
+      "pattern": "wireguard",
+      "path": "docker-icons/wireguard.svg",
+      "background": 8918810
+    },
+    {
+      "pattern": "cloudflare",
+      "path": "docker-icons/cloudflare.svg",
+      "background": 15958048
+    },
+    {
+      "pattern": "jenkins",
+      "path": "docker-icons/jenkins.svg",
+      "background": 13781305
+    },
+    {
+      "pattern": "gitlab",
+      "path": "docker-icons/gitlab.svg",
+      "background": 16543014
+    },
+    {
+      "pattern": "gitea",
+      "path": "docker-icons/gitea.svg",
+      "background": 6330662
+    },
+    {
+      "pattern": "forgejo",
+      "path": "docker-icons/forgejo.svg",
+      "background": 16486972
+    },
+    {
+      "pattern": "github",
+      "path": "docker-icons/github.svg",
+      "background": 1578775
+    },
+    {
+      "pattern": "drone",
+      "path": "docker-icons/drone.svg",
+      "background": 2171169
+    },
+    {
+      "pattern": "circleci",
+      "path": "docker-icons/circleci.svg",
+      "background": 3421236
+    },
+    {
+      "pattern": "buildkite",
+      "path": "docker-icons/buildkite.svg",
+      "background": 1357990
+    },
+    {
+      "pattern": "airflow",
+      "path": "docker-icons/airflow.svg",
+      "background": 97518
+    },
+    {
+      "pattern": "prefect",
+      "path": "docker-icons/prefect.svg",
+      "background": 462352
+    },
+    {
+      "pattern": "spark",
+      "path": "docker-icons/spark.svg",
+      "background": 14834204
+    },
+    {
+      "pattern": "supabase",
+      "path": "docker-icons/supabase.svg",
+      "background": 4181902
+    },
+    {
+      "pattern": "strapi",
+      "path": "docker-icons/strapi.svg",
+      "background": 4802047
+    },
+    {
+      "pattern": "directus",
+      "path": "docker-icons/directus.svg",
+      "background": 6702335
+    },
+    {
+      "pattern": "hasura",
+      "path": "docker-icons/hasura.svg",
+      "background": 2012372
+    },
+    {
+      "pattern": "pocketbase",
+      "path": "docker-icons/pocketbase.svg",
+      "background": 12114916
+    },
+    {
+      "pattern": "appwrite",
+      "path": "docker-icons/appwrite.svg",
+      "background": 16594542
+    },
+    {
+      "pattern": "mattermost",
+      "path": "docker-icons/mattermost.svg",
+      "background": 22732
+    },
+    {
+      "pattern": "jitsi",
+      "path": "docker-icons/jitsi.svg",
+      "background": 9934746
+    },
+    {
+      "pattern": "matrix|synapse|element",
+      "path": "docker-icons/matrix.svg",
+      "background": 0
+    },
+    {
+      "pattern": "metabase",
+      "path": "docker-icons/metabase.svg",
+      "background": 5283555
+    },
+    {
+      "pattern": "superset",
+      "path": "docker-icons/superset.svg",
+      "background": 2139849
+    },
+    {
+      "pattern": "airbyte",
+      "path": "docker-icons/airbyte.svg",
+      "background": 6381311
+    },
+    {
+      "pattern": "bookstack",
+      "path": "docker-icons/bookstack.svg",
+      "background": 166097
+    },
+    {
+      "pattern": "jira",
+      "path": "docker-icons/jira.svg",
+      "background": 21196
+    },
+    {
+      "pattern": "confluence",
+      "path": "docker-icons/confluence.svg",
+      "background": 1518413
+    },
+    {
+      "pattern": "bitwarden",
+      "path": "docker-icons/bitwarden.svg",
+      "background": 1531356
+    },
+    {
+      "pattern": "listmonk",
+      "path": "docker-icons/listmonk.svg",
+      "background": 21196
+    },
+    {
+      "pattern": "mautic",
+      "path": "docker-icons/mautic.svg",
+      "background": 5136030
+    },
+    {
+      "pattern": "adminer",
+      "path": "docker-icons/adminer.svg",
+      "background": 3430012
+    },
+    {
+      "pattern": "phpmyadmin",
+      "path": "docker-icons/phpmyadmin.svg",
+      "background": 15896849
+    },
+    {
+      "pattern": "minio",
+      "path": "docker-icons/minio.svg",
+      "background": 13053513
+    },
+    {
+      "pattern": "nextcloud",
+      "path": "docker-icons/nextcloud.svg",
+      "background": 33481
+    },
+    {
+      "pattern": "homeassistant|home-assistant",
+      "path": "docker-icons/homeassistant.svg",
+      "background": 1621234
+    },
+    {
+      "pattern": "homebridge",
+      "path": "docker-icons/homebridge.svg",
+      "background": 4792153
+    },
+    {
+      "pattern": "nodered|node-red",
+      "path": "docker-icons/nodered.svg",
+      "background": 9371648
+    },
+    {
+      "pattern": "esphome",
+      "path": "docker-icons/esphome.svg",
+      "background": 0
+    },
+    {
+      "pattern": "tasmota",
+      "path": "docker-icons/tasmota.svg",
+      "background": 1710618
+    },
+    {
+      "pattern": "immich",
+      "path": "docker-icons/immich.svg",
+      "background": 4346031
+    },
+    {
+      "pattern": "jellyfin",
+      "path": "docker-icons/jellyfin.svg",
+      "background": 42204
+    },
+    {
+      "pattern": "plex",
+      "path": "docker-icons/plex.svg",
+      "background": 15445760
+    },
+    {
+      "pattern": "emby",
+      "path": "docker-icons/emby.svg",
+      "background": 5420363
+    },
+    {
+      "pattern": "sonarr",
+      "path": "docker-icons/sonarr.svg",
+      "background": 3524084
+    },
+    {
+      "pattern": "radarr",
+      "path": "docker-icons/radarr.svg",
+      "background": 16763904
+    },
+    {
+      "pattern": "^docker$|docker/|dind",
+      "path": "docker-icons/docker.svg",
+      "background": 2397933
+    },
+    {
+      "pattern": "alpine",
+      "path": "docker-icons/alpine.svg",
+      "background": 874879
+    },
+    {
+      "pattern": "ubuntu",
+      "path": "docker-icons/ubuntu.svg",
+      "background": 15291424
+    },
+    {
+      "pattern": "debian",
+      "path": "docker-icons/debian.svg",
+      "background": 11017523
+    },
+    {
+      "pattern": "centos",
+      "path": "docker-icons/centos.svg",
+      "background": 2499959
+    },
+    {
+      "pattern": "fedora",
+      "path": "docker-icons/fedora.svg",
+      "background": 2703730
+    },
+    {
+      "pattern": "rocky",
+      "path": "docker-icons/rockylinux.svg",
+      "background": 1096065
+    },
+    {
+      "pattern": "alma",
+      "path": "docker-icons/almalinux.svg",
+      "background": 1000038
+    },
+    {
+      "pattern": "redhat|red-hat|rhel",
+      "path": "docker-icons/redhat.svg",
+      "background": 15597568
+    },
+    {
+      "pattern": "archlinux|arch-linux",
+      "path": "docker-icons/archlinux.svg",
+      "background": 1545169
+    },
+    {
+      "pattern": "opensuse|suse",
+      "path": "docker-icons/opensuse.svg",
+      "background": 7584293
+    },
+    {
+      "pattern": "gentoo",
+      "path": "docker-icons/gentoo.svg",
+      "background": 5523578
+    }
+  ]
+}

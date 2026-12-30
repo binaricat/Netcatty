@@ -1,0 +1,22 @@
+--- a/src/ui/FleetOverview.tsx
++++ b/src/ui/FleetOverview.tsx
+@@ -877,11 +877,14 @@
+                     </div>
+                   </div>
+ 
+-                  {item.state?.error && item.effectiveStatus !== 'live' && (
+-                    <div className="nm-card-sub" style={{ color: 'var(--plugin-crit)' }}>
+-                      {item.state.error}
+-                    </div>
+-                  )}
++                  {/* Keep quick actions under the pointer when a sample fails or recovers. */}
++                  <div
++                    className="nm-card-sub"
++                    style={{ height: 17, flexShrink: 0, color: 'var(--plugin-crit)' }}
++                    title={item.effectiveStatus !== 'live' ? item.state?.error : undefined}
++                  >
++                    {item.effectiveStatus !== 'live' && item.state?.error}
++                  </div>
+ 
+                   {/* Core Metric Sparklines + Progress Bars (or RDP/VNC Reachability Probe) */}
+                   {isProbe ? (

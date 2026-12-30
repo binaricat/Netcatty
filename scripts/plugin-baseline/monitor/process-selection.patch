@@ -1,0 +1,201 @@
+--- a/src/ui/tabs/ProcessesTab.tsx
++++ b/src/ui/tabs/ProcessesTab.tsx
+@@ -1,6 +1,7 @@
+ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import { PluginDataGrid, type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/host-react';
+ import type { SafeProcessSignal } from '../../domain/collectors';
++import { matchesProcess } from '../../domain/processSelection';
+ import { formatRssKb } from '../../domain/formatting';
+ import type { I18nKey } from '../../domain/i18n';
+ import type { MonitorHostRef, ProcessRow } from '../../domain/types';
+@@ -38,6 +39,13 @@
+   const [pendingSignal, setPendingSignal] = useState<{ proc: ProcessRow; signal: SafeProcessSignal } | null>(null);
+   const [signalBusy, setSignalBusy] = useState(false);
+   const inFlightRef = useRef(false);
++  const selected = useRef<ProcessRow | null>(null);
++  const choose = useCallback((row: ProcessRow | null) => {
++    selected.current = row ? { ...row } : null;
++    setSelectedPid(row?.pid ?? null);
++    setPendingSignal(null);
++  }, []);
++  useEffect(() => () => { selected.current = null; }, []);
+ 
+   const flashNotice = useCallback((msg: string) => {
+     setNotice(msg);
+@@ -53,14 +61,16 @@
+     setError(null);
+     try {
+       const next = await engine.fetchProcesses(host);
++      if (selected.current && !matchesProcess(next, selected.current)) choose(null);
+       setRows(next);
++      return next;
+     } catch (err) {
+       setError(err instanceof Error ? err.message : String(err));
+     } finally {
+       inFlightRef.current = false;
+       setLoading(false);
+     }
+-  }, [engine, host]);
++  }, [engine, host, choose]);
+ 
+   useEffect(() => {
+     void load();
+@@ -147,13 +157,29 @@
+   }, [filtered, selectedPid]);
+ 
+   const executeSignal = async (proc: ProcessRow, signal: SafeProcessSignal) => {
++    if (selected.current !== proc) {
++      setError(t('processChanged'));
++      return;
++    }
++    if (inFlightRef.current) {
++      setPendingSignal(null);
++      setError(t('processRefreshing'));
++      return;
++    }
+     setSignalBusy(true);
+     setError(null);
+     try {
++      // A paused tab or a long-lived prompt may still show the old owner.
++      const latest = await load();
++      if (!latest || selected.current !== proc) {
++        setPendingSignal(null);
++        if (latest) setError(t('processChanged'));
++        return;
++      }
+       await engine.sendProcessSignal(host, proc.pid, signal);
+       setPendingSignal(null);
+       if (signal === 'SIGKILL' || signal === 'SIGTERM') {
+-        setSelectedPid((curr) => (curr === proc.pid ? null : curr));
++        if (selected.current === proc) choose(null);
+       }
+       flashNotice(`${signal} -> PID ${proc.pid}`);
+       await load();
+@@ -166,16 +192,20 @@
+   };
+ 
+   const requestSignal = async (proc: ProcessRow, signal: SafeProcessSignal) => {
++    const selection = selected.current;
++    if (!selection || !matchesProcess([proc], selection)) return;
+     const hostConfirmed = await bridge.confirmAction({
+       title: t('processConfirmTitle'),
+       message: `${t('processConfirmBody')} ${proc.pid} (${signal})?\n${proc.command}`,
+       confirmLabel: `${t('processSendSignal')} (${signal})`,
+       destructive: signal === 'SIGKILL' || signal === 'SIGTERM',
+     });
+-    if (hostConfirmed === true) {
+-      await executeSignal(proc, signal);
++    if (hostConfirmed !== false && selection !== selected.current) {
++      setError(t('processChanged'));
++    } else if (hostConfirmed === true) {
++      await executeSignal(selection, signal);
+     } else if (hostConfirmed === null) {
+-      setPendingSignal({ proc, signal });
++      setPendingSignal({ proc: selection, signal });
+     }
+   };
+ 
+@@ -284,7 +314,7 @@
+             <button
+               type="button"
+               className="nm-btn nm-btn-sm"
+-              disabled={selectedProc.pid <= 1 || signalBusy}
++              disabled={selectedProc.pid <= 1 || signalBusy || loading}
+               onClick={() => void requestSignal(selectedProc, 'SIGHUP')}
+             >
+               SIGHUP
+@@ -292,7 +322,7 @@
+             <button
+               type="button"
+               className="nm-btn nm-btn-sm"
+-              disabled={selectedProc.pid <= 1 || signalBusy}
++              disabled={selectedProc.pid <= 1 || signalBusy || loading}
+               onClick={() => void requestSignal(selectedProc, 'SIGTERM')}
+             >
+               {t('processKillTerm')}
+@@ -300,7 +330,7 @@
+             <button
+               type="button"
+               className="nm-btn nm-btn-sm nm-btn-danger"
+-              disabled={selectedProc.pid <= 1 || signalBusy}
++              disabled={selectedProc.pid <= 1 || signalBusy || loading}
+               onClick={() => void requestSignal(selectedProc, 'SIGKILL')}
+             >
+               {t('processKillForce')}
+@@ -320,7 +350,7 @@
+           onSortChange={setSort}
+           onCellSelect={({ rowIndex }) => {
+             const proc = filtered[rowIndex];
+-            setSelectedPid(proc ? proc.pid : null);
++            choose(proc ?? null);
+           }}
+           emptyMessage={error ? error : t('loadingData')}
+         />
+--- a/src/ui/HostWorkbench.tsx
++++ b/src/ui/HostWorkbench.tsx
+@@ -295,7 +295,7 @@
+         />
+       ) : (
+         <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
+-          {activeTab === 'processes' && <ProcessesTab host={host} engine={engine} bridge={bridge} t={t} />}
++          {activeTab === 'processes' && <ProcessesTab key={host.hostId} host={host} engine={engine} bridge={bridge} t={t} />}
+           {activeTab === 'services' && (
+             <ServicesTab
+               host={host}
+--- a/src/domain/i18n.ts
++++ b/src/domain/i18n.ts
+@@ -199,6 +199,8 @@
+   searchProcesses: 'Filter by PID, user, or command...',
+   processKillTerm: 'Terminate (SIGTERM)',
+   processKillForce: 'Force Kill (SIGKILL)',
++  processRefreshing: 'Process list is refreshing. Review it and try again.',
++  processChanged: 'Process changed. Select it again before sending a signal.',
+   processConfirmTitle: 'Confirm Process Signal',
+   processConfirmBody: 'Send signal to PID',
+   processCancel: 'Cancel',
+@@ -484,6 +486,8 @@
+   searchProcesses: '按 PID、用户或命令行筛选...',
+   processKillTerm: '终止 (SIGTERM)',
+   processKillForce: '强制结束 (SIGKILL)',
++  processRefreshing: '进程列表正在刷新，请核对后重试。',
++  processChanged: '进程已变化，请重新选择后再发送信号。',
+   processConfirmTitle: '确认发送进程信号',
+   processConfirmBody: '确认向以下进程发送信号',
+   processCancel: '取消',
+diff --git a/src/domain/processSelection.ts b/src/domain/processSelection.ts
+new file mode 100644
+--- /dev/null
++++ b/src/domain/processSelection.ts
+@@ -0,0 +1,9 @@
++import type { ProcessRow } from './types';
++
++// PID alone can refer to a different process after a refresh. Resource usage,
++// elapsed time and scheduler state normally change between samples.
++export function matchesProcess(rows: ProcessRow[], selected: ProcessRow): boolean {
++  const candidates = rows.filter(row => row.pid === selected.pid);
++  return candidates.length === 1 && candidates[0].user === selected.user &&
++    candidates[0].command === selected.command;
++}
+diff --git a/tests/processSelection.test.ts b/tests/processSelection.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/processSelection.test.ts
+@@ -0,0 +1,18 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { matchesProcess } from '../src/domain/processSelection';
++
++const proc = { pid: 102, user: 'bruno', command: '/opt/worker', state: 'S', elapsed: '04:00',
++  cpuPercent: 3, memPercent: 0.8, rssKb: 8000 };
++
++test('a selected PID must still resolve uniquely to the same user and command', () => {
++  assert.equal(matchesProcess([], proc), false);
++  assert.equal(matchesProcess([proc, proc], proc), false);
++  for (const change of [{ pid: 103 }, { user: 'claire' }, { command: '/opt/worker --mode new' }]) {
++    assert.equal(matchesProcess([{ ...proc, ...change }], proc), false);
++  }
++});
++
++test('routine sampling changes do not invalidate a process selection', () => {
++  assert.equal(matchesProcess([{ ...proc, cpuPercent: 4, rssKb: 7000, state: 'R', elapsed: '04:06' }], proc), true);
++});

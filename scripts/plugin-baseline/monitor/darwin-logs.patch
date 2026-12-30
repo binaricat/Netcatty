@@ -1,0 +1,28 @@
+--- a/src/domain/collectors.ts
++++ b/src/domain/collectors.ts
+@@ -345,7 +345,7 @@
+         : priority === 'warn'
+           ? `--predicate 'messageType >= 1'`
+           : '';
+-    return `log show --last 5m --style compact ${pred} 2>&1 | tail -n ${safeLines}`;
++    return `/usr/bin/log show --last 5m --style compact ${pred} 2>&1 | tail -n ${safeLines}`;
+   }
+   const prio = priorityToJournalFlag(priority);
+   return `if command -v journalctl >/dev/null 2>&1; then LC_ALL=C journalctl ${prio}-n ${safeLines} --no-pager --output=short-iso 2>&1; else tail -n ${safeLines} /var/log/syslog 2>/dev/null || tail -n ${safeLines} /var/log/messages 2>/dev/null || LC_ALL=C.UTF-8 dmesg 2>&1 | tail -n ${safeLines}; fi`;
+--- a/tests/parsers.test.ts
++++ b/tests/parsers.test.ts
+@@ -38,6 +38,14 @@
+ 
+ const HOST_EXEC_MAX_BYTES = 8192;
+ 
++test('Darwin unified log bypasses the zsh log builtin for every priority', () => {
++  for (const level of ['warn', 'err', 'all'] as const) {
++    const cmd = buildSystemLogsCommand('macos', 120, level);
++    assert.ok(cmd.startsWith('/usr/bin/log show --last 5m --style compact '));
++    assert.equal(buildSystemLogsCommand('journald', 120, level, 'macos'), cmd);
++  }
++});
++
+ test('EVERY POSIX shell collector builder passes /bin/sh -n syntax check', { skip: process.platform === 'win32' }, () => {
+   const posixCommands: Array<[string, string]> = [
+     ['buildPrimaryStatsCommand', buildPrimaryStatsCommand()],

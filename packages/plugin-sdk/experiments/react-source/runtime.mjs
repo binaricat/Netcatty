@@ -63,8 +63,12 @@ export function bindEnvironment(views, environment, clipboard, activation, opera
   environments.set(views, { environment, clipboard, activation, operations });
 }
 export function registerHostReactView(views, id, render, rules = []) {
+  return registerSemanticView(basicViews(views), id, render, rules, views);
+}
+
+export function registerSemanticView(views, id, render, rules = [], owner = views) {
   const match = indexRules(rules);
-  const { environment, clipboard, activation, operations } = environments.get(views) ?? {};
+  const { environment, clipboard, activation, operations } = environments.get(owner) ?? {};
   const Root = viewLifetime(render, activation, operations);
   function View() {
     const size = usePluginViewport();
@@ -93,7 +97,7 @@ export function registerHostReactView(views, id, render, rules = []) {
     return h(FirstLayout.Provider, { value: frame }, h(Styles.Provider, { value }, h(Root)));
   }
   // Unmount the entire failed view, including its timers and subscriptions.
-  return register(basicViews(views), id, () => h(RenderError, null, h(View)), { compactIds: true });
+  return register(views, id, () => h(RenderError, null, h(View)), { compactIds: true });
 }
 
 export function createSourceElement(type, props, ...children) {

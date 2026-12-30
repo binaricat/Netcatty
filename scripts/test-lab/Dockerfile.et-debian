@@ -1,0 +1,29 @@
+FROM debian:trixie
+RUN --mount=type=secret,id=apt_ca,mode=0444 \
+    set -eu; \
+    if [ -r /run/secrets/apt_ca ]; then \
+      sed -i 's#http://deb.debian.org#https://deb.debian.org#g' /etc/apt/sources.list.d/debian.sources; \
+      set -- -o Acquire::https::CaInfo=/run/secrets/apt_ca; \
+    fi; \
+    apt-get "$@" update; \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" install --no-install-recommends -y ca-certificates curl gpgv openssh-server libcurl4t64 libunwind8 libutempter0 libprotobuf32t64 libsodium23; \
+    rm -rf /var/lib/apt/lists/*
+# The pinned signed Bookworm package speaks protocol 6 with the project's bundled ET client.
+ARG ET_REPOSITORY_REV=7cade127104985d67906f041677f1ace3fd5e419
+RUN --mount=type=secret,id=apt_ca,mode=0444 \
+    set -eu; mkdir -p /tmp/et-fixture; cd /tmp/et-fixture; \
+    if [ -r /run/secrets/apt_ca ]; then export CURL_CA_BUNDLE=/run/secrets/apt_ca; fi; \
+    depot="https://raw.githubusercontent.com/MisterTea/debian-et/${ET_REPOSITORY_REV}"; \
+    curl -fsSLO "$depot/et.gpg"; \
+    echo 'bcc8b1fb4caa1ba935a2f30f0a51866f607d6f5efe77d8d9e70a87f5919e8b3a  et.gpg' | sha256sum -c -; \
+    tree="$depot/debian-source"; \
+    curl -fsSLO "$tree/dists/bookworm/InRelease"; \
+    curl -fsSLO "$tree/dists/bookworm/main/binary-amd64/Packages"; \
+    curl -fsSLO "$tree/pool/main/e/et/et_6.2.11-bookworm2_amd64.deb"; \
+    echo 'b64b72c986f2148060cac8ebcc9661ae000b6221afd5af2faba3639a9df6cdad  et_6.2.11-bookworm2_amd64.deb' | sha256sum -c - && \
+    gpgv --homedir /tmp/et-fixture --keyring /tmp/et-fixture/et.gpg InRelease && \
+    awk '/^SHA256:/ {copy=1;next} copy && /^[^ ]/ {exit} copy && $3 == "main/binary-amd64/Packages" {print $1 "  Packages"}' InRelease | sha256sum -c - && \
+    awk '/^Package: et$/ {copy=1} copy && /^SHA256:/ {print $2 "  et_6.2.11-bookworm2_amd64.deb";exit}' Packages | sha256sum -c - && \
+    dpkg-deb -x et_6.2.11-bookworm2_amd64.deb root && \
+    install -m755 root/usr/bin/etserver root/usr/bin/etterminal /usr/local/bin/ && \
+    etserver --version && rm -rf /tmp/et-fixture

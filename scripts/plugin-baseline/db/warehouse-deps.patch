@@ -1,0 +1,35 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -20,6 +20,7 @@
+     "@netcatty/plugin-contract": "file:vendor/netcatty-plugin-contract-0.1.0-internal.1.tgz",
+     "@netcatty/plugin-sdk": "file:vendor/netcatty-plugin-sdk-0.1.0-internal.1.tgz",
+     "bson": "^7.3.4",
++    "fflate": "0.8.4",
+     "react": "19.2.4",
+     "react-dom": "19.2.4",
+     "sql.js": "1.14.1"
+diff --git a/package-lock.json b/package-lock.json
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -12,6 +12,7 @@
+         "@netcatty/plugin-contract": "file:vendor/netcatty-plugin-contract-0.1.0-internal.1.tgz",
+         "@netcatty/plugin-sdk": "file:vendor/netcatty-plugin-sdk-0.1.0-internal.1.tgz",
+         "bson": "^7.3.4",
++        "fflate": "0.8.4",
+         "react": "19.2.4",
+         "react-dom": "19.2.4",
+         "sql.js": "1.14.1"
+@@ -722,6 +723,12 @@
+       ],
+       "license": "BSD-3-Clause"
+     },
++    "node_modules/fflate": {
++      "version": "0.8.4",
++      "resolved": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
++      "integrity": "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==",
++      "license": "MIT"
++    },
+     "node_modules/fsevents": {
+       "version": "2.3.3",
+       "resolved": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",

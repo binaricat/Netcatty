@@ -1,0 +1,62 @@
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -2989,8 +2989,8 @@
+           const org = config.org ? `&org=${encodeURIComponent(config.org)}` : '';
+           const size = 100;
+           const deadline = performance.now() + (config.timeoutMs ?? 15000);
+-          const page = async (offset: number, descending: boolean) => {
+-            const timeoutMs = Math.ceil(deadline - performance.now());
++          const page = async (offset: number, descending: boolean, until = deadline) => {
++            const timeoutMs = Math.ceil(until - performance.now());
+             if (timeoutMs < 1) throw new QueryError('InfluxDB bucket list timed out');
+             const path = `/api/v2/buckets?limit=${size}&offset=${offset}&descending=${descending}${org}`;
+             const resp = await sendHttpRequest(transport, endpoint, path, {
+@@ -3010,11 +3010,18 @@
+           // Bound requests if the catalog changes while we are reading it.
+           const maxPages = 100;
+           let last: string | undefined;
++          // If neither end is visible, a restricted reader may still see
++          // interior buckets. Bound extra discovery when the catalog is empty.
++          let discoveryEnd: number | undefined;
+           for (let i = 0; i < maxPages && !last; i++) {
+-            const tail = await page(i * size, true);
++            if (discoveryEnd !== undefined && performance.now() >= discoveryEnd) break;
++            const tail = await page(i * size, true, discoveryEnd);
+             last = tail.names[0];
+-            if (!last && !tail.next && !names.size && !first.next && !config.database) return [];
++            if (!last && !tail.next && !names.size && !first.next && !config.database) {
++              discoveryEnd ??= Math.min(deadline, performance.now() + 1500);
++            }
+           }
++          if (!last && discoveryEnd !== undefined) return [];
+           let more = first.next;
+           for (let i = 1; i < maxPages && (more || (last && !names.has(last))); i++) {
+             const part = await page(i * size, false);
+--- a/tests/drivers/httpEnginesDriver.test.ts
++++ b/tests/drivers/httpEnginesDriver.test.ts
+@@ -1590,3 +1590,25 @@
+   assert.deepEqual(await driver.listDatabases(), [{ name: 'a' }, { name: 'b' }]);
+   await driver.close();
+ });
++
++test('InfluxDB 2 with no starting bucket discovers a restricted middle page and bounds empty scans', async () => {
++  for (const visible of [true, false]) {
++    const offsets: number[] = [];
++    const { transport } = createMockHttpTransport(req => {
++      if (req.path === '/health') return { json: { version: '2.7.11' } };
++      const url = new URL(req.path, 'http://fixture.invalid');
++      if (url.searchParams.get('limit') === '1') return { json: { buckets: [] } };
++      const offset = Number(url.searchParams.get('offset'));
++      offsets.push(offset);
++      const names = visible && offset === 200 ? ['a', 'b'] : [];
++      if (url.searchParams.get('descending') === 'true') names.reverse();
++      return { json: { buckets: names.map(name => ({ name })), links: {} } };
++    });
++    const driver = new HttpSqlDriver('influxdb');
++    await driver.connect({ engine: 'influxdb', host: 'fixture.invalid', org: 'demo', apiKey: 'reader' }, transport);
++    assert.deepEqual((await driver.listDatabases()).map(b => b.name), visible ? ['a', 'b'] : []);
++    if (visible) assert.deepEqual(offsets, [0, 0, 100, 200, 100, 200]);
++    else assert(offsets.length <= 101 && offsets.length > 2);
++    await driver.close();
++  }
++});

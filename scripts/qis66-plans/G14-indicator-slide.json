@@ -1,0 +1,146 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "move",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G14-0-two-tabs"
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "release": false,
+    "wait": 0.5,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1000,
+          300
+        ],
+        "steps": 12,
+        "settle": 0.8,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G14-1-right"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          700
+        ],
+        "steps": 1,
+        "settle": 0.0,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G14-2-slide-a"
+          },
+          {
+            "op": "shot",
+            "name": "G14-3-slide-b"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          700
+        ],
+        "steps": 1,
+        "settle": 0.8,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G14-4-bottom"
+          }
+        ]
+      },
+      {
+        "to": [
+          300,
+          300
+        ],
+        "steps": 1,
+        "settle": 0.0,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G14-5-slide-c"
+          },
+          {
+            "op": "shot",
+            "name": "G14-6-slide-d"
+          }
+        ]
+      },
+      {
+        "to": [
+          300,
+          300
+        ],
+        "steps": 1,
+        "settle": 0.8,
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G14-7-left"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      700,
+      450
+    ],
+    "wait": 0.5
+  },
+  {
+    "op": "shot",
+    "name": "G14-8-after-release"
+  }
+]

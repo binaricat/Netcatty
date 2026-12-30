@@ -1,0 +1,268 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Down",
+    "wait": 0.3
+  },
+  {
+    "op": "key",
+    "key": "Return",
+    "wait": 5.0
+  },
+  {
+    "op": "click",
+    "at": [
+      150,
+      22
+    ],
+    "wait": 2.0
+  },
+  {
+    "op": "click",
+    "at": [
+      350,
+      250
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.5
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 0.5
+  },
+  {
+    "op": "shot",
+    "name": "G8-0-magnified"
+  },
+  {
+    "op": "drag",
+    "from": [
+      344,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 2.5,
+    "path": [
+      {
+        "to": [
+          350,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-1-mid-right"
+          }
+        ]
+      },
+      {
+        "to": [
+          10,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-2-mid-left"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          890
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-3-mid-bottom"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          20
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-4-mid-topbar"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G8-5-after-drop-while-magnified"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.5
+  },
+  {
+    "op": "shot",
+    "name": "G8-6-restored"
+  },
+  {
+    "op": "drag",
+    "from": [
+      344,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 2.0,
+    "path": [
+      {
+        "to": [
+          350,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-7-mid-right-restored"
+          }
+        ]
+      },
+      {
+        "to": [
+          700,
+          20
+        ],
+        "mid": [
+          {
+            "op": "shot",
+            "name": "G8-8-mid-topbar-restored"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "shot",
+    "name": "G8-9-after-cancel"
+  }
+]

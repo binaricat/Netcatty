@@ -1,0 +1,131 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -623,11 +623,25 @@
+         whereClause?: string;
+         sort?: TableDataTabState['sort'];
+         preservePending?: boolean;
++        committed?: TableDataTabState;
+       },
+     ) => {
+       const tab = tabsRef.current.find((item): item is TableDataTabState => item.id === tabId && item.kind === 'table');
+       if (!tab) return;
+-      if (opts?.preservePending && (hasPendingGridEdits(tab) || tab.loading)) return;
++      if (opts?.preservePending && tab.loading) return;
++      // A manual reload can race an edit just like a timer. Only the exact
++      // batch already applied by the driver may be cleared on readback.
++      const keepDraft = (current: TableDataTabState) => {
++        if (!hasPendingGridEdits(current)) return false;
++        const saved = opts?.committed;
++        if (saved && current.dirtyCells === saved.dirtyCells &&
++            current.insertedRows === saved.insertedRows && current.deletedRowIndices === saved.deletedRowIndices) return false;
++        if (!opts?.preservePending) {
++          notify('warning', t('Commit or discard pending changes before reloading the table.'));
++        }
++        return true;
++      };
++      if (keepDraft(tab)) return;
+       const sess = sessionsRef.current[tab.connectionId];
+       if (!sess || !isRelationalDriver(sess.driver)) return;
+ 
+@@ -658,7 +672,7 @@
+           (item): item is TableDataTabState => item.id === tabId && item.kind === 'table',
+         );
+         if (!latestTab) return;
+-        if (opts?.preservePending && hasPendingGridEdits(latestTab)) {
++        if (keepDraft(latestTab)) {
+           updateTab<TableDataTabState>(tabId, { loading: false });
+           return;
+         }
+@@ -693,7 +707,7 @@
+         });
+       }
+     },
+-    [checkDisconnect, loadTableStructureForCache, updateTab],
++    [checkDisconnect, loadTableStructureForCache, notify, t, updateTab],
+   );
+ 
+   // Open Table Data tab (with optional initial WHERE for FK jump!)
+@@ -2582,7 +2596,7 @@
+         await (sess.driver as RelationalDriver).applyBatchMutations(preview.statements);
+         markSqliteDirty(sess.connectionId);
+         notify('success', `Committed ${preview.statements.length} changes`);
+-        await reloadTableTab(tab.id);
++        await reloadTableTab(tab.id, { committed: tab });
+       } catch (err) {
+         checkDisconnect(sess.connectionId, err);
+         notify('error', err instanceof Error ? err.message : String(err));
+@@ -4164,7 +4178,7 @@
+                             await (activeSession.driver as RelationalDriver).applyBatchMutations(preview.statements);
+                             markSqliteDirty(activeSession.connectionId);
+                             notify('success', `Committed ${preview.statements.length} changes to ${activeTab.table}`);
+-                            await reloadTableTab(activeTab.id);
++                            await reloadTableTab(activeTab.id, { committed: activeTab });
+                           },
+                         },
+                       });
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -59,6 +59,7 @@
+   'Cannot read views or routines. Reload before copying or exporting the dictionary.': '无法读取视图或例程。请重新加载后再复制或导出数据字典。',
+   'This SQLite engine does not support FTS5. Reloading cannot enable it.': '当前 SQLite 引擎不支持 FTS5，重新加载也无法启用。',
+   'Unreadable tables ({count}) include {names}. Dictionary copy and export are disabled.': '有 {count} 张表无法读取（{names}），已停用数据字典的复制和导出。',
++  'Commit or discard pending changes before reloading the table.': '请先提交或放弃待处理的更改，再重新加载表格。',
+   'Data Dictionary & Model Generator': '数据字典与模型生成器',
+   'Data Dictionary': '数据字典',
+   'Model Code ({count} formats)': '模型代码（{count} 种格式）',
+--- a/tests/issue7TablePendingChanges.test.ts
++++ b/tests/issue7TablePendingChanges.test.ts
+@@ -41,6 +41,7 @@
+     deletedRowIndices: number[];
+     selectedRowIndices: number[];
+     loading?: boolean;
++    sort?: { column: string; direction: string };
+   };
+   dispose: () => Promise<void>;
+ }
+@@ -859,3 +860,45 @@
+     assert.equal(props.readOnly, false);
+   } finally { await h.dispose(); }
+ });
++
++test('manual sort cannot discard a pending edit, including edits staged during the read', async () => {
++  const { SqliteDriver } = await import('../src/drivers/sqliteDriver');
++  const h = await mountWorkbenchHarness();
++  const browse = SqliteDriver.prototype.browseTable;
++  let release!: () => void;
++  const pending = new Promise<void>(resolve => { release = resolve; });
++  let reads = 0;
++  const sort = () => h.fireEvent(h.find(n => n.attributes?.['data-plugin-widget'] === 'data-grid')!, {
++    type: 'widget', widgetEvent: 'sortChange', detail: { column: 'name', direction: 'desc' },
++  });
++  try {
++    await h.clickButton('Launch Sample SQLite');
++    await openSampleTable(h, 'customers');
++    SqliteDriver.prototype.browseTable = async function (...args) {
++      reads++;
++      const result = await browse.apply(this, args);
++      await pending;
++      return result;
++    };
++    await sort();
++    await h.settle(() => reads === 1 && h.getGridProps().loading === true, 'slow manual sort');
++    await h.clickButton('Add Row');
++    await h.settle(() => Boolean(getPendingRegion(h)), 'insert staged while sorting');
++    release();
++    await h.settle(() => !h.getGridProps().loading, 'manual sort settled');
++    assert.equal(h.getGridProps().insertedRows.length, 1);
++    assert.ok(!h.getGridProps().sort);
++    await sort();
++    assert.equal(reads, 1);
++    assert.equal(h.getGridProps().insertedRows.length, 1);
++    await h.clickButton('Discard', true);
++    await h.settle(() => !getPendingRegion(h), 'explicit discard');
++    await sort();
++    await h.settle(() => h.getGridProps().sort?.direction === 'desc', 'sort after discard');
++    assert.equal(reads, 2);
++  } finally {
++    release();
++    SqliteDriver.prototype.browseTable = browse;
++    await h.dispose();
++  }
++});

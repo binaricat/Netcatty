@@ -1,0 +1,349 @@
+diff --git a/src/services/monitorEngine.ts b/src/services/monitorEngine.ts
+--- a/src/services/monitorEngine.ts
++++ b/src/services/monitorEngine.ts
+@@ -354,8 +354,13 @@
+     }
+   }
+ 
++  // The same host ID can be re-added while the previous panel still has work in flight.
++  #current(entry: HostInternal): boolean {
++    return !this.#disposed && this.#entries.get(entry.host.hostId) === entry;
++  }
++
+   #scheduleNext(entry: HostInternal, delayMs: number): void {
+-    if (this.#disposed || !this.#running) return;
++    if (!this.#current(entry) || !this.#running) return;
+     this.#clearTimer(entry);
+     entry.timer = setTimeout(() => {
+       entry.timer = null;
+@@ -383,9 +388,10 @@
+     this.#activeExecs = Math.max(0, this.#activeExecs - 1);
+   }
+ 
+-  async #execBounded(host: MonitorHostRef, command: string, timeoutMs = 10_000, maxOutputBytes = 256 * 1024) {
++  async #execBounded(host: MonitorHostRef, command: string, timeoutMs = 10_000, maxOutputBytes = 256 * 1024, owner = this.#entries.get(host.hostId)) {
+     await this.#acquireSlot();
+     try {
++      if (this.#disposed || (owner && !this.#current(owner))) throw new Error('Monitor host removed');
+       return await this.#bridge.execHostCommand({
+         hostBindingToken: host.hostBindingToken || host.hostId,
+         command,
+@@ -397,8 +403,34 @@
+     }
+   }
+ 
++  #finishPoll(entry: HostInternal): void {
++    entry.sampling = false;
++    if (!this.#current(entry)) return;
++    const { violations } = evaluateHostHealth(entry.state, this.#thresholds);
++    const confirmed = applyAlertHysteresis(
++      this.#alertStreaks,
++      entry.host.hostId,
++      violations,
++      this.#thresholds.consecutivePolls,
++      { immediateMetrics: IMMEDIATE_ALERT_METRICS },
++    );
++    this.#alerts = mergeAlertFeed(this.#alerts, entry.host.hostId, entry.host.label, confirmed, this.#now(), 200, {
++      scopedMetrics: POLL_ALERT_METRICS,
++    });
++    this.#emit();
++
++    if (this.#running && entry.state.status !== 'unsupported') {
++      const backoffFactor = entry.failures > 0 ? Math.min(6, 2 ** entry.failures) : 1;
++      const baseSec = isProbeProtocol(entry.host.protocol)
++        ? Math.max(this.#intervalSec, MIN_PROBE_INTERVAL_SEC)
++        : this.#intervalSec;
++      const delayMs = baseSec * 1000 * backoffFactor;
++      this.#scheduleNext(entry, delayMs);
++    }
++  }
++
+   async #collectHost(entry: HostInternal): Promise<void> {
+-    if (this.#disposed || entry.sampling || !this.#entries.has(entry.host.hostId)) return;
++    if (entry.sampling || !this.#current(entry)) return;
+     if (isProbeProtocol(entry.host.protocol)) {
+       await this.#collectProbe(entry, entry.host.protocol);
+       return;
+@@ -412,8 +444,8 @@
+     const startedAt = this.#now();
+     try {
+       const cmd = entry.useWindowsFallback ? buildWindowsStatsCommand() : buildPrimaryStatsCommand();
+-      const primary = await this.#execBounded(entry.host, cmd, 10_000, 256 * 1024);
+-      if (this.#disposed || !this.#entries.has(entry.host.hostId)) return;
++      const primary = await this.#execBounded(entry.host, cmd, 10_000, 256 * 1024, entry);
++      if (!this.#current(entry)) return;
+ 
+       // Capture primary timestamp BEFORE any secondary disk/GPU probes to prevent rate clock skew.
+       let primaryNow = this.#now();
+@@ -427,7 +459,7 @@
+       // Fallback to Windows OpenSSH PowerShell probe if uname failed or reported non-POSIX Windows
+       if (!parsed.ok && !entry.useWindowsFallback && (parsed.unsupported || /not supported|Unable to parse/i.test(parsed.error))) {
+         try {
+-          const winRes = await this.#execBounded(entry.host, buildWindowsStatsCommand(), 10_000, 128 * 1024);
++          const winRes = await this.#execBounded(entry.host, buildWindowsStatsCommand(), 10_000, 128 * 1024, entry);
+           primaryNow = this.#now();
+           const winParsed = parsePrimaryStatsOutput(winRes.stdout, entry.delta, {
+             now: primaryNow,
+@@ -461,7 +493,7 @@
+             primaryNow - entry.lastLinuxDiskProbeAt >= LINUX_DISK_CADENCE_MS);
+         if (shouldRefreshLinuxDisk) {
+           try {
+-            const diskRes = await this.#execBounded(entry.host, buildLinuxDiskCommand(), 10_000, 128 * 1024);
++            const diskRes = await this.#execBounded(entry.host, buildLinuxDiskCommand(), 10_000, 128 * 1024, entry);
+             if (diskRes.stdout.trim()) {
+               entry.cachedLinuxDiskStdout = diskRes.stdout;
+               entry.lastLinuxDiskProbeAt = primaryNow;
+@@ -482,7 +514,7 @@
+         if (parsed.stats.osFamily === 'linux' && primaryNow - entry.lastGpuProbeAt >= GPU_CADENCE_MS) {
+           entry.lastGpuProbeAt = primaryNow;
+           try {
+-            const gpuRes = await this.#execBounded(entry.host, buildGpuProbeCommand(), 4_000, 64 * 1024);
++            const gpuRes = await this.#execBounded(entry.host, buildGpuProbeCommand(), 4_000, 64 * 1024, entry);
+             entry.cachedGpu = parseGpuStats(gpuRes.stdout);
+           } catch {
+             // Non-fatal
+@@ -545,7 +577,7 @@
+         };
+       }
+     } catch (err) {
+-      if (this.#disposed || !this.#entries.has(entry.host.hostId)) return;
++      if (!this.#current(entry)) return;
+       const msg = err instanceof Error ? err.message : String(err);
+       entry.failures += 1;
+       const isAuth = /auth|permission|passphrase|login|unauthenticated/i.test(msg);
+@@ -558,30 +590,12 @@
+         totalSamples: (entry.state.totalSamples ?? 0) + 1,
+       };
+     } finally {
+-      entry.sampling = false;
+-      const { violations } = evaluateHostHealth(entry.state, this.#thresholds);
+-      const confirmed = applyAlertHysteresis(
+-        this.#alertStreaks,
+-        entry.host.hostId,
+-        violations,
+-        this.#thresholds.consecutivePolls,
+-        { immediateMetrics: IMMEDIATE_ALERT_METRICS },
+-      );
+-      this.#alerts = mergeAlertFeed(this.#alerts, entry.host.hostId, entry.host.label, confirmed, this.#now(), 200, {
+-        scopedMetrics: POLL_ALERT_METRICS,
+-      });
+-      this.#emit();
+-
+-      if (!this.#disposed && this.#running && entry.state.status !== 'unsupported') {
+-        const backoffFactor = entry.failures > 0 ? Math.min(6, 2 ** entry.failures) : 1;
+-        const delayMs = this.#intervalSec * 1000 * backoffFactor;
+-        this.#scheduleNext(entry, delayMs);
+-      }
++      this.#finishPoll(entry);
+     }
+   }
+ 
+   async #collectProbe(entry: HostInternal, protocol: 'rdp' | 'vnc'): Promise<void> {
+-    if (this.#disposed || entry.sampling || !this.#entries.has(entry.host.hostId)) return;
++    if (entry.sampling || !this.#current(entry)) return;
+     entry.sampling = true;
+     if (entry.state.status === 'idle' || entry.state.status === 'queued') {
+       entry.state = { ...entry.state, mode: 'probe', status: 'connecting', error: null };
+@@ -592,6 +606,7 @@
+       await this.#acquireSlot();
+       let probe;
+       try {
++        if (!this.#current(entry)) return;
+         // Omit port by default so host uses authoritative configured port for the bound Vault host.
+         probe = await this.#bridge.probeHost({
+           hostBindingToken: entry.host.hostBindingToken || entry.host.hostId,
+@@ -601,7 +616,7 @@
+       } finally {
+         this.#releaseSlot();
+       }
+-      if (this.#disposed || !this.#entries.has(entry.host.hostId)) return;
++      if (!this.#current(entry)) return;
+       const now = probe.checkedAt || this.#now();
+       if (probe.reachable) {
+         entry.failures = 0;
+@@ -635,7 +650,7 @@
+         totalSamples: (entry.state.totalSamples ?? 0) + 1,
+       };
+     } catch (err) {
+-      if (this.#disposed || !this.#entries.has(entry.host.hostId)) return;
++      if (!this.#current(entry)) return;
+       const msg = err instanceof Error ? err.message : String(err);
+       entry.failures += 1;
+       entry.state = {
+@@ -647,24 +662,7 @@
+         totalSamples: (entry.state.totalSamples ?? 0) + 1,
+       };
+     } finally {
+-      entry.sampling = false;
+-      const { violations } = evaluateHostHealth(entry.state, this.#thresholds);
+-      const confirmed = applyAlertHysteresis(
+-        this.#alertStreaks,
+-        entry.host.hostId,
+-        violations,
+-        this.#thresholds.consecutivePolls,
+-        { immediateMetrics: IMMEDIATE_ALERT_METRICS },
+-      );
+-      this.#alerts = mergeAlertFeed(this.#alerts, entry.host.hostId, entry.host.label, confirmed, this.#now(), 200, {
+-        scopedMetrics: POLL_ALERT_METRICS,
+-      });
+-      this.#emit();
+-      if (!this.#disposed && this.#running && entry.state.status !== 'unsupported') {
+-        const baseSec = Math.max(this.#intervalSec, MIN_PROBE_INTERVAL_SEC);
+-        const backoffFactor = entry.failures > 0 ? Math.min(6, 2 ** entry.failures) : 1;
+-        this.#scheduleNext(entry, baseSec * 1000 * backoffFactor);
+-      }
++      this.#finishPoll(entry);
+     }
+   }
+ 
+@@ -696,9 +694,11 @@
+     containers: ContainerRow[];
+   }> {
+     const osFamily = this.#getOsFamily(host);
++    const owner = this.#entries.get(host.hostId);
+     const res = await this.#execBounded(host, buildServicesAndContainersCommand(osFamily), 12_000, 512 * 1024);
+     this.#assertExecSucceeded(res, 'Services & containers inspection');
+     const parsed = parseServicesAndContainersOutput(res.stdout);
++    if (this.#disposed || owner !== this.#entries.get(host.hostId)) return parsed;
+     // Wire failedServices and containerDown alert evaluation on active inspection.
+     const violations = evaluateServiceAndContainerViolations(parsed.services, parsed.containers);
+     this.#alerts = mergeAlertFeed(this.#alerts, host.hostId, host.label, violations, this.#now(), 200, {
+diff --git a/tests/engine.test.ts b/tests/engine.test.ts
+--- a/tests/engine.test.ts
++++ b/tests/engine.test.ts
+@@ -45,6 +45,135 @@
+     async saveStorage() {},
+   };
+ }
++
++const paused = { running: false, interval: 60 } as const;
++const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
++
++for (const protocol of ['ssh', 'rdp', 'vnc']) {
++  test(protocol + ' late failure cannot reopen offline alerts after removing and readding a host', async () => {
++    const host = { hostId: 'same', label: 'Original', protocol };
++    let fail!: (err: Error) => void;
++    const pending = new Promise<never>((_, reject) => { fail = reject; });
++    const bridge = createMockBridge(() => ({ stdout: '' }));
++    bridge.execHostCommand = bridge.probeHost = () => pending;
++    const engine = new MonitorEngine(bridge);
++    try {
++      engine.reconcileHosts([host], paused);
++      engine.refreshAllNow();
++      await turn();
++      engine.reconcileHosts([], paused);
++      engine.reconcileHosts([{ ...host, label: 'Replacement' }], paused);
++      fail(new Error('connection closed'));
++      await turn();
++      assert.equal(engine.getSnapshot().hosts.same?.totalSamples, 0);
++      assert.deepEqual(engine.getSnapshot().alerts, []);
++    } finally {
++      engine.dispose();
++    }
++  });
++}
++
++test('removed SSH and probe hosts waiting for a slot never dispatch', async () => {
++  const called: string[] = [];
++  let release!: () => void;
++  const gate = new Promise<void>(resolve => { release = resolve; });
++  const bridge = createMockBridge(() => ({ stdout: '' }));
++  const exec = bridge.execHostCommand;
++  const probe = bridge.probeHost;
++  bridge.execHostCommand = async (options) => {
++    called.push(options.hostBindingToken);
++    await gate;
++    return exec(options);
++  };
++  bridge.probeHost = async (options) => {
++    called.push(options.hostBindingToken);
++    return probe(options);
++  };
++  const hosts = Array.from({ length: 14 }, (_, i) => ({
++    hostId: 'h' + i, label: 'Host ' + i, protocol: i === 13 ? 'rdp' : 'ssh',
++  }));
++  const engine = new MonitorEngine(bridge);
++  try {
++    engine.reconcileHosts(hosts, paused);
++    engine.refreshAllNow();
++    await turn();
++    assert.equal(called.length, 12);
++    engine.reconcileHosts([], paused);
++    release();
++    await turn();
++    assert.equal(called.length, 12);
++    engine.reconcileHosts(hosts.slice(12), paused);
++    engine.refreshAllNow();
++    await turn();
++    assert.deepEqual(called.slice(12).sort(), ['h12', 'h13']);
++  } finally {
++    release();
++    engine.dispose();
++  }
++});
++
++test('removed host service response cannot restore deleted alerts', async () => {
++  const host = { hostId: 'same', label: 'Original' };
++  const bridge = createMockBridge(() => ({
++    stdout: '__NC_SYSTEMD__\nbroken.service loaded failed failed Broken daemon\n__NC_DOCKER__\n__NC_PODMAN__',
++  }));
++  const exec = bridge.execHostCommand;
++  let release!: () => void;
++  const gate = new Promise<void>(resolve => { release = resolve; });
++  bridge.execHostCommand = async options => { await gate; return exec(options); };
++  const engine = new MonitorEngine(bridge);
++  try {
++    engine.reconcileHosts([host], paused);
++    const response = engine.fetchServicesAndContainers(host);
++    await turn();
++    engine.reconcileHosts([], paused);
++    engine.removeHostAlerts(host.hostId);
++    release();
++    assert.equal((await response).services.length, 1);
++    assert.deepEqual(engine.getSnapshot().alerts, []);
++  } finally {
++    engine.dispose();
++  }
++});
++
++test('retained host preserves samples through a failed poll and resolves its offline alert on recovery', async () => {
++  const host = { hostId: 'kept', label: 'Host' };
++  let now = 100_000;
++  let down = false;
++  const bridge = createMockBridge((cmd) => {
++    if (down) throw new Error('connection closed');
++    if (!cmd.includes('OSFAM:linux')) return { stdout: '' };
++    return { stdout: 'OSFAM:linux|CPURAW:1000 500 4 0|CORES:4|MEMINFO:8192 2048 256 1024 1024 1024 2048 512 4096|HOST:node-1|OS:Debian 12|UPTIME:5000' };
++  });
++  const engine = new MonitorEngine(bridge, { now: () => now });
++  try {
++    engine.reconcileHosts([host], paused);
++    engine.refreshAllNow();
++    await turn();
++    const first = engine.getSnapshot().hosts.kept!.points;
++    assert.equal(first.length, 1);
++    now += 1000;
++    down = true;
++    engine.refreshAllNow();
++    await turn();
++    const failed = engine.getSnapshot();
++    assert.deepEqual(failed.hosts.kept?.points, first);
++    const offline = failed.alerts.find(a => a.metric === 'offline');
++    assert.ok(offline && !offline.resolvedAt);
++    now += 2000;
++    down = false;
++    engine.reconcileHosts([{ ...host, label: 'Renamed' }], paused);
++    engine.refreshAllNow();
++    await turn();
++    const recovered = engine.getSnapshot();
++    assert.equal(recovered.alerts.find(a => a.id === offline.id)?.resolvedAt, now);
++    assert.deepEqual(recovered.hosts.kept?.points.map(p => p.at), [100_000, 103_000]);
++    assert.equal(recovered.hosts.kept?.totalSamples, 3);
++    assert.equal(recovered.hosts.kept?.liveSamples, 2);
++  } finally {
++    engine.dispose();
++  }
++});
+ 
+ test('MonitorEngine throttles Linux disk probe, tracks Session SLA, wires failedServices alerts, and surfaces exec errors', async () => {
+   let clock = 1_000_000;

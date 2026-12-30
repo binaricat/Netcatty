@@ -1,0 +1,92 @@
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -417,8 +417,13 @@
+   const copyText = useCallback(
+     async (text: string, label: string) => {
+       try {
+-        await context.clipboard.writeText(text, `Copy ${label}`);
+-        notify('success', `${t('Copied')}: ${label}`);
++        const title = `${t('Copy')} ${label}`;
++        // Object names can exceed the host's caption limit. The clipboard
++        // preview must still contain the entire original value.
++        const caption = title.length <= 128 && !/[\x00-\x1f\x7f]/.test(title) ? title : t('Copy');
++        const copied = await context.clipboard.writeText(text, caption);
++        if (copied) notify('success', `${t('Copied')}: ${label}`);
++        else notify('info', t('Copy cancelled. No clipboard change was confirmed.'));
+       } catch (err) {
+         notify('error', err instanceof Error ? err.message : String(err));
+       }
+@@ -5149,7 +5154,7 @@
+                   await releaseTransfer(context.ui, res);
+                   if (!res.cancelled) notify('success', `Saved ${res.name}`);
+                 }}
+-                onNotify={notify}
++                onCopyText={copyText}
+                 onClose={() => setDrawer({ kind: 'none' })}
+               />
+             )}
+--- a/src/ui/components/DocsAndModelDrawer.tsx
++++ b/src/ui/components/DocsAndModelDrawer.tsx
+@@ -31,7 +31,7 @@
+     data: string;
+     encoding?: 'utf8' | 'base64';
+   }) => Promise<void>;
+-  onNotify?: (level: 'info' | 'success' | 'warning' | 'error', message: string) => void;
++  onCopyText: (text: string, label: string) => Promise<void>;
+   onClose: () => void;
+ }
+ 
+@@ -41,7 +41,7 @@
+   initialTable,
+   t,
+   onSaveExportFile,
+-  onNotify,
++  onCopyText,
+   onClose,
+ }: DocsAndModelDrawerProps) {
+   const db = session.activeDatabase;
+@@ -130,13 +130,9 @@
+   const activeCode = activeTab === 'dictionary' ? dictionaryOutput : generatedModel?.code ?? '';
+ 
+   const handleCopy = async () => {
+-    if (!activeCode) return;
+-    try {
+-      await navigator.clipboard.writeText(activeCode);
+-      onNotify?.('success', t('Copied to clipboard.'));
+-    } catch {
+-      onNotify?.('warning', t('Clipboard write unavailable in this context.'));
+-    }
++    if (loading || !activeCode) return;
++    const label = activeTab === 'dictionary' ? t('Data Dictionary') : generatedModel?.fileName;
++    await onCopyText(activeCode, label || t('Model Code (7 Langs)'));
+   };
+ 
+   const handleDownload = async () => {
+@@ -265,7 +261,7 @@
+       </div>
+ 
+       <footer className="ndb-drawer-footer">
+-        <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={!activeCode} onClick={() => void handleCopy()}>
++        <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={loading || !activeCode} onClick={() => void handleCopy()}>
+           <Icon name="file-code" />
+           {t('Copy')}
+         </button>
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -55,6 +55,16 @@
+   'Prev': '上一页',
+   'Previous': '上一页',
+   'Copy': '复制',
++  'Copy cancelled. No clipboard change was confirmed.': '复制已取消，未更改剪贴板。',
++  'Data Dictionary & Model Generator': '数据字典与模型生成器',
++  'Data Dictionary': '数据字典',
++  'Model Code (7 Langs)': '模型代码（7 种语言）',
++  'Export Data Dictionary': '导出数据字典',
++  'Save Model Code': '保存模型代码',
++  'Target Language': '目标语言',
++  'Include comments': '包含注释',
++  'camelCase fields': '字段名使用小驼峰格式',
++  'Reload': '重新加载',
+   'Copied': '已复制',
+   'Export': '导出',
+   'Import': '导入',

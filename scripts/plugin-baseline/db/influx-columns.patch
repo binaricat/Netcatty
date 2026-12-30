@@ -1,0 +1,275 @@
+--- a/src/drivers/httpSqlDriver.ts
++++ b/src/drivers/httpSqlDriver.ts
+@@ -255,6 +255,70 @@
+   return String(val);
+ }
+ 
++// InfluxQL series and Flux tables can each have a different column order.
++// Keep duplicate names distinct by occurrence (including a tag and field with
++// the same name), then expand only the rows the caller actually retained.
++class InfluxRows {
++  readonly columns: ColumnMeta[] = [];
++  private readonly slots = new Map<string, number[]>();
++  private readonly records: { positions: number[]; values: CellValue[] }[] = [];
++  private cells = 0;
++
++  get length() { return this.records.length; }
++
++  layout(columns: ColumnMeta[], tag = false): number[] {
++    const seen = new Map<string, number>();
++    return columns.map(column => {
++      const n = seen.get(column.name) ?? 0;
++      seen.set(column.name, n + 1);
++      const key = (tag ? 'tag:' : 'field:') + column.name;
++      let indices = this.slots.get(key);
++      if (!indices) {
++        indices = [];
++        this.slots.set(key, indices);
++      }
++      if (indices[n] === undefined) {
++        indices.push(this.columns.length);
++        this.columns.push(column);
++      } else if (this.columns[indices[n]].dataType !== column.dataType) {
++        this.columns[indices[n]].dataType = 'STRING';
++      }
++      return indices[n];
++    });
++  }
++
++  append(positions: number[], values: CellValue[]) {
++    this.cells += Math.min(positions.length, values.length);
++    this.records.push({ positions, values });
++  }
++
++  materialize(): CellValue[][] {
++    const width = this.columns.length;
++    if (width * this.length - this.cells > 1_000_000) {
++      throw new QueryError('Sparse InfluxDB result is too large. Select fewer columns or rows.');
++    }
++    return this.records.map(({ positions, values }) => {
++      const row = Array<CellValue>(width).fill(null);
++      positions.forEach((dest, i) => { row[dest] = values[i] ?? null; });
++      return row;
++    });
++  }
++}
++
++function* fluxLines(csv: string) {
++  let quoted = false;
++  let start = 0;
++  for (let i = 0; i < csv.length; i++) {
++    if (csv[i] === '"') quoted = !quoted;
++    if (csv[i] === '\n' && !quoted) {
++      yield csv.slice(start, i);
++      start = i + 1;
++    }
++  }
++  if (quoted) throw new QueryError('Unterminated quoted Flux field');
++  if (start < csv.length) yield csv.slice(start);
++}
++
+ function parseCsvLine(line: string): string[] {
+   const fields: string[] = [];
+   let cur = '';
+@@ -305,73 +369,46 @@
+   csvText: string,
+   maxRows?: number,
+ ): { columns: ColumnMeta[]; rows: CellValue[][]; truncated: boolean } {
+-  const lines = csvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
++  const result = new InfluxRows();
++  let defaults: string[] = [];
+   let datatypes: string[] = [];
+-  let headers: string[] = [];
+-  let keepIndices: number[] = [];
+-  let columns: ColumnMeta[] = [];
+-  const rows: CellValue[][] = [];
++  let indices: number[] = [];
++  let positions: number[] = [];
++  let header = true;
+   let truncated = false;
+-  let expectingHeader = false;
+-
+-  for (const rawLine of lines) {
+-    if (rawLine.trim() === '') {
+-      // Table boundary
+-      expectingHeader = false;
++  for (const line of fluxLines(csvText.replace(/\r\n?/g, '\n'))) {
++    if (!line.trim()) continue;
++    if (line.startsWith('#')) {
++      if (!header) {
++        datatypes = [];
++        defaults = [];
++        header = true;
++      }
++      if (line.startsWith('#datatype,')) datatypes = parseCsvLine(line);
++      if (line.startsWith('#default,')) defaults = parseCsvLine(line);
+       continue;
+     }
+-    if (rawLine.startsWith('#datatype,')) {
+-      datatypes = parseCsvLine(rawLine);
+-      expectingHeader = true;
++    const fields = parseCsvLine(line);
++    if (header) {
++      header = false;
++      const named = fields.map((_, i) => i).filter(i => i !== 0 || fields[i] !== '');
++      indices = named.filter(i => fields[i] !== 'result' && fields[i] !== 'table');
++      if (!indices.length) indices = named;
++      if (!maxRows || result.length < maxRows) {
++        positions = result.layout(indices.map(i => ({
++          name: fields[i] || `col_${i}`, dataType: datatypes[i] || 'string',
++        })));
++      }
+       continue;
+     }
+-    if (rawLine.startsWith('#group,') || rawLine.startsWith('#default,')) {
+-      expectingHeader = true;
+-      continue;
+-    }
+-
+-    const parsed = parseCsvLine(rawLine);
+-    if (expectingHeader || headers.length === 0) {
+-      headers = parsed;
+-      expectingHeader = false;
+-      // Drop leading annotation empty col (index 0 when header[0] === '') and internal 'result'/'table'
+-      const nextKeep: number[] = [];
+-      for (let i = 0; i < headers.length; i++) {
+-        const name = headers[i];
+-        if (i === 0 && name === '') continue;
+-        if (name === 'result' || name === 'table') continue;
+-        nextKeep.push(i);
+-      }
+-      if (nextKeep.length === 0) {
+-        for (let i = 0; i < headers.length; i++) {
+-          if (i === 0 && headers[i] === '') continue;
+-          nextKeep.push(i);
+-        }
+-      }
+-      keepIndices = nextKeep;
+-      if (columns.length === 0) {
+-        columns = keepIndices.map((idx) => ({
+-          name: headers[idx] || `col_${idx}`,
+-          dataType: datatypes[idx] || 'string',
+-        }));
+-      }
+-      continue;
+-    }
+-
+-    if (maxRows && rows.length >= maxRows) {
++    if (maxRows && result.length >= maxRows) {
+       truncated = true;
+       break;
+     }
+-
+-    const row: CellValue[] = keepIndices.map((idx) => {
+-      const rawVal = idx < parsed.length ? parsed[idx] : '';
+-      const dt = idx < datatypes.length ? datatypes[idx] : 'string';
+-      return coerceFluxCsvValue(rawVal, dt);
+-    });
+-    rows.push(row);
+-  }
+-
+-  return { columns, rows, truncated };
++    result.append(positions, indices.map(i =>
++      coerceFluxCsvValue(fields[i] || defaults[i] || '', datatypes[i] || 'string')));
++  }
++  return { columns: result.columns, rows: result.materialize(), truncated };
+ }
+ 
+ function buildTextExplainResult(dialect: SqlDialect, lines: string[], analyzed: boolean): ExplainResult {
+@@ -1833,29 +1870,38 @@
+       };
+     }
+ 
+-    const hasTags = seriesList.some((s) => s.tags && Object.keys(s.tags).length > 0);
+-    const tagKeys = hasTags
+-      ? Array.from(new Set(seriesList.flatMap((s) => Object.keys(s.tags ?? {}))))
+-      : [];
+-    const baseCols = seriesList[0].columns ?? [];
+-    const columns: ColumnMeta[] = [
+-      ...tagKeys.map((k) => ({ name: k, dataType: 'TAG' })),
+-      ...baseCols.map((c) => ({ name: c, dataType: c === 'time' ? 'TIMESTAMP' : 'STRING' })),
+-    ];
+-
+-    const rows: CellValue[][] = [];
++    const result = new InfluxRows();
++    // Register tag names once, ahead of fields. Store only tags present in
++    // each series until the sparse expansion check has passed.
++    let remaining = options?.maxRows || Infinity;
++    for (const s of seriesList) {
++      if (remaining <= 0) break;
++      result.layout(Object.keys(s.tags ?? {}).map(name => ({ name, dataType: 'TAG' })), true);
++      remaining -= s.values?.length ?? 0;
++    }
+     let truncated = false;
+     for (const s of seriesList) {
+-      const tagVals = tagKeys.map((k) => s.tags?.[k] ?? null);
++      if (options?.maxRows && result.length >= options.maxRows) {
++        if (s.values?.length) { truncated = true; break; }
++        continue;
++      }
++      const tags = Object.entries(s.tags ?? {});
++      const positions = result.layout(tags.map(([name]) => ({ name, dataType: 'TAG' })), true)
++        .concat(result.layout((s.columns ?? []).map(name => ({
++          name, dataType: name === 'time' ? 'TIMESTAMP' : 'STRING',
++        }))));
++      const tagVals = tags.map(([, value]) => value);
+       for (const vals of s.values ?? []) {
+-        if (options?.maxRows && rows.length >= options.maxRows) {
++        if (options?.maxRows && result.length >= options.maxRows) {
+           truncated = true;
+           break;
+         }
+-        rows.push([...tagVals, ...vals.map(toCellValue)]);
++        result.append(positions, [...tagVals, ...vals.map(toCellValue)]);
+       }
+       if (truncated) break;
+     }
++    const columns = result.columns;
++    const rows = result.materialize();
+ 
+     return {
+       sql,
+--- a/tests/drivers/httpEnginesDriver.test.ts
++++ b/tests/drivers/httpEnginesDriver.test.ts
+@@ -1461,3 +1461,41 @@
+   const kvEntry = await kvDriver.getKey('/k');
+   assert.equal(kvEntry?.value, 'via-stream');
+ });
++
++test('InfluxQL aligns fields across measurements without mixing tag and field names', async () => {
++  const { transport } = createMockHttpTransport(req => req.path === '/ping'
++    ? { status: 204, headers: { 'x-influxdb-version': '1.8.10' } }
++    : { json: { results: [{ series: [
++      { tags: { site: 'east' }, columns: ['time', 'site', 'reading'], values: [['t1', 'A', 301]] },
++      { tags: { site: 'west' }, columns: ['reading', 'time', 'station'], values: [[502, 't2', '西站']] },
++    ] }] } });
++  const driver = new HttpSqlDriver('influxdb');
++  await driver.connect({ engine: 'influxdb', host: 'fixture.invalid', database: 'probe' }, transport);
++  const query = 'SELECT * FROM east, west';
++  const [result] = (await driver.query(query)).results;
++  assert.deepEqual(result.columns.map(c => c.name), ['site', 'time', 'site', 'reading', 'station']);
++  assert.deepEqual(result.rows, [['east', 't1', 'A', 301, null], ['west', 't2', null, 502, '西站']]);
++  const [limited] = (await driver.query(query, { maxRows: 1 })).results;
++  assert.equal(limited.truncated, true);
++  assert.equal(limited.columns.length, 4);
++});
++
++test('Flux aligns annotated tables by name and preserves defaults and quoted newlines', () => {
++  const csv = [
++    '#datatype,string,long,string,long', '#default,_result,,east,',
++    ',result,table,site,reading', ',,0,,701', '',
++    '#datatype,string,long,long,string,string', '#default,_result,,,,',
++    ',result,table,reading,site,station', ',,1,802,north,"北站, ""B""', 'second line"',
++  ].join('\r\n');
++  const out = parseFluxAnnotatedCsv(csv);
++  assert.deepEqual(out.columns.map(c => c.name), ['site', 'reading', 'station']);
++  assert.deepEqual(out.rows, [['east', 701, null], ['north', 802, '北站, "B"\nsecond line']]);
++  const limited = parseFluxAnnotatedCsv(csv, 1);
++  assert.equal(limited.truncated, true);
++  assert.deepEqual(limited.rows, [['east', 701]]);
++});
++
++test('Flux refuses excessive expansion from disjoint table schemas', () => {
++  const csv = Array.from({ length: 1001 }, (_, i) => '#datatype,string\n,c' + i + '\n,value').join('\n');
++  assert.throws(() => parseFluxAnnotatedCsv(csv), /Sparse InfluxDB/);
++});

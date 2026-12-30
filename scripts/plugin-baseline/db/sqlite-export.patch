@@ -1,0 +1,147 @@
+--- a/src/drivers/sqliteDriver.ts
++++ b/src/drivers/sqliteDriver.ts
+@@ -170,7 +170,31 @@
+   /** Export the entire SQLite database as a raw .sqlite/.db Uint8Array (for ui.saveFile). */
+   exportBytes(): Uint8Array {
+     if (!this.db) throw new Error('SQLite database is not open');
+-    return this.db.export();
++    // sql.js closes and reopens its connection during export. Closing rolls
++    // back pending edits, even if a SAVEPOINT was opened outside the toolbar.
++    const db = this.db;
++    if (this.syncTransactionState(db)) {
++      throw new Error('Commit or roll back the SQLite transaction before saving.');
++    }
++    const schemas = db.exec('PRAGMA database_list')[0].values;
++    if (schemas.some(([, name]) => name !== 'main' && name !== 'temp')) {
++      throw new Error('Detach attached databases before saving the SQLite file.');
++    }
++    if (schemas.some(([, name]) => name === 'temp') &&
++        db.exec("SELECT 1 FROM temp.sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_' LIMIT 1").length) {
++      throw new Error('Preserve and remove temporary objects before saving the SQLite file.');
++    }
++    const settings = ['foreign_keys', 'trusted_schema', 'recursive_triggers', 'query_only'];
++    const restore = settings.map(name => {
++      const value = db.exec(`PRAGMA ${name}`)[0]?.values[0]?.[0];
++      if (value !== 0 && value !== 1) throw new Error(`Cannot read SQLite setting: ${name}`);
++      return `PRAGMA ${name}=${value}`;
++    });
++    try {
++      return db.export();
++    } finally {
++      db.run(restore.join(';'));
++    }
+   }
+ 
+   async testConnection(): Promise<TestConnectionResult> {
+@@ -227,7 +251,8 @@
+       this._inTransaction = false;
+     } catch (err) {
+       const msg = err instanceof Error ? err.message : String(err);
+-      this._inTransaction = /within a transaction/i.test(msg);
++      if (!/within a transaction/i.test(msg)) throw err;
++      this._inTransaction = true;
+     }
+     return this._inTransaction;
+   }
+@@ -296,7 +321,8 @@
+         throw err;
+       } finally {
+         stmt.free();
+-        if (stepFailed && this._inTransaction) {
++        if ((stepFailed && this._inTransaction) ||
++            /^(SAVEPOINT|RELEASE)\b/i.test(stripSqliteLeadingComments(stSql).trim())) {
+           this.syncTransactionState(db);
+         }
+       }
+--- a/tests/drivers/driversUnit.test.ts
++++ b/tests/drivers/driversUnit.test.ts
+@@ -243,3 +243,51 @@
+   assert.ok(parsed.createdAt instanceof Date);
+   assert.equal(parsed.createdAt.toISOString(), now.toISOString());
+ });
++
++test('SQLite file export rejects pending transactions and savepoints without losing edits', async (t) => {
++  const db = new SqliteDriver();
++  await db.connect({ engine: 'sqlite' });
++  t.after(() => db.close());
++  await db.query('CREATE TABLE items(id INTEGER PRIMARY KEY); BEGIN; INSERT INTO items VALUES(1)');
++  assert.throws(() => db.exportBytes(), /Commit or roll back/);
++  assert.equal(db.inTransaction, true);
++  assert.deepEqual((await db.query('SELECT * FROM items')).results[0].rows, [[1]]);
++  await db.rollbackTransaction();
++  await db.query('SAVEPOINT outer_tx; INSERT INTO items VALUES(2); SAVEPOINT nested; RELEASE nested');
++  assert.throws(() => db.exportBytes(), /Commit or roll back/);
++  assert.equal(db.inTransaction, true);
++  await db.query('RELEASE outer_tx');
++  assert.equal(db.inTransaction, false);
++  const copy = new SqliteDriver();
++  await copy.connect({ engine: 'sqlite', sqliteBytes: db.exportBytes() });
++  t.after(() => copy.close());
++  assert.deepEqual((await copy.query('SELECT * FROM items')).results[0].rows, [[2]]);
++});
++
++test('SQLite export preserves foreign key enforcement and connection restrictions', async (t) => {
++  const db = new SqliteDriver();
++  await db.connect({ engine: 'sqlite' });
++  t.after(() => db.close());
++  await db.query('CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(pid REFERENCES parent(id))');
++  db.exportBytes();
++  await assert.rejects(db.query('INSERT INTO child VALUES(2)'), /FOREIGN KEY/);
++  await db.query('PRAGMA foreign_keys=OFF; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
++  db.exportBytes();
++  const checks = await db.query('PRAGMA foreign_keys; PRAGMA trusted_schema; PRAGMA query_only');
++  assert.deepEqual(checks.results.map(r => r.rows[0][0]), [0, 0, 1]);
++  await assert.rejects(db.query('INSERT INTO parent VALUES(2)'), /readonly/);
++});
++
++test('SQLite file export does not discard temporary objects or detach other databases', async (t) => {
++  const db = new SqliteDriver();
++  await db.connect({ engine: 'sqlite' });
++  t.after(() => db.close());
++  await db.query('CREATE TABLE main.saved(id); CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO scratch VALUES(42)');
++  assert.throws(() => db.exportBytes(), /temporary objects/);
++  assert.deepEqual((await db.query('SELECT id FROM scratch')).results[0].rows, [[42]]);
++  await db.query("DROP TABLE scratch; ATTACH DATABASE ':memory:' AS staging; CREATE TABLE staging.data AS SELECT 23 AS id");
++  assert.throws(() => db.exportBytes(), /attached databases/);
++  assert.deepEqual((await db.query('SELECT id FROM staging.data')).results[0].rows, [[23]]);
++  await db.query('DETACH DATABASE staging');
++  assert.ok(db.exportBytes().length > 0);
++});
+--- a/tests/workbenchFeatures.test.ts
++++ b/tests/workbenchFeatures.test.ts
+@@ -2547,9 +2547,11 @@
+     );
+     await driver.query('SAVEPOINT user_sp;');
+     await driver.query('INSERT INTO sp_items VALUES (2, 20);');
++    // SAVEPOINT is now tracked, so the rebuild must stop before its own BEGIN.
++    assert.equal(driver.inTransaction, true);
+     await assert.rejects(
+       () => driver.applyBatchMutations(spRebuild),
+-      /cannot start a transaction within a transaction/i,
++      /Finish the current transaction before applying a table rebuild/,
+     );
+     // The user's SAVEPOINT and inserted row must still be alive and releasable.
+     assert.deepEqual(
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -2136,7 +2136,7 @@
+           }
+         }
+       } catch (err) {
+-        notify('error', err instanceof Error ? err.message : String(err));
++        notify('error', t(err instanceof Error ? err.message : String(err)));
+       }
+     },
+     [context.ui, notify, persistUpdatedConnection, t, updateSession],
+--- a/src/ui/i18n.ts
++++ b/src/ui/i18n.ts
+@@ -204,6 +204,9 @@
+   'Open Redis Browser': '打开 Redis 浏览器',
+   'Schema Diff': '结构对比',
+   'Save SQLite File': '保存 SQLite 文件',
++  'Commit or roll back the SQLite transaction before saving.': '请先提交或回滚 SQLite 事务，再保存文件。',
++  'Detach attached databases before saving the SQLite file.': '请先分离附加数据库，再保存 SQLite 文件。',
++  'Preserve and remove temporary objects before saving the SQLite file.': '请先备份并移除临时对象，再保存 SQLite 文件。',
+   'Save SQLite As...': 'SQLite 另存为...',
+   'Close Tab': '关闭标签页',
+   'Close Others': '关闭其他标签页',

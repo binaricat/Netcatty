@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { validateManifestValue } from './manifest.js';
 import { checkPluginCompatibility } from './compatibility.js';
 
-const manifest = JSON.parse(await readFile(new URL('../../../examples/plugins/host-interactions/netcatty.plugin.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(await readFile(new URL('../test/fixtures/host-interactions.json', import.meta.url), 'utf8'));
 test('interactive command budget requires feature negotiation without changing ordinary command admission', () => {
   assert.equal(validateManifestValue(manifest).valid, true);
   assert.equal(validateManifestValue({ ...manifest, features: { required: ['host.interactions'] } }).valid, false);

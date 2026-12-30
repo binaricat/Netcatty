@@ -1,0 +1,66 @@
+--- a/src/drivers/kafkaDriver.ts
++++ b/src/drivers/kafkaDriver.ts
+@@ -703,4 +703,5 @@
+   private _tlsActive = false;
+   private correlationId = 1;
++  private pending: Promise<void> = Promise.resolve();
+   private clientId = 'netcatty-database';
+   private cachedMetadata: KafkaMetadataResult | null = null;
+@@ -728,4 +729,27 @@
+   ): Promise<Uint8Array> {
+     const bs = this.requireStream();
++    // The buffered stream has one reader. Reserve it for a whole frame pair,
++    // including the response body, and never replay work on a new connection.
++    const result = this.pending.then(async () => {
++      if (this.requireStream() !== bs) throw new Error('Kafka connection changed');
++      try {
++        return await this.exchange(bs, apiKey, apiVersion, body, flexibleHeader);
++      } catch (error) {
++        // An incomplete or mismatched frame leaves no reliable read boundary.
++        if (this.stream === bs) await this.close();
++        throw error;
++      }
++    });
++    this.pending = result.then(() => {}, () => {});
++    return result;
++  }
++
++  private async exchange(
++    bs: BufferedByteStream,
++    apiKey: number,
++    apiVersion: number,
++    body: Uint8Array,
++    flexibleHeader: boolean,
++  ): Promise<Uint8Array> {
+     const corrId = this.correlationId++;
+     const frame = encodeKafkaRequestFrame(
+@@ -767,5 +791,7 @@
+     });
+ 
+-    this.stream = new BufferedByteStream(raw);
++    const stream = new BufferedByteStream(raw);
++    this.stream = stream;
++    this.pending = Promise.resolve();
+     this._tlsActive = tls;
+     this._connected = true;
+@@ -816,7 +842,5 @@
+       };
+     } catch (err) {
+-      this._connected = false;
+-      await this.stream.close().catch(() => {});
+-      this.stream = null;
++      if (this.stream === stream) await this.close();
+       throw err;
+     }
+@@ -864,8 +888,7 @@
+     this._connected = false;
+     this.cachedMetadata = null;
+-    if (this.stream) {
+-      await this.stream.close().catch(() => {});
+-      this.stream = null;
+-    }
++    const stream = this.stream;
++    this.stream = null;
++    if (stream) await stream.close().catch(() => {});
+   }
+ 

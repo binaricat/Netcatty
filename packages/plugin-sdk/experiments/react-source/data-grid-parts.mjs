@@ -143,7 +143,7 @@ export function Gutter(props) {
   return h(Stack, { layout: { absolute: true, left: 0, top: headerHeight, width: gutterWidth,
     height: viewport?.height ?? 0, backgroundRgba: props.palette.background, occlude: true, clip: true } },
     viewport?.rows.items.map(item => item.index < total && h(Marker, {
-      ...props, key: item.index, row: item.index, top: item.offset - viewport.scrollTop,
+      ...props, key: props.rowKey(item.index), row: item.index, top: item.offset - viewport.scrollTop,
     })));
 }
 

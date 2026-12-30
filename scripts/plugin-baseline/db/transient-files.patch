@@ -1,0 +1,167 @@
+--- /dev/null
++++ b/src/ui/transientFiles.ts
+@@ -0,0 +1,13 @@
++import type { PluginContext, PluginSaveFileResult } from '@netcatty/plugin-sdk';
++
++// openFile has already copied the data, and saveFile has committed it.
++// SQLite bindings retain ownership. SQL tabs save through a fresh picker.
++export async function releaseTransfer(ui: PluginContext['ui'], result: PluginSaveFileResult): Promise<void> {
++  if (result.cancelled) return;
++  try {
++    await ui.closeFileHandle(result.handleId);
++  } catch {
++    // Revocation can invalidate a handle before cleanup. Do not report an
++    // already committed export as failed or discard a completed read.
++  }
++}
+--- a/src/ui/DatabaseWorkbench.tsx
++++ b/src/ui/DatabaseWorkbench.tsx
+@@ -18,4 +18,5 @@
+ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import type { PluginContext } from '@netcatty/plugin-sdk';
++import { releaseTransfer } from './transientFiles';
+ import {
+   PluginPopover,
+@@ -1066,4 +1067,5 @@
+           encoding: opts.encoding,
+         });
++        await releaseTransfer(context.ui, res);
+         if (!res.cancelled) notify('success', `${t('Exported')} ${res.name}`);
+       } catch (err) {
+@@ -1958,4 +1960,5 @@
+         encoding: 'utf8',
+       });
++      await releaseTransfer(context.ui, res);
+       if (!res.cancelled) notify('success', `Exported ${connectionsRef.current.length} connections`);
+     } catch (err) {
+@@ -1975,4 +1978,5 @@
+         readAs: 'utf8',
+       });
++      await releaseTransfer(context.ui, res);
+       if (res.cancelled) return;
+       const parsed = importConnectionsJson(String(res.data));
+@@ -2479,4 +2483,5 @@
+             data: bytes,
+           });
++          await releaseTransfer(context.ui, res);
+           if (!res.cancelled) notify('success', `Exported ${res.name}`);
+           return;
+@@ -2500,4 +2505,5 @@
+           encoding: 'utf8',
+         });
++        await releaseTransfer(context.ui, res);
+         if (!res.cancelled) notify('success', `Exported ${res.name}`);
+       } catch (err) {
+@@ -2731,4 +2737,5 @@
+               encoding: 'utf8',
+             });
++            await releaseTransfer(context.ui, res);
+             if (!res.cancelled) {
+               updateTab<SqlQueryTabState>(curTab.id, { title: res.name, fileName: res.name, dirty: false });
+@@ -3997,4 +4004,5 @@
+                         readAs: 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) {
+                         updateTab<SqlQueryTabState>(activeTab.id, {
+@@ -4002,5 +4010,4 @@
+                           title: res.name,
+                           fileName: res.name,
+-                          fileHandleId: res.handleId,
+                           dirty: false,
+                         });
+@@ -4015,9 +4022,9 @@
+                         encoding: 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) {
+                         updateTab<SqlQueryTabState>(activeTab.id, {
+                           title: res.name,
+                           fileName: res.name,
+-                          fileHandleId: res.handleId,
+                           dirty: false,
+                         });
+@@ -4368,4 +4375,5 @@
+                           encoding: 'utf8',
+                         });
++                        await releaseTransfer(context.ui, res);
+                         if (!res.cancelled) notify('success', `Exported ${res.name}`);
+                       } catch (err) {
+@@ -4395,4 +4403,5 @@
+                           encoding: opts.encoding ?? 'utf8',
+                         });
++                        await releaseTransfer(context.ui, res);
+                         if (!res.cancelled) notify('success', `${t('Exported')} ${res.name}`);
+                       } catch (err) {
+@@ -4521,4 +4530,5 @@
+                         encoding: 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) notify('success', `Exported ${res.name}`);
+                     }}
+@@ -4710,4 +4720,5 @@
+                         readAs: 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) {
+                         updateTab<SchemaDiffTabState>(activeTab.id, {
+@@ -4796,4 +4807,5 @@
+                         encoding: 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) notify('success', `Saved ${res.name}`);
+                     }}
+@@ -4840,4 +4852,5 @@
+                         encoding: opts.encoding ?? 'utf8',
+                       });
++                      await releaseTransfer(context.ui, res);
+                       if (!res.cancelled) notify('success', `Saved ${res.name}`);
+                     }}
+@@ -5113,4 +5126,5 @@
+                     encoding: opts.encoding ?? 'utf8',
+                   });
++                  await releaseTransfer(context.ui, res);
+                   if (!res.cancelled) notify('success', `Saved ${res.name}`);
+                 }}
+--- a/src/ui/components/AuxDrawers.tsx
++++ b/src/ui/components/AuxDrawers.tsx
+@@ -14,4 +14,5 @@
+ import React, { useEffect, useMemo, useRef, useState } from 'react';
+ import type { PluginContext } from '@netcatty/plugin-sdk';
++import { releaseTransfer } from '../transientFiles';
+ import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
+ import { Icon } from '../../Icon';
+@@ -957,4 +958,5 @@
+         readAs: 'bytes',
+       });
++      await releaseTransfer(context.ui, res);
+       if (res.cancelled) return;
+       setParsedTable(null);
+--- /dev/null
++++ b/tests/transientFiles.test.ts
+@@ -0,0 +1,17 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import type { PluginContext } from '@netcatty/plugin-sdk';
++import { releaseTransfer } from '../src/ui/transientFiles';
++
++test('one-shot transfers release only the selected handle, including empty files', async () => {
++  const calls: string[] = [];
++  const ui = { closeFileHandle: async (id: string) => {
++    calls.push(id);
++    if (id === 'expired') throw Error('already revoked');
++  }} as unknown as PluginContext['ui'];
++  await releaseTransfer(ui, { cancelled: true });
++  for (const handleId of ['read', 'expired', 'write']) {
++    await releaseTransfer(ui, { cancelled: false, size: 0, name: 'temp', handleId });
++  }
++  assert.deepEqual(calls, ['read', 'expired', 'write']);
++});
+--- a/src/ui/types.ts
++++ b/src/ui/types.ts
+@@ -256,5 +256,4 @@
+   lastParamValues: Record<string, string>;
+   fileName?: string;
+-  fileHandleId?: string;
+ }
+ 

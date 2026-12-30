@@ -1,0 +1,25 @@
+--- a/src/drivers/mqHttpDriver.ts
++++ b/src/drivers/mqHttpDriver.ts
+@@ -707,11 +707,19 @@
+       this.config?.org || 'public',
+       'default',
+     );
+-    await this.requestJson(
++    const response = await this.requestJson<{
++      messagePublishResults?: Array<{ errorCode?: number; errorMsg?: string; messageId?: string }>;
++    }>(
+       `/topics/persistent/${encodeURIComponent(tenant)}/${encodeURIComponent(namespace)}/${encodeURIComponent(target)}`,
+       'POST',
+-      { payload, key: options?.routingKey },
+-    );
++      { messages: [{ payload, key: options?.routingKey }] },
++    );
++    // A successful HTTP request can still contain a failed message.
++    const results = response?.messagePublishResults;
++    const ack = Array.isArray(results) && results.length === 1 ? results[0] : undefined;
++    if (ack?.errorCode !== 0 || typeof ack.messageId !== 'string' || !ack.messageId.trim()) {
++      throw new Error(ack?.errorMsg || 'Pulsar did not confirm publication');
++    }
+     return { routed: true };
+   }
+ 

@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+name=nc-fuse-$UID
+root=$(realpath "$(dirname "$0")/..")
+label=netcatty.lab=fuse-vm
+control() {
+    docker exec "$name" bash -c '
+        coproc socat - UNIX-CONNECT:/tmp/control
+        echo "$1" >&"${COPROC[1]}"
+        read -rt 15 answer <&"${COPROC[0]}" && echo "$answer"
+    ' _ "$*"
+}
+stop() {
+    local id
+    id=$(docker ps -aq --filter "name=^/$name$" --filter label=$label)
+    if [[ -n $id ]]; then docker rm -f "$id" >/dev/null; fi
+    id=$(docker network ls -q --filter "name=^$name$" --filter label=$label)
+    if [[ -n $id ]]; then docker network rm "$id" >/dev/null; fi
+}
+ready() {
+    [[ $(docker port "$name" 3389/tcp) == 127.0.0.1:25389 ]] || return 1
+    python3 - <<'PY'
+import hashlib, socket, ssl
+with socket.create_connection(('127.0.0.1', 25389), timeout=4) as s:
+    s.sendall(bytes.fromhex('030000130ee000000000000100080001000000'))
+    if s.recv(19, socket.MSG_WAITALL)[11:12] != b'\x02':
+        raise SystemExit('RDP negotiation failed')
+    with ssl._create_unverified_context().wrap_socket(s) as tls:
+        print('127.0.0.1:25389', tls.version(), hashlib.sha256(tls.getpeercert(True)).hexdigest())
+PY
+}
+case ${1:-} in
+    build)
+        docker build --force-rm -q -t netcatty-fuse-base:1 "$root"
+        docker build --force-rm -q -f "$root/fuse-vm/Dockerfile" -t nc-fuse:1 "$root"
+        exit ;;
+    start) ;;
+    reset) stop ;;
+    stop) stop; exit ;;
+    ready) ready; exit ;;
+    password) [[ ! -t 1 ]] || exit 2; control password | grep -Ex '[a-f0-9]{32}'; exit ;;
+    cert|status|drives|baseline) control "$1"; exit ;;
+    hold|write|trace-write|after) [[ ${2:-} =~ ^NC(RW|RO)$ ]] || exit 2; control "$1" "$2"; exit ;;
+    seeds)
+        umask 077
+        d=$(mktemp -d /tmp/nc-fuse.XXXXXXXX)
+        mkdir "$d/NCRW" "$d/NCRO"
+        (set -C; printf 'guest-ok\n' >"$d/NCRW/reply.txt")
+        printf 'guest-ok\n' | cmp - "$d/NCRW/reply.txt"
+        rm "$d/NCRW/reply.txt"
+        printf 'rw-seed\n' >"$d/NCRW/seed.txt"
+        printf 'ro-seed\n' >"$d/NCRO/seed.txt"
+        echo "$d"; exit ;;
+    *) echo 'vm build|start|reset|stop|ready|cert|password|seeds|baseline|status|drives|{hold,write,trace-write,after} NCRW|NCRO' >&2; exit 2 ;;
+esac
+docker network create --label "$label" -o com.docker.network.bridge.enable_icc=false "$name" >/dev/null
+trap stop ERR
+docker run --pull never -d --name "$name" --label "$label" --network "$name" --read-only --tmpfs /tmp:size=48m,mode=1777 \
+    --cap-drop ALL --security-opt no-new-privileges --memory 1408m --memory-swap 1408m --cpus 1 \
+    --init --pids-limit 96 --log-driver none -p 127.0.0.1:25389:3389 nc-fuse:1
+for i in {1..60}; do
+    sleep 2
+    if ready 2>/dev/null && [[ $(control status) == unmounted ]]; then exit 0; fi
+done
+echo 'Boot timeout; inspect /tmp/boot inside container, then vm stop' >&2
+exit 1

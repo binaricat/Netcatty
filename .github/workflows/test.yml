@@ -1,57 +1,107 @@
 name: test
-
 on:
+  workflow_call:
+    secrets:
+      SCCACHE_R2_ENDPOINT:
+        required: false
+      SCCACHE_R2_READ_ACCESS_KEY_ID:
+        required: false
+      SCCACHE_R2_READ_SECRET_ACCESS_KEY:
+        required: false
+      SCCACHE_R2_WRITE_ACCESS_KEY_ID:
+        required: false
+      SCCACHE_R2_WRITE_SECRET_ACCESS_KEY:
+        required: false
   pull_request:
   push:
-    branches:
-      - main
-
-concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+    branches: [main]
 permissions:
   contents: read
-
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
-    name: lint-and-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
-
-      - name: Install deps
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Verify generated Catty tool specs
+      - run: npm ci --userconfig=.github/scripts/ci.npmrc && npm test
+      - run: python3 scripts/test_stage_native_app.py && python3 scripts/test_package_macos_dmg.py
+      - run: python3 scripts/test_macos_handoff.py
+      - run: python3 -m unittest discover -s scripts/packaging -p 'test*.py'
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: deps
         run: |
-          npm run generate:capability-tools
-          git diff --exit-code infrastructure/ai/harness/generated/cattyToolSpecs.json infrastructure/ai/harness/generated/globalAgentToolSpecs.json
-
-      - name: Verify Codex App Server schema
-        run: npm run check:codex-app-server-schema
-
-      - name: Verify plugin contract and runtime boundaries
+          key=$(python3 scripts/packaging/dependency_key.py)
+          echo "key=check-linux-x64-1.100.1-$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            target/debug/build
+            !target/debug/build/netcatty-*
+          key: ${{ steps.deps.outputs.key }}
+          restore-keys: check-linux-x64-1.100.1-
+      - name: Prepare Linux checks and Rust in parallel
         run: |
-          npm run check:plugin-contract
-          npm run test:plugin-runtime
-          npm run test:plugin-examples
-
-      - name: Test
-        run: npm test
-
-      - name: Build
-        run: npm run build
+          rustup toolchain install 1.100.1 --profile minimal &
+          toolchain=$!
+          # Library tests and cargo check do not link or package the desktop app.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config nasm libudev-dev libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev
+          wait "$toolchain"
+      - name: Test native libraries
+        env:
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
+          SCCACHE_S3_RW_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+          SCCACHE_R2_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID || secrets.SCCACHE_R2_READ_ACCESS_KEY_ID }}
+          SCCACHE_R2_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_READ_SECRET_ACCESS_KEY }}
+        run: python3 scripts/packaging/r2_cache.py cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core -p netcatty-catty-core
+      - name: Summarize compiler cache
+        if: always()
+        continue-on-error: true
+        run: python3 scripts/packaging/r2_cache.py --summary
+      - name: Save compiler access times
+        if: always() && hashFiles('target/sccache-usage.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sccache-usage-test-linux-${{ github.run_attempt }}
+          path: target/sccache-usage.json
+          retention-days: 30
+      - run: cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      - uses: actions/cache/save@v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            target/debug/build
+            !target/debug/build/netcatty-*
+          key: ${{ steps.deps.outputs.key }}
+  test:
+    name: lint-and-test
+    needs: [tools, native]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.tools.result }}" = success && test "${{ needs.native.result }}" = success

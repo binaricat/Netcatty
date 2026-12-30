@@ -1,0 +1,24 @@
+[package]
+name = "netcatty-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shared Netcatty design system and shadcn/Radix primitives on gpui-kit 0.12."
+
+[dependencies]
+icu_decimal = "2"
+icu_locale_core = "2"
+icu_plurals = "2"
+netcatty-domain.workspace = true
+gpui-kit.workspace = true
+gpui-kit-markdown-editor.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

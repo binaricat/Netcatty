@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "org.example.file",
+  "name": "file",
+  "publisher": "example",
+  "version": "1.0.0",
+  "displayName": "Test Inventory",
+  "main": { "browser": "browser.js" },
+  "engines": { "api": ">=0.1.0-internal.1 <0.2.0", "netcatty": ">=0.0.0" },
+  "activationEvents": ["onProvider:org.example.file.reader"],
+  "permissions": { "required": ["provider.importer"] },
+  "contributes": {
+    "providers": [
+      { "id": "org.example.file.reader", "kind": "importer", "label": "Read inventory" }
+    ]
+  }
+}

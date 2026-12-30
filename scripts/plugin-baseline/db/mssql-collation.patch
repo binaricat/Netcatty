@@ -1,0 +1,199 @@
+--- a/src/drivers/mssqlDriver.ts
++++ b/src/drivers/mssqlDriver.ts
+@@ -404,6 +404,7 @@
+   precision: number;
+   scale: number;
+   isPlp: boolean;
++  decoder: ColumnDecoder;
+   nullable: boolean;
+ }
+ 
+@@ -638,12 +639,81 @@
+   }
+ }
+ 
++// TDS character data carries a collation per column. UTF-8 overrides
++// SQL sort IDs, which in turn take precedence over the LCID language.
++const languagePages = new Map<number, string>();
++for (const [label, languages] of Object.entries({
++  'windows-1250': [0x405, 0x40e, 0x415, 0x418, 0x41a, 0x41b, 0x41c, 0x424, 0x442, 0x81a, 0x141a],
++  'windows-1251': [0x419, 0x422, 0x42f, 0x43f, 0x444, 0x46d, 0x485, 0x82c, 0xc1a, 0x201a],
++  'windows-1252': [
++    0x406, 0x407, 0x409, 0x40a, 0x40b, 0x40c, 0x40f, 0x414, 0x417, 0x42e, 0x437,
++    0x43b, 0x452, 0x462, 0x47a, 0x47c, 0x47e, 0x483, 0x83b, 0x85f, 0xc0a,
++  ],
++  'windows-1253': [0x408],
++  'windows-1254': [0x41f, 0x42c, 0x443],
++  'windows-1255': [0x40d],
++  'windows-1256': [0x401, 0x420, 0x429, 0x480, 0x48c],
++  'windows-1257': [0x425, 0x426, 0x427],
++  'windows-1258': [0x42a],
++  'windows-874': [0x41e],
++  shift_jis: [0x411],
++  'euc-kr': [0x412],
++  gbk: [0x804, 0x1004],
++  big5: [0x404, 0xc04, 0x1404],
++})) {
++  for (const id of languages) languagePages.set(id, label);
++}
++
++function sqlSortPage(id: number): string | undefined {
++  if ((id >= 51 && id <= 54) || (id >= 183 && id <= 186)) return 'windows-1252';
++  if (id >= 80 && id <= 96) return 'windows-1250';
++  if (id >= 104 && id <= 108) return 'windows-1251';
++  if ((id >= 112 && id <= 114) || (id >= 120 && id <= 122) || id === 124) return 'windows-1253';
++  if (id >= 128 && id <= 130) return 'windows-1254';
++  if (id >= 136 && id <= 138) return 'windows-1255';
++  if (id >= 144 && id <= 146) return 'windows-1256';
++  if (id >= 152 && id <= 160) return 'windows-1257';
++}
++
++interface ColumnDecoder {
++  decode(bytes: Uint8Array): string;
++}
++
++// TextDecoder does not expose the two DOS pages used by legacy SQL
++// sort IDs. Only bytes 0x80..0xff differ from ASCII.
++function dosDecoder(upper: string): ColumnDecoder {
++  return {
++    decode(bytes) {
++      let text = '';
++      for (const byte of bytes) {
++        text += byte < 128 ? String.fromCharCode(byte) : upper[byte - 128];
++      }
++      return text;
++    },
++  };
++}
++
++const cp437 = dosDecoder('ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ');
++const cp850 = dosDecoder('ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´­±‗¾¶§÷¸°¨·¹³²■ ');
++
++function readCollation(r: TdsReader, type: number): ColumnDecoder {
++  const info = r.readU32LE();
++  const sort = r.readU8();
++  if (type === TYPE_NVARCHAR || type === TYPE_NCHAR || type === TYPE_NTEXT) return tdUtf16Le;
++  if (info & 0x04000000) return tdUtf8;
++  if (sort >= 30 && sort <= 34) return cp437;
++  if ((sort >= 40 && sort <= 44) || sort === 49 || (sort >= 55 && sort <= 61)) return cp850;
++  const label = sort ? sqlSortPage(sort) : languagePages.get(info & 0xffff);
++  return label ? new TextDecoder(label) : tdUtf8;
++}
++
+ function readTdsColumnType(r: TdsReader): Omit<TdsColumnDef, 'name' | 'userType' | 'flags' | 'nullable'> {
+   const typeId = r.readU8();
+   let maxLen = 0;
+   let precision = 0;
+   let scale = 0;
+   let isPlp = false;
++  let decoder: ColumnDecoder = tdUtf8;
+ 
+   switch (typeId) {
+     // Fixed-length types
+@@ -707,14 +777,14 @@
+     case TYPE_NCHAR:
+       maxLen = r.readU16LE();
+       isPlp = maxLen === 0xffff;
+-      r.skip(5); // collation
++      decoder = readCollation(r, typeId);
+       break;
+ 
+     // Legacy 4-byte length LOB types
+     case TYPE_TEXT:
+     case TYPE_NTEXT: {
+       maxLen = r.readU32LE();
+-      r.skip(5); // collation
++      decoder = readCollation(r, typeId);
+       const numParts = r.readU8();
+       for (let i = 0; i < numParts; i++) {
+         r.readUsVarChar();
+@@ -753,6 +823,7 @@
+     precision,
+     scale,
+     isPlp,
++    decoder,
+   };
+ }
+ 
+@@ -940,27 +1011,19 @@
+     case TYPE_VARCHAR_LEGACY: {
+       const len = r.readU8();
+       if (len === 0) return '';
+-      return tdUtf8.decode(r.readBytes(len));
++      return col.decoder.decode(r.readBytes(len));
+     }
+     case TYPE_BIGCHAR:
+-    case TYPE_BIGVARCHAR: {
+-      if (col.isPlp) {
+-        const bytes = readPlpBytes(r);
+-        return bytes === null ? null : tdUtf8.decode(bytes);
+-      }
+-      const len = r.readU16LE();
+-      if (len === 0xffff) return null;
+-      return len === 0 ? '' : tdUtf8.decode(r.readBytes(len));
+-    }
++    case TYPE_BIGVARCHAR:
+     case TYPE_NCHAR:
+     case TYPE_NVARCHAR: {
+       if (col.isPlp) {
+         const bytes = readPlpBytes(r);
+-        return bytes === null ? null : tdUtf16Le.decode(bytes);
++        return bytes === null ? null : col.decoder.decode(bytes);
+       }
+       const len = r.readU16LE();
+       if (len === 0xffff) return null;
+-      return len === 0 ? '' : tdUtf16Le.decode(r.readBytes(len));
++      return len === 0 ? '' : col.decoder.decode(r.readBytes(len));
+     }
+     case TYPE_BINARY_LEGACY:
+     case TYPE_VARBINARY_LEGACY: {
+@@ -989,8 +1052,7 @@
+       const dataLen = r.readI32LE();
+       if (dataLen < 0) return null;
+       const bytes = r.readBytes(dataLen);
+-      if (col.typeId === TYPE_NTEXT) return tdUtf16Le.decode(bytes);
+-      if (col.typeId === TYPE_TEXT) return tdUtf8.decode(bytes);
++      if (col.typeId === TYPE_NTEXT || col.typeId === TYPE_TEXT) return col.decoder.decode(bytes);
+       return bytes;
+     }
+     case TYPE_GUID: {
+--- a/tests/drivers/neo4jMssqlDriver.test.ts
++++ b/tests/drivers/neo4jMssqlDriver.test.ts
+@@ -962,6 +962,27 @@
+             let respPayload: Uint8Array;
+             if (sql === 'SELECT_RICH_TYPES') {
+               respPayload = buildRichTypesPayload();
++            } else if (sql === 'SELECT_COLLATIONS') {
++              const col = (type: number, length: Uint8Array, info: number, sort: number, name: string) =>
++                concatBytes(u32le(0), u16le(1), new Uint8Array([type]), length, u32le(info), new Uint8Array([sort]), type === 0x23 ? new Uint8Array([0]) : new Uint8Array(), bVarChar(name));
++              respPayload = concatBytes(
++                new Uint8Array([0x81]), u16le(8),
++                col(0xaf, u16le(2), 0x0409, 52, 'fixed'),
++                col(0xa7, u16le(0xffff), 0x0804, 0, 'plp'),
++                col(0x23, u32le(4096), 0x0409, 0, 'lob'),
++                col(0xa7, u16le(8), 0x04000409, 0, 'utf8'),
++                col(0xe7, u16le(32), 0x0409, 52, 'wide'),
++                col(0xa7, u16le(8), 0x0411, 0, 'japanese'),
++                col(0xa7, u16le(8), 0x0409, 30, 'dos437'),
++                col(0xa7, u16le(8), 0x0409, 40, 'dos850'),
++                new Uint8Array([0xd1]), u16le(2), new Uint8Array([0xe9, 0x80]),
++                u64le(2n), u32le(1), new Uint8Array([0xd6]), u32le(1), new Uint8Array([0xd0]), u32le(0),
++                new Uint8Array([1, 1]), u64le(0n), u32le(1), new Uint8Array([0x80]),
++                u16le(2), new Uint8Array([0xc3, 0xa9]), u16le(2), utf16le('文'),
++                u16le(2), new Uint8Array([0x82, 0xa0]),
++                u16le(1), new Uint8Array([0x9b]), u16le(1), new Uint8Array([0x9b]),
++                tokDone(0x0010, 1n),
++              );
+             } else if (sql === 'SELECT_ERROR') {
+               respPayload = concatBytes(
+                 tokError(208, "Invalid object name 'missing_table'.", 3),
+@@ -1076,6 +1097,9 @@
+   assert.equal(conn.database, 'shopdb');
+   assert.match(conn.serverVersion, /16\.0\.1025/);
+ 
++  const mixed = await driver.query('SELECT_COLLATIONS');
++  assert.deepEqual(mixed.results[0].rows, [['é€', '中', '€', 'é', '文', 'あ', '¢', 'ø']]);
++
+   // Rich types + NBCROW test
+   const rich = await driver.query('SELECT_RICH_TYPES');
+   const rs = rich.results[0];

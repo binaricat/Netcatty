@@ -1,0 +1,109 @@
+[
+  {
+    "op": "click",
+    "at": [
+      1192,
+      73
+    ],
+    "wait": 6.0
+  },
+  {
+    "op": "click",
+    "at": [
+      287,
+      22
+    ],
+    "wait": 2.5
+  },
+  {
+    "op": "click",
+    "at": [
+      424,
+      416
+    ],
+    "wait": 5.0
+  },
+  {
+    "op": "drag",
+    "from": [
+      152,
+      22
+    ],
+    "steps": 12,
+    "release": true,
+    "wait": 3.0,
+    "path": [
+      {
+        "to": [
+          158,
+          22
+        ],
+        "steps": 1
+      },
+      {
+        "to": [
+          1390,
+          468
+        ]
+      }
+    ]
+  },
+  {
+    "op": "move",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 1.0
+  },
+  {
+    "op": "click",
+    "at": [
+      350,
+      450
+    ],
+    "wait": 0.8
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 0.05
+  },
+  {
+    "op": "shot",
+    "name": "G17-0-right-after"
+  },
+  {
+    "op": "sleep",
+    "seconds": 1.4
+  },
+  {
+    "op": "shot",
+    "name": "G17-1-t-1.5"
+  },
+  {
+    "op": "sleep",
+    "seconds": 0.4
+  },
+  {
+    "op": "shot",
+    "name": "G17-2-t-2.0"
+  },
+  {
+    "op": "sleep",
+    "seconds": 0.4
+  },
+  {
+    "op": "shot",
+    "name": "G17-3-t-2.4"
+  },
+  {
+    "op": "key",
+    "key": "alt+m",
+    "wait": 2.0
+  },
+  {
+    "op": "shot",
+    "name": "G17-4-restored"
+  }
+]

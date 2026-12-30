@@ -1,0 +1,154 @@
+--- a/src/ui/MonitorWorkbench.tsx
++++ b/src/ui/MonitorWorkbench.tsx
+@@ -102,6 +102,8 @@
+ 
+   const [panels, setPanels] = useState<MonitorPanel[]>(() => [createDefaultPanel(resolveMonitorLocale(context.environment?.locale))]);
+   const [activePanelId, setActivePanelId] = useState<string>('default-fleet');
++  const [checking, setChecking] = useState<string[]>([]);
++  const [unknown, setUnknown] = useState<string[]>([]);
+   const [unavailable, setUnavailable] = useState<string[]>([]);
+   const [hostCatalog, setHostCatalog] = useState<Record<string, MonitorHostRef>>({});
+   const [pinnedHostIds, setPinnedHostIds] = useState<string[]>([]);
+@@ -252,6 +254,11 @@
+           }
+         }
+       }
++      for (const panel of effectivePanels) {
++        for (const id of panel.hostIds) {
++          if (id.startsWith('hb_')) loadedCatalog[id] ??= { hostId: id, hostBindingToken: id, label: id.slice(0, 12) };
++        }
++      }
+       setHostCatalog(loadedCatalog);
+ 
+       if (Array.isArray(rawPinned)) {
+@@ -271,36 +278,56 @@
+ 
+       const activeInitPanel = effectivePanels.find((p) => p.id === matchedActive) ?? effectivePanels[0];
+       engine.setThresholds(resolveEffectiveThresholds(normThresholds, activeInitPanel.thresholdOverrides));
+-      setHydrated(true);
++
+ 
+       // Refresh host labels/tags/groups for all persisted durable bindings without showing a modal
+       const allTokens = [
+-        ...new Set(effectivePanels.flatMap((p) => p.hostIds).filter((id) => id.startsWith('hb_'))),
++        ...new Set(effectivePanels.flatMap((p) => p.hostIds)),
+       ];
+-      if (allTokens.length > 0) {
+-        const resolved: Awaited<ReturnType<MonitorHostBridge['resolveHostBindings']>> = [];
+-        for (let offset = 0; offset < allTokens.length && !cancelled; offset += 100) {
+-          resolved.push(...await bridge.resolveHostBindings(allTokens.slice(offset, offset + 100)));
+-        }
+-        if (cancelled) return;
+-        if (resolved.length > 0) {
+-          setUnavailable(resolved.filter(item => item.status !== 'available').map(item => item.hostBindingToken));
+-          setHostCatalog((prev) => {
+-            const next = { ...prev };
+-            for (const item of resolved) {
+-              if (item.status === 'available' && item.host) {
+-                next[item.hostBindingToken] = item.host;
+-              }
+-            }
+-            return next;
+-          });
+-        }
+-      }
++      // VaultHostBindingToken rejects the entire request for one invalid ID.
++      const valid = (id: string) => /^hb_[A-Za-z0-9._-]{13,253}$/.test(id);
++      setUnavailable(allTokens.filter(id => !valid(id)));
++      setChecking(allTokens.filter(valid));
++      setHydrated(true);
+     })();
+     return () => {
+       cancelled = true;
+     };
+   }, [bridge, engine]);
++
++  // A failed or partial lookup is not proof of revocation. Keep those
++  // hosts idle until a retry confirms the binding, without reopening a picker.
++  useEffect(() => {
++    if (!checking.length) return;
++    let cancelled = false;
++    void (async () => {
++      const retry: string[] = [];
++      const stale: string[] = [];
++      const available = new Map<string, MonitorHostRef>();
++      for (let offset = 0; offset < checking.length; offset += 100) {
++        const batch = checking.slice(offset, offset + 100);
++        const results = await bridge.resolveHostBindings(batch).catch(() => []);
++        if (cancelled) return;
++        for (const id of batch) {
++          const matches = results.filter(item => item.hostBindingToken === id);
++          const item = matches.length === 1 ? matches[0] : undefined;
++          if (item?.status === 'available' && item.host?.hostId === id && item.host.hostBindingToken === id) {
++            available.set(id, item.host);
++          } else if (item?.status === 'revoked' || item?.status === 'missing') stale.push(id);
++          else retry.push(id);
++        }
++      }
++      setHostCatalog(prev => {
++        const next = { ...prev };
++        for (const [id, host] of available) if (id in next) next[id] = host;
++        return next;
++      });
++      setUnavailable(prev => [...prev, ...stale]);
++      setUnknown(retry);
++      setChecking([]);
++    })();
++    return () => { cancelled = true; };
++  }, [bridge, checking]);
+ 
+   const activePanel = useMemo(
+     () => panels.find((p) => p.id === activePanelId) ?? panels[0],
+@@ -340,11 +367,22 @@
+     );
+   }, [activePanel, hostCatalog]);
+ 
++  const blocked = useMemo(() => new Set([...checking, ...unknown, ...unavailable]), [checking, unknown, unavailable]);
++  const retryIds = unknown.filter(id => panels.some(panel => panel.hostIds.includes(id)));
++
++  function canUseHost(id: string) {
++    if (!blocked.has(id)) return true;
++    flashToast(checking.includes(id)
++      ? (locale === 'zh-CN' ? '正在确认主机授权，请稍候。' : 'Checking host access. Please wait.')
++      : (locale === 'zh-CN' ? '请先在面板顶部恢复主机授权。' : 'Restore host access at the top of the panel first.'), 'warn');
++    return false;
++  }
++
+   // Reconcile active panel hosts with MonitorEngine
+   useEffect(() => {
+     if (!hydrated || !activePanel) return;
+-    engine.reconcileHosts(activePanelHosts, { running, interval: activePanel.interval });
+-  }, [hydrated, engine, activePanelHosts, running, activePanel?.interval]);
++    engine.reconcileHosts(activePanelHosts.filter(h => !blocked.has(h.hostId)), { running, interval: activePanel.interval });
++  }, [hydrated, engine, activePanelHosts, blocked, running, activePanel?.interval]);
+ 
+   const persistPanels = useCallback(
+     (next: MonitorPanel[]) => {
+@@ -921,6 +959,14 @@
+             </div>
+           )}
+ 
++          {retryIds.length > 0 && !checking.length && (
++            <div className="nm-inline-banner">
++              <span>{locale === 'zh-CN' ? '无法确认部分主机的授权状态，已暂停采样。' : 'Monitoring paused for hosts with unconfirmed access.'} — {retryIds.map(id => hostCatalog[id]?.label ?? id.slice(0, 12)).join(', ')}</span>
++              <button type="button" className="nm-btn" onClick={() => setChecking(retryIds)}>
++                {locale === 'zh-CN' ? '重试查询主机授权' : 'Retry host lookup'}
++              </button>
++            </div>
++          )}
+           {staleHosts.length > 0 && bridge.withHostSelection && (
+             <div className="nm-inline-banner">
+               <span>{locale === 'zh-CN' ? '请重新选择需要恢复访问的主机' : 'Select these hosts again to restore access'} — {staleHosts.map(h => h.label).join(', ')}</span>
+@@ -1026,9 +1072,9 @@
+                 onTogglePin={handleTogglePin}
+                 onReorderHost={handleReorderHost}
+                 onToggleColumn={handleToggleColumn}
+-                onInspectHost={(id) => setFocusedHostId(id)}
+-                onRetryHost={(id) => engine.retryHost(id)}
+-                onOpenSession={(host, mode) => void bridge.openHostSession(host, mode)}
++                onInspectHost={(id) => { if (canUseHost(id)) setFocusedHostId(id); }}
++                onRetryHost={(id) => { if (canUseHost(id)) engine.retryHost(id); }}
++                onOpenSession={(host, mode) => { if (canUseHost(host.hostId)) void bridge.openHostSession(host, mode); }}
+                 onExportSnapshot={(fmt) => void handleExportSnapshot(fmt)}
+               />
+             </>

@@ -11,7 +11,7 @@ import { PluginMetricChart } from './runtime.mjs';
 import { metricModel, formatMetricValue, geometry, hoverSnapshot, bars } from './metric-chart-model.mjs';
 
 const original = await tsImport(
-  '../../../../components/plugins/primitives/PluginMetricChart.tsx',
+  '../../test/fixtures/PluginMetricChart.tsx',
   import.meta.url,
 );
 function withChart(props, check) {

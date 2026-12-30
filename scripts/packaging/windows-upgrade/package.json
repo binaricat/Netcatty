@@ -1,0 +1,1 @@
+{"name":"netcatty","version":"2.0.0","description":"Netcatty SSH client","author":"binaricat","private":true,"main":"index.js","devDependencies":{"electron-builder":"26.15.2"}}

@@ -2,7 +2,7 @@
 // elements (including handlers, refs, keys and CSS ancestry); no host widget,
 // persistent measurement subscriptions, retained cell registry or placeholder cells.
 import { Children, Fragment, cloneElement, isValidElement } from 'react';
-import { atomicColumns, containsBoxes, horizontalInset } from './table-atomic.mjs';
+import { actionColumns, atomicColumns, containsBoxes, horizontalInset } from './table-atomic.mjs';
 
 const MAX_TRACKS = 1000; // HTML colspan limit
 const MAX_NODES = 4096;
@@ -124,7 +124,9 @@ function plan(children, layout, spacing, style, match, metrics) {
     });
   }
   const rows = visit(children, null, 0);
-  const minima = auto && candidate && atomicColumns(cells, widths.length, style, match, metrics);
+  const minima = (auto && candidate && atomicColumns(cells, widths.length, style, match, metrics))
+    || (widths.every(width => width == null)
+      && actionColumns(cells, widths.length, limits, style, match, metrics));
   if (minima) {
     const floor = minima.reduce((sum, col) => sum + col.minWidth, spacing.x * (minima.length - 1));
     if (!layout.minWidth || typeof layout.minWidth === 'number') {

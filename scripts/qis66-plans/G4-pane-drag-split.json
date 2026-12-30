@@ -1,0 +1,22 @@
+[
+  {"op": "click", "at": [1192, 73], "wait": 6.0},
+  {"op": "key", "key": "ctrl+shift+d", "wait": 5.0},
+  {"op": "move", "at": [350, 450], "wait": 1.5},
+  {"op": "shot", "name": "G4-0-split"},
+  {"op": "drag", "from": [16, 52], "steps": 3, "release": true, "wait": 2.5,
+   "path": [
+     {"to": [19, 52], "settle": 0.4, "mid": [{"op": "shot", "name": "G4-1-below-threshold"}]},
+     {"to": [22, 52], "settle": 0.4, "mid": [{"op": "shot", "name": "G4-1-above-threshold"}]},
+     {"to": [1390, 468], "steps": 12, "mid": [{"op": "shot", "name": "G4-2-mid-right"}]},
+     {"to": [710, 468], "steps": 8, "mid": [{"op": "shot", "name": "G4-2-mid-left"}]},
+     {"to": [1050, 890], "steps": 8, "mid": [{"op": "shot", "name": "G4-2-mid-bottom"}]},
+     {"to": [350, 468], "steps": 10, "mid": [{"op": "shot", "name": "G4-2-mid-self"}]},
+     {"to": [1050, 46], "steps": 12, "mid": [{"op": "shot", "name": "G4-2-mid-top"}]}
+   ]},
+  {"op": "move", "at": [350, 450], "wait": 1.5},
+  {"op": "shot", "name": "G4-3-after-rearrange-top"},
+  {"op": "drag", "from": [16, 52], "steps": 12, "release": true, "wait": 2.5,
+   "path": [{"to": [700, 20], "mid": [{"op": "shot", "name": "G4-4-mid-topbar"}]}]},
+  {"op": "move", "at": [700, 450], "wait": 1.5},
+  {"op": "shot", "name": "G4-5-after-detach"}
+]

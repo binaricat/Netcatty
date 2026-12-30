@@ -1,0 +1,16 @@
+--- a/src/drivers/mysqlDriver.ts
++++ b/src/drivers/mysqlDriver.ts
+@@ -820,10 +820,12 @@
+         rowCountEstimate: r[1] != null ? Number(r[1]) : undefined,
+       }));
+     }
++    // StarRocks 3.4 reports native OLAP tables as TABLE, not BASE TABLE.
++    const tableType = this.engine === 'starrocks' ? "IN ('TABLE', 'BASE TABLE')" : "= 'BASE TABLE'";
+     const res = await this.query(
+       `SELECT TABLE_NAME, ENGINE, TABLE_ROWS, (COALESCE(DATA_LENGTH,0) + COALESCE(INDEX_LENGTH,0)) AS size_bytes, TABLE_COMMENT
+        FROM INFORMATION_SCHEMA.TABLES
+-       WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
++       WHERE TABLE_SCHEMA = ? AND TABLE_TYPE ${tableType}
+        ORDER BY TABLE_NAME`,
+       { params: [targetDb] },
+     );

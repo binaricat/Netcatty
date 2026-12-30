@@ -1,0 +1,8 @@
+[
+  {"op": "click", "at": [1215, 65], "wait": 5.0},
+  {"op": "click", "at": [1360, 782], "wait": 1.0},
+  {"op": "shot", "name": "02-a-one-tab"},
+  {"op": "click", "at": [287, 22], "wait": 3.0},
+  {"op": "shot", "name": "02-b-after-plus"},
+  {"op": "eval", "save": "state-after-plus", "file": "scripts/qis66-plans/state.js"}
+]
