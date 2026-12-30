@@ -3,11 +3,8 @@ use super::*;
 pub(super) struct ShellRootChromeArgs {
     pub(super) ordered_ids: Vec<String>,
     pub(super) tokens: crate::theme::NetcattyTokens,
-    pub(super) window_opacity: f32,
-    pub(super) frosted_glass_active: bool,
     pub(super) ui_font_family: SharedString,
     pub(super) presented_tabs: Vec<WorkTabItem>,
-    pub(super) is_translucent: bool,
     pub(super) active_tab_id: String,
     pub(super) playback_fullscreen: bool,
     pub(super) tree_surface: bool,
@@ -38,11 +35,8 @@ impl NetcattyShell {
         let ShellRootChromeArgs {
             ordered_ids,
             tokens,
-            window_opacity,
-            frosted_glass_active,
             ui_font_family,
             presented_tabs,
-            is_translucent,
             active_tab_id,
             playback_fullscreen,
             tree_surface,
@@ -60,7 +54,6 @@ impl NetcattyShell {
         } = args;
         let _ = (
             &ordered_ids,
-            frosted_glass_active,
             tree_surface,
             tree_fraction,
             app_lock_enabled,
@@ -70,13 +63,12 @@ impl NetcattyShell {
             .debug_selector(|| "netcatty-shell-content".into())
             .size_full()
             .rounded_none()
-            .when(!is_translucent, |this| this.bg(tokens.background))
+            .bg(tokens.background)
             .text_color(tokens.foreground)
             .font(ui_font(ui_font_family))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(is_translucent, |this| this.opacity(window_opacity))
             // A session tab dragged back over the tab bar leaves the terminal drop zone.
             .on_drag_move::<crate::chrome::top_tabs::TopTabDrag>(cx.listener(
                 |shell,
@@ -363,11 +355,7 @@ impl NetcattyShell {
             .on_key_down(cx.listener(Self::on_search_shortcut))
             .on_action(cx.listener(Self::on_dismiss_overlay_action))
             .size_full()
-            .bg(if is_translucent || frosted_glass_active {
-                transparent_black()
-            } else {
-                tokens.background
-            })
+            .bg(tokens.background)
             .when(render_children, |root| root.child(content)
                 .children(self.render_plugin_placement(false,window,cx)))
             .when_some(

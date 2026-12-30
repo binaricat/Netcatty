@@ -258,13 +258,11 @@ impl NetcattyShell {
                 cx.notify();
             }
         }));
-        window.set_background_appearance(appearance.read(cx).window_background_appearance());
+        subscriptions.push(AppearanceStore::observe_window_opacity(&appearance, window, cx));
         subscriptions.push(cx.observe_in(
             &appearance,
             window,
-            |shell, appearance, window, cx| {
-                let bg_appearance = appearance.read(cx).window_background_appearance();
-                window.set_background_appearance(bg_appearance);
+            |shell, _, window, cx| {
                 let messages = crate::chrome::i18n::Messages::current(cx);
                 shell.browser_address_input.update(cx, |input, cx| {
                     input.set_placeholder(messages.text("terminal.browser.address"), window, cx);
@@ -272,8 +270,6 @@ impl NetcattyShell {
                 shell.vault_search_input.update(cx, |input, cx| {
                     input.set_placeholder(messages.text("vault.hosts.search.placeholder"), window, cx);
                 });
-                window.refresh();
-                cx.notify();
             },
         ));
         subscriptions.push(

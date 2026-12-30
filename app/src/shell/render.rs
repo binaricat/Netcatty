@@ -119,14 +119,9 @@ impl Render for NetcattyShell {
             for text in selections{crate::chrome::side_panel::ai_chat::attach_terminal_selection(self.input_owner, &self.side_panel_state.ai,&text,cx);}
             UiInputRegistry::focus(&key, window, cx);
         }
-        let (tokens, window_opacity, frosted_glass_active, ui_font_family) = {
+        let (tokens, ui_font_family) = {
             let store = self.appearance.read(cx);
-            (
-                store.tokens(),
-                store.window_opacity,
-                store.frosted_glass_active(),
-                store.effective_ui_font_family(),
-            )
+            (store.tokens(), store.effective_ui_font_family())
         };
         // Plugin views use the main palette, not transient animation frames or a terminal override.
         if self.window_role == ShellWindowRole::Primary {
@@ -145,7 +140,6 @@ impl Render for NetcattyShell {
         let tokens=self.theme_transition.paint(target,main_revision,&self.active_tab_id,true,animates,window,cx);
         self.update_active_window_title(window, cx);
         let presented_tabs = self.presented_terminal_tabs(cx);
-        let is_translucent = window_opacity < 1.0;
 
         if cx.reduce_motion() && self.vault_toolbar_anim.is_animating() {
             self.vault_toolbar_anim = ToolbarCollapseAnim::Idle {
@@ -285,7 +279,6 @@ impl Render for NetcattyShell {
                     _ => None,
                 },
                 toolbar_openness,
-                translucent_window: is_translucent,
                 host_aside: &host_aside,
                 local_shell_aside: &local_shell_aside,
                 active_modal: self.vault_modal,
@@ -893,11 +886,8 @@ impl Render for NetcattyShell {
             super::render_root::ShellRootChromeArgs {
                 ordered_ids,
                 tokens,
-                window_opacity,
-                frosted_glass_active,
                 ui_font_family,
                 presented_tabs,
-                is_translucent,
                 active_tab_id,
                 playback_fullscreen: playback_fullscreen || remote_fullscreen,
                 tree_surface,

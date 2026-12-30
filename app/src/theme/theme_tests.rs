@@ -207,9 +207,17 @@ mod tests {
             window_background_appearance_for(true, 1.0),
             WindowBackgroundAppearance::Opaque
         );
-        assert_ne!(
-            window_background_appearance_for(true, 0.85),
+        assert_eq!(
+            window_background_appearance_for(false, 0.70),
             WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            window_background_appearance_for(true, 0.85),
+            if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            }
         );
     }
 
