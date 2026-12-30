@@ -9,6 +9,7 @@ mod route_tests;
 mod route_live_tests;
 use presentation::Presentation;
 use crate::chrome::side_panel::state::{BrowserRouteStatus, HostBrowserPanelState};
+use netcatty_ui::i18n::Messages;
 #[cfg(any(test, target_os = "macos"))]
 use netcatty_transport::host_browser::HostBrowserWebState;
 
@@ -227,6 +228,11 @@ impl NetcattyShell {
                 BrowserRouteStatus::Connected
             }
             Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_))
+                if !NativeHostBrowser::supports_routed_pages() =>
+            {
+                BrowserRouteStatus::Unsupported
+            }
+            Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_))
                 if live.tunnel.as_ref().is_some_and(|t| t.is_active()) =>
             {
                 BrowserRouteStatus::Connected
@@ -280,7 +286,24 @@ impl NetcattyShell {
             SidePanelAction::BrowserNavigateUrl(_) | SidePanelAction::BrowserOpenBookmark(_)
         ) && self.side_panel_state.browser.route != BrowserRouteStatus::Connected
         {
-            self.side_panel_state.browser.status_notice = Some("Reconnect to the host before opening a page".into());
+            let notice = if self.side_panel_state.browser.route == BrowserRouteStatus::Unsupported {
+                let spec = self.host_browsers.current.as_deref()
+                    .and_then(|id| self.workspace_controller.sessions.session_launch_spec(id));
+                match spec {
+                    Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_))
+                        if !NativeHostBrowser::supports_routed_pages() =>
+                    {
+                        "The SSH browser requires macOS 14 or later"
+                    }
+                    _ if !NativeHostBrowser::is_native_supported() => {
+                        "The embedded browser is not supported on this platform"
+                    }
+                    _ => Messages::current(cx).text("terminal.browser.sshOnly"),
+                }
+            } else {
+                "Reconnect to the host before opening a page"
+            };
+            self.side_panel_state.browser.status_notice = Some(notice.into());
             cx.notify();
             return true;
         }
