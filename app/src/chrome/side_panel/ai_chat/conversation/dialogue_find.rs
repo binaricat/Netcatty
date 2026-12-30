@@ -53,9 +53,10 @@ impl Find {
         self.hits.get(self.current).map(|hit| hit.id.as_str())
     }
 
-    fn update(&mut self, messages: &[LiveChatMessage], query: &str) -> bool {
-        // Re-index on edits, new messages and stream completion, not every token.
-        let revision = (messages.len(), messages.last().is_some_and(|m| m.streaming));
+    fn update(&mut self, messages: &[LiveChatMessage], query: &str, streaming: bool) -> bool {
+        // A retry notice may follow the assistant that is still streaming.
+        // Re-index at turn completion rather than on every text delta.
+        let revision = (messages.len(), streaming);
         let changed = self.query != query;
         if !changed && self.revision == revision {
             return false;
@@ -148,6 +149,7 @@ fn perform(rt: &Mutex<LiveAiPanelRuntime>, composer: &str, action: Action, w: &m
 pub(in crate::chrome::side_panel::ai_chat) fn bar(
     rt: &Arc<Mutex<LiveAiPanelRuntime>>,
     composer: &str,
+    streaming: bool,
     t: &UiTokens,
     w: &mut Window,
     cx: &mut App,
@@ -159,7 +161,7 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
         let LiveAiPanelRuntime { transcript, reply, .. } = &mut *panel;
         let find = transcript.find.as_mut()?;
         let query = UiInputRegistry::value(w.window_handle().window_id(), &key, cx);
-        let changed = find.update(&reply.messages, &query);
+        let changed = find.update(&reply.messages, &query, streaming);
         let count = if find.hits.is_empty() {
             "0/0".to_owned()
         } else {
@@ -249,6 +251,30 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn dialogue_find_reindexes_when_a_turn_finishes_after_a_retry_notice() {
+        use netcatty_transport::AiStreamChunk;
+        let mut panel = LiveAiPanelRuntime::default();
+        panel.active_session_id = Some("chat".into());
+        panel.reply.messages.push(LiveChatMessage::new(
+            AiMessageRole::Assistant, "answer".into(), String::new(),
+        ));
+        let apply = |panel: &mut LiveAiPanelRuntime, chunk| {
+            panel.apply_reply_chunk("chat", "answer", chunk, AiAgentKind::Catty);
+        };
+        apply(&mut panel, AiStreamChunk::MessageError("retrying".into()));
+        assert!(panel.is_streaming());
+        assert!(!panel.reply.messages.last().unwrap().streaming);
+        let mut find = Find::default();
+        find.update(&panel.reply.messages, "later", panel.is_streaming());
+        apply(&mut panel, AiStreamChunk::TextDelta("later".into()));
+        find.update(&panel.reply.messages, "later", panel.is_streaming());
+        assert!(find.hits.is_empty(), "avoid rescanning every delta");
+        apply(&mut panel, AiStreamChunk::Done);
+        find.update(&panel.reply.messages, "later", panel.is_streaming());
+        assert_eq!(find.active_id(), Some("answer"));
+    }
+
+    #[::core::prelude::v1::test]
     fn dialogue_find_navigates_occurrences_including_older_pages() {
         let mut messages = vec![LiveChatMessage::new(AiMessageRole::User, "first".into(), "你好 Rust 和 RUST 汉字".into())];
         for i in 0..60 {
@@ -256,14 +282,14 @@ mod tests {
         }
         assert_eq!(matches_in(&messages, "Rust", true).len(), 1);
         let mut search = Find::default();
-        search.update(&messages, "rust");
+        search.update(&messages, "rust", false);
         assert_eq!(search.hits.len(), 2);
         assert_eq!(search.hits[0].id, "first");
         search.step(true);
         assert_eq!(search.current, 1);
         search.step(false);
         assert_eq!(search.current, 0);
-        search.update(&messages, "missing");
+        search.update(&messages, "missing", false);
         search.step(true);
         assert!(search.hits.is_empty());
     }

@@ -456,7 +456,7 @@ pub(crate) fn render_terminal_chat(
     }
 
     // Main viewport: exact official ChatMessageList.tsx:497-505 empty state + AIChatPanelContent.tsx:490 Recent list
-    let find_bar = conversation::dialogue_find::bar(&rt_arc, &composer_key, &ui, window, cx);
+    let find_bar = conversation::dialogue_find::bar(&rt_arc, &composer_key, is_streaming, &ui, window, cx);
     let viewport: AnyElement = if empty_transcript && !is_streaming {
         let recent_summaries: Vec<UiSessionSummary> = history_scope::ordered(&sessions_snapshot,state,&state.history_scope(),false,cx).into_iter()
             .take(3)
