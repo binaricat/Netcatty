@@ -626,13 +626,13 @@ pub(super) fn section(
                 .child(
                     div()
                         .id("ai-agent-rescan")
-                        .debug_selector(|| "ai-agent-rescan".into())
                         .role(Role::Button)
                         .aria_label(labels.text("ai.chat.rescan"))
                         .text_color(t.muted_foreground.alpha(0.4))
                         .when(running, |s| s.opacity(0.5))
                         .when(!running, |s| {
-                            s.focusable()
+                            s.debug_selector(|| "ai-agent-rescan".into())
+                                .focusable()
                                 .tab_index(0)
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(t.muted_foreground.alpha(0.7)))
