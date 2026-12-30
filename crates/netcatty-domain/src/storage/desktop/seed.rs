@@ -5,6 +5,7 @@ use super::*;
 // completed all storage I/O and validated the LevelDB before reading keys.
 pub(super) trait Reader {
     fn read(&self, key: &str) -> Result<Option<String>, DomainError>;
+    fn agent_verified(&self, _row: &Value) -> Result<bool, DomainError> { Ok(false) }
     fn malformed(&self) {}
     fn recovering(&self) -> bool {
         false

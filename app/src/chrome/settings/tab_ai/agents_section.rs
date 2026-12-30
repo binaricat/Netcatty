@@ -203,6 +203,14 @@ pub(super) fn probe_agent_command(
                     return;
                 }
             }
+            if let (Some(sr), Some((path, _))) = (view.settings_runtime.as_ref(), result.as_ref()) {
+                if let Err(error) = netcatty_domain::FileVaultStore::remember_verified_desktop_agent(
+                    sr.root_dir(), row["id"].as_str().unwrap_or_default(), path,
+                ) {
+                    crate::chrome::overlays::toast_error(error.to_string(), None);
+                    return;
+                }
+            }
             if let Some(name)=row["name"].as_str(){agent.name=name.to_owned();}
             agent.enabled = row["enabled"].as_bool().unwrap_or(false);
             agent.cli_path = row["command"].as_str().unwrap_or(&key).to_owned();

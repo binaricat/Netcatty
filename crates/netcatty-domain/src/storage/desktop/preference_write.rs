@@ -205,6 +205,12 @@ impl FileVaultStore {
         sync_handoff::DesktopSync(data.clone()).edit_prefs(&sync(before), &sync(after), &mut updates)?;
         updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));
         data.db.commit(&updates.iter().map(|(k,v)| (k.as_str(),v.clone())).collect::<Vec<_>>())?;
+        // A path edit or disable must revoke the old probe even if later undone.
+        let agents = after.settings.ai.extras.get("externalAgents").and_then(Value::as_array);
+        data.verified_agents.lock().map_err(|_| invalid())?.retain(|id, command| {
+            agents.is_some_and(|rows| rows.iter().any(|row| row["id"] == *id
+                && row["command"] == *command && row["enabled"] == true && row["available"] == true))
+        });
         Ok(true)
     }
 }

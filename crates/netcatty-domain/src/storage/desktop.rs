@@ -134,10 +134,20 @@ pub(super) struct Desktop {
     cold_transfers: OnceLock<std::sync::Arc<std::collections::HashSet<String>>>,
     pending_repair: Mutex<Option<String>>,
     dirty: Mutex<std::collections::BTreeSet<&'static str>>,
+    verified_agents: Mutex<BTreeMap<String, String>>,
     incomplete: std::sync::atomic::AtomicBool,
     incomplete_outside_hosts: std::sync::atomic::AtomicBool,
 }
 impl seed::Reader for Desktop {
+    fn agent_verified(&self, row: &Value) -> Result<bool, DomainError> {
+        let mut verified = self.verified_agents.lock().map_err(|_| invalid())?;
+        let Some(id) = row["id"].as_str() else { return Ok(false) };
+        let matches = row["enabled"] == true && row["available"] == true
+            && verified.get(id).is_some_and(|command| row["command"] == *command);
+        if !matches { verified.remove(id); }
+        Ok(matches)
+    }
+
     fn malformed(&self) {
         self.incomplete_outside_hosts.store(true, std::sync::atomic::Ordering::Release);
         self.incomplete.store(true, std::sync::atomic::Ordering::Release);
@@ -254,6 +264,7 @@ impl Desktop {
             cold_transfers: OnceLock::new(),
             pending_repair: Mutex::default(),
             dirty: Mutex::default(),
+            verified_agents: Mutex::default(),
             incomplete: (partial || host_loss).into(),
             incomplete_outside_hosts: partial.into(),
         };

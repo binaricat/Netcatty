@@ -14,10 +14,10 @@ pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
 ];
 
-/// Expose references to known managed CLIs, never an executable path, shell
-/// arguments, environment or credentials. The native scanner must resolve
-/// the program on this device before the composer can use it.
-fn managed_agent(row: &Value) -> Option<Value> {
+/// Import references to known managed CLIs without shell arguments, environment
+/// or credentials. Executable paths require local verification in the mounted
+/// profile before the composer can use them.
+fn managed_agent(row: &Value, verified: bool) -> Option<Value> {
     let id = row["id"].as_str()?;
     let key = id.strip_prefix("discovered_")?;
     if !matches!(
@@ -70,6 +70,13 @@ fn managed_agent(row: &Value) -> Option<Value> {
             result["allowNativeUserQuestions"] = allowed.into();
         }
     }
+    if verified {
+        result["command"] = row["command"].clone();
+        result["available"] = true.into();
+        if let Some(version) = row["cliVersion"].as_str() {
+            result["cliVersion"] = version.into();
+        }
+    }
     Some(result)
 }
 
@@ -103,9 +110,10 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         let mut seen = std::collections::HashSet::new();
         let mut agents = Vec::new();
         for row in &rows {
-            let Some(agent) = managed_agent(row) else { continue };
+            let verified = db.agent_verified(row)?;
+            let Some(agent) = managed_agent(row, verified) else { continue };
             if !seen.insert(agent["id"].clone()) { continue; }
-            if let Some(path) = manual_path(row) {
+            if let Some(path) = manual_path(row).filter(|_| !verified) {
                 drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
             }
             agents.push(agent);
@@ -273,4 +281,77 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         }
     }
     Ok(())
+}
+
+impl super::FileVaultStore {
+    /// Retain a successful local probe only for this mounted profile and exact
+    /// command. Imported availability flags never populate this in-memory grant.
+    pub fn remember_verified_desktop_agent(root: &std::path::Path, id: &str, command: &str) -> Result<(), DomainError> {
+        let Some(data) = super::active(root) else { return Ok(()) };
+        data.remember_verified_agent(id, command)
+    }
+}
+
+impl super::Desktop {
+    fn remember_verified_agent(&self, id: &str, command: &str) -> Result<(), DomainError> {
+        let rows: Vec<Value> = self.db.read(AGENTS)?.map(|raw| serde_json::from_str(&raw))
+            .transpose().map_err(|_| super::invalid())?.unwrap_or_default();
+        if rows.iter().any(|row| row["id"] == id && row["command"] == command
+            && row["enabled"] == true && row["available"] == true
+            && managed_agent(row, false).is_some()) {
+            self.verified_agents.lock().map_err(|_| super::invalid())?
+                .insert(id.to_owned(), command.to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::seed_tests::SeedFixture;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_agent_import_requires_local_verification_for_manual_and_auto_commands() {
+        for source in ["manual", "auto"] {
+            let path = std::env::temp_dir().join("codex-fixture");
+            let row = json!({"id":"discovered_codex", "sdkBackend":"codex",
+                "commandSource":source, "command":path, "enabled":true, "available":true});
+            let fixture = SeedFixture::new(&[(AGENTS, &json!([row]).to_string())]);
+            let store = fixture.store();
+            let data = store.desktop.as_ref().unwrap();
+            let read = || {
+                let mut env = SettingsDiskEnvelope::default();
+                seed(data.as_ref(), &mut env).unwrap();
+                env
+            };
+            let imported = read();
+            assert_eq!(imported.settings.ai.extras["externalAgents"][0]["available"], false);
+            data.remember_verified_agent("discovered_codex", path.to_str().unwrap()).unwrap();
+            for _ in 0..2 {
+                let verified = read();
+                assert_eq!(verified.settings.ai.extras["externalAgents"][0]["command"], json!(path));
+                assert_eq!(verified.settings.ai.extras["externalAgents"][0]["available"], true);
+                assert!(!verified.local_ui.contains_key("electronAgentPathDrafts"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_agent_path_changes_and_disabling_revoke_local_verification() {
+        let path = std::env::temp_dir().join("codex-fixture");
+        let original = json!({"id":"discovered_codex", "sdkBackend":"codex",
+            "commandSource":"manual", "command":path, "enabled":true, "available":true});
+        let fixture = SeedFixture::new(&[(AGENTS, &json!([original]).to_string())]);
+        let store = fixture.store();
+        let data = store.desktop.as_ref().unwrap();
+        for field in ["command", "enabled", "available"] {
+            data.remember_verified_agent("discovered_codex", path.to_str().unwrap()).unwrap();
+            let mut changed = original.clone();
+            changed[field] = if field == "command" { json!(path.with_file_name("changed-codex")) } else { json!(false) };
+            assert!(!data.agent_verified(&changed).unwrap());
+            assert!(!data.agent_verified(&original).unwrap(), "{field} restored an old grant");
+        }
+    }
 }
