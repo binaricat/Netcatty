@@ -219,6 +219,8 @@ pub struct SyncRuntime {
     revision:std::sync::atomic::AtomicU64,
     security_generation: std::sync::atomic::AtomicU64,
     pub(crate) include_chat_history:bool,
+    pub(crate) sharded_domains_enabled: bool,
+    pub(crate) domain_cache: SyncMutex<convergent::DomainObjectCache>,
     encrypted_base: Option<Vec<u8>>,
     encrypted_base_snapshots: Vec<Vec<u8>>,
     encrypted_replica_store: Option<Vec<u8>>,

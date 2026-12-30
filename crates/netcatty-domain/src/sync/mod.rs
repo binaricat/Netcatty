@@ -67,12 +67,14 @@ mod changes;
 mod ai_sessions;
 mod merge_entities;
 mod merge_payloads;
+pub mod sharded_domains;
 
 pub use checkpoint::*;
 pub use changes::*;
 pub use ai_sessions::*;
 pub use merge_entities::*;
 pub use merge_payloads::*;
+pub use sharded_domains::*;
 #[allow(unused_imports)]
 use self::{
     ai_sessions::*, changes::*, checkpoint::*, merge_entities::*, merge_payloads::*,

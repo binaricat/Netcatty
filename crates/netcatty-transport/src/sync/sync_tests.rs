@@ -1710,6 +1710,21 @@ mod tests {
             assert!(!move_seen.load(Ordering::SeqCst));
         }
     }
+
+    #[test]
+    fn sibling_object_key_validation_and_paths_reject_traversal() {
+        assert_eq!(
+            sibling_object_path("backups/netcatty-vault.json", "ai-blob-abc.enc.json").unwrap(),
+            "backups/netcatty-vault.ai-blob-abc.enc.json"
+        );
+        assert_eq!(
+            sibling_object_path("netcatty-vault.ncvault.json", "config-1234.enc.json").unwrap(),
+            "netcatty-vault.config-1234.enc.json"
+        );
+        assert!(validate_relative_object_key("../escape.json").is_err());
+        assert!(validate_relative_object_key("nested/blob.json").is_err());
+        assert!(validate_relative_object_key("").is_err());
+    }
 }
 
 #[cfg(test)]

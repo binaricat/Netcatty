@@ -48,3 +48,66 @@ use self::{
 mod sync_tests;
 #[cfg(test)]
 mod gist_race_tests;
+
+/// Validate a sibling object key used for multi-object domain sync.
+/// Restricts keys to flat ASCII filenames (no slashes, no `..`) so S3, WebDAV,
+/// Google Drive `appDataFolder`, and OneDrive `approot` all address them safely
+/// without needing nested directory creation.
+pub(super) fn validate_relative_object_key(key: &str) -> Result<(), TransportError> {
+    if key.is_empty()
+        || key.len() > 200
+        || key.contains("..")
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err(TransportError::Protocol(format!(
+            "Invalid sibling sync object key: '{key}'"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn sibling_stem(primary: &str) -> (Option<&str>, &str) {
+    let trimmed = primary.trim_start_matches('/');
+    let (dir, name) = match trimmed.rsplit_once('/') {
+        Some((d, n)) if !d.is_empty() => (Some(d), n),
+        Some((_, n)) => (None, n),
+        None => (None, trimmed),
+    };
+    let stem = name
+        .strip_suffix(".ncvault.json")
+        .or_else(|| name.strip_suffix(".json"))
+        .unwrap_or(name);
+    let stem = if stem.is_empty() {
+        "netcatty-vault"
+    } else {
+        stem
+    };
+    (dir, stem)
+}
+
+pub(super) fn sibling_object_path(
+    primary: &str,
+    relative_key: &str,
+) -> Result<String, TransportError> {
+    validate_relative_object_key(relative_key)?;
+    let (dir, stem) = sibling_stem(primary);
+    let sibling = format!("{stem}.{relative_key}");
+    Ok(match dir {
+        Some(d) => format!("{d}/{sibling}"),
+        None => sibling,
+    })
+}
+
+pub(super) fn sibling_object_prefix(primary: &str, prefix: &str) -> Result<(String, String), TransportError> {
+    if !prefix.is_empty() {
+        validate_relative_object_key(prefix)?;
+    }
+    let (dir, stem) = sibling_stem(primary);
+    let base = match dir {
+        Some(d) => format!("{d}/{stem}."),
+        None => format!("{stem}."),
+    };
+    Ok((base.clone(), format!("{base}{prefix}")))
+}

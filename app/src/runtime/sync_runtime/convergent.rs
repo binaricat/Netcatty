@@ -14,6 +14,8 @@ pub(crate) use review::ReplicaReview;
 mod plugin_mirror;
 mod recovery;
 mod shared_baselines;
+mod sharded;
+pub(crate) use sharded::DomainObjectCache;
 mod desktop_replica;
 
 pub(crate) type Providers = Vec<Arc<dyn CloudSyncService>>;
@@ -282,6 +284,7 @@ impl SyncRuntime {
         key: &DerivedMasterKey,
     ) -> Result<Prepared, DomainError> {
         self.require_unpaused_sync()?;
+        self.seed_domain_cache_from_local(local);
         let records = self.read_replica_store(key)?;
         let local = self.migration_local(local)?;
         let mut inputs = Vec::new();
@@ -299,6 +302,9 @@ impl SyncRuntime {
                 };
                 let file = transport_to_domain_synced(&file);
                 let raw = self.crypto.decrypt_cloud_document(&file, password)?;
+                let (raw, _) = self
+                    .hydrate_sharded_document(provider.as_ref(), raw, password)
+                    .await?;
                 Ok(Some((file.meta, raw)))
             }
             .await;
@@ -436,6 +442,7 @@ struct CloudCopy {
     state: ConvergentSyncStateV2,
     document: Value,
     modern: bool,
+    domain_state: Option<netcatty_domain::sync::RemoteDomainState>,
 }
 
 pub(crate) struct VerifiedProvider {
@@ -459,6 +466,9 @@ impl SyncRuntime {
         };
         let file = transport_to_domain_synced(&file);
         let raw = self.crypto.decrypt_cloud_document(&file, password)?;
+        let (raw, domain_state) = self
+            .hydrate_sharded_document(provider, raw, password)
+            .await?;
         let id = provider_key(provider);
         let modern = file.meta.sync_schema_version == Some(2);
         let state = if modern {
@@ -487,6 +497,7 @@ impl SyncRuntime {
             state,
             document: raw,
             modern,
+            domain_state,
         }), condition))
     }
 

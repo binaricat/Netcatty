@@ -45,6 +45,7 @@ impl SyncRuntime {
             .ok_or_else(|| blocked("Review and confirm the sync setup first"))?
             .clone();
         let before = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        self.seed_domain_cache_from_local(&before);
         let local = self.migration_local(&before)?;
         let materialized =
             envelope::materialized_payload(&replica, &Value::Null, stamp()).map_err(blocked)?;
@@ -140,15 +141,22 @@ impl SyncRuntime {
             }
             let mut verified = Vec::new();
             let mut complete = true;
+            let mut pending_gc: Vec<(Arc<dyn CloudSyncService>, Vec<String>)> = Vec::new();
             for (provider, (id, prior)) in providers.iter().zip(&copies) {
-                let same = |copy: &CloudCopy| {
+                let wants_sharded = self.provider_wants_sharded_domains(
+                    provider.as_ref(),
+                    &outgoing,
+                    prior.as_ref().is_some_and(|c| c.domain_state.is_some()),
+                );
+                let same = |copy: &CloudCopy, require_sharded: bool| {
                     copy.modern
                         && copy.state == canonical
                         && legacy::same_cloud_content(&copy.document, &outgoing)
                         && copy.document.get("pluginSidecars").is_some()
                             == outgoing.get("pluginSidecars").is_some()
+                        && (!require_sharded || copy.domain_state.is_some())
                 };
-                if let Some(existing) = prior.as_ref().filter(|copy| same(copy)) {
+                if let Some(existing) = prior.as_ref().filter(|copy| same(copy, wants_sharded)) {
                     verified.push((id.clone(), existing.clone()));
                     continue;
                 }
@@ -172,8 +180,18 @@ impl SyncRuntime {
                     .map_or(self.state.local_version, |s| s.version)
                     .checked_add(1)
                     .ok_or_else(|| blocked("Cloud revision exhausted"))?;
+                let (wire_document, gc_candidates) = self
+                    .prepare_wire_document_for_provider(
+                        provider.as_ref(),
+                        &outgoing,
+                        prior.as_ref(),
+                        key,
+                    )
+                    .await
+                    .inspect_err(|error| self.record_merge_failure(id, error))?;
+                let used_sharded = wire_document.get("syncDomains").is_some();
                 let wire = self.crypto.encrypt_cloud_document(
-                    &outgoing,
+                    &wire_document,
                     key,
                     EncryptMeta {
                         version,
@@ -207,11 +225,14 @@ impl SyncRuntime {
                     complete = false;
                     break;
                 };
-                if !same(&copy) {
+                if !same(&copy, used_sharded) {
                     canonical =
                         merge_convergent_sync_states(&canonical, &copy.state).map_err(blocked)?;
                     complete = false;
                     break;
+                }
+                if !gc_candidates.is_empty() {
+                    pending_gc.push((provider.clone(), gc_candidates));
                 }
                 verified.push((id.clone(), copy));
             }
@@ -280,6 +301,10 @@ impl SyncRuntime {
                 });
             }
             self.persist_replica_if_changed(&records, key, store_changed)?;
+            for (provider, gc_candidates) in pending_gc {
+                self.run_best_effort_gc(provider.as_ref(), &gc_candidates)
+                    .await;
+            }
             for (id, version) in changed {
                 self.record_history(&id, SyncHistoryAction::Merge, version, None, None);
             }

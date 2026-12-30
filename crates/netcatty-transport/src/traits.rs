@@ -422,6 +422,41 @@ pub trait CloudSyncService: Send + Sync {
     async fn push(&self, file: &SyncedFile) -> Result<String, TransportError>;
     async fn list(&self) -> Result<Vec<CloudSyncObjectInfo>, TransportError>;
     async fn delete(&self, resource_id: &str) -> Result<(), TransportError>;
+
+    /// Whether this provider supports auxiliary sibling objects alongside the primary vault
+    /// file (used for independent Config and content-addressed sharded AI Sessions sync).
+    fn supports_multi_object(&self) -> bool {
+        false
+    }
+
+    /// Fetch raw bytes of an auxiliary sibling object by safe relative key.
+    /// Returns `Ok(None)` when the object does not exist (`404`).
+    async fn get_object(&self, _relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        Err(TransportError::Unsupported(
+            "Multi-object storage is not supported by this provider".into(),
+        ))
+    }
+
+    /// Write raw bytes of an auxiliary sibling object by safe relative key.
+    async fn put_object(&self, _relative_key: &str, _bytes: &[u8]) -> Result<(), TransportError> {
+        Err(TransportError::Unsupported(
+            "Multi-object storage is not supported by this provider".into(),
+        ))
+    }
+
+    /// Delete an auxiliary sibling object by safe relative key (`404` is treated as `Ok(())`).
+    async fn delete_object(&self, _relative_key: &str) -> Result<(), TransportError> {
+        Err(TransportError::Unsupported(
+            "Multi-object storage is not supported by this provider".into(),
+        ))
+    }
+
+    /// List relative keys of auxiliary sibling objects matching `prefix`.
+    async fn list_objects(&self, _prefix: &str) -> Result<Vec<String>, TransportError> {
+        Err(TransportError::Unsupported(
+            "Multi-object storage is not supported by this provider".into(),
+        ))
+    }
 }
 
 /// Streaming LLM + tool-calling + MCP integration service for Catty AI.

@@ -333,6 +333,127 @@ impl CloudSyncService for S3SyncProvider {
         }
         Ok(())
     }
+
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        let (url, host, uri) = self.build_object_url(&key)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let headers = self.sign_sigv4("GET", &host, &uri, "", &[], &amz_date)?;
+        let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "S3 sibling GET failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = download(resp, IDLE).await?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        let (url, host, uri) = self.build_object_url(&key)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let mut headers = self.sign_sigv4("PUT", &host, &uri, "", bytes, &amz_date)?;
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let resp = send(
+            self.client.put(url).headers(headers),
+            Some(bytes.to_vec()),
+            IDLE,
+        )
+        .await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "S3 sibling PUT failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        self.delete(&key).await
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let (base_prefix, full_prefix) = sibling_object_prefix(&self.object_key, prefix)?;
+        let parsed = url::Url::parse(&self.endpoint)
+            .map_err(|e| TransportError::Protocol(format!("Invalid S3 endpoint: {e}")))?;
+        let base = parsed
+            .host_str()
+            .ok_or_else(|| TransportError::Protocol("S3 endpoint missing host".into()))?;
+        let dns_bucket = (3..=63).contains(&self.bucket.len())
+            && self
+                .bucket
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !self.bucket.starts_with('-')
+            && !self.bucket.ends_with('-');
+        let virtual_host = !self.force_path_style
+            && dns_bucket
+            && matches!(parsed.host(), Some(url::Host::Domain(_)));
+        let mut host = if virtual_host {
+            format!("{}.{base}", self.bucket)
+        } else {
+            base.to_owned()
+        };
+        if let Some(port) = parsed.port() {
+            host.push_str(&format!(":{port}"));
+        }
+        let mut uri = parsed.path().trim_end_matches('/').to_owned();
+        if !virtual_host {
+            uri.push('/');
+            uri.push_str(&s3_encode_path(&self.bucket));
+        }
+        if uri.is_empty() {
+            uri.push('/');
+        }
+        let canonical_query = format!(
+            "list-type=2&prefix={}",
+            encode_uri_component(&full_prefix)
+        );
+        let url = format!("{}://{host}{uri}?{canonical_query}", parsed.scheme());
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let headers = self.sign_sigv4("GET", &host, &uri, &canonical_query, &[], &amz_date)?;
+        let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "S3 ListObjectsV2 failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let xml = String::from_utf8_lossy(&download(resp, IDLE).await?).into_owned();
+        let mut out = Vec::new();
+        let mut rest = xml.as_str();
+        while let Some(start) = rest.find("<Key>") {
+            let after = &rest[start + 5..];
+            let Some(end) = after.find("</Key>") else {
+                break;
+            };
+            let key = &after[..end];
+            if let Some(rel) = key.strip_prefix(&base_prefix) {
+                if validate_relative_object_key(rel).is_ok() {
+                    out.push(rel.to_owned());
+                }
+            }
+            rest = &after[end + 6..];
+        }
+        Ok(out)
+    }
 }
 
 // ---------------------------------------------------------------------------

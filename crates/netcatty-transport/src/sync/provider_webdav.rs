@@ -705,6 +705,121 @@ impl CloudSyncService for WebDavSyncProvider {
         *self.cache.lock() = None;
         Ok(())
     }
+
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let path = sibling_object_path(&self.remote_path, relative_key)?;
+        let url = format!("{}/{}", self.base_url, path.trim_start_matches('/'));
+        let resp = self
+            .send(
+                self.client
+                    .get(&url)
+                    .header("Accept-Encoding", "identity")
+                    .header("Cache-Control", "no-cache"),
+            )
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling GET failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp.bytes().await.map_err(body_error)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(bytes.to_vec()))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        let path = sibling_object_path(&self.remote_path, relative_key)?;
+        let url = format!("{}/{}", self.base_url, path.trim_start_matches('/'));
+        let resp = self
+            .send(
+                self.client
+                    .put(&url)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(bytes.to_vec()),
+            )
+            .await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling PUT failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        let path = sibling_object_path(&self.remote_path, relative_key)?;
+        let url = format!("{}/{}", self.base_url, path.trim_start_matches('/'));
+        let resp = self.send(self.client.delete(url)).await?;
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling DELETE failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let (_base_prefix, _full_prefix) = sibling_object_prefix(&self.remote_path, prefix)?;
+        let (dir, stem) = sibling_stem(&self.remote_path);
+        let dir_url = match dir {
+            Some(d) => format!("{}/{}/", self.base_url, d.trim_matches('/')),
+            None => format!("{}/", self.base_url),
+        };
+        let method = Method::from_bytes(b"PROPFIND").unwrap();
+        let resp = self
+            .send(
+                self.client
+                    .request(method, &dir_url)
+                    .header("Depth", "1")
+                    .header("Accept", "application/xml,text/xml"),
+            )
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV PROPFIND list failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let xml = resp.text().await.map_err(body_error)?;
+        let stem_prefix = format!("{stem}.");
+        let match_prefix = format!("{stem_prefix}{prefix}");
+        let mut out = Vec::new();
+        let lower = xml.to_ascii_lowercase();
+        let mut offset = 0usize;
+        while let Some(rel_start) = lower[offset..].find("href>") {
+            let tag_open = offset + rel_start;
+            let content_start = tag_open + 5;
+            let Some(rel_end) = lower[content_start..].find("</") else {
+                break;
+            };
+            let href = xml[content_start..content_start + rel_end].trim();
+            let leaf = href.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            if leaf.starts_with(&match_prefix) {
+                if let Some(rel) = leaf.strip_prefix(&stem_prefix) {
+                    if validate_relative_object_key(rel).is_ok() && !out.iter().any(|x| x == rel) {
+                        out.push(rel.to_owned());
+                    }
+                }
+            }
+            offset = content_start + rel_end + 2;
+        }
+        Ok(out)
+    }
 }
 
 // ---------------------------------------------------------------------------
