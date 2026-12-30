@@ -77,8 +77,14 @@ fn probe_login_switches_key_and_password_without_reusing_another_secret() {
     click(&mut ui, "connection-password-input");
     ui.simulate_input("draft-password");
     click(&mut ui, "connection-auth-key-method");
+    ui.simulate_resize(gpui_kit::size(px(960.), px(600.)));
     click(&mut ui, "connection-auth-key-menu");
+    let card = ui.debug_bounds("terminal-connection-dialog").unwrap();
+    let submit = ui.debug_bounds("connection-auth-continue").unwrap();
+    assert!(card.top() >= px(0.) && card.bottom() <= px(600.), "{card:?}");
+    assert!(submit.bottom() <= card.bottom(), "{submit:?}");
     click(&mut ui, "connection-auth-key-signed");
+    ui.simulate_resize(gpui_kit::size(px(1300.), px(1000.)));
     assert_eq!(
         state(&mut ui),
         (TerminalAuthMethod::Certificate, "remembered".into(), false)
