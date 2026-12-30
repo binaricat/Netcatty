@@ -44,9 +44,18 @@ impl Mirror {
             vault,
             &self.id,
             &self.credentials,
-            display,
+            display.clone(),
             Some(&self.connection.credential_slot),
-        )
+        )?;
+        // Refresh the in-memory Connection (including its newly derived credential_slot,
+        // last_version, and last_sync_ms) so a follow-up OAuth catch-up round can safely
+        // verify this mirror again without submitting a stale credential slot.
+        if let Some(updated) = cloud_connections::list(settings).remove(&self.id) {
+            self.connection = updated;
+        } else {
+            self.connection = display;
+        }
+        Ok(())
     }
     fn rebuild_provider(&mut self) -> Result<(), DomainError> {
         self.provider = build_mirror_provider(&self.id, &self.credentials)?;
