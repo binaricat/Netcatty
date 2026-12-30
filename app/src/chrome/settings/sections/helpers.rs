@@ -397,9 +397,10 @@ pub(in crate::chrome::settings) fn render_settings_select(
                             options,
                             &ui,
                         )
-                        .when(view.state.sync_provider_dialog.is_some() || view.state.mcp_dialog.is_some() || view.agent_dialog.is_some() || (id.starts_with("pset-") && view.plugin_preferences.is_some()), |popover| popover.in_dialog())
+                        .when(view.state.sync_provider_dialog.is_some() || view.state.mcp_dialog.is_some() || (id.starts_with("pset-") && view.plugin_preferences.is_some()), |popover| popover.in_dialog())
                         .selected(current)
                         .settings_style()
+                        .when(view.agent_dialog.is_some(), |popover| popover.in_dialog())
                         .min_w(min_width.max(192.0))
                         .max_h(320.0)
                         .active_index(Some(view.select_active))
