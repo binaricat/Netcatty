@@ -65,6 +65,12 @@ pub(in crate::chrome::settings) fn picker_search_key(
     }
     if view.state.ai_sub_tab == AiSubTab::Providers && with_ai_store(cx.entity_id(), |s| s.editor.is_some()) {
         if event.keystroke.key == "escape" && view.open_select_id.is_none() {
+            use gpui_kit::component::WindowExt as _;
+            if window.focused_input(cx).is_some_and(|field| {
+                field.as_input().is_some_and(|input| input.read(cx).is_composing())
+            }) {
+                return true;
+            }
             let nested = with_ai_store(cx.entity_id(), |s| {
                 let editor = s.editor.as_mut().unwrap();
                 if editor.discovery.is_open {

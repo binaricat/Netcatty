@@ -77,6 +77,8 @@ fn settings_provider_icon_selection_upload_save_and_reopen() {
 
 #[::core::prelude::v1::test]
 fn short_window_ai_provider_dialog_scrolls_to_custom_provider() {
+    use gpui_kit::EntityInputHandler;
+
     let dir = tempfile::tempdir().unwrap();
     let (app, shell, mut main) = window(dir.path());
     let handle = main.update(|w, cx| shell.update(cx, |s, cx| {
@@ -126,6 +128,18 @@ fn short_window_ai_provider_dialog_scrolls_to_custom_provider() {
     ui.update(|w,cx| w.render_frame(cx));
     assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
     ui.simulate_input("Discard draft");
+    let name = ui.update(|w, cx| {
+        let field = UiInputRegistry::input(w.window_handle().window_id(), "settings.ai.provider.name", cx).unwrap();
+        field.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "zh", Some(2..2), w, cx);
+            assert!(input.is_composing());
+        });
+        field
+    });
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
+    ui.update(|w, cx| name.update(cx, |input, cx| input.unmark_text(w, cx)));
     ui.simulate_keystrokes("escape");
     ui.run_until_parked();
     assert!(ui.debug_bounds("ai-provider-save").is_none());
