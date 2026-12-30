@@ -90,6 +90,21 @@ fn mosh_terminal_resolves_ssh_config_and_projects_browser_route() {
             s.host_browsers.current = Some(owner.clone());
 
             session.update(cx, |sess, _| {
+                sess.status = netcatty_terminal::SessionStatus::Connected;
+            });
+            s.host_browsers.routed_webview = Some(false);
+            s.project_browser_route(cx);
+            assert_eq!(s.side_panel_state.browser.route, BrowserRouteStatus::Unsupported);
+            for action in [
+                SidePanelAction::BrowserNavigateUrl("http://localhost:8080".into()),
+                SidePanelAction::BrowserOpenBookmark("https://example.org".into()),
+            ] {
+                assert!(s.handle_live_browser_action(&action, w, cx));
+                assert!(s.side_panel_state.browser.status_notice.is_none());
+                assert!(s.side_panel_state.browser.url.is_empty());
+            }
+            s.host_browsers.routed_webview = Some(true);
+            session.update(cx, |sess, _| {
                 sess.status = netcatty_terminal::SessionStatus::Connecting;
             });
             s.project_browser_route(cx);

@@ -2938,6 +2938,7 @@
   "terminal.toolbar.openSftp": "فتح SFTP",
   "terminal.browser.title": "المتصفح",
   "terminal.browser.sshOnly": "ركّز على طرفية SSH لفتح المتصفح الخاص بها.",
+  "terminal.browser.unsupportedPlatform": "المتصفح المدمج غير متاح. تتطلب هذه الجلسة {runtime}.",
   "terminal.browser.open": "فتح المتصفح",
   "terminal.toolbar.availableAfterConnect": "متاح بعد الاتصال",
   "terminal.toolbar.sendYmodem": "إرسال عبر YMODEM",

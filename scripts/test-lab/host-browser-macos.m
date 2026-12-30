@@ -351,7 +351,16 @@ int main(int argc, char **argv) {
         netcatty_webview_bind_host_view(h,(__bridge void *)b.contentView);
         require(c.webView.window==b && ![a.contentView.subviews containsObject:c.webView],@"explicit owner change");
         require(NSEqualRects(c.webView.frame,NSMakeRect(40,220,300,200)),@"owner rebind recalculates AppKit frame");
-        netcatty_webview_set_frame(h,19,24,350,180);
+        // Resizing must change the CSS viewport, not scale or clip the old page.
+        page_value(c.webView, @"window.onresize=()=>window.lastWidth=innerWidth; window.initialDpr=devicePixelRatio");
+        for (NSNumber *width in @[@540, @350]) {
+            netcatty_webview_set_frame(h,19,24,width.doubleValue,180);
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+            while ([page_value(c.webView, @"String(window.lastWidth)") integerValue] != width.integerValue && deadline.timeIntervalSinceNow > 0)
+                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+            NSString *layout = page_value(c.webView, @"[window.lastWidth, matchMedia('(max-width: 420px)').matches, devicePixelRatio===initialDpr].join(',')");
+            require([layout isEqualToString:width.integerValue == 540 ? @"540,false,true" : @"350,true,true"], layout);
+        }
         require(NSEqualRects(c.webView.frame,NSMakeRect(19,246,350,180)),@"second frame");
         test_browser_shortcuts(h);
         // Commit the enlarged document before scrolling. WebKit can clamp a

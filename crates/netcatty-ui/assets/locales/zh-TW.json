@@ -4696,6 +4696,7 @@
   "terminal.browser.scope": "顯示範圍",
   "terminal.browser.selectColor": "使用 {color}",
   "terminal.browser.sshOnly": "請聚焦 SSH 終端以開啟瀏覽器。",
+  "terminal.browser.unsupportedPlatform": "內建瀏覽器無法使用。目前的工作階段需要 {runtime}。",
   "terminal.browser.stop": "停止",
   "terminal.browser.text": "文字",
   "terminal.browser.title": "瀏覽器",

@@ -252,7 +252,7 @@ pub struct BrowserTabItem {
 }
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum BrowserRouteStatus {Connecting,Connected,Disconnected,Unsupported}
+pub enum BrowserRouteStatus {Connecting,Connected,Disconnected,Unsupported,NeedsSession}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum BookmarkIconChoice { #[default] Website, Text, Image }

@@ -4696,6 +4696,7 @@
   "terminal.browser.scope": "Показывать на",
   "terminal.browser.selectColor": "Выбрать {color}",
   "terminal.browser.sshOnly": "Выберите SSH-терминал, чтобы открыть его браузер.",
+  "terminal.browser.unsupportedPlatform": "Встроенный браузер недоступен. Для этого сеанса требуется {runtime}.",
   "terminal.browser.stop": "Остановить",
   "terminal.browser.text": "Текст",
   "terminal.browser.title": "Браузер",

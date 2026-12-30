@@ -4696,6 +4696,7 @@
   "terminal.browser.scope": "Show on",
   "terminal.browser.selectColor": "Use {color}",
   "terminal.browser.sshOnly": "Focus an SSH terminal to open its browser.",
+  "terminal.browser.unsupportedPlatform": "The embedded browser is unavailable. This session requires {runtime}.",
   "terminal.browser.stop": "Stop",
   "terminal.browser.text": "Text",
   "terminal.browser.title": "Browser",
