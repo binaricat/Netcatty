@@ -110,6 +110,36 @@ fn arm(
 }
 
 #[::core::prelude::v1::test]
+fn sudo_assist_checks_the_original_command_row_when_echo_arrives_after_enter() {
+    for (echo, visible) in [
+        ("sudo su", true),
+        ("su", false),
+        ("", false),
+        ("echo sudo su", false),
+        ("sudo su\r\nroot@lab:~# ", false),
+    ] {
+        with_window(|ui, view, session, sink| {
+            arm(ui, &view, &session, false, false);
+            ui.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.observe_password_command(&EncodedKeyAction::Interrupt, cx);
+                    session.read(cx).engine.feed_bytes(b"\r\ndemo@lab:~$ ");
+                    v.observe_manual_password_text(b"sudo su", cx);
+                    v.observe_manual_password_text(b"\r", cx);
+                });
+                w.render_frame(cx);
+                session.read(cx).engine.feed_bytes(
+                    format!("{echo}\r\n[sudo] password for demo: ").as_bytes(),
+                );
+                w.render_frame(cx);
+            });
+            assert_eq!(ui.debug_bounds("terminal-password-assist").is_some(), visible, "{echo}");
+            assert!(sink.written_utf8().is_empty());
+        });
+    }
+}
+
+#[::core::prelude::v1::test]
 fn held_enter_is_not_password_confirmation() {
     for picker in [false, true] {
         with_window(|ui, view, session, sink| {
