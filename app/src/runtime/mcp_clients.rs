@@ -293,6 +293,23 @@ impl Setup {
         let output = format!("{}\n{}", result.stdout, result.stderr);
         if !result.success {
             let text = output.trim().to_ascii_lowercase();
+            // Claude Code 2.1 appends either a hint or the other configured names.
+            if let Some(detail) = text.strip_prefix("no mcp server named \"netcatty-external\". ") {
+                if detail == "run `claude mcp add` to add one."
+                    || detail
+                        .strip_prefix("configured servers: ")
+                        .is_some_and(|names| {
+                            names.split(',').all(|name| {
+                                let name = name.trim();
+                                !name.is_empty()
+                                    && name != NAME
+                                    && !name.contains(char::is_whitespace)
+                            }) && !names.contains(['\r', '\n'])
+                        })
+                {
+                    return Status::Ready;
+                }
+            }
             for prefix in ["no mcp server found with name:", "no mcp server named"] {
                 if let Some(rest) = text.strip_prefix(prefix) {
                     if matches!(
@@ -468,6 +485,34 @@ async fn run(cli: &Path, args: &[&str]) -> Result<Output, Status> {
 #[cfg(all(test, unix))]
 #[path = "mcp_clients_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn claude_missing_server_requires_an_unambiguous_diagnostic() {
+    let setup = Setup {
+        executable: String::new(),
+        profile: String::new(),
+    };
+    for (detail, expected) in [
+        ("Configured servers: sentinel, another", Status::Ready),
+        ("Run `claude mcp add` to add one.", Status::Ready),
+        (
+            "Configured servers: other, netcatty-external",
+            Status::Error,
+        ),
+        ("Configured servers: sentinel\nerror", Status::Error),
+        ("Unknown error", Status::Error),
+    ] {
+        assert_eq!(
+            setup.claude(Output {
+                success: false,
+                stdout: String::new(),
+                stderr: format!("No MCP server named \"{NAME}\". {detail}\r\n"),
+            }),
+            expected
+        );
+    }
+}
 
 #[cfg(all(test, windows))]
 #[tokio::test]
