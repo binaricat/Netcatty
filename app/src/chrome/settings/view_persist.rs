@@ -216,11 +216,6 @@ impl SettingsWindowView {
             .iter()
             .map(|a| json!({ "extension": a.extension, "opener": a.opener }))
             .collect();
-        let external_agents: Vec<Value> = state
-            .ai_external_agents
-            .iter()
-            .filter_map(ExternalAgentConfig::to_stored)
-            .collect();
         let mcp_servers: Vec<Value> = state
             .ai_mcp_servers
             .iter()
@@ -452,10 +447,10 @@ impl SettingsWindowView {
                 .insert("toolOutputMaxChars".to_string(), json!(ai_output_cap));
             s.ai.extras
                 .insert("autoLlmTitle".to_string(), Value::Bool(ai_auto_title));
+            // Probes and agent editors save their own rows. The desktop read projection
+            // intentionally omits launch details and cannot round-trip those records.
             s.ai.extras
                 .insert("defaultAgentId".to_string(), Value::String(ai_default_agent));
-            s.ai.extras
-                .insert("externalAgents".to_string(), Value::Array(external_agents));
             s.ai.extras
                 .insert("mcpServers".to_string(), Value::Array(mcp_servers));
 
