@@ -380,6 +380,8 @@ impl SettingsWindowView {
             local_backups_loaded: false,
             backup_controls: tab_sync::BackupControls::new(cx),
             ai_agent_probe_seen: 0,
+            agent_dialog: None,
+            agent_close: cx.focus_handle().tab_stop(true),
             pending_plugin_ids: Default::default(),
             titlebar_drag_pending: Rc::new(Cell::new(false)),
             system_auth_provider: crate::shell::app_lock_system_auth::default_system_auth_provider(),

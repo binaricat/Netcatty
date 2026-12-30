@@ -71,6 +71,15 @@ fn settings_ai_search_jumps_scroll_and_open_approval_alerts() {
             ui.read(|cx| view.read(cx).highlighted_anchor_id),
             Some(target)
         );
+        if let Some(key @ ("codex" | "claude" | "copilot" | "cursor" | "codebuddy")) = target.strip_prefix("ai-") {
+            let dialog = Box::leak(format!("ai-agent-dialog-{key}").into_boxed_str());
+            assert!(ui.debug_bounds(dialog).is_some());
+            ui.simulate_keystrokes("escape");
+            wait(&mut ui, "close agent dialog", |ui| ui.debug_bounds(dialog).is_none());
+            ui.simulate_keystrokes("enter");
+            wait(&mut ui, "reopen from focused row", |ui| ui.debug_bounds(dialog).is_some());
+            ui.simulate_keystrokes("escape");
+        }
         if target == "ai-external-mcp-client-configuration" {
             super::ui_test_support::click(&mut ui, "ai-configure-clients-btn");
             wait(&mut ui, "client dialog", |ui| {

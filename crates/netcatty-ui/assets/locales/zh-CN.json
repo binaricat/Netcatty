@@ -24,6 +24,8 @@
   "ai.agentQuestions.title": "允许 Agent 主动提问",
   "ai.agentSettings": "Agent 设置",
   "ai.agents": "Agent",
+  "ai.agents.checkSave": "检测并保存",
+  "ai.agents.external": "外部 Agent",
   "ai.agy.check": "检查",
   "ai.agy.customPathPlaceholder": "例如 /usr/local/bin/agy",
   "ai.agy.description": "Beta 测试中：通过官方 Agent Client Protocol（agy acp --stdio）接入 Google Antigravity CLI。当前支持程度有限且未经充分测试，使用请自担风险。请在终端完成 agy 登录后再作为外部编程 Agent 使用。",

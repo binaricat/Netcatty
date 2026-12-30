@@ -3966,6 +3966,8 @@
   "ai.description": "تكوين مزوِّدي الذكاء الاصطناعي والوكلاء وإعدادات الأمان",
   "ai.providers": "المزوِّدون",
   "ai.agents": "الوكلاء",
+  "ai.agents.checkSave": "تحقق واحفظ",
+  "ai.agents.external": "الوكلاء الخارجيون",
   "ai.providers.empty": "لم يتم تكوين أي مزوِّدين. أضف مزوِّدًا للبدء.",
   "ai.providers.add": "إضافة مزوِّد",
   "ai.providers.modal.title": "إضافة مزوِّد ذكاء اصطناعي",

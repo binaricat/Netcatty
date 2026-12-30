@@ -3,7 +3,7 @@ use super::*;
 use crate::chrome::side_panel::ai_chat::agent_discovery;
 use netcatty_domain::cli_runtime::{CodexRuntime,GrokRuntime};
 
-pub(super) const AGENT_CARD_ORDER: [&str; 9] = [
+pub(in crate::chrome::settings) const AGENT_CARD_ORDER: [&str; 9] = [
     "codex",
     "claude",
     "copilot",
@@ -327,7 +327,24 @@ fn codex_runtime_persists_without_overwriting_agent_changes() {
     assert_eq!(persist_agent_runtime(&mut sr, &saved, "codexRuntime", "sdk").unwrap()["codexRuntime"], "sdk");
 }
 
-pub(super) fn render_agent_card(
+impl SettingsWindowView {
+    pub(in crate::chrome::settings) fn open_agent_dialog(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_select_id = None;
+        self.agent_dialog = Some(key);
+        window.focus(&self.agent_close, cx);
+        cx.notify();
+    }
+
+    pub(in crate::chrome::settings) fn close_agent_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.agent_dialog.take() {
+            self.open_select_id = None;
+            window.focus(&self.select_trigger(&format!("ai-agent-row-{key}"), cx), cx);
+            cx.notify();
+        }
+    }
+}
+
+fn render_agent_details(
     view: &SettingsWindowView,
     idx: usize,
     window: &mut Window,
@@ -339,12 +356,8 @@ pub(super) fn render_agent_card(
     let key = agent.managed_key();
     let labels = crate::chrome::i18n::Messages::current(cx);
     let copy = |suffix: &str| labels.lookup(&format!("ai.{key}.{suffix}")).unwrap_or("");
-    let title = if key == "codex" { labels.text("ai.codex") }
-        else if key=="codebuddy" && agent_discovery::workbuddy(&agent.cli_path) {"WorkBuddy (CodeBuddy CLI)"}
-        else if key=="codebuddy" {"CodeBuddy / WorkBuddy"}
-        else { copy("title") };
     if key == "cursor" {
-        return super::cursor::render(view, cx).at_setting("ai-cursor", view, cx);
+        return super::cursor::render(view, cx);
     }
     let path_key = format!("settings.ai.agent.{key}.path");
     let input_owner = window.window_handle().window_id();
@@ -398,11 +411,6 @@ pub(super) fn render_agent_card(
     let mut card = div()
         .w_full()
         .debug_selector(|| format!("ai-agent-card-{key}"))
-        .rounded(px(netcatty_ui::tokens::RADIUS_LG))
-        .border_1()
-        .border_color(tokens.border)
-        .bg(tokens.card)
-        .p(px(16.0))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -525,8 +533,9 @@ pub(super) fn render_agent_card(
                     .font_size(px(14.))
                     .gap_px(px(6.))
                     .icon(IconName::RefreshCw)
-                    .icon_size(px(14.)).label(copy("check"))
-                    .disabled(empty)
+                    .icon_size(px(14.))
+                    .label(if pending && !empty { labels.text("ai.agents.checkSave") } else { copy("check") })
+                    .disabled(empty && pending)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let typed = UiInputRegistry::value(input_owner, &key_check, &*cx)
                             .trim()
@@ -546,7 +555,7 @@ pub(super) fn render_agent_card(
                     .gap_px(px(6.))
                     .icon(IconName::RotateCcw)
                     .icon_size(px(14.)).label(copy("resetPath"))
-                    .disabled(empty)
+                    .disabled(empty && !pending)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         UiInputRegistry::set_value(&key_reset, "", window, &mut *cx);
                         probe_agent_command(this, &id_reset, String::new(), 0, cx);
@@ -596,38 +605,11 @@ pub(super) fn render_agent_card(
             "opencode" => netcatty_domain::cli_runtime::opencode_questions_visible(found, Some(&agent.cli_version)),
             _ => false,
         };
-    let section = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(netcatty_ui::agent_icon::plain(
-                            netcatty_domain::agent_icon::resolve(
-                                key,
-                                &agent.name,
-                                &agent.cli_path,
-                                "",
-                                false,
-                            ),
-                            20.,
-                            tokens.muted_foreground.alpha(0.9),
-                        ))
-                        .child(section_header(&tokens, title).min_h(px(32.))),
-                )
-        )
+        .gap(px(12.0))
         .child(card)
         .when(show_questions, |section| {
             let labels = crate::chrome::i18n::Messages::current(cx);
@@ -654,15 +636,7 @@ pub(super) fn render_agent_card(
                 &tokens, labels.text("ai.agentQuestions.title"),
                 Some(labels.text(if key == "codex" { "ai.agentQuestions.codexDescription" } else { "ai.agentQuestions.description" })), toggle,
             )]))
-        });
-    match key {
-        "codex" => section.at_setting("ai-codex", view, cx),
-        "claude" => section.at_setting("ai-claude", view, cx),
-        "copilot" => section.at_setting("ai-copilot", view, cx),
-        "agy" => section.at_setting("ai-agy", view, cx),
-        "codebuddy" => section.at_setting("ai-codebuddy", view, cx),
-        _ => section.into_any_element(),
-    }
+        }).into_any_element()
 }
 
 pub(super) fn render_agents_subtab(
@@ -693,50 +667,90 @@ pub(super) fn render_agents_subtab(
     let selected = options.iter().find(|option| option.value.as_ref() == view.state.ai_default_agent)
         .unwrap_or(&options[0]).clone();
 
-    let agent_sections: Vec<AnyElement> = AGENT_CARD_ORDER
-        .iter()
-        .filter_map(|id| {
-            view.state
-                .ai_external_agents
-                .iter()
-                .position(|agent| agent.managed_key() == *id)
-        })
-        .map(|idx| render_agent_card(view, idx, window, cx))
-        .collect();
+    let disabled = options.len() == 1;
+    let ui = to_ui_tokens(&tokens);
+    let mut rows = Vec::new();
+    let mut dialog = None;
+    for key in AGENT_CARD_ORDER {
+        let Some((idx, agent)) = view.state.ai_external_agents.iter().enumerate()
+            .find(|(_, agent)| agent.managed_key() == key) else { continue };
+        let title = match key {
+            "codex" => messages.text("ai.codex"),
+            "codebuddy" if agent_discovery::workbuddy(&agent.cli_path) => "WorkBuddy (CodeBuddy CLI)",
+            "codebuddy" => "CodeBuddy / WorkBuddy",
+            _ => messages.lookup(&format!("ai.{key}.title")).unwrap_or(key),
+        };
+        let icon = || netcatty_ui::agent_icon::plain(
+            netcatty_domain::agent_icon::resolve(key, &agent.name, &agent.cli_path, "", false),
+            18., tokens.muted_foreground,
+        );
+        let state = cli_card_status_state(&agent.detected_status);
+        let available = state == CliCardStatusState::Ready && agent.source.as_ref().is_some_and(AiSettings::agent_available);
+        let status = match state {
+            CliCardStatusState::Detecting => messages.text("ai.codex.detecting"),
+            CliCardStatusState::Ready if available => messages.text("ai.cursor.detected"),
+            CliCardStatusState::Missing if agent.detected_status == "Not found" => messages.text("ai.codex.notFound"),
+            _ => messages.text("ai.defaultAgent.unavailable"),
+        };
+        let id = format!("ai-agent-row-{key}");
+        let focus = view.select_trigger(&id, cx);
+        let row = div().id(SharedString::from(id)).debug_selector(move || format!("ai-agent-row-{key}"))
+            .track_focus(&focus).role(Role::Button).aria_label(format!("{title}, {status}"))
+            .w_full().min_h(px(42.)).flex().items_center().gap(px(10.)).cursor_pointer()
+            .hover(move |s| s.bg(ui.subtle_hover())).focus_visible(move |s| s.bg(ui.muted))
+            .child(icon())
+            .child(div().flex_1().min_w_0().text_size(px(14.)).child(title))
+            .when(available, |row| row.child(div().size(px(6.)).rounded_full().bg(ui.green())))
+            .child(div().text_size(px(12.)).text_color(tokens.muted_foreground).child(status))
+            .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(tokens.muted_foreground))
+            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    v.open_agent_dialog(key, w, cx);
+                }
+            }))
+            .on_click(cx.listener(move |v, _, w, cx| v.open_agent_dialog(key, w, cx)));
+        rows.push(match view.settings_focus.active {
+            Some(anchor) if anchor.strip_prefix("ai-") == Some(key) => row.at_setting(anchor, view, cx),
+            _ => row.into_any_element(),
+        });
+        if view.agent_dialog == Some(key) {
+            let body = window.use_keyed_state("agent-dialog-body", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            dialog = Some(NcDialog::new(SharedString::from(format!("ai-agent-dialog-{key}")), title, &ui)
+                .width(640.).title_prefix(icon()).scroll_within_viewport(32.)
+                .content_padding(4., 20., 20., 20.)
+                .dismiss_on_escape(false)
+                .confirm_keyboard(&view.agent_close, cx.listener({
+                    let body = body.clone();
+                    move |v, e: &KeyDownEvent, w, cx| {
+                        if v.open_select_id.is_some() { return; }
+                        if e.keystroke.key == "tab" {
+                            if e.keystroke.modifiers.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
+                            if !body.contains_focused(w, cx) { w.focus(&v.agent_close, cx); }
+                        } else if v.agent_close.is_focused(w) && matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
+                            v.close_agent_dialog(w, cx);
+                        } else { return; }
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_close(cx.listener(|v, _, w, cx| v.close_agent_dialog(w, cx)))
+                .child(div().debug_selector(|| "ai-agent-details".into()).track_focus(&body)
+                    .child(render_agent_details(view, idx, window, cx))));
+        }
+    }
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(24.0))
-        .child(div().flex().justify_end().child(
-            NcButton::new("ai-agent-rescan-settings", &to_ui_tokens(&tokens))
-                .variant(NcButtonVariant::Outline)
-                .size(NcButtonSize::Sm)
-                .icon(IconName::RefreshCw)
-                .label(messages.text("ai.chat.rescan"))
-                .on_click(cx.listener(|view,_,_,cx| {
-                    let targets:Vec<_>=view.state.ai_external_agents.iter()
-                        .filter(|a| AGENT_CARD_ORDER.contains(&a.managed_key()))
-                        .map(|a|(a.id.clone(),a.custom_path().to_owned())).collect();
-                    for (id,custom) in targets {
-                        // Never run unsaved text or clear a pending Electron path draft.
-                        probe_agent_command(view,&id,custom,1,cx);
-                    }
-                }))
-        ))
-        .children(agent_sections)
-        .when(options.len() == 1, |el| el.child(
-            div().h(px(1.)).at_setting("ai-default-agent", view, cx)
-        ))
-        .when(options.len() > 1, |el| el.child(section_block(
-            &tokens,
-            messages.text("ai.defaultAgent"),
-            setting_card(
+        .gap(px(16.0))
+        .child(setting_card(
                 &tokens,
                 vec![setting_row(
                     &tokens,
-                    messages.text("ai.defaultAgent.description"),
+                    messages.text("ai.defaultAgent"),
                     None,
                     render_settings_select(
                         "ai-default-agent",
@@ -745,7 +759,7 @@ pub(super) fn render_agents_subtab(
                         selected.value,
                         selected.label,
                         options,
-                        SelectLayout::Fixed { width: 256., disabled: false },
+                        SelectLayout::Fixed { width: 224., disabled },
                         None,
                         |this, chosen, _, cx| {
                             this.state.ai_default_agent = chosen.to_string();
@@ -754,8 +768,9 @@ pub(super) fn render_agents_subtab(
                         cx,
                     ),
                 ).at_setting("ai-default-agent", view, cx)],
-            ),
-        )))
+            ))
+        .child(section_block(&tokens, messages.text("ai.agents.external"), setting_card(&tokens, rows)))
+        .children(dialog)
 }
 
 #[cfg(test)]
@@ -766,18 +781,30 @@ impl SettingsWindowView {
         for agent in &mut self.state.ai_external_agents {
             agent.probe_request = 1;
             agent.detected_status = "Not found".into();
+            agent.enabled = false;
+            agent.source = None;
+            agent.cli_path = agent.id.clone();
+            if page == "agents-list" && matches!(agent.managed_key(), "codex" | "claude") {
+                let key = agent.managed_key().to_owned();
+                agent.enabled = true;
+                agent.cli_path = format!("/opt/fixture/{key}");
+                agent.detected_status = format!("Detected · {}", agent.cli_path);
+                agent.source = Some(json!({"id":format!("discovered_{key}"), "enabled":true,
+                    "sdkBackend":key, "command":agent.cli_path, "commandSource":"auto"}));
+            }
             if agent.managed_key()=="cursor"{
                 agent.source=Some(json!({"id":"discovered_cursor","cursorAuthMode":if page=="agents-cli"{"cli-login"}else{"api-key"}}));
             }
         }
-        if page.starts_with("codex"){super::codex_auth::capture(self,page=="codex-questions");}
-        let offset = if page == "agents-claude" {
-            self.capture_claude();
-            -295.
-        } else if page=="agents-list" { -525. }
-        else if matches!(page,"agents-cursor"|"agents-cli") { -925. }
-        else { 0. };
-        self.settings_focus.scroll.set_offset(point(px(0.), px(offset)));
+        if page.starts_with("codex") {
+            super::codex_auth::capture(self, page == "codex-questions");
+        }
+        self.agent_dialog = match page {
+            "agents-claude" => { self.capture_claude(); Some("claude") }
+            "agents-cursor" | "agents-cli" => Some("cursor"),
+            "codex" | "codex-questions" => Some("codex"),
+            _ => None,
+        };
     }
 }
 

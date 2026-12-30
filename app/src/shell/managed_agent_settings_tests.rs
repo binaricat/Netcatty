@@ -80,6 +80,14 @@ fn settle(ui: &mut VisualTestContext, view: &Entity<SettingsWindowView>) {
     }
 }
 
+fn open_agent(ui: &mut VisualTestContext, row: &'static str) {
+    if ui.debug_bounds("ai-agent-details").is_some() {
+        ui.simulate_keystrokes("escape");
+    }
+    scroll_click(ui, row);
+    assert!(ui.debug_bounds("ai-agent-details").is_some());
+}
+
 fn saved(root: &Path) -> serde_json::Value {
     SettingsRuntime::open_in_dir(root.to_owned())
         .unwrap()
@@ -128,7 +136,7 @@ fn managed_agent_settings_validate_all_nine_with_isolated_commands() {
                 "fixture 1.2.3"
             }
         );
-        let selector = Box::leak(format!("ai-agent-card-{key}").into_boxed_str());
+        let selector = Box::leak(format!("ai-agent-row-{key}").into_boxed_str());
         assert!(ui.debug_bounds(selector).is_some());
     }
     scroll_click(&mut ui, "ai-default-agent");
@@ -153,6 +161,7 @@ fn managed_agent_settings_validate_all_nine_with_isolated_commands() {
     scroll_click(&mut reopened, "ai-default-agent");
     super::ui_test_support::click(&mut reopened, "ai-default-agent-popover-option-0");
     assert_eq!(read_default(), "catty");
+    open_agent(&mut reopened, "ai-agent-row-mimo");
     assert!(reopened.debug_bounds("ai-agent-check-mimo").is_some());
     assert!(reopened.debug_bounds("ai-agent-reset-cursor").is_none());
 }
@@ -172,6 +181,20 @@ fn managed_agent_settings_manual_failure_preserves_saved_command_and_reset_redis
             .iter()
             .all(|agent| agent.detected_status == "Not found")
     }));
+    assert!(ui.debug_bounds("ai-default-agent").is_some());
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    ui.update(|w, cx| {
+        UiInputRegistry::set_value("settings.ai.agent.copilot.path", custom.to_str().unwrap(), w, cx);
+        UiInputRegistry::focus("settings.ai.agent.copilot.path", w, cx);
+    });
+    open_agent(&mut ui, "ai-agent-row-claude");
+    let reopened = SettingsRuntime::open_in_dir(dir.path().to_owned()).unwrap();
+    assert!(reopened.settings().ai.extras.get("externalAgents").is_none_or(|rows| rows == &serde_json::json!([])));
+    drop(reopened);
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    ui.update(|w, cx| {
+        assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), "settings.ai.agent.copilot.path", cx), custom.to_str().unwrap());
+    });
     let check = |ui: &mut VisualTestContext, path: &Path| {
         ui.update(|w, cx| {
             UiInputRegistry::set_value(
@@ -238,6 +261,7 @@ fn managed_agent_settings_codex_questions_are_opt_in_and_survive_reprobe() {
     };
     let (mut ui, view) = agents_ui(dir.path());
     settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codex");
     assert!(ui.debug_bounds("ai-codex-native-questions").is_none());
     scroll_click(&mut ui, "ai-codex-app-server");
     assert_eq!(read()["codexRuntime"], "app-server");
@@ -246,6 +270,7 @@ fn managed_agent_settings_codex_questions_are_opt_in_and_survive_reprobe() {
     assert_eq!(read()["allowNativeUserQuestions"], true);
     let (mut reopened, view) = agents_ui(dir.path());
     settle(&mut reopened, &view);
+    open_agent(&mut reopened, "ai-agent-row-codex");
     assert_eq!(read()["allowNativeUserQuestions"], true);
     scroll_click(&mut reopened, "ai-codex-native-questions");
     assert_eq!(read()["allowNativeUserQuestions"], false);
@@ -267,6 +292,7 @@ fn claude_config_card_keeps_drafts_and_uses_only_local_values() {
     settle(&mut ui, &view);
     let launch = || for_launch(Some(root), "discovered_claude", claude.to_str().unwrap());
     assert!(launch().unwrap().1.is_none());
+    open_agent(&mut ui, "ai-agent-row-claude");
     scroll_click(&mut ui, "ai-claude-config-toggle");
     let edit = |ui: &mut VisualTestContext, key, value: &str| {
         ui.update(|w, _| w.activate_window());
@@ -300,6 +326,7 @@ fn claude_config_card_keeps_drafts_and_uses_only_local_values() {
     assert!(!saved(root).to_string().contains("fixture-secret"));
     let (mut reopened, view) = agents_ui(root);
     settle(&mut reopened, &view);
+    open_agent(&mut reopened, "ai-agent-row-claude");
     assert_eq!(launch().unwrap().1, Some(profile));
     assert_eq!(
         reopened.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), env, cx)),
@@ -337,6 +364,7 @@ fn managed_agent_settings_cursor_isolates_cli_and_key_and_checks_binding() {
     let read=||saved(dir.path()).as_array().unwrap().iter().find(|row|row["id"]=="discovered_cursor").unwrap().clone();
     let key = |exe:&Path| for_launch(Some(dir.path()),"discovered_cursor",exe.to_str().unwrap(),&["acp".into()]);
     assert_eq!(read()["available"],false);
+    open_agent(&mut ui, "ai-agent-row-cursor");
     scroll_click(&mut ui,"ai-cursor-key");
     ui.simulate_input("fixture-mode-key");
     scroll_click(&mut ui,"ai-cursor-save");
@@ -349,6 +377,7 @@ fn managed_agent_settings_cursor_isolates_cli_and_key_and_checks_binding() {
     assert_eq!(read()["available"],false);
     let (mut other, other_view) = agents_ui(dir.path());
     settle(&mut other,&other_view);
+    open_agent(&mut other, "ai-agent-row-cursor");
     scroll_click(&mut other,"ai-cursor-api");
     assert_eq!(read()["available"],true);
     assert_eq!(key(&path).unwrap().key,"fixture-mode-key");
@@ -370,13 +399,17 @@ fn managed_agent_settings_native_questions_follow_backend_and_version() {
     for key in ["opencode","codebuddy"] {write_cli(&bin.join(key),r#"echo "fixture 1.2.3""#);}
     let (mut ui,view)=agents_ui(root.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-opencode");
     scroll_click(&mut ui,"ai-opencode-native-questions");
+    open_agent(&mut ui, "ai-agent-row-codebuddy");
     scroll_click(&mut ui,"ai-codebuddy-native-questions");
     assert_eq!(saved(root.path()).as_array().unwrap().iter().filter(|r|r["allowNativeUserQuestions"]==true).count(),2);
     write_cli(&bin.join("opencode"),r#"echo "fixture 2.0.1""#);
     let (mut other,view)=agents_ui(root.path());
     settle(&mut other,&view);
+    open_agent(&mut other, "ai-agent-row-opencode");
     assert!(other.debug_bounds("ai-opencode-native-questions").is_none());
+    open_agent(&mut other, "ai-agent-row-codebuddy");
     assert!(other.debug_bounds("ai-codebuddy-native-questions").is_some());
 }
 
@@ -396,12 +429,13 @@ fn managed_agent_environment_label_drag_and_keyboard_preserve_drafts() {
         ui.run_until_parked();
         ui.update(|w, cx| w.render_frame(cx));
     };
-    for (toggle, env, label, resize, draft) in [
-        ("ai-claude-config-toggle", "settings.ai.claude.env", "settings.ai.claude.env-label",
+    for (row, toggle, env, label, resize, draft) in [
+        ("ai-agent-row-claude", "ai-claude-config-toggle", "settings.ai.claude.env", "settings.ai.claude.env-label",
          "settings.ai.claude.env-resize", "ANTHROPIC_MODEL=fixture"),
-        ("ai-codebuddy-config-toggle", "settings.ai.codebuddy.env", "settings.ai.codebuddy.env-label",
+        ("ai-agent-row-codebuddy", "ai-codebuddy-config-toggle", "settings.ai.codebuddy.env", "settings.ai.codebuddy.env-label",
          "settings.ai.codebuddy.env-resize", "# mock"),
     ] {
+        open_agent(&mut ui, row);
         scroll_click(&mut ui, toggle);
         assert!(ui.debug_bounds(env).is_some());
         ui.simulate_keystrokes("enter");
@@ -443,6 +477,10 @@ fn managed_agent_settings_review_imported_path_before_running_it() {
     drop(settings);
     let (mut ui,view)=agents_ui(dir.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    open_agent(&mut ui, "ai-agent-row-claude");
+    assert!(ui.debug_bounds("ai-agent-check-copilot").is_none());
+    open_agent(&mut ui, "ai-agent-row-copilot");
     assert!(!marker.exists());
     ui.update(|w,cx| {
         assert_eq!(UiInputRegistry::value(w.window_handle().window_id(),"settings.ai.agent.copilot.path",cx),custom.to_str().unwrap());
@@ -462,8 +500,9 @@ fn managed_agent_rescan_installs_then_removes_and_updates_login_status() {
     std::fs::create_dir(&bin).unwrap();
     let (mut ui,view)=agents_ui(dir.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-agy");
     let refresh=|ui:&mut VisualTestContext| {
-        scroll_click(ui,"ai-agent-rescan-settings");
+        scroll_click(ui,"ai-agent-check-agy");
         ui.run_until_parked();
         ui.cx.background_executor.advance_clock(Duration::from_secs(3));
         settle(ui,&view);
