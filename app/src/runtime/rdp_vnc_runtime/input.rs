@@ -16,9 +16,10 @@ pub enum DesktopInput {
     Resize(u32, u32),
 }
 
-// Consecutive mouse moves share one slot, even if the peer stops reading.
-// Button transitions, scroll ticks, keys and all other commands are barriers.
-type Position = Arc<Mutex<Option<(u16, u16)>>>;
+// Consecutive mouse moves with unchanged button state (hover or drag) share one slot,
+// even if the peer stops reading. Button transitions, scroll ticks, keys and all other
+// commands are barriers.
+type Position = Arc<Mutex<Option<(u16, u16, u8)>>>;
 pub(super) enum Queued {
     Exact(DesktopInput),
     Motion(Position),
@@ -28,8 +29,8 @@ impl Queued {
         match self {
             Self::Exact(input) => input,
             Self::Motion(slot) => {
-                let (x, y) = slot.lock().take().unwrap();
-                DesktopInput::Pointer(x, y, 0)
+                let (x, y, buttons) = slot.lock().take().unwrap();
+                DesktopInput::Pointer(x, y, buttons)
             }
         }
     }
@@ -58,15 +59,15 @@ impl InputQueue {
         let mut tail = self.tail.lock();
         if let DesktopInput::Pointer(x, y, buttons) = input {
             let previous = std::mem::replace(&mut tail.buttons, buttons);
-            if previous == 0 && buttons == 0 {
+            if previous == buttons && (buttons & !7) == 0 {
                 if let Some(last) = &tail.motion {
                     let mut pos = last.lock();
                     if pos.is_some() {
-                        *pos = Some((x, y));
+                        *pos = Some((x, y, buttons));
                         return;
                     }
                 }
-                let slot = Arc::new(Mutex::new(Some((x, y))));
+                let slot = Arc::new(Mutex::new(Some((x, y, buttons))));
                 tail.motion = Some(slot.clone());
                 let _ = self.tx.send(Queued::Motion(slot));
                 return;
@@ -77,7 +78,7 @@ impl InputQueue {
     }
 }
 
-// Keep at most one pending motion for a 60 Hz desktop. A click/key wakes us
+// Keep at most one pending motion for a 120 Hz desktop. A click/key wakes us
 // immediately so its preceding move cannot be delayed or reordered.
 pub(super) async fn next(
     rx: &mut UnboundedReceiver<Queued>,
@@ -95,7 +96,7 @@ pub(super) async fn next(
                 .ok()
                 .flatten();
         }
-        *next_motion = tokio::time::Instant::now() + std::time::Duration::from_millis(16);
+        *next_motion = tokio::time::Instant::now() + std::time::Duration::from_millis(8);
     }
     Some(command.take())
 }

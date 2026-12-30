@@ -123,6 +123,18 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
+[profile.release.package.netcatty-transport]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
 [profile.release.package.netcatty-terminal]
 opt-level = 3
 

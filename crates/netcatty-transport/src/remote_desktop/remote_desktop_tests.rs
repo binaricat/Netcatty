@@ -279,6 +279,102 @@ mod tests {
         session.close().await.unwrap();
         server.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn vnc_continuous_updates_activates_on_server_announcement() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut client_ver = [0u8; 12];
+            sock.read_exact(&mut client_ver).await.unwrap();
+            sock.write_all(&[1, 1]).await.unwrap();
+            let mut chosen_sec = [0u8; 1];
+            sock.read_exact(&mut chosen_sec).await.unwrap();
+            sock.write_all(&0u32.to_be_bytes()).await.unwrap();
+            let mut shared = [0u8; 1];
+            sock.read_exact(&mut shared).await.unwrap();
+            let mut server_init = vec![0u8; 24];
+            server_init[0..2].copy_from_slice(&4u16.to_be_bytes());
+            server_init[2..4].copy_from_slice(&4u16.to_be_bytes());
+            server_init[4] = 32;
+            server_init[5] = 24;
+            server_init[7] = 1;
+            sock.write_all(&server_init).await.unwrap();
+            let mut spf = [0u8; 20];
+            sock.read_exact(&mut spf).await.unwrap();
+            let mut enc_hdr = [0u8; 4];
+            sock.read_exact(&mut enc_hdr).await.unwrap();
+            let n_enc = u16::from_be_bytes([enc_hdr[2], enc_hdr[3]]) as usize;
+            let mut enc_bytes = vec![0u8; n_enc * 4];
+            sock.read_exact(&mut enc_bytes).await.unwrap();
+            let encs: Vec<i32> = enc_bytes
+                .chunks_exact(4)
+                .map(|c| i32::from_be_bytes(c.try_into().unwrap()))
+                .collect();
+            assert!(encs.contains(&PSEUDO_CONTINUOUS_UPDATES));
+            let mut fbur = [0u8; 10];
+            sock.read_exact(&mut fbur).await.unwrap();
+
+            // Per RFB ContinuousUpdates (-313) spec, server announces support with EndOfContinuousUpdates (150).
+            sock.write_all(&[150]).await.unwrap();
+            sock.flush().await.unwrap();
+
+            // Client responds with EnableContinuousUpdates (150, enable=1, 0, 0, 4, 4).
+            let mut enable = [0u8; 10];
+            tokio::time::timeout(Duration::from_secs(2), sock.read_exact(&mut enable))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(enable, [150, 1, 0, 0, 0, 0, 0, 4, 0, 4]);
+
+            // Stream two updates without expecting incremental FramebufferUpdateRequests.
+            let mut fbu = vec![0u8, 0, 0, 1];
+            fbu.extend_from_slice(&0u16.to_be_bytes());
+            fbu.extend_from_slice(&0u16.to_be_bytes());
+            fbu.extend_from_slice(&4u16.to_be_bytes());
+            fbu.extend_from_slice(&4u16.to_be_bytes());
+            fbu.extend_from_slice(&7i32.to_be_bytes());
+            fbu.push(0x80);
+            fbu.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+            sock.write_all(&fbu).await.unwrap();
+            sock.write_all(&fbu).await.unwrap();
+            sock.flush().await.unwrap();
+
+            // Pause should send EnableContinuousUpdates(false).
+            let mut disable = [0u8; 10];
+            tokio::time::timeout(Duration::from_secs(2), sock.read_exact(&mut disable))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(disable, [150, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        });
+
+        let session = VncSession::connect(VncConfig {
+            hostname: "127.0.0.1".into(),
+            port,
+            ..Default::default()
+        })
+        .await
+        .expect("VNC continuous connect");
+        let rx = session.events();
+        let mut frames = 0;
+        while frames < 2 {
+            match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+                Ok(Ok(RemoteDesktopEvent::FrameEnd)) => frames += 1,
+                Ok(Ok(_)) => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        session.set_paused(true).await.unwrap();
+        server.await.unwrap();
+        session.close().await.unwrap();
+    }
 }
 
 
