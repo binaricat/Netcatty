@@ -54,6 +54,91 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn scp_list_size_falls_back_to_ls_without_stat() {
+        let home = tempfile::tempdir().unwrap();
+        let contents = b"OpenWrt file size\n";
+        std::fs::write(home.path().join("non-empty"), contents).unwrap();
+        std::fs::write(home.path().join("empty"), b"").unwrap();
+        let cmd = build_list_command(".", "utf-8").unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .current_dir(home.path())
+            .arg("-c")
+            .arg(format!("stat() {{ return 127; }}\n{cmd}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let records = parse_list_records(&String::from_utf8_lossy(&output.stdout), "utf-8");
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            records.iter().find(|r| r.name == "non-empty").unwrap().size,
+            contents.len() as u64,
+        );
+        assert_eq!(records.iter().find(|r| r.name == "empty").unwrap().size, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scp_stat_size_falls_back_to_ls_without_stat() {
+        let home = tempfile::tempdir().unwrap();
+        let contents = b"OpenWrt file size\n";
+        std::fs::write(home.path().join("non-empty"), contents).unwrap();
+        let cmd = build_stat_command("non-empty", "utf-8").unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .current_dir(home.path())
+            .arg("-c")
+            .arg(format!("stat() {{ return 127; }}\n{cmd}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let record = parse_stat_record(
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+            output.status.code(),
+        )
+        .unwrap();
+        assert_eq!(record.size, Some(contents.len() as u64));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scp_size_fallback_rejects_non_numeric_ls_size() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("device"), b"").unwrap();
+        let prefix = r#"stat() { return 127; }
+ls() { printf 'crw-rw-rw- 1 root root 1, 3 Jan 1 00:00 device\n'; }"#;
+        for (cmd, expected_size) in [
+            (build_list_command(".", "utf-8").unwrap(), "0"),
+            (build_stat_command("device", "utf-8").unwrap(), "?"),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .current_dir(home.path())
+                .arg("-c")
+                .arg(format!("{prefix}\n{cmd}"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(stdout.split('|').nth(2), Some(expected_size));
+            if expected_size == "0" {
+                let records = parse_list_records(&stdout, "utf-8");
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].name, "device");
+                assert_eq!(records[0].size, 0);
+            } else {
+                let record = parse_stat_record(
+                    &stdout,
+                    &String::from_utf8_lossy(&output.stderr),
+                    output.status.code(),
+                )
+                .unwrap();
+                assert_eq!(record.size, None);
+                assert!(record.path.ends_with("/device"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scp_chmod_changes_only_the_quoted_target() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();

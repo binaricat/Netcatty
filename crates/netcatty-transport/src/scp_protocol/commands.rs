@@ -492,7 +492,7 @@ pub fn build_list_command(remote_path: &str, encoding: &str) -> Result<String, T
         "  lsline=$(ls -ld -- \"$f\" 2>/dev/null)",
         "  mode=$(printf \"%s\\n\" \"$lsline\" | awk '{print $1}')",
         "  owner=$(printf \"%s\\n\" \"$lsline\" | awk '{print $3}')",
-        "  size=$(stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\" 2>/dev/null || echo 0)",
+        "  size=$(stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\" 2>/dev/null || printf \"%s\\n\" \"$lsline\" | awk '$5 ~ /^[0-9]+$/ {print $5}' 2>/dev/null)",
         "  [ -z \"$size\" ] && size=0",
         "  mtime=$(date -r \"$f\" +%s 2>/dev/null || stat -c %Y -- \"$f\" 2>/dev/null || stat -f %m -- \"$f\" 2>/dev/null || echo 0)",
         "  if command -v base64 >/dev/null 2>&1; then b64=$(printf \"%s\" \"$f\" | base64 2>/dev/null | tr -d \"\\r\\n\")",
@@ -619,7 +619,7 @@ pub fn build_stat_command(remote_path: &str, encoding: &str) -> Result<String, T
         "elif [ -d \"$p\" ]; then t=d".to_string(),
         "else t=f; fi".to_string(),
         r#"mode=${listing%% *}"#.to_string(),
-        "size=$(stat -c %s -- \"$p\" 2>/dev/null || stat -f %z -- \"$p\" 2>/dev/null || echo \"?\")"
+        "size=$(stat -c %s -- \"$p\" 2>/dev/null || stat -f %z -- \"$p\" 2>/dev/null || printf \"%s\\n\" \"$listing\" | awk '$5 ~ /^[0-9]+$/ {print $5}' 2>/dev/null)"
             .to_string(),
         "mtime=$(date -r \"$p\" +%s 2>/dev/null || stat -c %Y -- \"$p\" 2>/dev/null || stat -f %m -- \"$p\" 2>/dev/null || echo 0)"
             .to_string(),
