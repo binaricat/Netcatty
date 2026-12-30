@@ -440,6 +440,29 @@ fn desktop_sftp_column_toolbar_and_bookmark_scopes() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn desktop_sync_rejects_cached_webdav_key_after_keychain_loss() {
+    let fixture = SeedFixture::new(&[]);
+    let memory = Arc::new(MemorySecretStore::default());
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap();
+    let sync = sync_handoff::DesktopSync(Desktop::mount(fixture.0.clone(), memory.clone(), memory.clone()).unwrap());
+    let row = |password| Some(json!({"config":{"password":password}}));
+    sync.save_connection("webdav", None, row("first")).unwrap();
+    let slot = sync.connections()[0].1.clone();
+    memory.delete_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap();
+    for key in [None, Some("different")] {
+        if let Some(value) = key {
+            memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, value).unwrap();
+        }
+        assert_eq!(sync.0.fields.protection_available(true), Some(false));
+        assert!(sync.save_connection("webdav", Some(&slot), row("second")).is_err());
+        assert_eq!(sync.connections()[0].1, slot);
+    }
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap();
+    sync.save_connection("webdav", Some(&slot), row("second")).unwrap();
+}
+
+#[test]
 fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
     use crate::models::SyncStorageKeys as Keys;
     let fixture = SeedFixture::new(&[

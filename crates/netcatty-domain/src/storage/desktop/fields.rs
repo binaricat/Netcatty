@@ -26,7 +26,19 @@ impl Fields {
         if !refresh {
             return self.key.try_lock().ok()?.as_ref().map(|_|true);
         }
-        Some(Self::new(self.store.clone()).key().is_ok())
+        Some(self.verify_key(true).is_ok())
+    }
+    pub(super) fn verify_key(&self, refresh: bool) -> Result<(), DomainError> {
+        let cached = self.key.lock().map_err(|_| denied())?;
+        // Without a cache, the first seal will obtain or provision the key.
+        if !refresh && cached.is_none() {
+            return Ok(());
+        }
+        let current = Self::new(self.store.clone()).key()?;
+        if cached.as_ref().is_some_and(|old| old != &current) {
+            return Err(denied());
+        }
+        Ok(())
     }
     fn key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
         self.load_key(true)
