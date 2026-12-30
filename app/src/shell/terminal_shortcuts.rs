@@ -170,7 +170,16 @@ impl NetcattyShell {
             let search_field = action == Some("search-terminal")
                 && event.context_stack.iter().any(|ctx| ctx.primary().is_some_and(|e| e.key.as_ref() == "NetcattyTerminalSearch"));
             let sftp_zoom = action == Some("toggle-pane-zoom") && view.active_tab_id == SFTP_TAB_ID;
-            if remote_capture || (editing && action != Some("quick-switch") && !search_field && !sftp_zoom) {
+            let sftp_file_focused = event
+                .context_stack
+                .iter()
+                .any(|ctx| ctx.primary().is_some_and(|e| e.key.as_ref() == "SftpFileScope"));
+            if remote_capture
+                || (sftp_file_focused
+                    && action == Some("add-session-to-workspace")
+                    && crate::chrome::sftp::shortcuts::matches_file_shortcut(&event.keystroke, cx))
+                || (editing && action != Some("quick-switch") && !search_field && !sftp_zoom)
+            {
                 return;
             }
             let id = view.active_tab_id.clone();

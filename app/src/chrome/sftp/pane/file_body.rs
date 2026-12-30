@@ -101,7 +101,9 @@ pub(super) fn file_keyboard_scope<V: 'static>(
                     && e.is_navigable_dir()
             })
         });
-    element.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+    element
+        .key_context("SftpFileScope")
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
         use super::super::interactions::SftpShortcutCommand as Cmd;
         if has_modal || has_menu {
             return;
