@@ -234,6 +234,7 @@ impl SyncRuntime {
                     complete = false;
                     break;
                 }
+                self.mark_sharded_publish_committed(id, copy.domain_state.as_ref());
                 if !gc_candidates.is_empty() {
                     pending_gc.push((provider.clone(), gc_candidates));
                 }

@@ -1,23 +1,30 @@
 //! Runtime bridge for three-domain cloud sync (Vault / Config / sharded AI Sessions).
 //!
 //! Keeps all shard/config encryption zero-knowledge (AES-256-GCM `SyncedFile`),
-//! enforces recovery-safe upload ordering (Blobs -> Manifest -> Config -> Primary Vault),
-//! seeds content-addressed lookup from local sessions to eliminate cold-start re-downloads,
+//! reuses per-pass derived KDF keys across sibling decryptions to keep large-history
+//! adoption fast, enforces recovery-safe upload ordering
+//! (Blobs -> Manifest -> Config -> Primary Vault), tracks unpublished/orphan uploads
+//! for delayed 7-day GC, seeds local session hashes to eliminate cold-start re-downloads,
 //! and falls back gracefully to single-file inline sync on unsupported or restricted backends.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use futures::stream::{self, StreamExt};
-use netcatty_domain::crypto::{DerivedMasterKey, EncryptMeta};
+use netcatty_domain::crypto::{
+    DerivedKeyCache, DerivedMasterKey, EncryptMeta, WebCryptoCompatibleCrypto,
+};
 use netcatty_domain::models::SyncPayload;
 use netcatty_domain::sync::sharded_domains::{
-    build_sharded_publish_plan, extract_sync_domains_pointer, index_local_sessions_by_sha256,
-    reconstruct_hydrated_document, should_use_sharded_domains, AiSessionBlobDocument,
-    AiSessionsManifest, ConfigDomainDocument, RemoteDomainState,
+    build_sharded_publish_plan_with_orphans, extract_sync_domains_pointer,
+    index_local_sessions_by_sha256, reconstruct_hydrated_document, should_use_sharded_domains,
+    AiSessionBlobDocument, AiSessionsManifest, ConfigDomainDocument, RemoteDomainState,
+    BLOB_KEY_PREFIX, CONFIG_KEY_PREFIX, MANIFEST_KEY_PREFIX,
 };
 use netcatty_domain::DomainError;
 use netcatty_transport::traits::CloudSyncService;
 use netcatty_transport::types::{SyncedFile as TransportSyncedFile, TransportError};
+use parking_lot::Mutex as SyncMutex;
 use serde_json::Value;
 
 use super::{
@@ -33,6 +40,8 @@ const SHARD_TRANSFER_CONCURRENCY: usize = 4;
 /// In-memory content-addressed cache for decrypted immutable domain objects.
 /// Keeps the complete per-sync local session hash index separate from the bounded
 /// remote blob cache so histories up to/above 1,000 sessions never suffer eviction churn.
+/// Also tracks unpublished sibling uploads and per-session orphan discovery sweeps so
+/// interrupted/crashed uploads enter the 7-day delayed GC ledger cleanly.
 /// Never writes plaintext chat/config caches to disk.
 #[derive(Default)]
 pub(crate) struct DomainObjectCache {
@@ -41,6 +50,11 @@ pub(crate) struct DomainObjectCache {
     local_seed_blobs: HashMap<String, Value>,
     remote_blobs: HashMap<String, Value>,
     unsupported_providers: HashSet<String>,
+    /// `provider_key -> (sibling_object_key -> uploaded_at_ms)` for uploads not yet confirmed
+    /// in a committed primary Vault revision.
+    unpublished_uploads: HashMap<String, BTreeMap<String, i64>>,
+    /// Providers already scanned once this session via `list_objects("")` for crash orphans.
+    swept_providers: HashSet<String>,
 }
 
 impl DomainObjectCache {
@@ -89,6 +103,12 @@ impl DomainObjectCache {
     }
 }
 
+fn is_sharded_domain_object_key(key: &str) -> bool {
+    key.starts_with(CONFIG_KEY_PREFIX)
+        || key.starts_with(MANIFEST_KEY_PREFIX)
+        || key.starts_with(BLOB_KEY_PREFIX)
+}
+
 fn is_sibling_unsupported_error(err: &TransportError) -> bool {
     match err {
         TransportError::Unsupported(_) => true,
@@ -100,6 +120,142 @@ fn is_sibling_unsupported_error(err: &TransportError) -> bool {
         }
         _ => false,
     }
+}
+
+/// Decrypt an auxiliary encrypted `SyncedFile` object reusing derived KDF keys within one pass.
+fn decrypt_auxiliary_json_with_cache<T: serde::de::DeserializeOwned>(
+    crypto: &WebCryptoCompatibleCrypto,
+    bytes: &[u8],
+    password: &str,
+    object_key: &str,
+    key_cache: &SyncMutex<DerivedKeyCache>,
+) -> Result<T, DomainError> {
+    let transport_file: TransportSyncedFile = serde_json::from_slice(bytes).map_err(|e| {
+        blocked(format!(
+            "Invalid encrypted sync domain object '{object_key}': {e}"
+        ))
+    })?;
+    let domain_file = transport_to_domain_synced(&transport_file);
+    let value = {
+        let mut guard = key_cache.lock();
+        crypto.decrypt_cloud_document_raw_with_key_cache(&domain_file, password, &mut guard)?
+    };
+    serde_json::from_value(value).map_err(|e| {
+        blocked(format!(
+            "Invalid sync domain payload '{object_key}': {e}"
+        ))
+    })
+}
+
+/// Stateless sharded hydration helper used by standalone readers such as
+/// `SyncRuntime::remote_snapshot` (e.g. chat-history opt-in in Settings).
+pub(crate) async fn hydrate_sharded_document_stateless(
+    provider: &dyn CloudSyncService,
+    raw: Value,
+    password: &str,
+) -> Result<Value, DomainError> {
+    let Some(pointer) = extract_sync_domains_pointer(&raw)? else {
+        return Ok(raw);
+    };
+    let crypto = WebCryptoCompatibleCrypto;
+    let key_cache = Arc::new(SyncMutex::new(DerivedKeyCache::new()));
+
+    let config_doc = if let Some(cfg_ptr) = &pointer.config {
+        let bytes = stop::read(provider.get_object(&cfg_ptr.object_key))
+            .await?
+            .map_err(storage)?
+            .ok_or_else(|| {
+                blocked(format!(
+                    "Missing encrypted config object '{}'",
+                    cfg_ptr.object_key
+                ))
+            })?;
+        let doc: ConfigDomainDocument = decrypt_auxiliary_json_with_cache(
+            &crypto,
+            &bytes,
+            password,
+            &cfg_ptr.object_key,
+            &key_cache,
+        )?;
+        Some(doc)
+    } else {
+        None
+    };
+
+    let mut blobs_by_sha256: HashMap<String, Value> = HashMap::new();
+    let manifest = if let Some(ai_ptr) = &pointer.ai_sessions {
+        let bytes = stop::read(provider.get_object(&ai_ptr.manifest_key))
+            .await?
+            .map_err(storage)?
+            .ok_or_else(|| {
+                blocked(format!(
+                    "Missing AI sessions manifest '{}'",
+                    ai_ptr.manifest_key
+                ))
+            })?;
+        let manifest: AiSessionsManifest = decrypt_auxiliary_json_with_cache(
+            &crypto,
+            &bytes,
+            password,
+            &ai_ptr.manifest_key,
+            &key_cache,
+        )?;
+
+        let mut unique_shards: Vec<(String, String)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for entry in &manifest.sessions {
+            if seen.insert(entry.sha256.clone()) {
+                unique_shards.push((entry.sha256.clone(), entry.blob_key.clone()));
+            }
+        }
+        if !unique_shards.is_empty() {
+            let fetched: Vec<Result<(String, Value), DomainError>> = stream::iter(unique_shards)
+                .map(|(expected_sha, blob_key)| {
+                    let key_cache = key_cache.clone();
+                    async move {
+                        stop::checkpoint()?;
+                        let bytes = stop::read(provider.get_object(&blob_key))
+                            .await?
+                            .map_err(storage)?
+                            .ok_or_else(|| {
+                                blocked(format!("Missing AI session shard '{blob_key}'"))
+                            })?;
+                        let blob: AiSessionBlobDocument = decrypt_auxiliary_json_with_cache(
+                            &WebCryptoCompatibleCrypto,
+                            &bytes,
+                            password,
+                            &blob_key,
+                            &key_cache,
+                        )?;
+                        if blob.sha256 != expected_sha {
+                            return Err(blocked(format!(
+                                "AI session shard hash mismatch for '{blob_key}'"
+                            )));
+                        }
+                        Ok((expected_sha, blob.session))
+                    }
+                })
+                .buffer_unordered(SHARD_TRANSFER_CONCURRENCY)
+                .collect()
+                .await;
+            for item in fetched {
+                let (sha, session) = item?;
+                blobs_by_sha256.insert(sha, session);
+            }
+        }
+        Some(manifest)
+    } else {
+        None
+    };
+
+    let (hydrated, _) = reconstruct_hydrated_document(
+        &raw,
+        &pointer,
+        config_doc.as_ref(),
+        manifest.as_ref(),
+        &blobs_by_sha256,
+    )?;
+    Ok(hydrated)
 }
 
 impl SyncRuntime {
@@ -131,27 +287,6 @@ impl SyncRuntime {
         should_use_sharded_domains(outgoing, self.sharded_domains_enabled, remote_already_sharded)
     }
 
-    /// Decrypt an auxiliary encrypted `SyncedFile` object fetched from a sibling key.
-    fn decrypt_auxiliary_json<T: serde::de::DeserializeOwned>(
-        &self,
-        bytes: &[u8],
-        password: &str,
-        object_key: &str,
-    ) -> Result<T, DomainError> {
-        let transport_file: TransportSyncedFile = serde_json::from_slice(bytes).map_err(|e| {
-            blocked(format!(
-                "Invalid encrypted sync domain object '{object_key}': {e}"
-            ))
-        })?;
-        let domain_file = transport_to_domain_synced(&transport_file);
-        let value = self.crypto.decrypt_cloud_document(&domain_file, password)?;
-        serde_json::from_value(value).map_err(|e| {
-            blocked(format!(
-                "Invalid sync domain payload '{object_key}': {e}"
-            ))
-        })
-    }
-
     /// Encrypt an auxiliary domain document as a zero-knowledge AES-256-GCM `SyncedFile`.
     fn encrypt_auxiliary_json<T: serde::Serialize>(
         &self,
@@ -176,7 +311,8 @@ impl SyncRuntime {
     }
 
     /// If `raw` contains a `syncDomains` pointer, fetch & decrypt any uncached Config,
-    /// AI Sessions manifest, and AI Session blobs and reconstruct the complete cloud document.
+    /// AI Sessions manifest, and AI Session blobs (reusing derived KDF keys across shards)
+    /// and reconstruct the complete cloud document.
     pub(crate) async fn hydrate_sharded_document(
         &self,
         provider: &dyn CloudSyncService,
@@ -186,6 +322,7 @@ impl SyncRuntime {
         let Some(pointer) = extract_sync_domains_pointer(&raw)? else {
             return Ok((raw, None));
         };
+        let key_cache = Arc::new(SyncMutex::new(DerivedKeyCache::new()));
 
         // 1. Hydrate Config domain (if externalized).
         let config_doc = if let Some(cfg_ptr) = &pointer.config {
@@ -202,8 +339,13 @@ impl SyncRuntime {
                             cfg_ptr.object_key
                         ))
                     })?;
-                let doc: ConfigDomainDocument =
-                    self.decrypt_auxiliary_json(&bytes, password, &cfg_ptr.object_key)?;
+                let doc: ConfigDomainDocument = decrypt_auxiliary_json_with_cache(
+                    &self.crypto,
+                    &bytes,
+                    password,
+                    &cfg_ptr.object_key,
+                    &key_cache,
+                )?;
                 self.domain_cache
                     .lock()
                     .insert_config(cfg_ptr.sha256.clone(), doc.clone());
@@ -235,8 +377,13 @@ impl SyncRuntime {
                                 ai_ptr.manifest_key
                             ))
                         })?;
-                    let doc: AiSessionsManifest =
-                        self.decrypt_auxiliary_json(&bytes, password, &ai_ptr.manifest_key)?;
+                    let doc: AiSessionsManifest = decrypt_auxiliary_json_with_cache(
+                        &self.crypto,
+                        &bytes,
+                        password,
+                        &ai_ptr.manifest_key,
+                        &key_cache,
+                    )?;
                     self.domain_cache
                         .lock()
                         .insert_manifest(ai_ptr.manifest_sha256.clone(), doc.clone());
@@ -259,22 +406,30 @@ impl SyncRuntime {
 
             if !missing.is_empty() {
                 let fetched: Vec<Result<(String, Value), DomainError>> = stream::iter(missing)
-                    .map(|(expected_sha, blob_key)| async move {
-                        stop::checkpoint()?;
-                        let bytes = stop::read(provider.get_object(&blob_key))
-                            .await?
-                            .map_err(storage)?
-                            .ok_or_else(|| {
-                                blocked(format!("Missing AI session shard '{blob_key}'"))
-                            })?;
-                        let blob: AiSessionBlobDocument =
-                            self.decrypt_auxiliary_json(&bytes, password, &blob_key)?;
-                        if blob.sha256 != expected_sha {
-                            return Err(blocked(format!(
-                                "AI session shard hash mismatch for '{blob_key}'"
-                            )));
+                    .map(|(expected_sha, blob_key)| {
+                        let key_cache = key_cache.clone();
+                        async move {
+                            stop::checkpoint()?;
+                            let bytes = stop::read(provider.get_object(&blob_key))
+                                .await?
+                                .map_err(storage)?
+                                .ok_or_else(|| {
+                                    blocked(format!("Missing AI session shard '{blob_key}'"))
+                                })?;
+                            let blob: AiSessionBlobDocument = decrypt_auxiliary_json_with_cache(
+                                &self.crypto,
+                                &bytes,
+                                password,
+                                &blob_key,
+                                &key_cache,
+                            )?;
+                            if blob.sha256 != expected_sha {
+                                return Err(blocked(format!(
+                                    "AI session shard hash mismatch for '{blob_key}'"
+                                )));
+                            }
+                            Ok((expected_sha, blob.session))
                         }
-                        Ok((expected_sha, blob.session))
                     })
                     .buffer_unordered(SHARD_TRANSFER_CONCURRENCY)
                     .collect()
@@ -303,9 +458,10 @@ impl SyncRuntime {
     }
 
     /// Prepare the primary wire document for `provider`.
-    /// When sharded domains are active for this provider, uploads auxiliary E2EE objects in
-    /// recovery-safe order (Blobs -> Manifest -> Config) BEFORE the caller pushes the primary
-    /// Vault file, returning `(compact_vault_wire_doc, delayed_gc_candidates)`.
+    /// When sharded domains are active for this provider, folds any unpublished uploads or
+    /// discovered crash-orphan sibling keys into the delayed 7-day GC ledger, uploads auxiliary
+    /// E2EE objects in recovery-safe order (Blobs -> Manifest -> Config) BEFORE the caller pushes
+    /// the primary Vault file, and returns `(compact_vault_wire_doc, delayed_gc_candidates)`.
     /// Falls back transparently to inline single-file `outgoing` if the backend does not
     /// support multi-object storage or rejects sibling writes on first upgrade.
     pub(super) async fn prepare_wire_document_for_provider(
@@ -320,11 +476,38 @@ impl SyncRuntime {
             return Ok((outgoing.clone(), Vec::new()));
         }
 
-        let plan = build_sharded_publish_plan(outgoing, remote_state, stamp())?;
-
-        // Helper to run sibling put_object and distinguish unsupported/restricted backends
-        // on initial upgrade from genuine transient storage errors.
         let id = provider_key(provider);
+        let now_ms = stamp();
+        let mut extra_orphans: BTreeMap<String, i64> = self
+            .domain_cache
+            .lock()
+            .unpublished_uploads
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+
+        // Once per session per provider, perform a best-effort orphan discovery sweep so
+        // sibling objects left behind by a previously crashed/killed process enter the
+        // 7-day delayed GC ledger cleanly (never deleted immediately).
+        let needs_sweep = !self.domain_cache.lock().swept_providers.contains(id);
+        if needs_sweep {
+            if let Ok(listed) = provider.list_objects("").await {
+                for object_key in listed {
+                    if is_sharded_domain_object_key(&object_key) {
+                        extra_orphans.entry(object_key).or_insert(now_ms);
+                    }
+                }
+                self.domain_cache.lock().swept_providers.insert(id.to_owned());
+            }
+        }
+
+        let plan = build_sharded_publish_plan_with_orphans(
+            outgoing,
+            remote_state,
+            &extra_orphans,
+            now_ms,
+        )?;
+
         let allow_inline_fallback = remote_state.is_none();
 
         // 1. Upload only new/changed immutable AI session blobs first (bounded concurrency).
@@ -333,6 +516,13 @@ impl SyncRuntime {
             for (blob_key, blob_doc) in &plan.blobs_to_upload {
                 let bytes = self.encrypt_auxiliary_json(blob_doc, key)?;
                 encoded_blobs.push((blob_key.clone(), bytes));
+            }
+            {
+                let mut cache = self.domain_cache.lock();
+                let pending = cache.unpublished_uploads.entry(id.to_owned()).or_default();
+                for (blob_key, _) in &encoded_blobs {
+                    pending.entry(blob_key.clone()).or_insert(now_ms);
+                }
             }
             let results: Vec<Result<(), Result<TransportError, DomainError>>> =
                 stream::iter(encoded_blobs)
@@ -349,10 +539,9 @@ impl SyncRuntime {
                     Err(Err(domain_err)) => return Err(domain_err),
                     Err(Ok(transport_err)) => {
                         if allow_inline_fallback && is_sibling_unsupported_error(&transport_err) {
-                            self.domain_cache
-                                .lock()
-                                .unsupported_providers
-                                .insert(id.to_owned());
+                            let mut cache = self.domain_cache.lock();
+                            cache.unsupported_providers.insert(id.to_owned());
+                            cache.unpublished_uploads.remove(id);
                             return Ok((outgoing.clone(), Vec::new()));
                         }
                         return Err(storage(transport_err));
@@ -365,12 +554,18 @@ impl SyncRuntime {
         if let Some((manifest_key, manifest_doc)) = &plan.manifest_to_upload {
             stop::checkpoint()?;
             let bytes = self.encrypt_auxiliary_json(manifest_doc, key)?;
+            self.domain_cache
+                .lock()
+                .unpublished_uploads
+                .entry(id.to_owned())
+                .or_default()
+                .entry(manifest_key.clone())
+                .or_insert(now_ms);
             if let Err(transport_err) = provider.put_object(manifest_key, &bytes).await {
                 if allow_inline_fallback && is_sibling_unsupported_error(&transport_err) {
-                    self.domain_cache
-                        .lock()
-                        .unsupported_providers
-                        .insert(id.to_owned());
+                    let mut cache = self.domain_cache.lock();
+                    cache.unsupported_providers.insert(id.to_owned());
+                    cache.unpublished_uploads.remove(id);
                     return Ok((outgoing.clone(), Vec::new()));
                 }
                 return Err(storage(transport_err));
@@ -381,12 +576,18 @@ impl SyncRuntime {
         if let Some((config_key, config_doc)) = &plan.config_to_upload {
             stop::checkpoint()?;
             let bytes = self.encrypt_auxiliary_json(config_doc, key)?;
+            self.domain_cache
+                .lock()
+                .unpublished_uploads
+                .entry(id.to_owned())
+                .or_default()
+                .entry(config_key.clone())
+                .or_insert(now_ms);
             if let Err(transport_err) = provider.put_object(config_key, &bytes).await {
                 if allow_inline_fallback && is_sibling_unsupported_error(&transport_err) {
-                    self.domain_cache
-                        .lock()
-                        .unsupported_providers
-                        .insert(id.to_owned());
+                    let mut cache = self.domain_cache.lock();
+                    cache.unsupported_providers.insert(id.to_owned());
+                    cache.unpublished_uploads.remove(id);
                     return Ok((outgoing.clone(), Vec::new()));
                 }
                 return Err(storage(transport_err));
@@ -394,6 +595,30 @@ impl SyncRuntime {
         }
 
         Ok((plan.vault_wire_document, plan.gc_candidates))
+    }
+
+    /// Clear unpublished-upload tracking for keys now durably referenced or retired in the
+    /// verified primary Vault revision.
+    pub(super) fn mark_sharded_publish_committed(
+        &self,
+        provider_id: &str,
+        verified_state: Option<&RemoteDomainState>,
+    ) {
+        let Some(state) = verified_state else {
+            return;
+        };
+        let mut cache = self.domain_cache.lock();
+        if let Some(pending) = cache.unpublished_uploads.get_mut(provider_id) {
+            pending.retain(|key, _| {
+                state.config_key.as_deref() != Some(key.as_str())
+                    && state.manifest_key.as_deref() != Some(key.as_str())
+                    && !state.known_blobs.values().any(|active| active == key)
+                    && !state.retired_objects.contains_key(key)
+            });
+            if pending.is_empty() {
+                cache.unpublished_uploads.remove(provider_id);
+            }
+        }
     }
 
     /// Best-effort deletion of retired sibling objects past the 7-day orphan grace window.

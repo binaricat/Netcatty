@@ -1319,6 +1319,18 @@ async fn sharded_vault_with_materialized_settings_survives_master_key_rotation_a
         );
     }
 
+    // Verify standalone remote_snapshot (used by chat-history opt-in) hydrates sharded
+    // settings + AI sessions and passes v2 envelope validation cleanly.
+    let snap = SyncRuntime::remote_snapshot(provider.as_ref(), old_pass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.ai_sessions.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        snap.raw_settings_json.as_ref().unwrap()["terminalFontFamily"],
+        "JetBrains Mono"
+    );
+
     // Rotate master password while provider holds a sharded vault.
     let (new_key, errors) = a
         .rotate_connected_keys(old_pass, new_pass, providers.clone(), None)

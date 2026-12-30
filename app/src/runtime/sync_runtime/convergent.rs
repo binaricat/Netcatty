@@ -15,7 +15,7 @@ mod plugin_mirror;
 mod recovery;
 mod shared_baselines;
 mod sharded;
-pub(crate) use sharded::DomainObjectCache;
+pub(crate) use sharded::{hydrate_sharded_document_stateless, DomainObjectCache};
 mod desktop_replica;
 
 pub(crate) type Providers = Vec<Arc<dyn CloudSyncService>>;

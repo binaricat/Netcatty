@@ -259,6 +259,17 @@ pub fn build_sharded_publish_plan(
     remote_state: Option<&RemoteDomainState>,
     now_ms: i64,
 ) -> Result<ShardedPublishPlan, DomainError> {
+    build_sharded_publish_plan_with_orphans(outgoing, remote_state, &BTreeMap::new(), now_ms)
+}
+
+/// Build a recovery-safe three-domain publish plan while folding any unpublished uploads
+/// or discovered orphan sibling keys (`extra_retired_objects`) into the 7-day delayed GC ledger.
+pub fn build_sharded_publish_plan_with_orphans(
+    outgoing: &Value,
+    remote_state: Option<&RemoteDomainState>,
+    extra_retired_objects: &BTreeMap<String, i64>,
+    now_ms: i64,
+) -> Result<ShardedPublishPlan, DomainError> {
     let mut vault_wire = outgoing.clone();
     let obj = vault_wire
         .as_object_mut()
@@ -373,6 +384,14 @@ pub fn build_sharded_publish_plan(
             let mut retired_objects: BTreeMap<String, i64> = remote_state
                 .map(|s| s.retired_objects.clone())
                 .unwrap_or_default();
+            // Fold in any unpublished uploads or discovered orphan sibling keys not active now.
+            for (orphan_key, discovered_at) in extra_retired_objects {
+                if !active_keys.contains(orphan_key) {
+                    retired_objects
+                        .entry(orphan_key.clone())
+                        .or_insert(*discovered_at);
+                }
+            }
             // Any object that became active again is no longer retired.
             retired_objects.retain(|key, _| !active_keys.contains(key));
             if let Some(prev) = remote_state {
@@ -758,5 +777,48 @@ mod tests {
         let reactivated_cfg_key = &plan3.config_to_upload.as_ref().unwrap().0;
         assert_ne!(reactivated_blob_key, &original_blob_key);
         assert_ne!(reactivated_cfg_key, &original_cfg_key);
+    }
+
+    #[test]
+    fn unpublished_and_discovered_orphans_enter_delayed_gc_ledger_and_expire_after_grace_window() {
+        let s1 = sample_session("s1", "hello", 10);
+        let doc = json!({
+            "hosts": [],
+            "settings": {"theme": "dark"},
+            "aiSessions": [s1.clone()],
+        });
+        let mut extra_orphans = BTreeMap::new();
+        extra_orphans.insert("ai-blob-deadbeef-11111111.enc.json".into(), 1_000);
+        let plan1 =
+            build_sharded_publish_plan_with_orphans(&doc, None, &extra_orphans, 2_000).unwrap();
+        let man1 = &plan1.manifest_to_upload.as_ref().unwrap().1;
+        assert_eq!(
+            man1.retired_objects
+                .get("ai-blob-deadbeef-11111111.enc.json")
+                .copied(),
+            Some(1_000)
+        );
+        assert!(plan1.gc_candidates.is_empty());
+
+        let mut blobs = HashMap::new();
+        blobs.insert(plan1.blobs_to_upload[0].1.sha256.clone(), s1);
+        let (_, state1) = reconstruct_hydrated_document(
+            &plan1.vault_wire_document,
+            &plan1.pointer,
+            Some(&plan1.config_to_upload.as_ref().unwrap().1),
+            Some(man1),
+            &blobs,
+        )
+        .unwrap();
+
+        let plan2 = build_sharded_publish_plan(
+            &doc,
+            Some(&state1),
+            1_000 + ORPHAN_OBJECT_GRACE_MS + 1,
+        )
+        .unwrap();
+        assert!(plan2
+            .gc_candidates
+            .contains(&"ai-blob-deadbeef-11111111.enc.json".to_owned()));
     }
 }
