@@ -307,7 +307,17 @@ pub fn render_host_browser_panel(
                         .when(!connected && !drawer_only,|el|el.child(div().id("hb-route-state").debug_selector(||"hb-route-state".into())
                             .size_full().p(px(24.)).flex().flex_col().items_center().justify_center().gap(px(12.))
                             .text_center().text_size(px(12.)).text_color(muted)
-                            .child(messages.text(match state.route {BrowserRouteStatus::Connecting=>"terminal.browser.connecting",BrowserRouteStatus::Unsupported=>"terminal.browser.sshOnly",_=>"terminal.browser.disconnected"}))
+                            .child(match state.route {
+                                BrowserRouteStatus::Unsupported => state.status_notice.clone().unwrap_or_else(|| {
+                                    if !netcatty_transport::host_browser::NativeHostBrowser::supports_routed_pages() {
+                                        "The embedded browser is not supported on this platform".into()
+                                    } else {
+                                        messages.text("terminal.browser.sshOnly").into()
+                                    }
+                                }),
+                                BrowserRouteStatus::Connecting => messages.text("terminal.browser.connecting").into(),
+                                _ => messages.text("terminal.browser.disconnected").into(),
+                            })
                             .when(state.route==BrowserRouteStatus::Disconnected,|d|d.child(NcButton::new("hb-route-retry",&ui)
                                 .size(NcButtonSize::Sm).variant(NcButtonVariant::Secondary).label(messages.text("terminal.browser.retry"))
                                 .on_click(move|_,w,cx|retry_route(SidePanelAction::BrowserToggleSocks5,w,cx))))))
