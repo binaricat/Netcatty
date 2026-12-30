@@ -325,6 +325,8 @@ impl SettingsWindowView {
             ai_privacy_opener_focus: cx.focus_handle(),
             appearance,
             active_tab: SettingsTab::Application,
+            terminal_topic: Topic::All,
+            system_topic: Topic::All,
             search_results: Default::default(),
             search_opener: cx.focus_handle(),
             nav_focus: cx.focus_handle(),

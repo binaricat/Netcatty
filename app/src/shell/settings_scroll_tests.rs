@@ -3,6 +3,45 @@ use super::*;
 use gpui_kit::test::TestWindowExt;
 
 #[::core::prelude::v1::test]
+fn settings_topic_filter_stays_visible_and_search_switches_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut main) = super::ui_test_support::offline_window(root.path());
+    let handle = main.update(|w, cx| {
+        shell.update(cx, |s, cx| s.open_settings(w, cx));
+        shell.read(cx).settings_window(cx).unwrap()
+    });
+    let mut ui = VisualTestContext::from_window(handle, &app);
+    ui.simulate_resize(gpui_kit::size(px(980.), px(590.)));
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-terminal");
+    click(&mut ui, "settings-topics-input");
+    wait(&mut ui, "input group", |ui| {
+        ui.debug_bounds("term-kitty-protocol").is_some() && ui.debug_bounds("term-scrollback").is_none()
+    });
+    let fixed = ui.debug_bounds("settings-topics-input").unwrap();
+    click(&mut ui, "settings-search-open");
+    ui.simulate_input("scrollback buffer");
+    wait(&mut ui, "scrollback hit", |ui| ui.debug_bounds("settings-search-hit-terminal-scrollback-rows").is_some());
+    click(&mut ui, "settings-search-hit-terminal-scrollback-rows");
+    wait(&mut ui, "scrollback in performance", |ui| {
+        ui.debug_bounds("terminal-scrollback-rows").is_some_and(|row| {
+            ui.debug_bounds("settings-scroll-pane").unwrap().contains(&row.center())
+        }) && ui.debug_bounds("term-kitty-protocol").is_none()
+    });
+    assert_eq!(ui.debug_bounds("settings-topics-input"), Some(fixed));
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-system");
+    click(&mut ui, "settings-topics-security");
+    wait(&mut ui, "security group", |ui| {
+        ui.debug_bounds("sys-network-proxy").is_some() && ui.debug_bounds("sys-temp-change").is_none()
+    });
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-terminal");
+    wait(&mut ui, "retained filter", |ui| ui.debug_bounds("term-kitty-protocol").is_none());
+    click(&mut ui, "settings-topics-all");
+    wait(&mut ui, "continuous browsing", |ui| {
+        ui.debug_bounds("term-kitty-protocol").is_some() && ui.debug_bounds("term-scrollback").is_some()
+    });
+}
+
+#[::core::prelude::v1::test]
 fn settings_system_and_terminal_wheel_scroll_then_relocate_saved_controls() {
     let root = tempfile::tempdir().unwrap();
     let (app, shell, mut main) = super::ui_test_support::offline_window(root.path());

@@ -516,6 +516,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         self.select_tab(entry.tab, cx);
+        self.select_topic(Topic::for_entry(entry), cx);
         if let Some(sub) = entry.ai_sub_tab {
             self.state.ai_sub_tab = sub;
         }
@@ -758,7 +759,10 @@ impl SettingsWindowView {
                                 this.open_sidebar_search(window,cx);
                             }))
                             .child(Icon::new(IconName::Search).size(px(14.0)))
-                            .child(open_label)
+                            .child(div().flex_1().min_w_0().truncate().child(open_label))
+                            .child(div().text_size(px(11.)).child(
+                                if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" }
+                            ))
                             .into_any_element()
                     } else {
                         NcInput::new(&search_state, &ui)
@@ -822,8 +826,16 @@ impl SettingsWindowView {
                             .children(search_hits.into_iter().enumerate().map(|(idx, hit)| {
                                 let entry = hit.entry;
                                 let is_active = idx == active_hit_idx;
-                                let breadcrumb = hit.section.map_or_else(||hit.tab_label.to_string(),
-                                    |section| format!("{} · {}", hit.tab_label, section));
+                                let topic = Topic::for_entry(entry);
+                                let mut breadcrumb = hit.tab_label.to_string();
+                                if topic != Topic::All {
+                                    breadcrumb.push_str(" › ");
+                                    breadcrumb.push_str(topic.label(messages));
+                                }
+                                if let Some(section) = hit.section {
+                                    breadcrumb.push_str(" · ");
+                                    breadcrumb.push_str(section);
+                                }
                                 div()
                                     .id(SharedString::from(format!(
                                         "settings-search-hit-{}",

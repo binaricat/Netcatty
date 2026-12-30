@@ -9,6 +9,8 @@
 
 pub mod search_catalog;
 mod sidebar_search;
+mod topics;
+use topics::Topic;
 mod sections;
 pub(crate) mod font_zoom;
 mod shortcut_chord;
@@ -159,6 +161,8 @@ pub struct SettingsWindowView {
     pub(crate) ai_privacy_opener_focus: FocusHandle,
     pub(crate) appearance: Entity<AppearanceStore>,
     pub(crate) active_tab: SettingsTab,
+    terminal_topic: Topic,
+    system_topic: Topic,
     search_results: sidebar_search::Results,
     pub(crate) search_opener: FocusHandle,
     pub(crate) nav_focus: FocusHandle,
