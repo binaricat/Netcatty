@@ -28,6 +28,7 @@ pub fn render_terminal_topbar<F>(
     messages: netcatty_ui::i18n::Messages,
     toolbar: &TerminalToolbarLayout,
     colors: &TerminalChromeColors,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
     toolbar_extras: Option<AnyElement>,
     header_surface: impl FnOnce(Div) -> Div,
     on_action: F,
@@ -168,15 +169,15 @@ where
                 );
             }
             if let Some(scope) = broadcast_scope {
-                pill = pill.child(pane_layout_button(session_id, PaneButton::Broadcast(scope != BroadcastScope::Off), messages, colors, on_action.clone()));
+                pill = pill.child(pane_layout_button(session_id, PaneButton::Broadcast(scope != BroadcastScope::Off), messages, colors, sizing, on_action.clone()));
             }
             if show_close {
-                pill = pill.child(pane_layout_button(session_id, PaneButton::Detach, messages, colors, on_action.clone()));
+                pill = pill.child(pane_layout_button(session_id, PaneButton::Detach, messages, colors, sizing, on_action.clone()));
             }
             if let Some(magnified) = pane_magnified {
                 pill = pill
-                    .when(show_close, |row| row.child(pane_layout_button(session_id, PaneButton::Focus, messages, colors, on_action.clone())))
-                    .child(pane_layout_button(session_id, PaneButton::Zoom(magnified), messages, colors, on_action.clone()));
+                    .when(show_close, |row| row.child(pane_layout_button(session_id, PaneButton::Focus, messages, colors, sizing, on_action.clone())))
+                    .child(pane_layout_button(session_id, PaneButton::Zoom(magnified), messages, colors, sizing, on_action.clone()));
             }
             let mut actions = customizable_actions();
             for &item in &toolbar.shown {
@@ -193,12 +194,13 @@ where
                     messages,
                     session_logging,
                     colors,
+                    sizing,
                     on_action.clone(),
                 ));
             }
             pill = pill.child(actions.child(overflow_button())).children(toolbar_extras);
             if show_close {
-                pill = pill.child(pane_layout_button(session_id, PaneButton::Close(pane_magnified == Some(true)), messages, colors, on_action.clone()));
+                pill = pill.child(pane_layout_button(session_id, PaneButton::Close(pane_magnified == Some(true)), messages, colors, sizing, on_action.clone()));
             }
             wrapper = wrapper.child(pill);
         }
@@ -207,7 +209,7 @@ where
     }
 
     let mut bar = header_surface(div()
-        .h(px(TERMINAL_TOPBAR_HEIGHT))
+        .h(px(sizing.terminal_topbar_height()))
         .when(show_host_info_bar, |bar| bar.w_full().px(px(8.)))
         .when(!show_host_info_bar, |bar| bar.ml_auto().px(px(4.)))
         .flex_shrink_0()
@@ -259,7 +261,7 @@ where
                 let sid = session_id.to_owned();
                 move || format!("terminal-topbar-title-{sid}")
             })
-            .text_size(px(11.0))
+            .text_size(px(sizing.effective_secondary_font_size()))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(colors.surface_fg)
             .truncate()
@@ -289,6 +291,7 @@ where
             false,
             Some((session_id, messages.text("terminal.statusbar.copyHostname.label"), false)),
             colors,
+            sizing,
             move |window, cx| on_copy(TerminalChromeAction::CopyAddress, window, cx),
         ));
     }
@@ -304,6 +307,7 @@ where
                 "terminal.toolbar.timestampsEnable"
             }), false)),
             colors,
+            sizing,
             move |window, cx| on_ts(TerminalChromeAction::ToggleLineTimestamps, window, cx),
         ));
     }
@@ -315,6 +319,7 @@ where
             false,
             Some((session_id, toolbar_item_label(TerminalToolbarItem::SystemManager), false)),
             colors,
+            sizing,
             move |window, cx| {
                 on_sys(
                     TerminalChromeAction::TriggerToolbar(TerminalToolbarItem::SystemManager),
@@ -333,6 +338,7 @@ where
             Some((session_id, messages.text("terminal.statusbar.disconnect.label"),
                 toolbar_is_item_disabled(TerminalToolbarItem::Disconnect, status, protocol))),
             colors,
+            sizing,
             move |window, cx| on_disc(TerminalChromeAction::Disconnect, window, cx),
         ));
     }
@@ -345,6 +351,7 @@ where
             Some((session_id, messages.text("terminal.statusbar.reconnect.label"),
                 toolbar_is_item_disabled(TerminalToolbarItem::Reconnect, status, protocol))),
             colors,
+            sizing,
             move |window, cx| on_rc(TerminalChromeAction::Reconnect, window, cx),
         ));
     }
@@ -368,15 +375,15 @@ where
     let mut right = div().ml_auto().flex().items_center().gap(px(2.0)).flex_shrink_0();
 
     if let Some(scope) = broadcast_scope {
-        right = right.child(pane_layout_button(session_id, PaneButton::Broadcast(scope != BroadcastScope::Off), messages, colors, on_action.clone()));
+        right = right.child(pane_layout_button(session_id, PaneButton::Broadcast(scope != BroadcastScope::Off), messages, colors, sizing, on_action.clone()));
     }
     if show_close {
-        right = right.child(pane_layout_button(session_id, PaneButton::Detach, messages, colors, on_action.clone()));
+        right = right.child(pane_layout_button(session_id, PaneButton::Detach, messages, colors, sizing, on_action.clone()));
     }
     if let Some(magnified) = pane_magnified {
         right = right
-            .when(show_close, |row| row.child(pane_layout_button(session_id, PaneButton::Focus, messages, colors, on_action.clone())))
-            .child(pane_layout_button(session_id, PaneButton::Zoom(magnified), messages, colors, on_action.clone()));
+            .when(show_close, |row| row.child(pane_layout_button(session_id, PaneButton::Focus, messages, colors, sizing, on_action.clone())))
+            .child(pane_layout_button(session_id, PaneButton::Zoom(magnified), messages, colors, sizing, on_action.clone()));
     }
     let mut actions = customizable_actions();
     for &item in &toolbar.shown {
@@ -393,6 +400,7 @@ where
             messages,
             session_logging,
             colors,
+            sizing,
             on_action.clone(),
         ));
     }
@@ -400,7 +408,7 @@ where
     actions = actions.child(overflow_button());
     right = right.child(actions).children(toolbar_extras);
     if show_close {
-        right = right.child(pane_layout_button(session_id, PaneButton::Close(pane_magnified == Some(true)), messages, colors, on_action));
+        right = right.child(pane_layout_button(session_id, PaneButton::Close(pane_magnified == Some(true)), messages, colors, sizing, on_action));
     }
 
     bar.child(right).into_any_element()
@@ -419,6 +427,7 @@ pub(super) fn pane_layout_button(
     button: PaneButton,
     messages: netcatty_ui::i18n::Messages,
     colors: &TerminalChromeColors,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
     on_action: impl Fn(TerminalChromeAction, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let (name, icon, label, action) = match button {
@@ -475,7 +484,7 @@ pub(super) fn pane_layout_button(
         .role(gpui_kit::Role::Button)
         .aria_label(label)
         .tab_stop(true)
-        .size(px(24.))
+        .size(px(sizing.terminal_topbar_button_size()))
         .flex_shrink_0()
         .rounded(px(5.))
         .flex()
@@ -497,7 +506,11 @@ pub(super) fn pane_layout_button(
             cx.stop_propagation();
             on_action(action.clone(), w, cx);
         })
-        .child(Icon::new(icon).size(px(if matches!(button, PaneButton::Close(_)) { 11. } else { 12. })))
+        .child(Icon::new(icon).size(px(if matches!(button, PaneButton::Close(_)) {
+            (sizing.effective_secondary_icon_size() - 1.0).max(10.0)
+        } else {
+            sizing.effective_secondary_icon_size()
+        })))
         .test_support()
         .into_any_element()
 }
@@ -508,15 +521,17 @@ pub(super) fn render_mini_icon_button<F: Fn(&mut Window, &mut App) + 'static>(
     active: bool,
     control: Option<(&str, &'static str, bool)>,
     colors: &TerminalChromeColors,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
     on_click: F,
 ) -> AnyElement {
     let disabled = control.is_some_and(|(_, _, disabled)| disabled);
     let hover_bg = colors.toolbar_btn_hover;
     let surface_fg = colors.surface_fg;
+    let mini_btn = sizing.terminal_topbar_mini_button_size();
     let mut btn = div().debug_selector(move || format!("terminal-info-{icon:?}"))
         .ml(px(2.))
-        .h(px(14.0))
-        .w(px(14.0))
+        .h(px(mini_btn))
+        .w(px(mini_btn))
         .flex_shrink_0()
         .rounded(px(4.0))
         .flex()
@@ -539,7 +554,7 @@ pub(super) fn render_mini_icon_button<F: Fn(&mut Window, &mut App) + 'static>(
     if active {
         btn = btn.bg(colors.toolbar_btn_active);
     }
-    let btn = btn.child(Icon::new(icon).size(px(10.0)));
+    let btn = btn.child(Icon::new(icon).size(px(sizing.terminal_topbar_mini_icon_size())));
     if let Some((session_id, label, _)) = control {
         btn.id(SharedString::from(format!("terminal-info-{icon:?}-{session_id}")))
             .role(gpui_kit::Role::Button)
@@ -619,6 +634,7 @@ pub(super) fn render_toolbar_button<F>(
     messages: netcatty_ui::i18n::Messages,
     session_logging: bool,
     colors: &TerminalChromeColors,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
     on_action: F,
 ) -> AnyElement
 where
@@ -634,10 +650,11 @@ where
         TerminalToolbarItem::SessionLog => session_logging,
         _ => false,
     };
+    let btn_size = sizing.terminal_topbar_button_size();
     let mut btn = div()
         .debug_selector(move||format!("terminal-toolbar-{item:?}"))
-        .h(px(24.0))
-        .w(px(24.0))
+        .h(px(btn_size))
+        .w(px(btn_size))
         .flex_shrink_0()
         .rounded(px(5.0))
         .flex()
@@ -675,7 +692,7 @@ where
     } else {
         Icon::new(icon)
     };
-    let btn = btn.child(glyph.size(px(12.)));
+    let btn = btn.child(glyph.size(px(sizing.effective_secondary_icon_size())));
     let label = match item {
         TerminalToolbarItem::History => "terminal.toolbar.history",
         TerminalToolbarItem::Encoding => "terminal.toolbar.encoding",

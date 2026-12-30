@@ -334,6 +334,7 @@ impl SettingsWindowView {
             nav_focus: cx.focus_handle(),
             nav_scroll: ScrollHandle::new(),
             search_expanded: false,
+            chrome_sizing_expanded: false,
             search_active_index: 0,
             highlighted_anchor_id: None,
             mcp_http_copy_failed: false,

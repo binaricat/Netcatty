@@ -16,6 +16,7 @@ pub mod pinyin;
 pub mod completion_history;
 pub mod locale;
 pub mod appearance;
+pub mod chrome_sizing;
 pub mod credentials;
 pub mod browser_bookmarks;
 pub mod cloud_preferences;

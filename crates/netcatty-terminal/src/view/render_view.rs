@@ -451,6 +451,7 @@ impl Render for TerminalView {
                 netcatty_ui::i18n::Messages::current(cx),
                 &visible_toolbar,
                 &chrome_colors,
+                netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx),
                 self.header_extras(pane_width, cx),
                 |bar| Self::header_pointer_surface(bar, cx),
                 dispatch_action.clone(),
@@ -559,7 +560,7 @@ impl Render for TerminalView {
                 // relative to the grid, so include the docked toolbar in both
                 // coordinates before clamping. Keep the search field unobstructed.
                 let toolbar_height = if !self.standalone_popup && config.show_host_info_bar && !search.open {
-                    crate::TERMINAL_TOPBAR_HEIGHT
+                    netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx).terminal_topbar_height()
                 } else {
                     0.
                 };
@@ -738,6 +739,7 @@ impl Render for TerminalView {
                 netcatty_ui::i18n::Messages::current(cx),
                 &visible_toolbar,
                 &chrome_colors,
+                netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx),
                 self.header_extras(pane_width, cx),
                 |bar| Self::header_pointer_surface(bar, cx)
                     .on_mouse_down_out(cx.listener(|view, _, _, cx| {

@@ -120,14 +120,19 @@ pub(super) fn render_session_tab_icon(
     avatar: &TabAvatar,
     is_active: bool,
     tokens: &NetcattyTokens,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
 ) -> AnyElement {
     use crate::chrome::distro_avatar::lookup_distro;
     use crate::chrome::protocol_visuals::AMBER_500;
     use crate::model::HostProtocol;
 
+    let icon_px = sizing.top_tab_icon_size();
+    let avatar_px = sizing.top_tab_avatar_size();
+    let badge_icon_px = (icon_px - 4.0).max(10.0);
+
     if tab.kind == WorkTabKind::Log {
         return Icon::new(IconName::FileText)
-            .size(px(14.0))
+            .size(px(icon_px))
             .text_color(if is_active {
                 tokens.primary
             } else {
@@ -136,13 +141,13 @@ pub(super) fn render_session_tab_icon(
             .into_any_element();
     }
     if let Some((agent, phase)) = avatar.agent {
-        return coding_agent_icon(&tab.id, agent, phase, tokens);
+        return coding_agent_icon(&tab.id, agent, phase, tokens, avatar_px);
     }
     if avatar.protocol == Some(HostProtocol::Serial) {
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-serial-icon-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(Hsla::from(rgb(AMBER_500)).alpha(0.15))
@@ -151,7 +156,7 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::Usb)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(rgb(AMBER_500)),
             )
             .into_any_element();
@@ -161,12 +166,12 @@ pub(super) fn render_session_tab_icon(
             let id = tab.id.clone();
             return div()
                 .debug_selector(move || format!("tab-local-shell-svg-{id}"))
-                .size(px(16.0))
+                .size(px(avatar_px))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon.render_sized(tokens.resolved_mode.as_gpui_mode(), 16.))
+                .child(icon.render_sized(tokens.resolved_mode.as_gpui_mode(), avatar_px))
                 .into_any_element();
         }
         let local_os = local_os_distro(std::env::consts::OS);
@@ -182,7 +187,7 @@ pub(super) fn render_session_tab_icon(
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-local-fallback-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(tokens.primary.alpha(0.15))
@@ -191,7 +196,7 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::SquareTerminal)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(tokens.primary),
             )
             .into_any_element();
@@ -224,7 +229,7 @@ pub(super) fn render_session_tab_icon(
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-remote-fallback-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(tokens.primary.alpha(0.15))
@@ -233,13 +238,13 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::Server)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(tokens.primary),
             )
             .into_any_element();
     }
     Icon::new(IconName::Terminal)
-        .size(px(10.0))
+        .size(px(badge_icon_px))
         .text_color(if is_active {
             tokens.primary
         } else {
@@ -731,13 +736,16 @@ impl Global for RemoveDragArea {}
 impl RemoveDragArea {
     // Electron only collapses the toolbar on Windows, where the caption
     // controls and tab hit targets move all the way to the screen edge.
+    #[allow(dead_code)]
     pub(super) fn height(&self, windows: bool) -> f32 {
         if self.0 && windows { TOP_TAB_HEIGHT } else { TOP_TABS_HEIGHT }
     }
 }
 
 pub(crate) fn titlebar_height(cx: &App) -> f32 {
-    cx.try_global::<RemoveDragArea>()
-        .unwrap_or(&RemoveDragArea(false))
-        .height(cfg!(target_os = "windows"))
+    let remove_drag = cx
+        .try_global::<RemoveDragArea>()
+        .is_some_and(|area| area.0);
+    netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx)
+        .top_bar_height(remove_drag, cfg!(target_os = "windows"))
 }

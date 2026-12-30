@@ -5366,5 +5366,19 @@
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
   "ai.providers.sponsor.marucode.description": "Self-managed API relay offering Codex (GPT 6.3 Astra / GPT 6.2 Sol), Claude (Fable 5.2, Opus 5.5), and GPT Image 2.6 with WebSocket support, transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection.",
-  "ai.providers.sponsor.marucode.cta": "Register"
+  "ai.providers.sponsor.marucode.cta": "Register",
+  "settings.appearance.chromeSizing.section": "Interface Element Sizing",
+  "settings.appearance.chromeSizing.title": "Tabs & Chrome Sizing",
+  "settings.appearance.chromeSizing.desc": "Device-local (not synced). Adjust top tabs, terminal header, and workspace session list without affecting terminal or Settings fonts.",
+  "settings.appearance.chromeSizing.reset": "Reset",
+  "settings.appearance.chromeSizing.topTabFont": "Top Tabs Text Size",
+  "settings.appearance.chromeSizing.topTabFontDesc": "Font size for top-level workspace, session, Vaults, SFTP, and editor tabs. Tab height scales automatically.",
+  "settings.appearance.chromeSizing.topTabIcon": "Top Tabs Icon Size",
+  "settings.appearance.chromeSizing.topTabIconDesc": "Icon size for top tabs and toolbar buttons.",
+  "settings.appearance.chromeSizing.syncSecondary": "Sync Terminal Header & Workspace List",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "Scale terminal pane headers and workspace session list proportionally with top tabs.",
+  "settings.appearance.chromeSizing.secondaryFont": "Terminal Header & Session List Text Size",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "Font size for terminal pane titles and workspace Focus session rows.",
+  "settings.appearance.chromeSizing.secondaryIcon": "Terminal Header & Session List Icon Size",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "Icon size for terminal pane header actions and workspace session rows."
 }

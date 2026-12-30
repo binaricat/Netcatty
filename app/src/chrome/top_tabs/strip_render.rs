@@ -27,6 +27,9 @@ pub fn render_top_tabs<V: 'static>(
     window: &Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+    let tab_height = sizing.top_tab_height();
+    let utility_icon_px = sizing.utility_icon_size();
     let height = titlebar_height(cx);
     let show_sftp_tab = cx.try_global::<crate::chrome::vault::HostListPreferences>().is_none_or(|prefs| prefs.show_sftp_tab);
     let show_shortcut_badges = cx.try_global::<shortcuts::NumberShortcuts>().is_some_and(|prefs|prefs.show_badges(window.modifiers()));
@@ -82,7 +85,7 @@ pub fn render_top_tabs<V: 'static>(
     let scroll_max_x: f32 = tabs_scroll_handle.max_offset().x.into();
     let plugin_menu = crate::shell::application_menu_button(tokens, window, cx, |open, toggle, cx| {
         render_clickable_utility_icon_button(
-            "plugin-application-menu", IconName::Puzzle, 16., muted_fg, hover_bg, open, toggle, cx,
+            "plugin-application-menu", IconName::Puzzle, utility_icon_px, muted_fg, hover_bg, open, toggle, cx,
         )
     });
     let plugin_width = if plugin_menu.is_some() { UTILITY_BUTTON_SIZE + 2. } else { 0. };
@@ -268,7 +271,7 @@ pub fn render_top_tabs<V: 'static>(
                                 netcatty_ui::controls::text_tooltip(host_tree_tip.clone())
                                     .build(w, cx)
                             })
-                            .h(px(UTILITY_BUTTON_SIZE))
+                            .h(px(tab_height))
                             .w(px(frame.width.max(1.)))
                             .opacity(frame.opacity)
                             .overflow_hidden()
@@ -300,7 +303,7 @@ pub fn render_top_tabs<V: 'static>(
                 .when(!show_host_tree_chrome && frame.width > 0., |this| {
                     this.child(
                         div().debug_selector(|| "host-tree-toggle-exit".into())
-                            .h(px(UTILITY_BUTTON_SIZE)).w(px(frame.width)).flex_shrink_0()
+                            .h(px(tab_height)).w(px(frame.width)).flex_shrink_0()
                             .opacity(frame.opacity).overflow_hidden().flex()
                             .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg })),
                     )
@@ -417,7 +420,7 @@ pub fn render_top_tabs<V: 'static>(
                                         render_clickable_utility_icon_button(
                                             "top-tabs-add",
                                             IconName::Plus,
-                                            14.0,
+                                            sizing.top_tab_icon_size(),
                                             muted_fg,
                                             hover_bg,
                                             false,
@@ -450,7 +453,7 @@ pub fn render_top_tabs<V: 'static>(
                                     .absolute()
                                     .left_0()
                                     .bottom_0()
-                                    .h(px(TOP_TAB_HEIGHT))
+                                    .h(px(tab_height))
                                     .w(px(TOP_TABS_FADE_WIDTH_PX))
                                     .bg(linear_gradient(
                                         90.0,
@@ -466,7 +469,7 @@ pub fn render_top_tabs<V: 'static>(
                                     .absolute()
                                     .right_0()
                                     .bottom_0()
-                                    .h(px(TOP_TAB_HEIGHT))
+                                    .h(px(tab_height))
                                     .w(px(TOP_TABS_FADE_WIDTH_PX))
                                     .bg(linear_gradient(
                                         90.0,
@@ -488,7 +491,7 @@ pub fn render_top_tabs<V: 'static>(
                         .id("top-tabs-drag-spacer")
                         .w(px(TOP_TABS_MIN_DRAG_SPACER_PX))
                         .min_w(px(TOP_TABS_MIN_DRAG_SPACER_PX))
-                        .h(px(TOP_TAB_HEIGHT))
+                        .h(px(tab_height))
                         .flex_shrink_0()
                         .window_control_area(WindowControlArea::Drag),
                 ),
@@ -511,7 +514,7 @@ pub fn render_top_tabs<V: 'static>(
                             .build(w, cx)
                     })
                     .relative()
-                    .h(px(TOP_TAB_HEIGHT))
+                    .h(px(tab_height))
                     .w(px(OVERFLOW_TRIGGER_WIDTH_PX))
                     .flex_shrink_0()
                     .rounded(px(6.0))
@@ -677,7 +680,7 @@ pub fn render_top_tabs<V: 'static>(
                         render_clickable_utility_icon_button(
                             "top-tabs-lock",
                             IconName::Lock,
-                            16.0,
+                            utility_icon_px,
                             muted_fg,
                             hover_bg,
                             false,
@@ -703,7 +706,7 @@ pub fn render_top_tabs<V: 'static>(
                     render_clickable_utility_icon_button(
                         "top-tabs-quick-controls",
                         IconName::SlidersHorizontal,
-                        16.0,
+                        utility_icon_px,
                         muted_fg,
                         hover_bg,
                         quick_controls_open,
@@ -730,7 +733,7 @@ pub fn render_top_tabs<V: 'static>(
                 .child(render_clickable_utility_icon_button(
                     "top-tabs-settings",
                     IconName::Settings,
-                    16.0,
+                    utility_icon_px,
                     muted_fg,
                     hover_bg,
                     false,
@@ -756,7 +759,7 @@ pub fn render_top_tabs<V: 'static>(
         })
         // Linux/Windows frameless window controls (min / max / close), matching `WindowControls`
         .when(show_window_controls, |this| {
-            this.child(render_window_controls(tokens, is_maximized, height))
+            this.child(render_window_controls(tokens, is_maximized, height, tab_height))
         })
 }
 

@@ -5366,5 +5366,19 @@
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
   "ai.providers.sponsor.marucode.description": "Servicio API con pool autogestionado que ofrece Codex (GPT 6.3 Astra / GPT 6.2 Sol), Claude (Fable 5.2, Opus 5.5) y GPT Image 2.6 con soporte WebSocket, precios transparentes (Codex 0.045x, Claude 0.25x), tipo de cambio en tiempo real y detección de huella de modelo.",
-  "ai.providers.sponsor.marucode.cta": "Registrarse"
+  "ai.providers.sponsor.marucode.cta": "Registrarse",
+  "settings.appearance.chromeSizing.section": "Tamaño de elementos de interfaz",
+  "settings.appearance.chromeSizing.title": "Tamaño de pestañas y barras",
+  "settings.appearance.chromeSizing.desc": "Local en este dispositivo (no sincronizado). Ajusta pestañas superiores, cabecera de terminal y lista de sesiones del espacio de trabajo.",
+  "settings.appearance.chromeSizing.reset": "Restablecer",
+  "settings.appearance.chromeSizing.topTabFont": "Tamaño de texto de pestañas superiores",
+  "settings.appearance.chromeSizing.topTabFontDesc": "Tamaño de fuente para pestañas superiores. La altura se ajusta automáticamente.",
+  "settings.appearance.chromeSizing.topTabIcon": "Tamaño de iconos de pestañas superiores",
+  "settings.appearance.chromeSizing.topTabIconDesc": "Tamaño de iconos para pestañas superiores y botones de la barra.",
+  "settings.appearance.chromeSizing.syncSecondary": "Sincronizar cabecera de terminal y lista de sesiones",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "Escala proporcionalmente la cabecera del terminal y la lista de sesiones con las pestañas superiores.",
+  "settings.appearance.chromeSizing.secondaryFont": "Tamaño de texto de cabecera y lista de sesiones",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "Tamaño de fuente para títulos de paneles de terminal y filas de sesión.",
+  "settings.appearance.chromeSizing.secondaryIcon": "Tamaño de iconos de cabecera y lista de sesiones",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "Tamaño de iconos para acciones de cabecera de terminal y filas de sesión."
 }
