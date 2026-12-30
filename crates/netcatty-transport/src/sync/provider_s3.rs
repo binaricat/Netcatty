@@ -419,38 +419,64 @@ impl CloudSyncService for S3SyncProvider {
         if uri.is_empty() {
             uri.push('/');
         }
-        let canonical_query = format!(
-            "list-type=2&prefix={}",
-            encode_uri_component(&full_prefix)
-        );
-        let url = format!("{}://{host}{uri}?{canonical_query}", parsed.scheme());
-        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-        let headers = self.sign_sigv4("GET", &host, &uri, &canonical_query, &[], &amz_date)?;
-        let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(Vec::new());
-        }
-        if !resp.status().is_success() {
-            return Err(TransportError::Io(format!(
-                "S3 ListObjectsV2 failed: HTTP {}",
-                resp.status()
-            )));
-        }
-        let xml = String::from_utf8_lossy(&download(resp, IDLE).await?).into_owned();
+        let encoded_prefix = encode_uri_component(&full_prefix);
         let mut out = Vec::new();
-        let mut rest = xml.as_str();
-        while let Some(start) = rest.find("<Key>") {
-            let after = &rest[start + 5..];
-            let Some(end) = after.find("</Key>") else {
-                break;
+        let mut continuation_token: Option<String> = None;
+        for _ in 0..50 {
+            // AWS SigV4 requires canonical query parameters sorted lexicographically by key.
+            let canonical_query = match &continuation_token {
+                Some(token) => format!(
+                    "continuation-token={}&list-type=2&prefix={encoded_prefix}",
+                    encode_uri_component(token)
+                ),
+                None => format!("list-type=2&prefix={encoded_prefix}"),
             };
-            let key = &after[..end];
-            if let Some(rel) = key.strip_prefix(&base_prefix) {
-                if validate_relative_object_key(rel).is_ok() {
-                    out.push(rel.to_owned());
+            let url = format!("{}://{host}{uri}?{canonical_query}", parsed.scheme());
+            let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let headers =
+                self.sign_sigv4("GET", &host, &uri, &canonical_query, &[], &amz_date)?;
+            let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                return Ok(out);
+            }
+            if !resp.status().is_success() {
+                return Err(TransportError::Io(format!(
+                    "S3 ListObjectsV2 failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            let xml = String::from_utf8_lossy(&download(resp, IDLE).await?).into_owned();
+            let mut rest = xml.as_str();
+            while let Some(start) = rest.find("<Key>") {
+                let after = &rest[start + 5..];
+                let Some(end) = after.find("</Key>") else {
+                    break;
+                };
+                let key = &after[..end];
+                if let Some(rel) = key.strip_prefix(&base_prefix) {
+                    if validate_relative_object_key(rel).is_ok() {
+                        out.push(rel.to_owned());
+                    }
+                }
+                rest = &after[end + 6..];
+            }
+            let truncated = xml.contains("<IsTruncated>true</IsTruncated>");
+            let next_token = xml
+                .find("<NextContinuationToken>")
+                .and_then(|start| {
+                    let after = &xml[start + 23..];
+                    after
+                        .find("</NextContinuationToken>")
+                        .map(|end| after[..end].to_owned())
+                })
+                .filter(|t| !t.is_empty());
+            if truncated {
+                if let Some(token) = next_token {
+                    continuation_token = Some(token);
+                    continue;
                 }
             }
-            rest = &after[end + 6..];
+            break;
         }
         Ok(out)
     }

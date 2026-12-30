@@ -1715,11 +1715,16 @@ mod tests {
     fn sibling_object_key_validation_and_paths_reject_traversal() {
         assert_eq!(
             sibling_object_path("backups/netcatty-vault.json", "ai-blob-abc.enc.json").unwrap(),
-            "backups/netcatty-vault.ai-blob-abc.enc.json"
+            "backups/netcatty-vault.json.ncshard.ai-blob-abc.enc.json"
         );
         assert_eq!(
             sibling_object_path("netcatty-vault.ncvault.json", "config-1234.enc.json").unwrap(),
-            "netcatty-vault.config-1234.enc.json"
+            "netcatty-vault.ncvault.json.ncshard.config-1234.enc.json"
+        );
+        // Distinct primaries in the same directory must never share a sibling namespace.
+        assert_ne!(
+            sibling_object_prefix("dav/vault.json", "").unwrap(),
+            sibling_object_prefix("dav/vault.ncvault.json", "").unwrap()
         );
         assert!(validate_relative_object_key("../escape.json").is_err());
         assert!(validate_relative_object_key("nested/blob.json").is_err());

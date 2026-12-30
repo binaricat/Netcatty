@@ -157,6 +157,7 @@ impl SyncRuntime {
                         && (!require_sharded || copy.domain_state.is_some())
                 };
                 if let Some(existing) = prior.as_ref().filter(|copy| same(copy, wants_sharded)) {
+                    self.mark_sharded_publish_committed(id, existing.domain_state.as_ref());
                     verified.push((id.clone(), existing.clone()));
                     continue;
                 }

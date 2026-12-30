@@ -772,7 +772,7 @@ impl CloudSyncService for WebDavSyncProvider {
 
     async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
         let (_base_prefix, _full_prefix) = sibling_object_prefix(&self.remote_path, prefix)?;
-        let (dir, stem) = sibling_stem(&self.remote_path);
+        let (dir, owner) = sibling_namespace(&self.remote_path);
         let dir_url = match dir {
             Some(d) => format!("{}/{}/", self.base_url, d.trim_matches('/')),
             None => format!("{}/", self.base_url),
@@ -796,8 +796,8 @@ impl CloudSyncService for WebDavSyncProvider {
             )));
         }
         let xml = resp.text().await.map_err(body_error)?;
-        let stem_prefix = format!("{stem}.");
-        let match_prefix = format!("{stem_prefix}{prefix}");
+        let owner_prefix = format!("{owner}{SIBLING_NAMESPACE_MARKER}");
+        let match_prefix = format!("{owner_prefix}{prefix}");
         let mut out = Vec::new();
         let lower = xml.to_ascii_lowercase();
         let mut offset = 0usize;
@@ -810,7 +810,7 @@ impl CloudSyncService for WebDavSyncProvider {
             let href = xml[content_start..content_start + rel_end].trim();
             let leaf = href.trim_end_matches('/').rsplit('/').next().unwrap_or("");
             if leaf.starts_with(&match_prefix) {
-                if let Some(rel) = leaf.strip_prefix(&stem_prefix) {
+                if let Some(rel) = leaf.strip_prefix(&owner_prefix) {
                     if validate_relative_object_key(rel).is_ok() && !out.iter().any(|x| x == rel) {
                         out.push(rel.to_owned());
                     }

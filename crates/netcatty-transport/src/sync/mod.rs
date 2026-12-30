@@ -68,23 +68,25 @@ pub(super) fn validate_relative_object_key(key: &str) -> Result<(), TransportErr
     Ok(())
 }
 
-pub(super) fn sibling_stem(primary: &str) -> (Option<&str>, &str) {
+pub(super) const SIBLING_NAMESPACE_MARKER: &str = ".ncshard.";
+
+/// Split a primary backup path into `(optional_parent_dir, full_primary_filename)`.
+/// Preserves the complete filename (never stripping `.json` / `.ncvault.json`) so two
+/// distinct primary backups in the same directory (e.g. `vault.json` and `vault.ncvault.json`)
+/// always map to disjoint sibling namespaces.
+pub(super) fn sibling_namespace(primary: &str) -> (Option<&str>, &str) {
     let trimmed = primary.trim_start_matches('/');
     let (dir, name) = match trimmed.rsplit_once('/') {
         Some((d, n)) if !d.is_empty() => (Some(d), n),
         Some((_, n)) => (None, n),
         None => (None, trimmed),
     };
-    let stem = name
-        .strip_suffix(".ncvault.json")
-        .or_else(|| name.strip_suffix(".json"))
-        .unwrap_or(name);
-    let stem = if stem.is_empty() {
-        "netcatty-vault"
+    let owner = if name.is_empty() {
+        "netcatty-vault.json"
     } else {
-        stem
+        name
     };
-    (dir, stem)
+    (dir, owner)
 }
 
 pub(super) fn sibling_object_path(
@@ -92,22 +94,25 @@ pub(super) fn sibling_object_path(
     relative_key: &str,
 ) -> Result<String, TransportError> {
     validate_relative_object_key(relative_key)?;
-    let (dir, stem) = sibling_stem(primary);
-    let sibling = format!("{stem}.{relative_key}");
+    let (dir, owner) = sibling_namespace(primary);
+    let sibling = format!("{owner}{SIBLING_NAMESPACE_MARKER}{relative_key}");
     Ok(match dir {
         Some(d) => format!("{d}/{sibling}"),
         None => sibling,
     })
 }
 
-pub(super) fn sibling_object_prefix(primary: &str, prefix: &str) -> Result<(String, String), TransportError> {
+pub(super) fn sibling_object_prefix(
+    primary: &str,
+    prefix: &str,
+) -> Result<(String, String), TransportError> {
     if !prefix.is_empty() {
         validate_relative_object_key(prefix)?;
     }
-    let (dir, stem) = sibling_stem(primary);
+    let (dir, owner) = sibling_namespace(primary);
     let base = match dir {
-        Some(d) => format!("{d}/{stem}."),
-        None => format!("{stem}."),
+        Some(d) => format!("{d}/{owner}{SIBLING_NAMESPACE_MARKER}"),
+        None => format!("{owner}{SIBLING_NAMESPACE_MARKER}"),
     };
     Ok((base.clone(), format!("{base}{prefix}")))
 }

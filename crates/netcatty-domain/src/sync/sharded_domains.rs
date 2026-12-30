@@ -384,9 +384,15 @@ pub fn build_sharded_publish_plan_with_orphans(
             let mut retired_objects: BTreeMap<String, i64> = remote_state
                 .map(|s| s.retired_objects.clone())
                 .unwrap_or_default();
-            // Fold in any unpublished uploads or discovered orphan sibling keys not active now.
+            // Fold in any unpublished uploads or discovered orphan sibling keys that are not
+            // currently active. Exclude `remote_state.manifest_key` here: if the manifest turns
+            // out unchanged it stays live and must never be retired/GC'd; if the manifest changes,
+            // the branch below explicitly retires `old_manifest` with `now_ms`.
+            let prior_manifest_key = remote_state.and_then(|s| s.manifest_key.as_deref());
             for (orphan_key, discovered_at) in extra_retired_objects {
-                if !active_keys.contains(orphan_key) {
+                if !active_keys.contains(orphan_key)
+                    && prior_manifest_key != Some(orphan_key.as_str())
+                {
                     retired_objects
                         .entry(orphan_key.clone())
                         .or_insert(*discovered_at);
@@ -448,6 +454,10 @@ pub fn build_sharded_publish_plan_with_orphans(
                     };
                     (final_hash, final_key.clone(), Some((final_key, manifest)))
                 };
+
+            // Defense in depth: never schedule the active/selected manifest or any active key for GC.
+            gc_candidates
+                .retain(|key| key != &manifest_key && !active_keys.contains(key));
 
             (
                 Some(AiSessionsDomainPointer {
@@ -820,5 +830,62 @@ mod tests {
         assert!(plan2
             .gc_candidates
             .contains(&"ai-blob-deadbeef-11111111.enc.json".to_owned()));
+
+        // Even if the currently referenced manifest key somehow remained in extra_retired_objects
+        // past the grace window (e.g. after an unacknowledged initial commit), it must NEVER be
+        // retired or scheduled for GC while still selected.
+        let plan_clean = build_sharded_publish_plan(&doc, None, 2_000).unwrap();
+        let mut blobs_clean = HashMap::new();
+        blobs_clean.insert(plan_clean.blobs_to_upload[0].1.sha256.clone(), blobs.remove(&plan1.blobs_to_upload[0].1.sha256).unwrap());
+        let (_, state_clean) = reconstruct_hydrated_document(
+            &plan_clean.vault_wire_document,
+            &plan_clean.pointer,
+            Some(&plan_clean.config_to_upload.as_ref().unwrap().1),
+            Some(&plan_clean.manifest_to_upload.as_ref().unwrap().1),
+            &blobs_clean,
+        )
+        .unwrap();
+        let live_manifest_key = state_clean.manifest_key.clone().unwrap();
+        let mut stale_live_manifest = BTreeMap::new();
+        stale_live_manifest.insert(live_manifest_key.clone(), 1_000);
+        let plan_safe = build_sharded_publish_plan_with_orphans(
+            &doc,
+            Some(&state_clean),
+            &stale_live_manifest,
+            1_000 + ORPHAN_OBJECT_GRACE_MS + 10_000,
+        )
+        .unwrap();
+        assert!(plan_safe.manifest_to_upload.is_none());
+        assert!(!plan_safe.gc_candidates.contains(&live_manifest_key));
+        assert_eq!(
+            plan_safe.pointer.ai_sessions.as_ref().unwrap().manifest_key,
+            live_manifest_key
+        );
+
+        // And if another orphan expires at the same time (causing a new manifest), the old live
+        // manifest must be retired with `now_ms`, NOT immediately GC'd with the stale timestamp.
+        let old_state1_manifest = state1.manifest_key.clone().unwrap();
+        let mut stale_state1_manifest = BTreeMap::new();
+        stale_state1_manifest.insert(old_state1_manifest.clone(), 1_000);
+        let now_after_grace = 1_000 + ORPHAN_OBJECT_GRACE_MS + 10_000;
+        let plan_rotated = build_sharded_publish_plan_with_orphans(
+            &doc,
+            Some(&state1),
+            &stale_state1_manifest,
+            now_after_grace,
+        )
+        .unwrap();
+        assert!(!plan_rotated.gc_candidates.contains(&old_state1_manifest));
+        assert_eq!(
+            plan_rotated
+                .manifest_to_upload
+                .as_ref()
+                .unwrap()
+                .1
+                .retired_objects
+                .get(&old_state1_manifest)
+                .copied(),
+            Some(now_after_grace)
+        );
     }
 }

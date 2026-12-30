@@ -1105,7 +1105,7 @@ async fn three_domain_sharded_sync_splits_vault_config_and_incremental_ai_blobs_
         let primary = st.primary.as_ref().unwrap();
         let decrypted = a
             .crypto
-            .decrypt_cloud_document(&transport_to_domain_synced(primary), pass)
+            .decrypt_cloud_document_raw(&transport_to_domain_synced(primary), pass)
             .unwrap();
         assert!(decrypted.get("syncDomains").is_some());
         assert!(decrypted.get("aiSessions").is_none());
