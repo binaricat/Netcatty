@@ -36,6 +36,9 @@ impl Render for Overlay {
                 _ => {}
             }, cx,
         ))
+        .when(state.is_fullscreen, |pane| pane.child(fullscreen::floating(
+            self.id.into(), div().w(px(200.)).h(px(40.)), &state,
+        )))
     }
 }
 
@@ -172,6 +175,33 @@ fn with_drag_canvas(id: &'static str, mut check: impl FnMut(&mut VisualTestConte
         ui.update(|w, cx| w.render_frame(cx));
         check(&mut ui, view, protocol);
     }
+}
+
+#[::core::prelude::v1::test]
+fn floating_toolbar_blocks_remote_input_only_inside_the_pill() {
+    with_drag_canvas(ID, |ui, view, _| {
+        ui.update(|w, cx| {
+            mutate_session_ui(ID, cx, |s| {
+                s.is_fullscreen = true;
+                s.fullscreen_pinned = true;
+            });
+            view.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+        });
+        // The 200 px pill starts at x=156. Fit leaves 32 px above the image.
+        for (x, remote) in [(155., true), (157., false), (355., false), (357., true)] {
+            let pos = point(px(x), px(36.));
+            ui.simulate_mouse_move(pos, None, Default::default());
+            ui.simulate_mouse_down(pos, MouseButton::Left, Default::default());
+            ui.simulate_mouse_up(pos, MouseButton::Left, Default::default());
+            ui.update(|_, cx| view.update(cx, |v, _| {
+                assert_eq!(!v.pointers.is_empty(), remote, "x={x}");
+                assert_eq!(v.trace.contains(&Edge::Pointer(1)), remote, "x={x}");
+                v.pointers.clear();
+                v.trace.clear();
+            }));
+        }
+    });
 }
 
 #[::core::prelude::v1::test]
