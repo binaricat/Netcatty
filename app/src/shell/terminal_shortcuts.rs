@@ -177,7 +177,7 @@ impl NetcattyShell {
             if remote_capture
                 || (sftp_file_focused
                     && action == Some("add-session-to-workspace")
-                    && crate::chrome::sftp::shortcuts::matches_file_shortcut(&event.keystroke, cx))
+                    && crate::chrome::sftp::shortcuts::matches_file_shortcut(&chord, cx))
                 || (editing && action != Some("quick-switch") && !search_field && !sftp_zoom)
             {
                 return;
