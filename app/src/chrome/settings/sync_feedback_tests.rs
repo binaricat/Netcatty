@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn service_errors_show_http_restore_policy_not_a_cloud_decryption_error() {
+    use netcatty_domain::{DomainError, storage::DesktopSync};
+    let denied = DomainError::SyncBlocked(DesktopSync::WEBDAV_HTTP_RESTORE.into());
+    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar", "ko"] {
+        let m = Messages::for_locale(locale);
+        let shown = failure(&denied.to_string(), m);
+        assert_eq!(shown, m.text("cloudSync.webdav.restoreHttps"));
+        assert!(shown.contains("HTTPS"));
+        assert_eq!(failure(&shown, m), shown);
+        assert_eq!(failure(&DomainError::DecryptionFailed.to_string(), m),
+            m.text("cloudSync.conflict.decryptFailed"));
+    }
+}
+
+#[test]
 fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
     for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
         let m = Messages::for_locale(locale);

@@ -45,16 +45,50 @@ pub(crate) fn publish_checked(
 pub(crate) struct VaultBackupsChanged;
 impl Global for VaultBackupsChanged {}
 
+#[cfg(test)]
+mod restore_tests;
+
+// A background SettingsState also contains default rows for providers that
+// weren't restored. Those rows are not instructions to clear a user's draft.
+pub(super) fn merge_restored(
+    state: &mut SettingsState,
+    providers: Vec<CloudProviderState>,
+    read: &BTreeMap<String, Connection>,
+    current: &BTreeMap<String, Connection>,
+) {
+    for restored in providers {
+        if !restored.connected && restored.last_error.is_none() {
+            continue;
+        }
+        let Some(saved) = read.get(&restored.id) else { continue };
+        if current.get(&restored.id).is_none_or(|c| c.credential_slot != saved.credential_slot)
+            || state.sync_provider_dialog.as_ref() == Some(&restored.id)
+        {
+            continue;
+        }
+        let Some(row) = state.sync_providers.iter_mut().find(|p| p.id == restored.id) else {
+            state.sync_providers.push(restored);
+            continue;
+        };
+        if row.connected || row.busy || row.last_error.is_some() {
+            continue;
+        }
+        if restored.connected {
+            row.creds = restored.creds;
+            row.account = restored.account;
+            row.connected = true;
+        }
+        row.missing_slot = restored.missing_slot;
+        row.last_error = restored.last_error;
+    }
+}
+
 pub(super) fn restore(
     state: &mut SettingsState,
-    settings: Option<&SettingsRuntime>,
-    vault: Option<&VaultRuntime>,
+    saved: &BTreeMap<String, Connection>,
+    vault: &VaultRuntime,
 ) {
-    let (Some(settings), Some(vault)) = (settings, vault) else {
-        return;
-    };
-    let saved = cloud_connections::list(settings);
-    for (id, connection) in &saved {
+    for (id, connection) in saved {
         if netcatty_domain::models::is_plugin_cloud_provider_id(id)
             && !state.sync_providers.iter().any(|p| p.id == *id) {
             state.sync_providers.push(CloudProviderState::unavailable(id, &connection.name));
