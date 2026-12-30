@@ -96,7 +96,7 @@ impl TerminalEngine {
             grid.scroll_up(&(Line(0)..Line(rows)), count);
             *total_scrolled_lines += count as i64;
         }
-        parser.advance(&mut handler, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H");
+        parser.advance(&mut handler, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[H");
         handler.term.scroll_display(Scroll::Bottom);
         handler.state.clear();
         handler.state.reset_saved_cursors();

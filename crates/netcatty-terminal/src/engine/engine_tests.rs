@@ -44,9 +44,11 @@ mod timestamp_gutter_tests {
     #[test]
     fn reconnect_after_fullscreen_restores_history_and_releases_input_modes() {
         let engine = TerminalEngine::new(24, 6, 15);
-        engine.feed_bytes(b"previous connection\r\nold prompt\x1b[?1049hfullscreen\x1b[?1h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?25l\x1b[>3u");
+        engine.feed_bytes(b"previous connection\r\nold prompt\x1b[?1049hfullscreen\x1b[?1h\x1b[?1003h\x1b[?1004h\x1b[?1006h\x1b[?2004h\x1b[?25l\x1b[>3u");
         assert!(engine.snapshot(false).alt_screen);
+        assert!(engine.mode().contains(TermMode::FOCUS_IN_OUT));
         engine.prepare_reconnect();
+        assert!(!engine.mode().contains(TermMode::FOCUS_IN_OUT));
         let fresh = engine.snapshot(false);
         assert!(!fresh.alt_screen && !fresh.mouse_mode && !fresh.sgr_mouse && !fresh.app_cursor && !fresh.bracketed_paste);
         assert!(fresh.cursor_visible);

@@ -50,7 +50,7 @@ impl Render for TerminalView {
         if self.keyboard_focus_subscriptions.is_empty(){
             self.keyboard_focus_subscriptions.push(cx.on_focus(&self.focus_handle, window, |view, window, cx| {
                 let pane_focused = window.is_window_active();
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+                view.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
             }));
             self.keyboard_focus_subscriptions.push(cx.on_blur(&self.focus_handle,window,|view,_,cx|{
                 view.password_assist=Default::default();
@@ -59,12 +59,12 @@ impl Render for TerminalView {
                 for image in view.painted_images.drain(..) {
                     cx.drop_image(image, None);
                 }
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = false);
+                view.session.update(cx, |s, _| s.set_pane_focus(false));
                 view.release_keyboard(cx);
             }));
             self.keyboard_focus_subscriptions.push(cx.observe_window_activation(window,|view,window,cx|{
                 let pane_focused = window.is_window_active() && view.focus_handle.is_focused(window);
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+                view.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
                 if !window.is_window_active(){
                     view.password_assist=Default::default();
                     view.hovered_link = None;
@@ -85,7 +85,7 @@ impl Render for TerminalView {
                 cx.notify();
             }));
             self.keyboard_focus_subscriptions.push(cx.on_release(|view,cx|{
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = false);
+                view.session.update(cx, |s, _| s.set_pane_focus(false));
                 view.release_keyboard(cx);
             }));
         }
@@ -100,7 +100,7 @@ impl Render for TerminalView {
         let focused = self.focus_handle.is_focused(window);
         let pane_focused = focused && window.is_window_active();
         if self.session.read(cx).pane_focused_in_active_window != pane_focused {
-            self.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+            self.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
         }
 
         let waiting_for_auto_reconnect=self.session.read(cx).auto_reconnect_notice.is_some();
