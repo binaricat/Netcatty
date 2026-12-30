@@ -3,7 +3,7 @@
 use super::{http_security::MAX_BODY_BYTES, progressive};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, IsTerminal, Read, Write},
     time::Duration,
 };
@@ -114,6 +114,7 @@ impl Client {
     ) -> Result<(), String> {
         let profile = !args.is_empty();
         let mut initialization = None;
+        let mut toolsets = BTreeSet::<String>::new();
         loop {
             let mut line = Vec::new();
             if input
@@ -146,6 +147,13 @@ impl Client {
                                 &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
                             )
                             .await?;
+                            // Only request metadata. The new session decides which tools
+                            // are available; a removed set must not block core requests.
+                            for name in &toolsets {
+                                next.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                                    "params":{"name":progressive::LOADER_TOOL_NAME,"arguments":{"toolset":name}}}))
+                                    .await?;
+                            }
                         }
                         *self = next;
                     }
@@ -153,9 +161,6 @@ impl Client {
                 self.send(&msg).await
             }
             .await;
-            if profile && msg["method"] == "initialize" && result.is_ok() {
-                initialization = Some(msg.clone());
-            }
             if msg.get("id").is_none() {
                 continue;
             }
@@ -166,6 +171,17 @@ impl Client {
                     json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":e}})
                 }
             };
+            if profile && reply["result"].is_object() && reply["result"]["isError"] != true {
+                if msg["method"] == "initialize" {
+                    initialization = Some(msg);
+                } else if msg["method"] == "tools/call"
+                    && msg["params"]["name"] == progressive::LOADER_TOOL_NAME
+                {
+                    if let Some(name) = msg["params"]["arguments"]["toolset"].as_str() {
+                        toolsets.insert(name.to_owned());
+                    }
+                }
+            }
             writeln!(output, "{reply}")
                 .and_then(|_| output.flush())
                 .map_err(|_| "stdio output unavailable")?;
