@@ -892,6 +892,7 @@
   "ai.mcpServers.save": "Guardar servidor",
   "ai.mcpServers.missingName": "Escribe el nombre del servidor.",
   "ai.mcpServers.missingCommand": "Se requiere un comando para el servidor MCP stdio.",
+  "ai.mcpServers.invalidArgs": "Cierra las comillas abiertas en los argumentos.",
   "ai.mcpServers.missingUrl": "Se requiere una URL para el servidor MCP HTTP.",
   "ai.mcpServers.empty": "Añade un servidor MCP stdio o HTTP para ampliar las herramientas del agente.",
   "ai.toolAccess.title": "Acceso a herramientas",

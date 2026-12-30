@@ -892,6 +892,7 @@
   "ai.mcpServers.save": "서버 저장",
   "ai.mcpServers.missingName": "서버 이름은 필수입니다.",
   "ai.mcpServers.missingCommand": "stdio MCP 서버에는 명령이 필요합니다.",
+  "ai.mcpServers.invalidArgs": "인수에서 닫히지 않은 따옴표를 닫으세요.",
   "ai.mcpServers.missingUrl": "HTTP MCP 서버에는 엔드포인트 URL이 필요합니다.",
   "ai.mcpServers.empty": "구성된 외부 MCP 서버가 없습니다. stdio 또는 HTTP MCP 서버를 추가해 에이전트 도구를 확장하세요.",
   "ai.toolAccess.title": "도구 접근",

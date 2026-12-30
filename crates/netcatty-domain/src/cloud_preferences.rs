@@ -160,7 +160,7 @@ pub fn omit_tool_authority(wire: &mut Value) {
         fields.retain(|key, _| !key.starts_with("netcatty_ai_external_mcp_"));
     }
     if let Some(ai) = wire.get_mut("ai").and_then(Value::as_object_mut) {
-        for key in ["globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode"] {
+        for key in ["globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode", "mcpServers"] {
             ai.remove(key);
         }
     }
@@ -169,7 +169,7 @@ pub fn omit_tool_authority(wire: &mut Value) {
 // A matching agent ID on another machine need not identify the same executable.
 const LOCAL_AI: &[&str] = &[
     "globalPermissionMode", "hostPermissions", "commandBlocklist", "toolIntegrationMode",
-    "externalAgents", "defaultAgentId", "agentProviderMap", "agentModelMap", "agentThinkingMap",
+    "externalAgents", "mcpServers", "defaultAgentId", "agentProviderMap", "agentModelMap", "agentThinkingMap",
 ];
 
 /// Replay portable values, but don't replay an already observed grant after local revocation.
@@ -322,6 +322,7 @@ mod tests {
             local.extras.insert("syncConfig".into(), account.clone());
             let mut source = Some(json!({"theme":"dark", "externalMcpEnabled":true,
                 "syncConfig":"A", "ai":{"defaultAgentId":"same", "externalAgents":[{}],
+                "mcpServers":[{"transport":"stdio","enabled":true,"command":"remote"}],
                 "agentProviderMap":{"same":"other"}, "agentModelMap":{"same":"other"},
                 "agentThinkingMap":{"same":"high"}, "toolIntegrationMode":"mcp"}}));
             let live = json!({"ai":{"globalPermissionMode":"auto","defaultAgentId":"same"}});

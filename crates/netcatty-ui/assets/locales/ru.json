@@ -892,6 +892,7 @@
   "ai.mcpServers.save": "Сохранить сервер",
   "ai.mcpServers.missingName": "Введите имя сервера.",
   "ai.mcpServers.missingCommand": "Для сервера MCP stdio нужна команда.",
+  "ai.mcpServers.invalidArgs": "Закройте кавычки в аргументах.",
   "ai.mcpServers.missingUrl": "Для сервера MCP HTTP нужен URL.",
   "ai.mcpServers.empty": "Добавьте сервер MCP stdio или HTTP, чтобы расширить набор инструментов агента.",
   "ai.toolAccess.title": "Доступ к инструментам",

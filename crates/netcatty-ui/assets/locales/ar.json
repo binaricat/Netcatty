@@ -4316,6 +4316,7 @@
   "ai.mcpServers.save": "حفظ الخادم",
   "ai.mcpServers.missingName": "أدخل اسم الخادم.",
   "ai.mcpServers.missingCommand": "أدخل أمر تشغيل خادم MCP عبر stdio.",
+  "ai.mcpServers.invalidArgs": "أغلق علامة الاقتباس المفتوحة في الوسائط.",
   "ai.mcpServers.missingUrl": "أدخل عنوان URL لخادم MCP عبر HTTP.",
   "ai.mcpServers.empty": "أضف خادم MCP عبر stdio أو HTTP لتوسيع أدوات الوكيل.",
   "ai.toolAccess.title": "الوصول إلى الأدوات",

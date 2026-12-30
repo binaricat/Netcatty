@@ -182,6 +182,9 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     new.settings.ai.global_permission_mode = "observer".into();
     new.settings.ai.command_blocklist = Some(vec!["lab-denied".into()]);
     new.settings.ai.show_terminal_selection_action = false;
+    let servers = json!([{"id":"lab","name":"Local","transport":"stdio","command":"fixture",
+        "args":["--label", "two words", ""],"enabled":false}]);
+    new.settings.ai.extras.insert("mcpServers".into(), servers.clone());
     new.local_ui.insert("cattyReselect".into(), true.into());
     new.settings.default_proxy_profile_id = None;
     new.settings.terminal_settings.auto_close_on_exit = true;
@@ -220,13 +223,18 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     assert_eq!(actual.settings.ai.global_permission_mode, "observer");
     assert_eq!(actual.settings.ai.command_blocklist.as_ref().unwrap(), &["lab-denied"]);
     assert!(!actual.settings.ai.show_terminal_selection_action);
+    assert_eq!(actual.settings.ai.extras.get("mcpServers"), Some(&servers));
     assert_eq!(actual.local_ui["cattyReselect"], true);
     assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
     let mut reset = actual.clone();
+    reset.settings.ai.extras.insert("mcpServers".into(), json!([]));
     reset.local_ui.remove("netcatty.sessionLogApplication");
     reset.settings.extras.get_mut("systemPrefs").unwrap()["closeToTray"] = true.into();
     reset.settings.extras.get_mut("sftpExtras").unwrap().as_object_mut().unwrap().remove("idleTtl");
     FileVaultStore::save_desktop_preferences(&f.0, &actual, &reset).unwrap();
+    let mut cleared = SettingsDiskEnvelope::default();
+    FileVaultStore::seed_desktop_preferences(&f.0, &mut cleared).unwrap();
+    assert_eq!(cleared.settings.ai.extras.get("mcpServers"), Some(&json!([])));
     assert_eq!(read("netcatty.sessionLogApplication"), None);
     assert_eq!(read("netcatty_show_tray_icon_v1").as_deref(), Some("false"));
     assert_eq!(read("netcatty_ssh_transport_idle_ttl_ms_v1"), None);

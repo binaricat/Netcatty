@@ -353,7 +353,7 @@ pub struct McpServerConfig {
     pub name: String,
     pub transport: McpServerTransport,
     pub command: String,
-    pub args: String,
+    pub args: Vec<String>,
     pub url: String,
     pub enabled: bool,
 }
