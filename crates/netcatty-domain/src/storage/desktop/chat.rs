@@ -14,21 +14,46 @@ pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
 ];
 
-impl super::FileVaultStore {
-    /// Only call after a local CLI probe. A saved `available` flag alone is never proof.
-    pub fn record_agent_probe(root: &std::path::Path, id: &str, source: &str, path: Option<&str>) {
-        let Some(data) = super::active(root) else { return };
-        let mut probes = data.agent_probes.lock().unwrap();
-        if let Some(path) = path.filter(|p| std::path::Path::new(p).is_absolute()) {
-            probes.insert(id.into(), (source.into(), path.into()));
-        } else {
-            probes.remove(id);
+/// Only a successful probe on this attached profile can authorize a launch.
+/// No serialized "available" flag, arguments or environment grant that authority.
+pub(super) struct AgentProbe {
+    command: String,
+    source: String,
+    version: String,
+}
+
+impl AgentProbe {
+    pub(super) fn version_for(&self, row: &Value) -> Option<String> {
+        (row["available"] == true && row["command"] == self.command && row["commandSource"] == self.source)
+            .then(|| self.version.clone())
+    }
+}
+
+impl super::Desktop {
+    pub(super) fn record_agent_probe(&self, row: &Value) {
+        let Some(id) = row["id"].as_str() else { return };
+        let Ok(mut probes) = self.agent_probes.lock() else { return };
+        probes.remove(id);
+        let (Some(path), Some(source), Some(version)) = (
+            row["command"].as_str(), row["commandSource"].as_str(), row["cliVersion"].as_str()
+        ) else { return };
+        if row["available"] == true && std::path::Path::new(path).is_absolute() {
+            probes.insert(id.into(), AgentProbe {
+                command: path.into(), source: source.into(), version: version.into(),
+            });
         }
     }
 }
 
-/// Expose only references to managed CLIs. The native scanner must resolve
-/// the program on this device before the composer can use it.
+impl super::FileVaultStore {
+    /// Call only with the result of a local managed CLI check, after saving it.
+    pub fn record_agent_probe(root: &std::path::Path, row: &Value) {
+        if let Some(data) = super::active(root) {
+            data.record_agent_probe(row);
+        }
+    }
+}
+
 fn managed_agent(row: &Value) -> Option<Value> {
     let id = row["id"].as_str()?;
     let key = id.strip_prefix("discovered_")?;
@@ -117,10 +142,10 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         for row in &rows {
             let Some(mut agent) = managed_agent(row) else { continue };
             if !seen.insert(agent["id"].clone()) { continue; }
-            if db.agent_verified(row) {
-                agent["available"] = true.into();
+            if let Some(version) = db.verified_version(row) {
                 agent["command"] = row["command"].clone();
-                agent["cliVersion"] = row["cliVersion"].clone();
+                agent["available"] = true.into();
+                agent["cliVersion"] = version.into();
             } else if let Some(path) = manual_path(row) {
                 drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
             }

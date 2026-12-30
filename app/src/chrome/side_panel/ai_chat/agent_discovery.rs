@@ -493,21 +493,23 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                     .cloned()
                     .unwrap_or_default();
                 if reconcile(&mut preview, &found) {
+                    let mut checked = Vec::new();
                     let saved = settings.update_settings(|s| {
                         if let Some(rows) =
                             s.ai.extras
                                 .get_mut("externalAgents")
                                 .and_then(Value::as_array_mut)
                         {
-                            reconcile(rows, &found);
+                            for row in rows {
+                                if reconcile(std::slice::from_mut(row), &found) && row["commandSource"] == "auto" {
+                                    checked.push(row.clone());
+                                }
+                            }
                         }
                     });
                     if saved.is_ok() {
-                        for row in preview.iter().filter(|r| r["commandSource"] == "auto") {
-                            let Some(id) = row["id"].as_str() else { continue };
-                            let path = found.iter().find(|a| id.strip_prefix("discovered_") == Some(a.command))
-                                .map(|a| a.path.as_str());
-                            netcatty_domain::FileVaultStore::record_agent_probe(&key, id, "auto", path);
+                        for row in checked {
+                            netcatty_domain::FileVaultStore::record_agent_probe(&key, &row);
                         }
                     }
                 }
@@ -548,7 +550,7 @@ fn enable(dir: &Path, agent: &Found) -> Result<String, String> {
         })
         .map_err(|e| e.to_string())?;
     let id = selected.ok_or_else(|| "Assistant configuration changed.".to_owned())?;
-    netcatty_domain::FileVaultStore::record_agent_probe(dir, &id, "auto", Some(&agent.path));
+    netcatty_domain::FileVaultStore::record_agent_probe(dir, &agent.create());
     Ok(id)
 }
 
