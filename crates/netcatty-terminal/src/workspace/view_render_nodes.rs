@@ -286,10 +286,11 @@ impl SplitWorkspaceView {
             };
             // Local sessions have a synthesized host in TerminalFocusSidebar.
             let avatar = if session.host_id.is_some() || session.protocol == "local" {
+                let avatar_px = chrome_sizing.focus_row_avatar_size().round() as u16;
                 crate::distro_avatar::render_host_distro_badge_with_override(
                     session.manual_distro.as_deref().or(session.distro.as_deref()),
                     Some(&session.protocol), session.avatar_override.clone(),
-                    crate::distro_avatar::AvatarSize::Tree,
+                    crate::distro_avatar::AvatarSize::Custom(avatar_px),
                 ).into_any_element()
             } else {
                 Icon::new(IconName::Server).size(px(focus_icon_px)).text_color(muted).into_any_element()

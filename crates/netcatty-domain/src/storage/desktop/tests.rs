@@ -183,6 +183,15 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     new.settings.ai.command_blocklist = Some(vec!["lab-denied".into()]);
     new.settings.ai.show_terminal_selection_action = false;
     new.local_ui.insert("cattyReselect".into(), true.into());
+    new.local_ui.insert(
+        crate::chrome_sizing::UI_CHROME_SIZING_STORAGE_KEY.into(),
+        serde_json::to_value(crate::chrome_sizing::UiChromeSizing {
+            top_tab_font_size: 16.0,
+            top_tab_icon_size: 20.0,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
     new.settings.default_proxy_profile_id = None;
     new.settings.terminal_settings.auto_close_on_exit = true;
     new.settings.terminal_font_size = 23.;
@@ -221,6 +230,12 @@ fn installed_preferences_round_trip_through_the_original_electron_records() {
     assert_eq!(actual.settings.ai.command_blocklist.as_ref().unwrap(), &["lab-denied"]);
     assert!(!actual.settings.ai.show_terminal_selection_action);
     assert_eq!(actual.local_ui["cattyReselect"], true);
+    let restored_sizing: crate::chrome_sizing::UiChromeSizing = serde_json::from_value(
+        actual.local_ui[crate::chrome_sizing::UI_CHROME_SIZING_STORAGE_KEY].clone(),
+    )
+    .unwrap();
+    assert_eq!(restored_sizing.top_tab_font_size(), 16.0);
+    assert_eq!(restored_sizing.top_tab_icon_size(), 20.0);
     assert_eq!(actual.settings.extras["sftpExtras"]["idleTtl"], "Never");
     let mut reset = actual.clone();
     reset.local_ui.remove("netcatty.sessionLogApplication");

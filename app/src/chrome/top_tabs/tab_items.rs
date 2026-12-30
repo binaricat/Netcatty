@@ -18,6 +18,7 @@ pub(super) fn render_root_tab<V: 'static>(
     let tab_height = sizing.top_tab_height();
     let tab_font_size = sizing.top_tab_font_size();
     let tab_icon_size = sizing.top_tab_icon_size();
+    let root_label_max_w = sizing.root_tab_label_max_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let muted_fg = tokens.top_tabs_muted;
@@ -35,7 +36,7 @@ pub(super) fn render_root_tab<V: 'static>(
                 base_label.w(px(0.0)).max_w(px(0.0)).opacity(0.0).into_any_element()
             } else {
                 base_label
-                    .max_w(px(ROOT_TAB_LABEL_MAX_W))
+                    .max_w(px(root_label_max_w))
                     .ml(px(8.0))
                     .opacity(1.0)
                     .into_any_element()
@@ -50,7 +51,7 @@ pub(super) fn render_root_tab<V: 'static>(
                         let width = gpui_kit::base::animation::cubic_bezier(0.4, 0., 0.2, 1.)(delta);
                         let fade = gpui_kit::base::animation::cubic_bezier(0.25, 0.1, 0.25, 1.)(delta);
                         let openness = if compact { 1.0 - width } else { width };
-                        let max_w = ROOT_TAB_LABEL_MAX_W * openness;
+                        let max_w = root_label_max_w * openness;
                         el.max_w(px(max_w))
                             .when(max_w <= 0.5, |this| this.w(px(0.0)))
                             .ml(px(8.0 * openness))
@@ -553,6 +554,7 @@ pub(super) fn render_work_tab<V: 'static>(
     let tab_font_size = sizing.top_tab_font_size();
     let tab_icon_size = sizing.top_tab_icon_size();
     let close_icon_size = sizing.top_tab_close_icon_size();
+    let extra_w = sizing.tab_extra_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let muted_fg = tokens.top_tabs_muted;
@@ -584,8 +586,8 @@ pub(super) fn render_work_tab<V: 'static>(
             })
             .id(SharedString::from(tab.id.clone()))
             .h(px(tab_height))
-            .min_w(px(150.0))
-            .max_w(px(260.0))
+            .min_w(px(150.0 + extra_w))
+            .max_w(px(260.0 + extra_w * 1.5))
             .flex_shrink_0()
             .rounded_t(px(6.0))
             .pl(px(12.0))
@@ -753,8 +755,8 @@ pub(super) fn render_work_tab<V: 'static>(
     div()
         .debug_selector({let id=tab.id.clone();move||format!("work-tab-{id}")}).id(SharedString::from(tab.id.clone()))
         .h(px(tab_height))
-        .min_w(px(TOP_TAB_MIN_WIDTH))
-        .max_w(px(SESSION_TAB_MAX_WIDTH))
+        .min_w(px(TOP_TAB_MIN_WIDTH + extra_w))
+        .max_w(px(SESSION_TAB_MAX_WIDTH + extra_w * 1.5))
         .flex_shrink_0()
         .rounded_t(px(6.0))
         .pl(px(12.0))
@@ -915,6 +917,7 @@ pub(super) fn render_document_top_tab<V: 'static>(
     let tab_font_size = sizing.top_tab_font_size();
     let tab_icon_size = sizing.top_tab_icon_size();
     let close_icon_size = sizing.top_tab_close_icon_size();
+    let extra_w = sizing.tab_extra_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let color=if is_active {tokens.primary}else{tokens.top_tabs_muted};
@@ -945,8 +948,8 @@ pub(super) fn render_document_top_tab<V: 'static>(
             on_context(view, TopTabsAction::OpenTabContextMenu {anchor:ev.position, tab_id:context_id.clone(), tab_index, total_tabs},w,cx);
         }))
         .h(px(tab_height))
-        .min_w(px(TOP_TAB_MIN_WIDTH))
-        .max_w(px(240.0))
+        .min_w(px(TOP_TAB_MIN_WIDTH + extra_w))
+        .max_w(px(240.0 + extra_w * 1.5))
         .flex_shrink_0()
         .rounded_t(px(6.0))
         .pl(px(12.0))

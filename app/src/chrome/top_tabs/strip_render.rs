@@ -295,7 +295,7 @@ pub fn render_top_tabs<V: 'static>(
                                     on_toggle_sb(view, TopTabsAction::ToggleSidebar, window, cx);
                                 }
                             }))
-                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg })),
+                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg }, tab_height, sizing.top_tab_icon_size())),
                     )
                 })
                 // The slot keeps collapsing after the active surface has changed.
@@ -305,7 +305,7 @@ pub fn render_top_tabs<V: 'static>(
                         div().debug_selector(|| "host-tree-toggle-exit".into())
                             .h(px(tab_height)).w(px(frame.width)).flex_shrink_0()
                             .opacity(frame.opacity).overflow_hidden().flex()
-                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg })),
+                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg }, tab_height, sizing.top_tab_icon_size())),
                     )
                 })
                 // On exit, the panel is already gone. Keep its outgoing spacer.
@@ -550,11 +550,11 @@ pub fn render_top_tabs<V: 'static>(
                     .child(Icon::new(IconName::EllipsisVertical).size(px(14.0))),
             )
         })
-        // Right utility controls cluster (h-7, gap-0.5, rounded-md h-7 w-7 buttons, 16px icons)
+        // Right utility controls cluster (tracks dynamic tab_height and utility_icon_px)
         .child(
             div()
                 .id("top-tabs-utility-actions")
-                .h(px(TOP_TAB_HEIGHT))
+                .h(px(tab_height))
                 .flex_shrink_0()
                 .flex()
                 .flex_row()
@@ -575,8 +575,8 @@ pub fn render_top_tabs<V: 'static>(
                             .focusable()
                             .tab_index(0)
                             .relative()
-                            .h(px(UTILITY_BUTTON_SIZE))
-                            .w(px(UTILITY_BUTTON_SIZE))
+                            .h(px(tab_height))
+                            .w(px(tab_height))
                             .flex_shrink_0()
                             .rounded(px(6.0))
                             .flex()
@@ -598,7 +598,7 @@ pub fn render_top_tabs<V: 'static>(
                                 let previous=transfer_trigger_bounds.replace(Some(bounds));
                                 if transfers_open && previous!=Some(bounds) {w.request_animation_frame();}
                             },|_,_,_,_|{}).absolute().inset_0().size_full())
-                            .child(Icon::new(IconName::ArrowDownUp).size(px(15.0)))
+                            .child(Icon::new(IconName::ArrowDownUp).size(px((utility_icon_px - 1.0).max(12.0))))
                             .when(transfer_badge.count > 0, |el| el.child(
                                 div().debug_selector(|| "top-tabs-transfer-badge".into())
                                     .absolute().top(px(-2.)).right(px(-2.))
@@ -616,7 +616,7 @@ pub fn render_top_tabs<V: 'static>(
                 .child(render_clickable_utility_icon_button(
                     "top-tabs-ai",
                     IconName::Sparkles,
-                    16.0,
+                    utility_icon_px,
                     muted_fg,
                     hover_bg,
                     false,
@@ -764,8 +764,8 @@ pub fn render_top_tabs<V: 'static>(
 }
 
 
-fn host_tree_icon(color: Hsla) -> impl IntoElement {
-    div().size(px(UTILITY_BUTTON_SIZE)).flex_shrink_0()
+fn host_tree_icon(color: Hsla, btn_size: f32, icon_size: f32) -> impl IntoElement {
+    div().size(px(btn_size)).flex_shrink_0()
         .flex().items_center().justify_center()
-        .child(Icon::new(IconName::Menu).size(px(14.)).text_color(color))
+        .child(Icon::new(IconName::Menu).size(px(icon_size)).text_color(color))
 }

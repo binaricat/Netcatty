@@ -180,7 +180,7 @@ pub(super) fn render_session_tab_icon(
                 Some(local_os),
                 Some("local"),
                 None,
-                AvatarSize::Xs,
+                AvatarSize::Custom(avatar_px.round() as u16),
             )
             .into_any_element();
         }
@@ -221,7 +221,7 @@ pub(super) fn render_session_tab_icon(
             resolved_distro,
             avatar.protocol.map(|p| p.as_str()),
             avatar.appearance,
-            AvatarSize::Xs,
+            AvatarSize::Custom(avatar_px.round() as u16),
         )
         .into_any_element();
     }
@@ -492,6 +492,7 @@ pub(super) const COMPACT_ROOT_TAB_WIDTH: f32 = 30.0;
 /// Approximate width of expanded root tabs (`Vaults` + `SFTP`) when on Vault/SFTP root tab.
 pub(super) const EXPANDED_ROOT_TABS_WIDTH: f32 = 166.0;
 /// Official `top-tab-root-label` max-width (`4.5rem` = 72px) and transition duration (`220ms`).
+#[allow(dead_code)]
 pub(super) const ROOT_TAB_LABEL_MAX_W: f32 = 72.0;
 pub(super) const ROOT_TAB_COMPACT_ANIM_MS: u64 = 220;
 pub(super) const UTILITY_BUTTON_SIZE: f32 = 28.0;

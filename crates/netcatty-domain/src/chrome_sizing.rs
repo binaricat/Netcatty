@@ -204,6 +204,24 @@ impl UiChromeSizing {
     pub fn focus_row_icon_size(self) -> f32 {
         (self.effective_secondary_icon_size() + 2.0).clamp(12.0, 22.0)
     }
+
+    pub fn focus_row_avatar_size(self) -> f32 {
+        (24.0 + (self.effective_secondary_icon_size() - DEFAULT_SECONDARY_ICON_SIZE))
+            .round()
+            .clamp(20.0, 34.0)
+    }
+
+    pub fn root_tab_label_max_width(self) -> f32 {
+        (72.0 * (self.top_tab_font_size() / DEFAULT_TOP_TAB_FONT_SIZE))
+            .round()
+            .max(72.0)
+    }
+
+    pub fn tab_extra_width(self) -> f32 {
+        ((self.top_tab_font_size() - DEFAULT_TOP_TAB_FONT_SIZE).max(0.0) * 6.0
+            + (self.top_tab_icon_size() - DEFAULT_TOP_TAB_ICON_SIZE).max(0.0) * 1.5)
+            .round()
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +252,9 @@ mod tests {
         assert_eq!(s.focus_row_title_size(), 12.0);
         assert_eq!(s.focus_row_subtitle_size(), 10.0);
         assert_eq!(s.focus_row_icon_size(), 14.0);
+        assert_eq!(s.focus_row_avatar_size(), 24.0);
+        assert_eq!(s.root_tab_label_max_width(), 72.0);
+        assert_eq!(s.tab_extra_width(), 0.0);
     }
 
     #[test]
