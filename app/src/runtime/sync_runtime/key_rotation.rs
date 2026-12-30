@@ -119,6 +119,22 @@ impl SyncRuntime {
         new_password: &str,
         originals: &[(String, SyncedFile)],
     ) -> Result<DerivedMasterKey, DomainError> {
+        let hydrated: Vec<(String, SyncedFile, serde_json::Value)> = originals
+            .iter()
+            .map(|(id, file)| {
+                let doc = self.crypto.decrypt_cloud_document(file, old_password)?;
+                Ok((id.clone(), file.clone(), doc))
+            })
+            .collect::<Result<_, DomainError>>()?;
+        self.rotate_with_hydrated_remote_files(old_password, new_password, &hydrated)
+    }
+
+    pub(super) fn rotate_with_hydrated_remote_files(
+        &mut self,
+        old_password: &str,
+        new_password: &str,
+        originals: &[(String, SyncedFile, serde_json::Value)],
+    ) -> Result<DerivedMasterKey, DomainError> {
         if !self.pending_key_updates.is_empty() {
             return Err(DomainError::SyncBlocked(
                 "Finish syncing the previous master key change before changing it again.".into(),
@@ -174,7 +190,7 @@ impl SyncRuntime {
             .iter()
             .map(|blob| rotate(blob))
             .collect::<Result<Vec<_>, _>>()?;
-        let changes = self.prepare_remote_key_updates(originals, old_password, &next)?;
+        let changes = self.prepare_remote_key_updates(originals, &next)?;
         let source = self.checkpoint_dir();
         let id = Uuid::new_v4();
         let dest = self.state.checkpoints_dir.join(format!("checkpoints-{id}"));

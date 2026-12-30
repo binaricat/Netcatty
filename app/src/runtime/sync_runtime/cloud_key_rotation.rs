@@ -64,16 +64,20 @@ impl SyncRuntime {
 
     pub(super) fn prepare_remote_key_updates(
         &self,
-        originals: &[(String, SyncedFile)],
-        old: &str,
+        originals: &[(String, SyncedFile, serde_json::Value)],
         next: &DerivedMasterKey,
     ) -> Result<BTreeMap<String, PendingUpdate>, DomainError> {
         originals
             .iter()
-            .map(|(id, file)| {
-                let data = self.crypto.decrypt_cloud_document(file, old)?;
+            .map(|(id, file, hydrated)| {
+                if netcatty_domain::sync::extract_sync_domains_pointer(hydrated)?.is_some() {
+                    return Err(DomainError::SyncBlocked(
+                        "Sharded remote domains must be hydrated before master-key rotation."
+                            .into(),
+                    ));
+                }
                 let mut replacement = self.crypto.encrypt_cloud_document(
-                    &data,
+                    hydrated,
                     next,
                     EncryptMeta {
                         version: file.meta.version,
@@ -151,9 +155,38 @@ impl SyncRuntime {
                 .await
                 .map_err(|e| DomainError::Storage(e.to_string()))?
             {
+                let file = transport_to_domain_synced(&remote);
+                let map_decrypt_err = |error: DomainError| -> RotationError {
+                    if matches!(error, DomainError::DecryptionFailed)
+                        && self.state.master_key_config.as_ref().is_some_and(|cfg| {
+                            self.crypto.verify_master_key_config(old, cfg)
+                        })
+                    {
+                        RotationError::UnreadableRemote
+                    } else {
+                        error.into()
+                    }
+                };
+                let raw = self
+                    .crypto
+                    .decrypt_cloud_document_raw(&file, old)
+                    .map_err(map_decrypt_err)?;
+                // Hydrate any sharded `syncDomains` objects under `old` so the rotated
+                // replacement is a self-contained document encrypted under `new` (no stale
+                // pointers left referencing old-key sibling objects).
+                let (hydrated, _) = self
+                    .hydrate_sharded_document(provider.as_ref(), raw, old)
+                    .await
+                    .map_err(map_decrypt_err)?;
+                netcatty_domain::convergent_sync::envelope::validate_wire(
+                    file.meta.sync_schema_version,
+                    &hydrated,
+                )
+                .map_err(|e| DomainError::SyncBlocked(e.to_string()))?;
                 originals.push((
                     provider_key(provider.as_ref()).to_owned(),
-                    transport_to_domain_synced(&remote),
+                    file,
+                    hydrated,
                 ));
             }
         }
@@ -162,22 +195,10 @@ impl SyncRuntime {
         if let (true, Some(base), Some(original)) = (self.include_chat_history, &mut baseline, payload) {
             Self::restrict_chat_base(base, original, &[]);
         }
-        for (_, file) in &originals {
+        for (_, _, hydrated) in &originals {
             if let Some(local) = merged.take() {
-                let remote =
-                    self.crypto
-                        .decrypt_sync_payload(file, old)
-                        .map_err(|error| {
-                            if matches!(error, DomainError::DecryptionFailed)
-                                && self.state.master_key_config.as_ref().is_some_and(|cfg| {
-                                    self.crypto.verify_master_key_config(old, cfg)
-                                })
-                            {
-                                RotationError::UnreadableRemote
-                            } else {
-                                error.into()
-                            }
-                        })?;
+                let remote: SyncPayload = serde_json::from_value(hydrated.clone())
+                    .map_err(|e| DomainError::Crypto(format!("invalid decrypted sync JSON: {e}")))?;
                 merged = Some(
                     merge_sync_payloads(
                         baseline.as_ref(),
@@ -198,7 +219,8 @@ impl SyncRuntime {
             )
             .into());
         }
-        let key = self.rotate_with_remote_files(old, new, &originals)?;
+        let key = self.rotate_with_hydrated_remote_files(old, new, &originals)?;
+        self.domain_cache.lock().clear();
         let mut errors = Vec::new();
         for provider in providers {
             let id = provider_key(provider.as_ref()).to_owned();

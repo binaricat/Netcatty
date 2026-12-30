@@ -156,18 +156,26 @@ pub fn canonical_json_sha256(value: &Value) -> Result<String, DomainError> {
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
+fn fresh_object_nonce() -> String {
+    let raw = uuid::Uuid::new_v4().simple().to_string();
+    raw[..8].to_owned()
+}
+
 pub fn config_object_key(sha256: &str) -> String {
     let prefix = sha256.get(..16).unwrap_or(sha256);
-    format!("{CONFIG_KEY_PREFIX}{prefix}.enc.json")
+    format!("{CONFIG_KEY_PREFIX}{prefix}-{}.enc.json", fresh_object_nonce())
 }
 
 pub fn manifest_object_key(sha256: &str) -> String {
     let prefix = sha256.get(..16).unwrap_or(sha256);
-    format!("{MANIFEST_KEY_PREFIX}{prefix}.enc.json")
+    format!(
+        "{MANIFEST_KEY_PREFIX}{prefix}-{}.enc.json",
+        fresh_object_nonce()
+    )
 }
 
 pub fn blob_object_key(sha256: &str) -> String {
-    format!("{BLOB_KEY_PREFIX}{sha256}.enc.json")
+    format!("{BLOB_KEY_PREFIX}{sha256}-{}.enc.json", fresh_object_nonce())
 }
 
 /// Compute the content hash of a manifest excluding its volatile `updated_at` timestamp
@@ -259,30 +267,36 @@ pub fn build_sharded_publish_plan(
     let mut active_keys: BTreeSet<String> = BTreeSet::new();
 
     // 1. Config domain (independent lightweight E2EE object, uploaded only when settings hash changes).
+    // Reuses the existing remote key whenever the content hash matches; mints a fresh unique key
+    // when uploading new content so delayed GC of a retired key can never collide with reactivation.
     let (config_pointer, config_to_upload) = if let Some(settings) = obj
         .get("settings")
         .filter(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()))
         .cloned()
     {
         let config_hash = canonical_json_sha256(&settings)?;
-        let object_key = config_object_key(&config_hash);
-        active_keys.insert(object_key.clone());
         obj.remove("settings");
-        let already_present = remote_state
-            .and_then(|s| s.config_sha256.as_deref())
-            == Some(config_hash.as_str())
-            && remote_state.and_then(|s| s.config_key.as_deref()) == Some(object_key.as_str());
-        let upload = (!already_present).then(|| {
+        let existing_key = remote_state
+            .filter(|s| s.config_sha256.as_deref() == Some(config_hash.as_str()))
+            .and_then(|s| s.config_key.clone());
+        let (object_key, upload) = if let Some(reused_key) = existing_key {
+            (reused_key, None)
+        } else {
+            let new_key = config_object_key(&config_hash);
             (
-                object_key.clone(),
-                ConfigDomainDocument {
-                    version: SYNC_DOMAINS_SCHEMA_VERSION,
-                    updated_at: now_ms,
-                    config_hash: config_hash.clone(),
-                    settings,
-                },
+                new_key.clone(),
+                Some((
+                    new_key,
+                    ConfigDomainDocument {
+                        version: SYNC_DOMAINS_SCHEMA_VERSION,
+                        updated_at: now_ms,
+                        config_hash: config_hash.clone(),
+                        settings,
+                    },
+                )),
             )
-        });
+        };
+        active_keys.insert(object_key.clone());
         (
             Some(ConfigDomainPointer {
                 object_key,
@@ -296,7 +310,7 @@ pub fn build_sharded_publish_plan(
 
     // 2. AI Sessions domain (content-addressed immutable blobs + immutable manifest).
     let mut blobs_to_upload: Vec<(String, AiSessionBlobDocument)> = Vec::new();
-    let mut queued_blob_hashes: BTreeSet<String> = BTreeSet::new();
+    let mut queued_blob_keys: HashMap<String, String> = HashMap::new();
     let (ai_pointer, manifest_to_upload, gc_candidates) =
         if let Some(raw_sessions) = obj.remove("aiSessions").and_then(|v| match v {
             Value::Array(arr) => Some(arr),
@@ -319,14 +333,22 @@ pub fn build_sharded_publish_plan(
                     .and_then(Value::as_array)
                     .map_or(0, Vec::len);
                 let sha256 = canonical_json_sha256(&session)?;
-                let blob_key = blob_object_key(&sha256);
-                active_keys.insert(blob_key.clone());
 
-                let already_remote = remote_state
-                    .is_some_and(|s| s.known_blobs.contains_key(&sha256));
-                if !already_remote && queued_blob_hashes.insert(sha256.clone()) {
+                // Reuse the active remote key if this exact content is already live on remote,
+                // or the freshly minted key if an identical session was already queued in this
+                // batch. Otherwise mint a fresh nonce-scoped key so retired-object GC can never
+                // delete a concurrently reactivated blob.
+                let blob_key = if let Some(existing_key) =
+                    remote_state.and_then(|s| s.known_blobs.get(&sha256))
+                {
+                    existing_key.clone()
+                } else if let Some(batch_key) = queued_blob_keys.get(&sha256) {
+                    batch_key.clone()
+                } else {
+                    let new_key = blob_object_key(&sha256);
+                    queued_blob_keys.insert(sha256.clone(), new_key.clone());
                     blobs_to_upload.push((
-                        blob_key.clone(),
+                        new_key.clone(),
                         AiSessionBlobDocument {
                             version: SYNC_DOMAINS_SCHEMA_VERSION,
                             id: id.clone(),
@@ -334,7 +356,9 @@ pub fn build_sharded_publish_plan(
                             session,
                         },
                     ));
-                }
+                    new_key
+                };
+                active_keys.insert(blob_key.clone());
 
                 entries.push(AiSessionShardEntry {
                     id,
@@ -379,37 +403,32 @@ pub fn build_sharded_publish_plan(
             // check whether sessions or retired_objects changed at all first.
             let provisional_hash =
                 manifest_content_sha256(SYNC_DOMAINS_SCHEMA_VERSION, &entries, &retired_objects)?;
-            let unchanged_manifest = remote_state
-                .and_then(|s| s.manifest_sha256.as_deref())
-                == Some(provisional_hash.as_str())
-                && remote_state.and_then(|s| s.manifest_key.as_deref())
-                    == Some(manifest_object_key(&provisional_hash).as_str());
+            let existing_manifest_key = remote_state
+                .filter(|s| s.manifest_sha256.as_deref() == Some(provisional_hash.as_str()))
+                .and_then(|s| s.manifest_key.clone());
 
-            let (manifest_sha256, manifest_key, manifest_upload) = if unchanged_manifest {
-                (
-                    provisional_hash.clone(),
-                    manifest_object_key(&provisional_hash),
-                    None,
-                )
-            } else {
-                // Retire the previous manifest key now that a new manifest will be written.
-                if let Some(old_manifest) = remote_state.and_then(|s| s.manifest_key.as_ref()) {
-                    retired_objects.entry(old_manifest.clone()).or_insert(now_ms);
-                }
-                let final_hash = manifest_content_sha256(
-                    SYNC_DOMAINS_SCHEMA_VERSION,
-                    &entries,
-                    &retired_objects,
-                )?;
-                let final_key = manifest_object_key(&final_hash);
-                let manifest = AiSessionsManifest {
-                    version: SYNC_DOMAINS_SCHEMA_VERSION,
-                    updated_at: now_ms,
-                    sessions: entries.clone(),
-                    retired_objects,
+            let (manifest_sha256, manifest_key, manifest_upload) =
+                if let Some(reused_key) = existing_manifest_key {
+                    (provisional_hash, reused_key, None)
+                } else {
+                    // Retire the previous manifest key now that a new manifest will be written.
+                    if let Some(old_manifest) = remote_state.and_then(|s| s.manifest_key.as_ref()) {
+                        retired_objects.entry(old_manifest.clone()).or_insert(now_ms);
+                    }
+                    let final_hash = manifest_content_sha256(
+                        SYNC_DOMAINS_SCHEMA_VERSION,
+                        &entries,
+                        &retired_objects,
+                    )?;
+                    let final_key = manifest_object_key(&final_hash);
+                    let manifest = AiSessionsManifest {
+                        version: SYNC_DOMAINS_SCHEMA_VERSION,
+                        updated_at: now_ms,
+                        sessions: entries.clone(),
+                        retired_objects,
+                    };
+                    (final_hash, final_key.clone(), Some((final_key, manifest)))
                 };
-                (final_hash, final_key.clone(), Some((final_key, manifest)))
-            };
 
             (
                 Some(AiSessionsDomainPointer {
@@ -692,5 +711,52 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert!(should_use_sharded_domains(&many, false, false));
+    }
+
+    #[test]
+    fn reactivated_content_mints_distinct_object_key_from_retired_gc_candidate() {
+        let s1 = sample_session("s1", "reusable content", 10);
+        let doc_with_s1 = json!({
+            "hosts": [],
+            "settings": {"theme": "dark"},
+            "aiSessions": [s1.clone()],
+        });
+        let plan1 = build_sharded_publish_plan(&doc_with_s1, None, 1_000).unwrap();
+        let original_blob_key = plan1.blobs_to_upload[0].0.clone();
+        let original_cfg_key = plan1.config_to_upload.as_ref().unwrap().0.clone();
+        let mut blobs = HashMap::new();
+        blobs.insert(plan1.blobs_to_upload[0].1.sha256.clone(), s1.clone());
+        let (_, state1) = reconstruct_hydrated_document(
+            &plan1.vault_wire_document,
+            &plan1.pointer,
+            Some(&plan1.config_to_upload.as_ref().unwrap().1),
+            Some(&plan1.manifest_to_upload.as_ref().unwrap().1),
+            &blobs,
+        )
+        .unwrap();
+
+        // Remove s1 and change settings -> original keys enter retired_objects.
+        let doc_removed = json!({
+            "hosts": [],
+            "settings": {"theme": "light"},
+            "aiSessions": [],
+        });
+        let plan2 = build_sharded_publish_plan(&doc_removed, Some(&state1), 2_000).unwrap();
+        let (_, state2) = reconstruct_hydrated_document(
+            &plan2.vault_wire_document,
+            &plan2.pointer,
+            Some(&plan2.config_to_upload.as_ref().unwrap().1),
+            Some(&plan2.manifest_to_upload.as_ref().unwrap().1),
+            &blobs,
+        )
+        .unwrap();
+
+        // Peer reactivates the exact same session and settings content: fresh nonce-scoped keys
+        // must be minted so delayed GC of original_blob_key / original_cfg_key can never delete them.
+        let plan3 = build_sharded_publish_plan(&doc_with_s1, Some(&state2), 3_000).unwrap();
+        let reactivated_blob_key = &plan3.blobs_to_upload[0].0;
+        let reactivated_cfg_key = &plan3.config_to_upload.as_ref().unwrap().0;
+        assert_ne!(reactivated_blob_key, &original_blob_key);
+        assert_ne!(reactivated_cfg_key, &original_cfg_key);
     }
 }

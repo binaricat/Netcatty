@@ -27,20 +27,30 @@ use super::{
 
 const MAX_CACHED_CONFIGS: usize = 16;
 const MAX_CACHED_MANIFESTS: usize = 16;
-const MAX_CACHED_BLOBS: usize = 512;
+const MAX_CACHED_REMOTE_BLOBS: usize = 1024;
 const SHARD_TRANSFER_CONCURRENCY: usize = 4;
 
-/// Bounded in-memory content-addressed cache for decrypted immutable domain objects.
+/// In-memory content-addressed cache for decrypted immutable domain objects.
+/// Keeps the complete per-sync local session hash index separate from the bounded
+/// remote blob cache so histories up to/above 1,000 sessions never suffer eviction churn.
 /// Never writes plaintext chat/config caches to disk.
 #[derive(Default)]
 pub(crate) struct DomainObjectCache {
     configs: HashMap<String, ConfigDomainDocument>,
     manifests: HashMap<String, AiSessionsManifest>,
-    blobs: HashMap<String, Value>,
+    local_seed_blobs: HashMap<String, Value>,
+    remote_blobs: HashMap<String, Value>,
     unsupported_providers: HashSet<String>,
 }
 
 impl DomainObjectCache {
+    pub(crate) fn clear(&mut self) {
+        self.configs.clear();
+        self.manifests.clear();
+        self.local_seed_blobs.clear();
+        self.remote_blobs.clear();
+    }
+
     fn insert_config(&mut self, sha256: String, doc: ConfigDomainDocument) {
         if self.configs.len() >= MAX_CACHED_CONFIGS && !self.configs.contains_key(&sha256) {
             self.configs.clear();
@@ -55,11 +65,27 @@ impl DomainObjectCache {
         self.manifests.insert(sha256, doc);
     }
 
-    fn insert_blob(&mut self, sha256: String, session: Value) {
-        if self.blobs.len() >= MAX_CACHED_BLOBS && !self.blobs.contains_key(&sha256) {
-            self.blobs.clear();
+    fn get_blob(&self, sha256: &str) -> Option<&Value> {
+        self.local_seed_blobs
+            .get(sha256)
+            .or_else(|| self.remote_blobs.get(sha256))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_local_seed_blob(&self, sha256: &str) -> bool {
+        self.local_seed_blobs.contains_key(sha256)
+    }
+
+    fn insert_remote_blob(&mut self, sha256: String, session: Value) {
+        if self.local_seed_blobs.contains_key(&sha256) {
+            return;
         }
-        self.blobs.insert(sha256, session);
+        if self.remote_blobs.len() >= MAX_CACHED_REMOTE_BLOBS
+            && !self.remote_blobs.contains_key(&sha256)
+        {
+            self.remote_blobs.clear();
+        }
+        self.remote_blobs.insert(sha256, session);
     }
 }
 
@@ -77,20 +103,16 @@ fn is_sibling_unsupported_error(err: &TransportError) -> bool {
 }
 
 impl SyncRuntime {
-    /// Populate the content-addressed blob cache from the local device's existing AI sessions
-    /// so unchanged remote shards resolve locally with 0 cloud GETs even after a cold restart.
+    /// Populate the complete local session hash index from the local device's existing AI sessions
+    /// so unchanged remote shards resolve locally with 0 cloud GETs even after a cold restart
+    /// and even when history exceeds 512 sessions.
     pub(super) fn seed_domain_cache_from_local(&self, local: &SyncPayload) {
         if !self.include_chat_history {
+            self.domain_cache.lock().local_seed_blobs.clear();
             return;
         }
         let indexed = index_local_sessions_by_sha256(local.ai_sessions.as_deref());
-        if indexed.is_empty() {
-            return;
-        }
-        let mut cache = self.domain_cache.lock();
-        for (hash, session) in indexed {
-            cache.insert_blob(hash, session);
-        }
+        self.domain_cache.lock().local_seed_blobs = indexed;
     }
 
     pub(super) fn provider_wants_sharded_domains(
@@ -155,7 +177,7 @@ impl SyncRuntime {
 
     /// If `raw` contains a `syncDomains` pointer, fetch & decrypt any uncached Config,
     /// AI Sessions manifest, and AI Session blobs and reconstruct the complete cloud document.
-    pub(super) async fn hydrate_sharded_document(
+    pub(crate) async fn hydrate_sharded_document(
         &self,
         provider: &dyn CloudSyncService,
         raw: Value,
@@ -227,7 +249,7 @@ impl SyncRuntime {
             {
                 let cache = self.domain_cache.lock();
                 for entry in &manifest.sessions {
-                    if let Some(session) = cache.blobs.get(&entry.sha256) {
+                    if let Some(session) = cache.get_blob(&entry.sha256) {
                         blobs_by_sha256.insert(entry.sha256.clone(), session.clone());
                     } else if seen_missing.insert(entry.sha256.clone()) {
                         missing.push((entry.sha256.clone(), entry.blob_key.clone()));
@@ -261,7 +283,7 @@ impl SyncRuntime {
                 let mut cache = self.domain_cache.lock();
                 for item in fetched {
                     let (sha, session) = item?;
-                    cache.insert_blob(sha.clone(), session.clone());
+                    cache.insert_remote_blob(sha.clone(), session.clone());
                     blobs_by_sha256.insert(sha, session);
                 }
             }

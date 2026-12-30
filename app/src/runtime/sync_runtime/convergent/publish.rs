@@ -190,18 +190,21 @@ impl SyncRuntime {
                     .await
                     .inspect_err(|error| self.record_merge_failure(id, error))?;
                 let used_sharded = wire_document.get("syncDomains").is_some();
-                let wire = self.crypto.encrypt_cloud_document(
-                    &wire_document,
-                    key,
-                    EncryptMeta {
-                        version,
-                        updated_at: stamp(),
-                        device_id: self.state.device_id.clone(),
-                        device_name: Some(self.state.device_name.clone()),
-                        app_version: self.state.app_version.clone(),
-                        sync_schema_version: Some(2),
-                    },
-                )?;
+                let meta = EncryptMeta {
+                    version,
+                    updated_at: stamp(),
+                    device_id: self.state.device_id.clone(),
+                    device_name: Some(self.state.device_name.clone()),
+                    app_version: self.state.app_version.clone(),
+                    sync_schema_version: Some(2),
+                };
+                let wire = if used_sharded {
+                    self.crypto
+                        .encrypt_sharded_cloud_document(&outgoing, &wire_document, key, meta)?
+                } else {
+                    self.crypto
+                        .encrypt_cloud_document(&wire_document, key, meta)?
+                };
                 // Once any mirror is published, finish the entire verified
                 // replica batch, including verification and local commit.
                 self.check_chat_snapshot(&before)?;

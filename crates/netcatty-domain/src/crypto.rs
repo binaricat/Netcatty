@@ -306,15 +306,27 @@ impl WebCryptoCompatibleCrypto {
         )
     }
 
+    /// Decrypt a cloud document without running v2 convergent envelope validation yet.
+    /// Used by three-domain sharded sync readers that must hydrate externalized
+    /// `syncDomains` objects (e.g. `settings`, `aiSessions`) before running
+    /// `convergent_sync::envelope::validate_wire`.
+    pub fn decrypt_cloud_document_raw(
+        &self,
+        file: &SyncedFile,
+        password: &str,
+    ) -> Result<serde_json::Value, DomainError> {
+        let bytes = self.decrypt_sync_bytes(file, password)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| DomainError::Crypto("invalid decrypted sync JSON".into()))
+    }
+
     /// Check cloud metadata against the original JSON before local model defaults are filled in.
     pub fn decrypt_cloud_document(
         &self,
         file: &SyncedFile,
         password: &str,
     ) -> Result<serde_json::Value, DomainError> {
-        let bytes = self.decrypt_sync_bytes(file, password)?;
-        let raw = serde_json::from_slice(&bytes)
-            .map_err(|_| DomainError::Crypto("invalid decrypted sync JSON".into()))?;
+        let raw = self.decrypt_cloud_document_raw(file, password)?;
         crate::convergent_sync::envelope::validate_wire(file.meta.sync_schema_version, &raw)
             .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
         Ok(raw)
@@ -336,6 +348,30 @@ impl WebCryptoCompatibleCrypto {
         crate::convergent_sync::envelope::validate_wire(meta.sync_schema_version, document)
             .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
         let bytes = serde_json::to_vec(document).map_err(|e| DomainError::Crypto(e.to_string()))?;
+        self.encrypt_sync_bytes(bytes, key, meta)
+    }
+
+    /// Encrypt a sharded primary vault document whose externalized domains (`settings`,
+    /// `aiSessions`) have been split into sibling objects referenced by `syncDomains`.
+    /// Validates `convergentSync` against the complete `hydrated_document` before encrypting
+    /// `wire_document`, preserving full v2 envelope integrity checks.
+    pub fn encrypt_sharded_cloud_document(
+        &self,
+        hydrated_document: &serde_json::Value,
+        wire_document: &serde_json::Value,
+        key: &DerivedMasterKey,
+        meta: EncryptMeta,
+    ) -> Result<SyncedFile, DomainError> {
+        crate::convergent_sync::envelope::validate_wire(
+            meta.sync_schema_version,
+            hydrated_document,
+        )
+        .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
+        crate::sync::extract_sync_domains_pointer(wire_document)?.ok_or_else(|| {
+            DomainError::SyncBlocked("Sharded cloud document is missing syncDomains pointer".into())
+        })?;
+        let bytes =
+            serde_json::to_vec(wire_document).map_err(|e| DomainError::Crypto(e.to_string()))?;
         self.encrypt_sync_bytes(bytes, key, meta)
     }
 

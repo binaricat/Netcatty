@@ -1265,3 +1265,122 @@ async fn restricted_multi_object_provider_falls_back_gracefully_to_inline_single
     assert!(doc.get("syncDomains").is_none());
     assert_eq!(doc["aiSessions"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sharded_vault_with_materialized_settings_survives_master_key_rotation_and_cold_adopt() {
+    let root = tempdir().unwrap();
+    let multi_state = Arc::new(SyncMutex::new(InMemoryMultiObjectState::default()));
+    let provider: Arc<dyn CloudSyncService> = Arc::new(InMemoryMultiObjectProvider {
+        state: multi_state.clone(),
+    });
+    let providers = vec![provider.clone()];
+
+    let mut a = SyncRuntime::new(root.path().join("a/checkpoints"));
+    let mut va = VaultRuntime::open_in_dir(root.path().join("a"), true).unwrap();
+    let old_pass = "old-master-pass-123";
+    let new_pass = "new-master-pass-456";
+    let ka = a.unlock_master_key(old_pass).unwrap();
+    a.include_chat_history = true;
+    a.sharded_domains_enabled = true;
+
+    let mut seed = chat_fixture(2);
+    seed.custom_groups.push("rotated-group".into());
+    seed.raw_settings_json = Some(serde_json::json!({
+        "theme": "dark",
+        "fontSize": 16,
+        "terminalFontFamily": "JetBrains Mono"
+    }));
+    va.replace_payload(seed).unwrap();
+    let plan = a
+        .prepare_migration(&providers, &va.cloud_payload().unwrap(), old_pass, &ka)
+        .await
+        .unwrap();
+    a.initialize_replica(&plan, &mut va, &ka).unwrap();
+    a.sync_replica(&providers, &mut va, old_pass, &ka)
+        .await
+        .unwrap();
+
+    // Verify primary wire file actually externalized both settings and aiSessions.
+    {
+        let st = multi_state.lock();
+        let primary = st.primary.as_ref().unwrap();
+        let raw = a
+            .crypto
+            .decrypt_cloud_document_raw(&transport_to_domain_synced(primary), old_pass)
+            .unwrap();
+        assert!(raw.get("syncDomains").is_some());
+        assert!(raw.get("settings").is_none());
+        assert!(raw.get("aiSessions").is_none());
+        assert!(
+            raw.pointer("/convergentSync/state/settings")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty()),
+            "convergentSync.state.settings must contain materialized settings registers"
+        );
+    }
+
+    // Rotate master password while provider holds a sharded vault.
+    let (new_key, errors) = a
+        .rotate_connected_keys(old_pass, new_pass, providers.clone(), None)
+        .await
+        .unwrap();
+    assert!(errors.is_empty(), "key rotation errors: {errors:?}");
+
+    // Cold-start Device B with ONLY the new password (empty cache) must adopt cleanly.
+    let mut b = SyncRuntime::new(root.path().join("b/checkpoints"));
+    let mut vb = VaultRuntime::open_in_dir(root.path().join("b"), true).unwrap();
+    let kb = b.unlock_master_key(new_pass).unwrap();
+    b.include_chat_history = true;
+    let plan_b = b
+        .prepare_migration(&providers, &vb.cloud_payload().unwrap(), new_pass, &kb)
+        .await
+        .unwrap();
+    assert!(plan_b.plan.preview.can_initialize);
+    b.initialize_replica(&plan_b, &mut vb, &kb).unwrap();
+    b.sync_replica(&providers, &mut vb, new_pass, &kb)
+        .await
+        .unwrap();
+    let b_payload = vb.cloud_payload().unwrap();
+    assert_eq!(b_payload.custom_groups, vec!["rotated-group"]);
+    assert_eq!(b_payload.ai_sessions.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        b_payload.raw_settings_json.as_ref().unwrap()["terminalFontFamily"],
+        "JetBrains Mono"
+    );
+
+    // Device A syncing again under new_key cleanly re-shards under the new password.
+    a.sync_replica(&providers, &mut va, new_pass, &new_key)
+        .await
+        .unwrap();
+    let mut c = SyncRuntime::new(root.path().join("c/checkpoints"));
+    let mut vc = VaultRuntime::open_in_dir(root.path().join("c"), true).unwrap();
+    let kc = c.unlock_master_key(new_pass).unwrap();
+    c.include_chat_history = true;
+    let plan_c = c
+        .prepare_migration(&providers, &vc.cloud_payload().unwrap(), new_pass, &kc)
+        .await
+        .unwrap();
+    c.initialize_replica(&plan_c, &mut vc, &kc).unwrap();
+    c.sync_replica(&providers, &mut vc, new_pass, &kc)
+        .await
+        .unwrap();
+    assert_eq!(vc.cloud_payload().unwrap().ai_sessions.unwrap().len(), 2);
+}
+
+#[test]
+fn local_seed_cache_retains_more_than_512_sessions_without_eviction() {
+    let dir = tempdir().unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    rt.include_chat_history = true;
+    let payload = chat_fixture(600);
+    rt.seed_domain_cache_from_local(&payload);
+    let expected = netcatty_domain::sync::index_local_sessions_by_sha256(payload.ai_sessions.as_deref());
+    assert_eq!(expected.len(), 600);
+    let cache = rt.domain_cache.lock();
+    for hash in expected.keys() {
+        assert!(
+            cache.has_local_seed_blob(hash),
+            "all 600 local session hashes must remain available without eviction"
+        );
+    }
+}
