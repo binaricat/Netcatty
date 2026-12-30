@@ -754,7 +754,7 @@ fn context_menu_item_with_keys<F: Fn(&mut Window, &mut App) + 'static>(
     row.child(left).child(right).test_support().into_any_element()
 }
 
-pub(super) fn render_modal_input_field(input: &Entity<InputState>, colors: &TerminalChromeColors) -> AnyElement {
+pub(super) fn render_modal_input_field(input: Input, colors: &TerminalChromeColors) -> AnyElement {
     div()
         .w_full()
         .h(px(36.0))
@@ -771,7 +771,7 @@ pub(super) fn render_modal_input_field(input: &Entity<InputState>, colors: &Term
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(input).appearance(false)),
+                .child(input.appearance(false)),
         )
         .into_any_element()
 }
