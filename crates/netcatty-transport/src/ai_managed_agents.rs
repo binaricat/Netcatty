@@ -4,6 +4,28 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Use the same executable and argv boundary for discovery, sign-in and turns.
+/// npm's JS entry points are not Windows executables. Never pass the prompt
+/// or ACP arguments through a shell, or search the project directory for Node.
+pub fn agent_command(program: impl AsRef<std::path::Path>) -> std::io::Result<tokio::process::Command> {
+    let path = program.as_ref();
+    #[cfg(windows)]
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+        || path.ends_with("node_modules/@tencent-ai/codebuddy-code/bin/codebuddy")
+    {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        let node = std::env::split_paths(&search)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("node.exe"))
+            .find(|exe| exe.is_file())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Node.js not found on PATH"))?;
+        let mut command = tokio::process::Command::new(node);
+        command.arg(path).env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+        return Ok(command);
+    }
+    Ok(tokio::process::Command::new(path))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ManagedAgentKey {

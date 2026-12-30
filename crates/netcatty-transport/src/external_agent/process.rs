@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::time::timeout;
 
 /// Mirror of Electron `electron/bridges/aiBridge/sdk/env.cjs` `DANGEROUS_ENV_KEYS`:
@@ -102,7 +102,7 @@ impl Process {
         mcp: Option<(u16, &str)>,
     ) -> Result<Self, String> {
         let env = build_sanitized_env(std::env::vars(), extra_env);
-        let mut cmd = Command::new(command);
+        let mut cmd = crate::ai_managed_agents::agent_command(command).map_err(|e| e.to_string())?;
         #[cfg(windows)]
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd.args(args)
