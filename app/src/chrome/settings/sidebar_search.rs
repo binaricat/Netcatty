@@ -59,7 +59,6 @@ impl SettingsWindowView {
             return;
         }
         let key = event.keystroke.key.as_str();
-        let mods = event.keystroke.modifiers;
         if self.search_form.as_ref().is_some_and(|form| form.editing) {
             if key == "escape" {
                 self.finish_search_connection(false, window, cx);
@@ -68,6 +67,7 @@ impl SettingsWindowView {
             }
             return;
         }
+        let mods = event.keystroke.modifiers;
         if self.pending_local_reset.is_some()
             || self.plugin_preferences.is_some()
             || self.state.app_lock_dialog_mode.is_some()
