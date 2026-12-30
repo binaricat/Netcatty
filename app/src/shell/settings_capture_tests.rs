@@ -486,9 +486,11 @@ fn settings_parity_capture() {
                     check("ai-user-skills-open", 383., 159.);
                     check("quick-add", 553., 132.);
                 } else {
-                    check("quick-add", 179., 132.);
-                    check("quick-save", 626., 52.);
-                    check("quick-cancel", 626., 54.);
+                    let save = w.find("quick-save").bounds();
+                    let cancel = w.find("quick-cancel").bounds();
+                    assert!(cancel.right() <= save.left());
+                    assert!(save.bottom() <= w.viewport_size().height);
+                    assert!(save.top() > w.find("quick-message-editor").bounds().top());
                 }
                 assert!(mismatches.is_empty(), "{mismatches:?}");
             }).unwrap();

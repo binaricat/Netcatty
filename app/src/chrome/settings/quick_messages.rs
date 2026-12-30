@@ -113,11 +113,12 @@ fn begin(
         }
     });
     let editor_key = name.entity_id();
+    name.focus_handle(cx).focus(w, cx);
     let profile = view
         .settings_runtime
         .as_ref()
         .map(|r| r.root_dir().to_owned());
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(w, async move |this, cx| {
         let reserved = cx
             .background_executor()
             .spawn(async move {
@@ -126,7 +127,7 @@ fn begin(
                 })
             })
             .await;
-        let _ = this.update(cx, |view, cx| {
+        let _ = this.update_in(cx, |view, w, cx| {
             let Some(editor) = view
                 .quick_editor
                 .as_mut()
@@ -137,7 +138,7 @@ fn begin(
             editor.reserved = Some(reserved);
             if editor.save_when_ready {
                 editor.save_when_ready = false;
-                save(view, cx);
+                save(view, w, cx);
             }
         });
     })
@@ -197,7 +198,15 @@ fn truncate(s: &str, limit: usize) -> &str {
     s
 }
 
-fn save(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+pub(super) fn close(view: &mut SettingsWindowView, w: &mut Window, cx: &mut Context<SettingsWindowView>) {
+    let id = view.quick_editor.take().and_then(|e| e.id)
+        .map(|id| format!("quick-edit-{id}"))
+        .unwrap_or_else(|| "quick-add".into());
+    view.select_trigger(&id, cx).focus(w, cx);
+    cx.notify();
+}
+
+fn save(view: &mut SettingsWindowView, w: &mut Window, cx: &mut Context<SettingsWindowView>) {
     let labels = Messages::current(cx);
     let Some(editor) = &mut view.quick_editor else {
         return;
@@ -280,11 +289,11 @@ fn save(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
     }
     if let Some(error) = error {
         editor.error = Some(error);
+        cx.notify();
     } else {
-        view.quick_editor = None;
+        close(view, w, cx);
         cx.refresh_windows();
     }
-    cx.notify();
 }
 
 fn delete(view: &mut SettingsWindowView, original: &Value, cx: &mut Context<SettingsWindowView>) {
@@ -435,7 +444,6 @@ pub(super) fn section(
     let button = |id, kind| NcButton::new(id, &ui).variant(kind).size(NcButtonSize::Sm).font_size(px(14.));
     let input = |state: &Entity<InputState>| NcInput::new(state, &ui)
         .height(px(38.)).font_size(px(14.)).padding_x(px(2.));
-    let idle = view.quick_editor.is_none();
     let mut card = super::sections::padded_tools_card(&t).child(
         div()
             .text_size(px(12.))
@@ -451,41 +459,15 @@ pub(super) fn section(
         };
         let cancel = |v: &mut SettingsWindowView,
                       _: &ClickEvent,
-                      _: &mut Window,
+                      w: &mut Window,
                       cx: &mut Context<SettingsWindowView>| {
-            v.quick_editor = None;
-            cx.notify();
+            close(v, w, cx);
         };
-        let form = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(t.border.opacity(0.6))
-            .bg(t.background.opacity(0.4))
-            .p(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(labels.text(title)),
-                    )
-                    .child(
-                        button("quick-close", NcButtonVariant::Ghost)
-                            .accessibility_label(labels.text("common.cancel"))
-                            .size(NcButtonSize::IconXs)
-                            .icon(IconName::X)
-                            .icon_size(px(14.))
-                            .on_click(cx.listener(cancel)),
-                    ),
-            )
+        let form = view.tool_editor_keys(NcDialog::new("quick-message-editor", labels.text(title), &ui), cx)
+            .width(580.)
+            .scroll_within_viewport(24.)
+            .content_gap(12.)
+            .on_close(cx.listener(cancel))
             .child(
                 div()
                     .flex()
@@ -533,11 +515,10 @@ pub(super) fn section(
                         .child(e.clone()),
                 )
             })
-            .child(
+            .footer(
                 div()
                     .flex()
                     .justify_end()
-                    .mt(px(5.))
                     .gap(px(8.))
                     .child(
                         button("quick-cancel", NcButtonVariant::Outline)
@@ -547,9 +528,10 @@ pub(super) fn section(
                     )
                     .child(
                         button("quick-save", NcButtonVariant::Default)
+                            .track_focus(&view.select_trigger("tool-editor-save", cx))
                             .accessibility_label(labels.text("common.save"))
                             .label(labels.text("common.save"))
-                            .on_click(cx.listener(|v, _, _, cx| save(v, cx))),
+                            .on_click(cx.listener(|v, _, w, cx| save(v, w, cx))),
                     ),
             );
         card = card.child(form);
@@ -568,7 +550,7 @@ pub(super) fn section(
             b["name"].as_str().unwrap_or_default(),
         )
     });
-    if rows.is_empty() && idle {
+    if rows.is_empty() {
         card = card.child(
             div()
                 .debug_selector(|| "quick-empty".into())
@@ -594,7 +576,7 @@ pub(super) fn section(
                 .border_color(t.border.opacity(0.6))
                 .flex()
                 .justify_between()
-                .items_start()
+                .items_center()
                 .gap(px(12.))
                 .child(
                     div()
@@ -613,35 +595,18 @@ pub(super) fn section(
                                     div()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(name),
+                                        .min_w_0().truncate().child(name),
                                 )
                                 .child(
                                     div()
                                         .font_family(MONO_FONT_FAMILY)
                                         .text_size(px(12.))
+                                        .min_w_0().truncate()
                                         .child(format!(
                                             "/{}",
                                             row["slug"].as_str().unwrap_or_default()
                                         )),
                                 ),
-                        )
-                        .when_some(row["description"].as_str(), |el, d| {
-                            el.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(20.))
-                                    .text_color(t.muted_foreground)
-                                    .child(d.to_owned()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .line_clamp(2)
-                                .overflow_hidden()
-                                .text_color(t.muted_foreground.opacity(0.7))
-                                .child(row["content"].as_str().unwrap_or_default().to_owned()),
                         ),
                 )
                 .child(
@@ -651,6 +616,7 @@ pub(super) fn section(
                         .flex_shrink_0()
                         .child(
                             NcButton::new(SharedString::from(format!("quick-edit-{i}")), &ui)
+                                .track_focus(&view.select_trigger(&format!("quick-edit-{}", row["id"].as_str().unwrap_or_default()), cx))
                                 .size(NcButtonSize::IconXs)
                                 .variant(NcButtonVariant::Ghost)
                                 .icon(IconName::Pencil)
@@ -695,7 +661,7 @@ pub(super) fn section(
                 .child(
                     button("quick-add", NcButtonVariant::Outline)
                         .accessibility_label(labels.text("ai.quickMessages.add"))
-                        .disabled(!idle)
+                        .track_focus(&view.select_trigger("quick-add", cx))
                         .gap_px(px(8.))
                         .icon(IconName::Plus)
                         .icon_size(px(14.))

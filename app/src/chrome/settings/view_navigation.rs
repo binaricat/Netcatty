@@ -401,14 +401,6 @@ impl SettingsWindowView {
                 cx.notify();
                 return;
             }
-            if self.state.ai_mcp_editor_open {
-                self.state.ai_mcp_editor_open = false;
-                self.state.ai_mcp_editing_id = None;
-                self.state.ai_mcp_editor_error = None;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             if self.state.custom_theme_editor.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();

@@ -68,6 +68,8 @@ impl SettingsWindowView {
             || self.state.sync_backup_history_open
             || self.state.sync_unlock_dialog.is_some()
             || self.state.sync_backup_retention_open
+            || self.state.ai_mcp_editor_open
+            || self.quick_editor.is_some()
             || self.state.mcp_dialog.is_some()
         {
             return;
