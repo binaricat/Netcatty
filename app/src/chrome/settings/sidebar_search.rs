@@ -60,6 +60,14 @@ impl SettingsWindowView {
         }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if self.state.proxy_editor_open {
+            if key == "escape" {
+                self.finish_proxy(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.pending_local_reset.is_some()
             || self.plugin_preferences.is_some()
             || self.state.app_lock_dialog_mode.is_some()

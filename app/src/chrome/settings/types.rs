@@ -756,6 +756,7 @@ pub struct SettingsState {
     pub auto_launch_enabled: bool,
     pub auto_launch_supported: bool,
     pub network_proxy_mode: &'static str,
+    pub proxy_editor_open: bool,
     pub network_proxy_url: String,
     pub network_proxy_bypass: String,
     pub app_lock_enabled: bool,
