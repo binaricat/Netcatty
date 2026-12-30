@@ -62,7 +62,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
     if restore_tree {
         let dispatch = notes_action_callback(cx, on_action.clone());
         buttons.push(scroll::floating_button(
-            "note-tree-toggle", labels.text("notes.layout.showTree"), IconName::PanelLeftOpen, ui,
+            "note-tree-toggle", labels.text("notes.layout.showTree"), IconName::List, ui,
             move |w, cx| dispatch(NotesAction::ToggleTree, w, cx),
         ).into_any_element());
     }
