@@ -667,7 +667,7 @@ pub(super) fn render_group_item<V: 'static>(
         .items_center()
         .gap(px(12.0))
         .when(is_grid, |this| {
-            vault_item_surface(this, tokens.card, tokens.border)
+            vault_item_surface(this, tokens.card, tokens.border, tokens.foreground)
                 .px(px(12.0))
                 .py(px(8.0))
         })

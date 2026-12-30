@@ -98,9 +98,7 @@ pub(super) fn render_vault_host_card<V: 'static>(
         .items_center()
         .gap(px(12.0))
         .when(is_grid, |this| {
-            vault_item_surface(this, tokens.card, tokens.border)
-                // VaultHostCard uses .soft-card only in grid mode.
-                .shadow(vec![BoxShadow::new(px(0.), px(4.), tokens.foreground.alpha(0.06)).blur_radius(px(12.))])
+            vault_item_surface(this, tokens.card, tokens.border, tokens.foreground)
                 .px(px(12.0))
                 .py(px(8.0))
                 .when(is_selected, |el| el.border_color(tokens.primary))
