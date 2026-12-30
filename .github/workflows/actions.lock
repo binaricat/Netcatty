@@ -28,9 +28,6 @@ workflows:
         - 'getplumber/plumber@v0.7.40'
     '.github/workflows/sccache-cleanup.yml':
         - 'actions/checkout@v7.0.1'
-    '.github/workflows/spam-comments.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'actions/github-script@v9.0.0'
     '.github/workflows/star-history.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/test.yml':
