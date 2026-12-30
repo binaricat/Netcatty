@@ -19,6 +19,21 @@ The vault stores a device-local reference to the original file. Moving the file 
 - This version requires a TUN profile and IPv4 destinations. Use inline keys without a passphrase. External PKI, interactive challenges, Mosh and EternalTerminal are unsupported. Netcatty does not run profile scripts.
 - Choose **Direct** or remove the assignment only if connecting outside the VPN is intended. Deleting a profile unlinks the hosts and groups shown in the confirmation.
 
+## Testing a Windows build with a disposable vault
+
+Build from the repository root with the checked-in lockfile. The OpenVPN 0.1.0 bindings require OpenSSL 3. Updating `openssl-sys` to 0.9.119 pulls in OpenSSL 4, whose certificate APIs are incompatible with the bundled OpenVPN headers.
+
+Use Rustup with the MSVC toolchain, Visual Studio C++ Build Tools, CMake, NASM and Strawberry Perl. If Git's Perl comes first on PATH, set `$env:OPENSSL_SRC_PERL` to the full path of Strawberry's `perl.exe`. Close Netcatty including the tray icon, then run in a fresh PowerShell window:
+
+```powershell
+rustup toolchain install 1.100.1 --profile minimal
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+$env:NETCATTY_UI_TEST_PROFILE = Join-Path $env:TEMP ("netcatty-vpn-" + [guid]::NewGuid())
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui --features ui-tests
+```
+
+Keep both the profile variable and `--features ui-tests`. Together they open a separate vault and settings directory with credentials held in memory. An empty vault is expected. Use test credentials and leave sync off. The test directory remains on disk after exit. For restart tests with saved credentials, use a separate Windows account and a normal build.
+
 ## Verification
 
 Run `cargo test --locked -p netcatty-transport --lib openvpn` for offline checks. On Linux, `scripts/test-openvpn-linux.sh` creates a disposable OpenVPN server and DNS and TCP fixtures in a private network namespace. It requires user namespaces, TUN support on the server side, OpenVPN 2.6 or newer, OpenSSL, Python 3 and iproute2.
