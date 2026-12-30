@@ -1,6 +1,16 @@
 use super::*;
 
 impl TerminalSessionEntity {
+    pub(crate) fn set_pane_focus(&mut self, focused: bool) {
+        if self.pane_focused_in_active_window == focused {
+            return;
+        }
+        self.pane_focused_in_active_window = focused;
+        if self.status == SessionStatus::Connected && self.engine.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.sink.send_bytes(Bytes::from_static(if focused { b"\x1b[I" } else { b"\x1b[O" }));
+        }
+    }
+
     pub(super) fn apply_backend_event(&mut self, event: TerminalByteEvent, cx: &mut Context<Self>) {
         match event {
             TerminalByteEvent::InitialLocalCwd(_) | TerminalByteEvent::Cwd(_)

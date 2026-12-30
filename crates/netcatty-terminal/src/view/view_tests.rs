@@ -653,16 +653,27 @@ mod wave2_ui_tests {
 
         // Focus tracking syncs pane_focused_in_active_window on focus & blur.
         assert!(ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        assert!(sink.written_utf8().is_empty());
         ui.update(|w, cx| {
+            session.read(cx).engine.feed_bytes(b"\x1b[?1004h");
             w.blur(cx);
             w.render_frame(cx);
         });
         assert!(!ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        assert_eq!(sink.written_utf8(), "\x1b[O");
         ui.update(|w, cx| {
             view.read(cx).focus_handle.clone().focus(w, cx);
             w.render_frame(cx);
         });
         assert!(ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        ui.update(|w, cx| {
+            session.read(cx).engine.feed_bytes(b"\x1b[?1004l");
+            w.blur(cx);
+            w.render_frame(cx);
+            view.read(cx).focus_handle.clone().focus(w, cx);
+            w.render_frame(cx);
+        });
+        assert_eq!(sink.written_utf8(), "\x1b[O\x1b[I");
 
         // Switch host_info_bar_title_mode to Label cleanly without panic or missing elements.
         ui.update(|w, cx| {
