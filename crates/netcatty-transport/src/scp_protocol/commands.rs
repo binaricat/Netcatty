@@ -619,7 +619,7 @@ pub fn build_stat_command(remote_path: &str, encoding: &str) -> Result<String, T
         "elif [ -d \"$p\" ]; then t=d".to_string(),
         "else t=f; fi".to_string(),
         r#"mode=${listing%% *}"#.to_string(),
-        "size=$(stat -c %s -- \"$p\" 2>/dev/null || stat -f %z -- \"$p\" 2>/dev/null || echo \"?\")"
+        r#"size=$(stat -c %s -- "$p" 2>/dev/null || stat -f %z -- "$p" 2>/dev/null || (set -f; l=$(LC_ALL=C ls -ldn -- "$p" 2>/dev/null) && [ -n "$l" ] || l=$listing; set -- $l; case "${5:-}" in ""|*[!0123456789]*) echo "?" ;; *) printf '%s\n' "$5" ;; esac))"#
             .to_string(),
         "mtime=$(date -r \"$p\" +%s 2>/dev/null || stat -c %Y -- \"$p\" 2>/dev/null || stat -f %m -- \"$p\" 2>/dev/null || echo 0)"
             .to_string(),

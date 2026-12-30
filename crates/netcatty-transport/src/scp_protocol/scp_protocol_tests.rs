@@ -54,6 +54,54 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn scp_stat_falls_back_to_ls_size_when_stat_is_unavailable() {
+        let home = tempfile::tempdir().unwrap();
+        let regular_path = home.path().join("test.sh");
+        std::fs::write(&regular_path, vec![b'x'; 293]).unwrap();
+        let empty_path = home.path().join("empty.txt");
+        std::fs::write(&empty_path, b"").unwrap();
+        let glob_name = "my * [file]?.sh";
+        let glob_path = home.path().join(glob_name);
+        std::fs::write(&glob_path, vec![b'a'; 137]).unwrap();
+
+        let probe = |prefix: &str, path: &str| {
+            let cmd = build_stat_command(path, "utf-8").unwrap();
+            let output = std::process::Command::new("/bin/sh")
+                .current_dir(home.path())
+                .arg("-c")
+                .arg(format!("{prefix}\n{cmd}"))
+                .output()
+                .unwrap();
+            parse_stat_record(
+                &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
+                output.status.code(),
+            )
+            .unwrap()
+        };
+
+        let no_stat = "stat() { return 127; }";
+        assert_eq!(probe(no_stat, "test.sh").size, Some(293));
+        assert_eq!(probe(no_stat, "empty.txt").size, Some(0));
+        assert_eq!(probe(no_stat, glob_name).size, Some(137));
+
+        let no_stat_no_ldn = r#"stat() { return 127; }
+ls() {
+    case "$1" in
+        -ldn) return 1 ;;
+    esac
+    command ls "$@"
+}"#;
+        assert_eq!(probe(no_stat_no_ldn, "test.sh").size, Some(293));
+        assert_eq!(probe(no_stat_no_ldn, glob_name).size, Some(137));
+
+        let device_like_ls = r#"stat() { return 127; }
+ls() { printf 'crw-rw-rw- 1 0 0 1, 3 Jan  1 00:00 dev\n'; }"#;
+        assert_eq!(probe(device_like_ls, "test.sh").size, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scp_chmod_changes_only_the_quoted_target() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
