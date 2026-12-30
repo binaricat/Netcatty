@@ -471,7 +471,7 @@ impl LineTimestamps {
     }
 
     /// Shift runs after scrollback reflow and clip to the retained buffer.
-    pub(super) fn rebase_after_cols_change(
+    pub(super) fn rebase_after_resize(
         &mut self,
         delta_lines: i64,
         first_retained: i64,

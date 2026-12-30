@@ -122,6 +122,18 @@ mod timestamp_gutter_tests {
     }
 
     #[test]
+    fn timestamp_gutter_follows_ssh_output_before_first_layout() {
+        let engine = TerminalEngine::new(100, 24, 6000);
+        engine.feed_bytes(&b"kernel log\r\n".repeat(5200));
+        engine.feed_bytes(b"lab $ ");
+        assert!(engine.resize(90, 46));
+        assert_eq!(stamped_rows(&engine).len(), 46);
+        assert!(engine.resize(90, 17));
+        engine.scroll_display(10);
+        assert_eq!(stamped_rows(&engine).len(), 17);
+    }
+
+    #[test]
     fn same_second_burst_preserves_every_line_within_run_cap() {
         let mut ts = super::osc_and_snapshot::LineTimestamps::new();
         ts.insert_range_if_absent(0, 5_999, 1_700_000_000);
@@ -168,7 +180,7 @@ mod timestamp_gutter_tests {
         assert_eq!(ts.split_off(10), (10..20).map(|line| (line, 100)).collect::<Vec<_>>());
         assert_eq!(ts.keys().collect::<Vec<_>>(), (5..10).collect::<Vec<_>>());
         assert_eq!(ts.get(10), None);
-        ts.rebase_after_cols_change(3, 9, 11);
+        ts.rebase_after_resize(3, 9, 11);
         assert_eq!(ts.keys().collect::<Vec<_>>(), [9, 10, 11]);
         assert_eq!(ts[&10], 100);
         ts.retain_from(10);

@@ -699,18 +699,19 @@ impl TerminalEngine {
         if let Some(old)=inner.screen_switch.primary.take(){
             inner.screen_switch.primary=Some(Arc::new(old.resize(dims.cols,dims.rows)));
         }
-        let old_cols = inner.term.grid().columns();
-        let old_history = inner.term.grid().history_size() as i64;
+        let old_cursor = inner.term.grid().cursor.point.line.0;
         let in_alt_screen = inner.term.mode().contains(TermMode::ALT_SCREEN);
         inner.screen_switch.archive_markers = Default::default();
         inner.screen_switch.reset_completion();
         grid_resize::resize(&mut inner,dims);
-        if !in_alt_screen && dims.cols != old_cols {
-            let new_history = inner.term.grid().history_size() as i64;
-            let delta = new_history - old_history;
-            let first_retained = (inner.total_scrolled_lines - new_history).max(0);
-            let last_valid = inner.total_scrolled_lines + inner.term.grid().screen_lines() as i64;
-            inner.line_timestamps.rebase_after_cols_change(delta, first_retained, last_valid);
+        if !in_alt_screen {
+            // Timestamps are screen-relative. Growing the window pulls history
+            // DOWN into view, even when the history size decreases or is capped.
+            let grid = inner.term.grid();
+            let delta = i64::from(grid.cursor.point.line.0 - old_cursor);
+            let first_retained = inner.total_scrolled_lines - grid.history_size() as i64;
+            let last_valid = inner.total_scrolled_lines + grid.screen_lines() as i64 - 1;
+            inner.line_timestamps.rebase_after_resize(delta, first_retained, last_valid);
         }
         inner.screen_switch.scroll_region = None;
         let grid=inner.term.grid();
