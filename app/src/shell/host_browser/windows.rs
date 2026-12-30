@@ -30,13 +30,113 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_
 
 #[derive(Default)]
 pub(super) struct BrowserSiteSession {
-    route: RefCell<Option<Rc<Route>>>,
+    route: RefCell<std::rc::Weak<Route>>,
 }
 
 #[derive(Default)]
 struct Route {
     proxy: Option<String>,
-    folder: OnceCell<tempfile::TempDir>,
+    folder: OnceCell<Profile>,
+    browser_pid: Cell<u32>,
+}
+
+struct Profile {
+    root: PathBuf,
+    lease: std::fs::File,
+}
+
+impl Profile {
+    fn create(root: &Path) -> std::io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let parent = root.join("browser-webview2");
+        std::fs::create_dir_all(&parent)?;
+        // GPUI bounds quit observers to 200ms. Reap interrupted cleanup on the next
+        // browser open, but never touch an active session (including other clients).
+        let root = parent.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root)?;
+        let lease = std::fs::File::options()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(root.join("owner"))?;
+        let _ = std::thread::Builder::new().spawn(move || {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_dir())
+                    || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+                {
+                    continue;
+                }
+                let root = entry.path();
+                if let Ok(lease) = std::fs::File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(root.join("owner"))
+                {
+                    Self { root, lease }.remove();
+                }
+            }
+        });
+        Ok(Self { root, lease })
+    }
+
+    fn remove(self) {
+        let data = self.root.join("data");
+        if let Err(e) = std::fs::remove_dir_all(data) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return;
+            }
+        }
+        drop(self.lease);
+        let _ = std::fs::remove_file(self.root.join("owner"));
+        let _ = std::fs::remove_dir(self.root);
+    }
+}
+
+thread_local! {static CLEANUP: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(Vec::new()) };}
+
+impl Drop for Route {
+    fn drop(&mut self) {
+        let Some(profile) = self.folder.take() else {
+            return;
+        };
+        let pid = self.browser_pid.get();
+        let worker = std::thread::Builder::new().spawn(move || {
+            use windows_sys::Win32::{
+                Foundation::CloseHandle,
+                System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+            };
+            unsafe {
+                let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                if !process.is_null() {
+                    WaitForSingleObject(process, 5000);
+                    CloseHandle(process);
+                }
+            }
+            profile.remove();
+        });
+        if let Ok(worker) = worker {
+            let _ = CLEANUP.try_with(|pending| {
+                let mut pending = pending.borrow_mut();
+                pending.retain(|w| !w.is_finished());
+                pending.push(worker);
+            });
+        }
+    }
+}
+
+impl super::BrowserSessions {
+    pub(in crate::shell) fn shutdown_webviews(&mut self, cx: &gpui_kit::App) -> gpui_kit::Task<()> {
+        *self = Self::default();
+        let pending = CLEANUP.take();
+        cx.background_executor().spawn(async move {
+            for worker in pending {
+                let _ = worker.join();
+            }
+        })
+    }
 }
 
 pub(crate) struct NativeHostBrowser(Rc<Page>);
@@ -58,6 +158,7 @@ struct Page {
     capture: RefCell<Option<Rc<Cell<Option<Vec<u8>>>>>>,
     downloads: RefCell<Option<Destination>>,
     started: Cell<bool>,
+    attachment: Cell<bool>,
 }
 
 impl Drop for NativeHostBrowser {
@@ -111,15 +212,21 @@ impl NativeHostBrowser {
     }
     pub(super) fn new_in_session(proxy: Option<(&str, u16)>, session: &BrowserSiteSession) -> Self {
         let proxy = proxy.map(|(host, port)| format!("{host}:{port}"));
-        let mut route = session.route.borrow_mut();
-        if route.as_ref().is_none_or(|r| r.proxy != proxy) {
-            *route = Some(Rc::new(Route {
-                proxy,
-                folder: OnceCell::new(),
-            }));
-        }
+        let mut slot = session.route.borrow_mut();
+        let route = slot
+            .upgrade()
+            .filter(|r| r.proxy == proxy)
+            .unwrap_or_else(|| {
+                let route = Rc::new(Route {
+                    proxy,
+                    folder: OnceCell::new(),
+                    browser_pid: Cell::new(0),
+                });
+                *slot = Rc::downgrade(&route);
+                route
+            });
         Self(Rc::new(Page {
-            route: route.as_ref().unwrap().clone(),
+            route,
             ..Default::default()
         }))
     }
@@ -157,6 +264,8 @@ impl NativeHostBrowser {
         self.0.visible.set(!hidden);
         if hidden {
             self.0.focus.set(false);
+        } else {
+            self.0.resize();
         }
         if let Some(c) = self.0.controller.get() {
             unsafe {
@@ -247,6 +356,7 @@ impl NativeHostBrowser {
     }
     pub(super) fn clear_snapshot(&self) {
         self.0.capture.take();
+        self.set_hidden(true);
     }
     pub(super) fn take_snapshot_png(&self) -> Option<Vec<u8>> {
         self.0.capture.borrow().as_ref()?.take()
@@ -259,10 +369,25 @@ impl NativeHostBrowser {
             let target = Rc::new(Cell::new(None));
             self.0.capture.replace(Some(target.clone()));
             let source = stream.clone();
+            let weak = Rc::downgrade(&self.0);
             v.CapturePreview(
                 COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
                 &stream,
                 &CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                    let Some(page) = weak.upgrade() else {
+                        return Ok(());
+                    };
+                    if !page
+                        .capture
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|slot| Rc::ptr_eq(slot, &target))
+                    {
+                        return Ok(());
+                    }
+                    if let Some(c) = page.controller.get() {
+                        let _ = c.SetIsVisible(false);
+                    }
                     if result.is_ok() {
                         target.set(png(&source, 32 * 1024 * 1024));
                     }
@@ -271,8 +396,26 @@ impl NativeHostBrowser {
             )
             .is_ok()
         });
-        self.set_hidden(true);
-        started
+        // Hiding the controller before CapturePreview completes discards the surface.
+        // Park outside the client area immediately so the modal owns input and pixels.
+        if started {
+            self.0.visible.set(false);
+            self.0.focus.set(false);
+            if let Some(c) = self.0.controller.get() {
+                unsafe {
+                    let mut r = RECT::default();
+                    if c.Bounds(&mut r).is_ok() {
+                        r.left -= r.right;
+                        r.right = 0;
+                        if c.SetBounds(r).is_ok() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        self.clear_snapshot();
+        false
     }
     // WebView2's ALWAYS_ALLOW is shared by the entire browser profile. Never use it as a tab-local trust anchor.
     pub(super) fn device_certificate(&self, _url: &str, _data: Option<&[u8]>) -> bool {
@@ -336,13 +479,10 @@ impl Page {
         if self.route.folder.get().is_none() {
             let root = netcatty_transport::local_pty::safe_netcatty_temp_dir()
                 .map_err(|e| e.to_string())?;
-            let folder = tempfile::Builder::new()
-                .prefix("webview2-")
-                .tempdir_in(root)
-                .map_err(|e| e.to_string())?;
+            let folder = Profile::create(&root).map_err(|e| e.to_string())?;
             let _ = self.route.folder.set(folder);
         }
-        let folder = self.route.folder.get().unwrap().path();
+        let folder = self.route.folder.get().unwrap().root.join("data");
         let options: ICoreWebView2EnvironmentOptions =
             CoreWebView2EnvironmentOptions::default().into();
         if let Some(proxy) = &self.route.proxy {
@@ -403,6 +543,9 @@ impl Page {
         unsafe {
             controller.SetIsVisible(false)?;
             let view = controller.CoreWebView2()?;
+            let mut pid = 0;
+            view.BrowserProcessId(&mut pid)?;
+            self.route.browser_pid.set(pid);
             let _ = self.controller.set(controller.clone());
             let settings = view.Settings()?;
             settings.SetAreDevToolsEnabled(false)?;
@@ -410,6 +553,20 @@ impl Page {
             settings.SetIsWebMessageEnabled(false)?;
             settings.SetAreHostObjectsAllowed(false)?;
             let mut token = 0;
+            view.cast::<ICoreWebView2_14>()?
+                .add_ServerCertificateErrorDetected(
+                    &webview2_com::ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                        |_, args| {
+                            if let Some(args) = args {
+                                args.SetAction(
+                                    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL,
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
             let weak = Rc::downgrade(self);
             view.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -419,6 +576,7 @@ impl Page {
                             return a.SetCancel(true);
                         }
                         if let Some(page) = weak.upgrade() {
+                            page.attachment.set(false);
                             let mut s = page.state.borrow_mut();
                             s.url = url;
                             s.is_loading = true;
@@ -440,7 +598,10 @@ impl Page {
                         if !ok.as_bool() {
                             let mut code = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                             a.WebErrorStatus(&mut code)?;
-                            if code != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                            if code != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                                && !(code == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                                    && page.attachment.get())
+                            {
                                 page.fail(format!("Navigation failed ({})", code.0));
                             }
                         }
@@ -716,11 +877,18 @@ impl Page {
                 .prefix("download-")
                 .tempdir_in(&dest.staging)?;
             let path = stage.path().join(&name);
+            let mut stage = Some(stage);
             args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
             let op = args.DownloadOperation()?;
             let mut total = 0;
             op.TotalBytesToReceive(&mut total)?;
             let url = text(|p| op.Uri(p))?;
+            // An attachment aborts the document navigation. DownloadStarting and
+            // NavigationCompleted may arrive in either order for this request.
+            if self.state.borrow().url == url {
+                self.attachment.set(true);
+                self.state.borrow_mut().last_error = None;
+            }
             let row = serde_json::json!({"id":id,"hostId":dest.host,"filename":name,"savePath":"","url":url,"status":"progressing","received":0,"total":total.max(0),"startedAt":now_ms()});
             let mut token = 0;
             let key = id.clone();
@@ -766,7 +934,7 @@ impl Page {
                             store.save(&profile);
                         }
                     });
-                    let _ = &stage;
+                    drop(stage.take());
                     Ok(())
                 })),
                 &mut token,

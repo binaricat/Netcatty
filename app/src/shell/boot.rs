@@ -188,6 +188,8 @@ impl NetcattyShell {
             }
             shell.persist_session_tabs(cx);
             shell.is_quitting = true;
+            #[cfg(windows)]
+            let web_cleanup = shell.host_browsers.shutdown_webviews(cx);
             #[cfg(target_os = "macos")]
             let et = shell.workspace_controller.sessions.et_quit_guard();
             shell.workspace_controller.close_all(cx);
@@ -203,6 +205,8 @@ impl NetcattyShell {
                 #[cfg(target_os = "macos")]
                 if let Some(task) = cleanup { let _ = task.await; }
                 if let Some(task) = bridge_stop { let _ = task.await; }
+                #[cfg(windows)]
+                web_cleanup.await;
             }
         }));
         let owner = cx.entity_id();
