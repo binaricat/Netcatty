@@ -534,6 +534,9 @@ impl SettingsWindowView {
         self.highlighted_anchor_id = Some(target);
         self.settings_focus.request(target, cx);
         self.collapse_search(window, cx);
+        if matches!(target, "ai-web-search-api-key" | "ai-web-search-api-host") {
+            self.edit_search_connection(target == "ai-web-search-api-host", window, cx);
+        }
         if target == "ai-external-mcp-approval-alert" {
             self.open_behavior(window, cx);
         }
