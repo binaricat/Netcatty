@@ -131,10 +131,11 @@ pub(super) fn trigger_provider_connection_probe(input_owner: gpui_kit::WindowId,
     this.bg_tasks.push(ui_task);
 }
 
-pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
+pub(super) fn handle_save_provider_form(window: &mut Window,
     this: &mut SettingsWindowView,
     cx: &mut Context<SettingsWindowView>,
 ) {
+    let input_owner = this.input_owner;
     let entity_id = cx.entity_id();
     let name_raw = UiInputRegistry::value(input_owner, "settings.ai.provider.name", &*cx);
     let api_key_raw = UiInputRegistry::value(input_owner, "settings.ai.provider.api_key", &*cx);
@@ -178,6 +179,7 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
         let existing = store
             .providers
             .iter()
+            .chain(store.new_provider.iter())
             .find(|p| p.id == ed.provider_id)?
             .clone();
         let trimmed_cw = context_window_raw.trim();
@@ -308,7 +310,7 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
         if let Some(rows) = headers {
             next.custom_headers = Some(rows);
         }
-        finish_provider_save(this, input_owner, instance, before, Some(next), cx);
+        finish_provider_save(this, window, instance, before, Some(next), cx);
         return;
     }
 
@@ -326,10 +328,10 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
             Some(next)
         }).await.ok().flatten()
     });
-    let task = cx.spawn(async move |this, cx| {
+    let task = cx.spawn_in(window, async move |this, cx| {
         let protected = worker.await.ok().flatten();
-        let _ = this.update(cx, |view, cx| {
-            finish_provider_save(view, input_owner, instance, before, protected, cx);
+        let _ = this.update_in(cx, |view, w, cx| {
+            finish_provider_save(view, w, instance, before, protected, cx);
         });
     });
     this.bg_tasks.push(task);
@@ -337,7 +339,7 @@ pub(super) fn handle_save_provider_form(input_owner: gpui_kit::WindowId,
 
 fn finish_provider_save(
     view: &mut SettingsWindowView,
-    owner: gpui_kit::WindowId,
+    window: &mut Window,
     instance: uuid::Uuid,
     before: ProviderConfig,
     next: Option<ProviderConfig>,
@@ -363,9 +365,13 @@ fn finish_provider_save(
     });
     if let Some(mut next) = commit {
         with_opencode_go_auto_configured_model(&before, &mut next);
-        if persist_provider_change(view, eid, ProviderChange::Save(&before, &next), cx) {
-            with_ai_store(eid, |store| store.editor = None);
-            UiInputRegistry::remove_prefix(owner, "settings.ai.provider.", cx);
+        let change = if with_ai_store(eid, |s| s.new_provider.is_some()) {
+            ProviderChange::Add(&before, &next)
+        } else {
+            ProviderChange::Save(&before, &next)
+        };
+        if persist_provider_change(view, eid, change, cx) {
+            close_provider_editor(view, window, cx);
         }
     }
     cx.notify();
@@ -461,11 +467,12 @@ pub(super) fn render_providers_subtab(
     let tokens = view.tokens(cx);
     let ui = to_ui_tokens(&tokens);
 
-    let (providers, active_provider_id, editing_id) = with_ai_store(entity_id, |store| {
+    let (providers, active_provider_id, editing) = with_ai_store(entity_id, |store| {
         (
             store.providers.clone(),
             store.active_provider_id.clone(),
-            store.editor.as_ref().map(|e| e.provider_id.clone()),
+            store.editor.as_ref().and_then(|e| store.new_provider.iter().chain(&store.providers)
+                .find(|p| p.id == e.provider_id).map(|p| (p.clone(), store.editor_scroll.clone()))),
         )
     });
 
@@ -483,6 +490,8 @@ pub(super) fn render_providers_subtab(
                 .child(section_header(&tokens, messages.text("ai.providers")))
                 .child(
                     NcButton::new("ai-add-provider", &ui)
+                        .track_focus(&view.select_trigger("ai-add-provider", cx))
+                        .accessibility_label(messages.text("ai.providers.add"))
                         .variant(NcButtonVariant::Outline)
                         .height(px(36.)).font_size(px(14.)).icon_size(px(14.))
                         .icon(IconName::Plus)
@@ -523,22 +532,51 @@ pub(super) fn render_providers_subtab(
             .iter()
             .map(|p| {
                 let is_active = p.id == active_provider_id;
-                let is_editing = editing_id.as_deref() == Some(p.id.as_str());
-                render_provider_card(view, p, is_active, is_editing, window, cx).into_any_element()
+                render_provider_card(view, p, is_active, cx).into_any_element()
             })
             .collect();
         container = container.child(div().w_full().flex().flex_col().gap(px(8.0)).children(cards));
     }
 
-    container
+    container.when_some(editing, |container, (provider, scroll)| {
+        let (form, actions) = render_provider_config_form(view, &provider, window, cx);
+        let scope = cx.focus_handle();
+        let body = div().track_focus(&scope).child(form);
+        let footer = cx.focus_handle();
+        let actions = actions.track_focus(&footer);
+        let close = view.select_trigger("ai-provider-close", cx);
+        let close_key = close.clone();
+        container.child(NcDialog::new("ai-provider-editor", provider.name.clone(), &ui)
+            .width(640.).scroll_within_viewport(32.).track_body_scroll(&scroll)
+            .on_close(cx.listener(|v, _, w, cx| close_provider_editor(v, w, cx)))
+            .confirm_keyboard(&close, cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                match e.keystroke.key.as_str() {
+                    "tab" => {
+                        if close_key.is_focused(w) {
+                            if e.keystroke.modifiers.shift {
+                                v.select_trigger("ai-provider-cancel", cx).focus(w, cx);
+                            } else {
+                                UiInputRegistry::focus("settings.ai.provider.name", w, cx);
+                            }
+                        } else {
+                            if e.keystroke.modifiers.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
+                            if !scope.contains_focused(w, cx) && !footer.contains_focused(w, cx) { close_key.focus(w, cx); }
+                        }
+                    }
+                    "enter" | "space" if !e.is_held && (close_key.is_focused(w) || v.select_trigger("ai-provider-cancel", cx).is_focused(w)) => close_provider_editor(v, w, cx),
+                    _ => return,
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }))
+            .child(body).footer(actions))
+    })
 }
 
 pub(super) fn render_provider_card(
     view: &SettingsWindowView,
     provider: &ProviderConfig,
     is_active: bool,
-    is_editing: bool,
-    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
     let messages = crate::chrome::i18n::Messages::current(cx);
@@ -552,7 +590,8 @@ pub(super) fn render_provider_card(
     let name_for_remove = provider.name.clone();
     let emerald = hsl(158.0, 64.0, 46.0);
 
-    let mut card = div()
+    let trigger = view.select_trigger(&format!("ai-prov-edit-{}", provider.id), cx);
+    div()
         .w_full()
         .rounded(px(RADIUS_LG))
         .border_1()
@@ -566,7 +605,7 @@ pub(super) fn render_provider_card(
         } else {
             tokens.card
         })
-        .p(px(14.0))
+        .px(px(14.)).py(px(9.))
         .flex()
         .flex_col()
         .child(
@@ -675,29 +714,13 @@ pub(super) fn render_provider_card(
                                 SharedString::from(format!("ai-prov-edit-{}", provider.id)),
                                 &ui,
                             )
+                            .track_focus(&trigger)
+                            .accessibility_label(messages.text("common.edit"))
                             .variant(NcButtonVariant::Ghost)
                             .size(NcButtonSize::IconXs)
                             .icon(IconName::Pencil)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let eid = cx.entity_id();
-                                let already_open = with_ai_store(eid, |store| {
-                                    store
-                                        .editor
-                                        .as_ref()
-                                        .is_some_and(|e| e.provider_id == pid_for_edit.id)
-                                });
-                                if already_open {
-                                    with_ai_store(eid, |store| {
-                                        store.editor = None;
-                                    });
-                                    UiInputRegistry::remove_prefix(window.window_handle().window_id(),
-                                        "settings.ai.provider.",
-                                        &mut *cx,
-                                    );
-                                    cx.notify();
-                                } else {
-                                    open_provider_config_editor(this, &pid_for_edit, window, cx);
-                                }
+                                open_provider_config_editor(this, &pid_for_edit, window, cx);
                             })),
                         )
                         .child(
@@ -729,11 +752,5 @@ pub(super) fn render_provider_card(
                             cx,
                         )),
                 ),
-        );
-
-    if is_editing {
-        card = card.child(render_provider_config_form(view, provider, window, cx));
-    }
-
-    card
+        )
 }

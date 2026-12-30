@@ -100,7 +100,7 @@ fn settings_provider_model_list_filters_selects_without_credentials_and_saves_tl
     click(&mut ui, "ai-adv-reasoning-effort");
     ui.simulate_keystrokes("down down enter");
     render(&mut ui);
-    scroll_click(&mut ui, "ai-provider-save");
+    click(&mut ui, "ai-provider-save");
     render(&mut ui);
     let saved = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
     let record = &saved.settings().ai.providers[0];
@@ -114,7 +114,7 @@ fn settings_provider_model_list_filters_selects_without_credentials_and_saves_tl
     scroll_click(&mut ui, "ai-prov-edit-preset-test");
     ui.update(|w, cx| UiInputRegistry::set_value("settings.ai.provider.base_url", "https://127.0.0.1:1/other", w, cx));
     render(&mut ui);
-    scroll_click(&mut ui, "ai-provider-save");
+    click(&mut ui, "ai-provider-save");
     render(&mut ui);
     let reopened = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
     let record = &reopened.settings().ai.providers[0];

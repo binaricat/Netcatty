@@ -2,7 +2,7 @@ use super::*;
 use netcatty_domain::{DomainError, models::settings::AiSettings};
 
 pub(super) enum ProviderChange<'a> {
-    Add(&'a ProviderConfig),
+    Add(&'a ProviderConfig, &'a ProviderConfig),
     Save(&'a ProviderConfig, &'a ProviderConfig),
     Toggle(&'a str, bool),
 }
@@ -16,14 +16,14 @@ pub(super) fn apply_change(ai: &mut AiSettings, change: ProviderChange<'_>) -> b
     let mut active = ai.active_provider_id.clone().unwrap_or_default();
     let mut model = ai.active_model_id.clone().unwrap_or_default();
     match change {
-        ProviderChange::Add(new) => {
-            if ai.providers.iter().any(|r| r["id"] == new.id) {
-                return false;
+        ProviderChange::Add(before, next) | ProviderChange::Save(before, next) => {
+            if matches!(change, ProviderChange::Add(..)) {
+                if ai.providers.iter().any(|r| r["id"] == before.id) {
+                    return false;
+                }
+                ai.providers.push(before.to_json());
+                providers.push(before.clone());
             }
-            ai.providers.push(new.to_json());
-            return true;
-        }
-        ProviderChange::Save(before, next) => {
             let Some(target) = providers.iter_mut().find(|p| p.id == before.id) else {
                 return false;
             };

@@ -32,6 +32,22 @@ fn close_picker(
     cx.notify();
 }
 
+pub(super) fn close_provider_editor(view: &mut SettingsWindowView, w: &mut Window, cx: &mut Context<SettingsWindowView>) {
+    let trigger = with_ai_store(cx.entity_id(), |store| {
+        let editor = store.editor.take()?;
+        Some(if store.new_provider.take().is_some() {
+            "ai-add-provider".to_owned()
+        } else {
+            format!("ai-prov-edit-{}", editor.provider_id)
+        })
+    });
+    if let Some(id) = trigger {
+        UiInputRegistry::remove_prefix(view.input_owner, "settings.ai.provider.", cx);
+        view.select_trigger(&id, cx).focus(w, cx);
+        cx.notify();
+    }
+}
+
 pub(in crate::chrome::settings) fn picker_search_key(
     view: &mut SettingsWindowView,
     event: &KeyDownEvent,
@@ -42,6 +58,23 @@ pub(in crate::chrome::settings) fn picker_search_key(
         if event.keystroke.key == "escape" {
             with_ai_store(cx.entity_id(), |store| store.remove_confirm = None);
             window.focus(&view.focus_handle, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }
+        return true;
+    }
+    if view.state.ai_sub_tab == AiSubTab::Providers && with_ai_store(cx.entity_id(), |s| s.editor.is_some()) {
+        if event.keystroke.key == "escape" && view.open_select_id.is_none() {
+            let nested = with_ai_store(cx.entity_id(), |s| {
+                let editor = s.editor.as_mut().unwrap();
+                if editor.discovery.is_open {
+                    editor.discovery.is_open = false;
+                    true
+                } else {
+                    std::mem::take(&mut editor.show_icon_picker)
+                }
+            });
+            if !nested { close_provider_editor(view, window, cx); }
             cx.stop_propagation();
             cx.notify();
         }
@@ -88,7 +121,7 @@ impl SettingsWindowView {
         UiInputRegistry::set_value(PICKER_SEARCH, query, window, cx);
     }
     pub(crate) fn capture_provider_end(&self, delta: Pixels, cx: &mut Context<Self>) {
-        let scroll = &self.settings_focus.scroll;
+        let scroll = with_ai_store(cx.entity_id(), |s| s.editor_scroll.clone());
         scroll.set_offset(point(px(0.), (scroll.offset().y + delta).clamp(-scroll.max_offset().y, px(0.))));
         cx.notify();
     }
@@ -664,8 +697,10 @@ fn select_provider(
         }
         sponsor.apply(&mut created, crate::chrome::i18n::Messages::current(cx));
     }
-    if !persist_provider_change(this, eid, ProviderChange::Add(&created), cx) { return; }
-    with_ai_store(eid, |store| store.add_modal_open = false);
+    with_ai_store(eid, |store| {
+        store.add_modal_open = false;
+        store.new_provider = Some(created.clone());
+    });
     open_provider_config_editor(this, &created, window, cx);
 }
 

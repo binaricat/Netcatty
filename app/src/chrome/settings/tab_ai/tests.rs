@@ -726,9 +726,9 @@ fn add_toggle_and_stale_save_preserve_current_provider_records() {
     raw["newField"] = json!({"future":true});
     ai.providers.push(raw.clone());
     ai.active_provider_id = Some(first.id.clone());
-    assert!(apply_change(&mut ai, ProviderChange::Add(&second)));
+    assert!(apply_change(&mut ai, ProviderChange::Add(&second, &second)));
     assert_eq!(ai.providers[0],raw);
-    assert!(!apply_change(&mut ai, ProviderChange::Add(&second)));
+    assert!(!apply_change(&mut ai, ProviderChange::Add(&second, &second)));
     assert!(apply_change(&mut ai, ProviderChange::Toggle("two",true)));
     raw["enabled"] = json!(false);
     assert_eq!(ai.providers[0],raw);
