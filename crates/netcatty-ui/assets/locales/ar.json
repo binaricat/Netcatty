@@ -4669,6 +4669,8 @@
   "ai.chat.undoLastTurnNotice": "تم الاحتفاظ بالمحادثة الأصلية. لا يتم التراجع عن الأوامر وتغييرات الملفات. ارجع إلى المحادثة الأصلية للاطلاع على المخرجات الكاملة المحفوظة والمهام الخلفية الحالية.",
   "ai.chat.allSessions": "كل الجلسات",
   "ai.chat.loadEarlierMessages": "تحميل الرسائل السابقة ({n} أخرى)",
+  "ai.chat.findDialogue": "بحث في نص المحادثة",
+  "ai.chat.findCase": "مطابقة حالة الأحرف",
   "ai.chat.jumpNav": "الانتقال إلى رسالة",
   "ai.chat.jumpUntitled": "(رسالة فارغة)",
   "ai.chat.usedTools": "الأدوات المستخدمة: {n}",

@@ -1345,6 +1345,23 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom").is_none().then_some(()));
     assert_eq!(position(&mut ui).1, None);
     settle(&mut ui);
+    // Open only in the focused chat. Navigating through dialogue must not
+    // type the query into the composer or submit a turn on Enter.
+    ui.update(|w, cx| {
+        UiInputRegistry::focus(&key, w, cx);
+        w.press(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" }, cx);
+    });
+    await_window(&mut ui, |ui| ui.debug_bounds("ai-dialogue-find"));
+    ui.simulate_input("Example message 1");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    ui.simulate_keystrokes("enter");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m10")).then_some(()));
+    ui.simulate_keystrokes("shift-enter escape");
+    await_window(&mut ui, |ui| ui.debug_bounds("ai-dialogue-find").is_none().then_some(()));
+    ui.update(|w,cx| assert!(UiInputRegistry::value(w.window_handle().window_id(), &key, cx).is_empty()));
+    await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom"));
+    super::ui_test_support::click(&mut ui, "ai-scroll-bottom");
+    settle(&mut ui);
     super::ui_test_support::click(&mut ui, "ai-header-export");
     assert!(ui.debug_bounds("ai-export-md").is_some());
     super::ui_test_support::click(&mut ui, "ai-header-export");

@@ -155,6 +155,8 @@
   "ai.chat.importSessions": "Import AI chats",
   "ai.chat.outputLimitReached": "The model reached its output limit. This response is incomplete.",
   "ai.chat.iterationLimitReached": "Tool-loop limit ({limit} iterations) reached. You can continue in this chat. Running terminal jobs are not stopped.",
+  "ai.chat.findDialogue": "Find in dialogue",
+  "ai.chat.findCase": "Match case",
   "ai.chat.jumpNav": "Jump to message",
   "ai.chat.jumpUntitled": "(empty message)",
   "ai.chat.justNow": "Just now",

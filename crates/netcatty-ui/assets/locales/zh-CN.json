@@ -155,6 +155,8 @@
   "ai.chat.importSessions": "导入 AI 会话",
   "ai.chat.outputLimitReached": "模型已达到输出上限，回答未完成。",
   "ai.chat.iterationLimitReached": "已达到工具循环上限（{limit} 次迭代）。你可以在此对话中继续，正在运行的终端任务不会停止。",
+  "ai.chat.findDialogue": "查找对话正文",
+  "ai.chat.findCase": "区分大小写",
   "ai.chat.jumpNav": "跳转到消息",
   "ai.chat.jumpUntitled": "（空消息）",
   "ai.chat.justNow": "刚刚",
