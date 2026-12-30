@@ -59,6 +59,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",
         "cloudSync.task.busy",
+        "sync.autoSync.emptyVaultManual",
     ] {
         if message == m.text(key) {
             return message.to_owned();
@@ -80,6 +81,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         Some(429) => "cloudSync.task.rateLimit",
         Some(507) => "cloudSync.task.quota",
         Some(500..=599) => "cloudSync.task.service",
+        _ if has(&["local vault is empty. use download to restore it."]) => {
+            "sync.autoSync.emptyVaultManual"
+        }
         _ if has(&["onedrive session expired"]) => "cloudSync.task.sessionExpired",
         _ if has(&["onedrive token refresh failed"]) => "cloudSync.task.refreshFailed",
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",

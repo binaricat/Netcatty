@@ -1055,7 +1055,7 @@
   "sync.autoSync.emptyVaultConflict.keepEmpty": "الإبقاء فارغة",
   "sync.autoSync.emptyVaultConflict.keepEmptyDesc": "البدء من جديد بخزنة فارغة",
   "sync.autoSync.emptyVaultConflict.cloudSummary": "المضيفات: {hosts}، المفاتيح: {keys}، المقتطفات: {snippets}، الملاحظات: {notes}، الخوادم الوكيلة: {proxyProfiles}",
-  "sync.autoSync.emptyVaultManual": "يتعذّر إجراء المزامنة: الخزنة المحلية فارغة. استعد من نسخة احتياطية محلية أو فعّل الدفع الإجباري في لوحة المزامنة أولًا.",
+  "sync.autoSync.emptyVaultManual": "الخزنة المحلية فارغة. نزّل نسخة احتياطية من السحابة أو أضف بيانات قبل المزامنة.",
   "sync.blocked.title": "المزامنة متوقفة مؤقتًا",
   "sync.blocked.reason.bulkShrink": "سيؤدي ذلك إلى حذف {lost} من أصل {baseCount} من {entityType} من السحابة (انخفاض بنسبة {percent}%).",
   "sync.blocked.reason.largeShrink": "سيؤدي ذلك إلى حذف {lost} من {entityType} من السحابة.",

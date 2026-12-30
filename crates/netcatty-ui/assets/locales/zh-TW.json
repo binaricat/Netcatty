@@ -4266,7 +4266,7 @@
   "sync.autoSync.emptyVaultConflict.restore": "從雲端恢復",
   "sync.autoSync.emptyVaultConflict.restoreDesc": "推薦 — 從雲端備份恢復主機、金鑰和程式碼片段",
   "sync.autoSync.emptyVaultConflict.title": "偵測到空主機庫",
-  "sync.autoSync.emptyVaultManual": "無法同步：本機 vault 為空。請先從本機備份恢復，或在同步面板裡使用\"強制推送\"。",
+  "sync.autoSync.emptyVaultManual": "本機保險庫為空。請先下載雲端備份或新增資料，再同步。",
   "sync.autoSync.failedTitle": "同步失敗",
   "sync.autoSync.inspectFailedMessage": "無法存取雲端以檢查變更。資料改動或下次啟動時會自動重試。",
   "sync.autoSync.inspectFailedTitle": "同步已暫停",
