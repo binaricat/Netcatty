@@ -30,7 +30,7 @@ impl Fields {
     }
 
     pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
-        refresh.then(|| self.write_key().is_ok())
+        refresh.then(|| profile_key().is_ok())
     }
 
     fn blob(text: &str) -> Option<Vec<u8>> {
