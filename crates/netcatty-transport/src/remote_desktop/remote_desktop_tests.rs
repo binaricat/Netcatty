@@ -353,6 +353,13 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(disable, [150, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            // An in-flight DesktopSize and the disable acknowledgement must
+            // not restart streaming before the explicit resume.
+            sock.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 6, 0, 5, 255, 255, 255, 33, 150]).await.unwrap();
+            let mut requests = [0; 20];
+            tokio::time::timeout(Duration::from_secs(2), sock.read_exact(&mut requests)).await.unwrap().unwrap();
+            assert_eq!(&requests[..10], &[3, 0, 0, 0, 0, 0, 0, 6, 0, 5]);
+            assert_eq!(&requests[10..], &[150, 1, 0, 0, 0, 0, 0, 6, 0, 5]);
         });
 
         let session = VncSession::connect(VncConfig {
@@ -372,6 +379,9 @@ mod tests {
             }
         }
         session.set_paused(true).await.unwrap();
+        while !matches!(tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap(), RemoteDesktopEvent::FrameEnd) {}
+        session.request_refresh().await.unwrap();
+        session.set_paused(false).await.unwrap();
         server.await.unwrap();
         session.close().await.unwrap();
     }

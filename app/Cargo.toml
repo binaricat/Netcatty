@@ -107,7 +107,7 @@ core-foundation = "0.10"
 objc2 = "0.6"
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["UTType"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSCell", "NSMenu", "NSMenuItem", "NSEvent", "NSAccessibility", "NSApplication", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSScreen", "NSButton", "NSControl", "NSWindow", "NSView", "NSTextInputContext", "NSGraphics"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSCell", "NSMenu", "NSMenuItem", "NSEvent", "NSAccessibility", "NSApplication", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSScreen", "NSButton", "NSControl", "NSWindow", "NSView", "NSVisualEffectView", "NSTextInputContext", "NSGraphics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "network_monitor"] }
@@ -117,7 +117,7 @@ x11rb = "0.13.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6.1"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Console", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

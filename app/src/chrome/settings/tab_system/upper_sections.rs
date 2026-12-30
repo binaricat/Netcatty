@@ -360,7 +360,7 @@ pub(in crate::chrome::settings) fn render_system_tab(
                                         .justify_between()
                                         .text_size(px(13.0))
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(tokens.muted.alpha(0.50)))
+                                        .hover(move |s| s.bg(tokens.list_item_hover_bg()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_crash_log(&click_name);
                                             cx.notify();

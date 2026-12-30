@@ -128,17 +128,13 @@ impl SettingsWindowView {
             }
         }));
 
-        window.set_background_appearance(appearance.read(cx).window_background_appearance());
+        subscriptions.push(crate::theme::AppearanceStore::observe_window_opacity(&appearance, window, cx));
 
         subscriptions.push(cx.observe_in(
             &appearance,
             window,
-            |this, appearance, window, cx| {
+            |this, appearance, _, cx| {
                 this.theme_pack_picker.drop_stale_preview(appearance.read(cx));
-                let bg_appearance = appearance.read(cx).window_background_appearance();
-                window.set_background_appearance(bg_appearance);
-                window.refresh();
-                cx.notify();
             },
         ));
 
@@ -698,11 +694,6 @@ impl SettingsWindowView {
                         if let Some(form)=view.plugin_removal.as_mut() {form.error=Some(error);}
                     } else {
                         view.plugin_removal=None;
-                        if clear_private {
-                            let prefix = format!("{id}:");
-                            view.state.plugin_permission_modes.retain(|key, _| !key.starts_with(&prefix));
-                            view.persist_settings(&*cx);
-                        }
                         if view.state.plugin_market.selected_installed_plugin_id.as_deref() == Some(id.as_str()) {
                             view.state.plugin_market.selected_installed_plugin_id = None;
                         }

@@ -304,10 +304,10 @@ fn workspace_create_and_append_resolve_local_launch_targets_before_startup_comma
                 };
                 assert_eq!(
                     cfg.program.as_deref(),
-                    Some(if i == 3 { configured } else { system.as_str() })
+                    Some(if i == 1 { system.as_str() } else { configured })
                 );
                 assert_eq!(cfg.startup_command.is_some(), i == 3);
-                if i == 3 {
+                if i != 1 {
                     assert_eq!(cfg.args, ["-i"]);
                 }
             }
@@ -372,10 +372,10 @@ fn workspace_create_and_append_resolve_local_launch_targets_before_startup_comma
         #[cfg(target_os = "linux")]
         assert_eq!(
             std::fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
-            std::fs::canonicalize(if index == 3 {
-                configured
-            } else {
+            std::fs::canonicalize(if index == 1 {
                 system.as_str()
+            } else {
+                configured
             })
             .unwrap()
         );

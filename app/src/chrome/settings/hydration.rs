@@ -600,12 +600,6 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                 })
                 .collect();
         }
-        if let Some(modes) = pp.get("permissionModes").and_then(Value::as_object) {
-            state.plugin_permission_modes = modes
-                .iter()
-                .filter_map(|(key, value)| value.as_str().map(|mode| (key.clone(), mode.to_owned())))
-                .collect();
-        }
     }
     state.sync_auto_enabled = sr.auto_sync_enabled();
     if let Some(drafts) = netcatty_domain::storage::DesktopSync::at(sr.root_dir()).map(|s|s.drafts()) {

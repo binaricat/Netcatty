@@ -817,8 +817,8 @@ impl RenderOnce for NcCombobox {
                             .py(px(10.0))
                             .rounded(px(RADIUS_MD))
                             .cursor_pointer()
-                            .when(is_active, |this| this.bg(t.secondary.alpha(0.80)))
-                            .hover(move |s| s.bg(t.secondary.alpha(0.80)))
+                            .when(is_active, |this| this.bg(t.list_item_active_bg()))
+                            .hover(move |s| s.bg(t.list_item_hover_bg()))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -904,9 +904,9 @@ impl RenderOnce for NcCombobox {
                                     .on_hover(move |entered, w, cx| {
                                         if *entered { if let Some(cb) = &hover_cb { cb(display_idx, w, cx); } }
                                     })
-                                    .when(is_selected, |this| this.bg(t.primary.alpha(0.10)))
-                                    .when(is_active, |this| this.bg(t.secondary.alpha(0.80)))
-                                    .hover(move |s| s.bg(t.secondary.alpha(0.80)))
+                                    .when(is_selected, |this| this.bg(t.list_item_active_bg()))
+                                    .when(is_active && !is_selected, |this| this.bg(t.list_item_hover_bg()))
+                                    .hover(move |s| s.bg(t.list_item_hover_bg()))
                                     .when_some(opt.icon, |this, ic| {
                                         if let Some(color) = option_icon_badge {
                                             this.child(

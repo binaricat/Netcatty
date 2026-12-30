@@ -202,8 +202,8 @@ pub(super) fn render(
                 .flex_col()
                 .justify_center()
                 .cursor_pointer()
-                .when(i == idx, |d| d.bg(t.muted.alpha(0.4)))
-                .when(i != idx, |d| d.hover(move |s| s.bg(t.muted.alpha(0.3))))
+                .when(i == idx, |d| d.bg(t.list_item_active_bg()))
+                .when(i != idx, |d| d.hover(move |s| s.bg(t.list_item_hover_bg())))
                 .on_hover(move |inside, _, cx| {
                     if *inside {
                         let mut p = hover_rt.lock();

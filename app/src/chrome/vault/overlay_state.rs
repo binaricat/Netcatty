@@ -581,7 +581,6 @@ pub struct VaultRenderProps<'a> {
     pub dropdown_anchors: VaultDropdownAnchors,
     pub active_aside: Option<VaultAsideKind>,
     pub toolbar_openness: f32,
-    pub translucent_window: bool,
     pub host_aside: &'a HostAsideView<'a>,
     pub local_shell_aside: &'a LocalShellAsideView<'a>,
     pub active_modal: Option<VaultModal>,
@@ -595,4 +594,3 @@ pub struct VaultRenderProps<'a> {
     pub viewport_width: f32,
     pub subpages: &'a VaultSubpagesState,
 }
-

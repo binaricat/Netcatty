@@ -260,11 +260,11 @@ pub(super) fn render_modal_password_field<F: Fn(&mut Window, &mut App) + 'static
     colors: &TerminalChromeColors,
     on_toggle_mask: F,
 ) -> AnyElement {
-    render_login_secret(input, revealed, colors, false, on_toggle_mask)
+    render_login_secret(Input::new(input), revealed, colors, false, on_toggle_mask)
 }
 
 pub(super) fn render_login_secret<F: Fn(&mut Window, &mut App) + 'static>(
-    input: &Entity<InputState>,
+    input: Input,
     revealed: bool,
     colors: &TerminalChromeColors,
     disabled: bool,
@@ -290,7 +290,7 @@ pub(super) fn render_login_secret<F: Fn(&mut Window, &mut App) + 'static>(
                 .debug_selector(||"connection-password-input".into())
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(input).appearance(false).disabled(disabled)),
+                .child(input.appearance(false).disabled(disabled)),
         )
         .child(
             div()

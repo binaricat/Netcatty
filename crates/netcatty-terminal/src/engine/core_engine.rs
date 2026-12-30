@@ -96,7 +96,7 @@ impl TerminalEngine {
             grid.scroll_up(&(Line(0)..Line(rows)), count);
             *total_scrolled_lines += count as i64;
         }
-        parser.advance(&mut handler, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H");
+        parser.advance(&mut handler, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[H");
         handler.term.scroll_display(Scroll::Bottom);
         handler.state.clear();
         handler.state.reset_saved_cursors();
@@ -555,6 +555,18 @@ impl TerminalEngine {
         }
         Some((extract_line_trimmed(grid,point.line.0),point.column.0,point.line.0 as usize,
               inner.total_scrolled_lines+i64::from(point.line.0)))
+    }
+
+    pub(crate) fn password_command_echo(&self, origin: i64) -> Option<String> {
+        let inner = self.inner.lock();
+        let grid = inner.term.grid();
+        let row = i32::try_from(origin - inner.total_scrolled_lines).ok()?;
+        if row < -(grid.history_size() as i32) || row > grid.cursor.point.line.0
+            || (0..grid.columns()).any(|col| grid[Line(row)][Column(col)].flags.contains(CellFlags::HIDDEN))
+        {
+            return None;
+        }
+        Some(extract_line_trimmed(grid, row))
     }
 
     pub(crate) fn preceding_password_failure(&self, after: i64) -> bool {

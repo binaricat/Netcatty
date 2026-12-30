@@ -258,21 +258,18 @@ impl TightDecoder {
                 let palette = &data[1..1 + pal_bytes];
                 offset += 1 + pal_bytes;
                 let body = &data[1 + pal_bytes..];
-                let expected = if num_colors <= 2 {
+                let expected = if num_colors == 2 {
                     w.div_ceil(8) * h
                 } else {
                     pixels
                 };
                 let (indices, used) = self.read_basic_payload(body, expected, stream_index)?;
                 let mut rgba = vec![0u8; pixels * 4];
-                if num_colors <= 2 {
+                if num_colors == 2 {
                     let row_bytes = w.div_ceil(8);
                     let mut pal_rgba = [[0u8; 4]; 2];
                     for c in 0..num_colors {
                         pal_rgba[c] = [palette[c * 3], palette[c * 3 + 1], palette[c * 3 + 2], 255];
-                    }
-                    if num_colors == 1 {
-                        pal_rgba[1] = pal_rgba[0];
                     }
                     for y in 0..h {
                         let row = &indices[y * row_bytes..(y + 1) * row_bytes];
@@ -404,7 +401,7 @@ pub async fn read_rectangle<R: tokio::io::AsyncRead + Unpin>(
                     read_n(reader, &mut raw, 1).await?;
                     let num_colors = usize::from(*raw.last().unwrap()) + 1;
                     read_n(reader, &mut raw, num_colors * 3).await?;
-                    if num_colors <= 2 {
+                    if num_colors == 2 {
                         w.div_ceil(8).saturating_mul(h)
                     } else {
                         pixels
@@ -562,6 +559,13 @@ mod tests {
         }
 
         let mut decoder = TightDecoder::new();
+
+        // A one-entry palette still uses a byte per pixel. The next fill must stay aligned.
+        let mut wire = &[0x40, 1, 0, 10, 20, 30, 0, 0, 0, 0x80, 7, 8, 9][..];
+        let single = read_rectangle(&mut wire, &mut decoder, 3, 1).await.unwrap();
+        assert_eq!(single.rgba, [10, 20, 30, 255].repeat(3));
+        let fill = read_rectangle(&mut wire, &mut decoder, 1, 1).await.unwrap();
+        assert_eq!(fill.rgba, [7, 8, 9, 255]);
 
         // 1. 2-color 1bpp PaletteFilter (3x2, raw < 12 bytes): row0 = [0,1,0] -> 0b0100_0000, row1 = [1,0,1] -> 0b1010_0000
         let pal2 = vec![

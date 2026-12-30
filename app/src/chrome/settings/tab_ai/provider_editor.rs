@@ -363,7 +363,7 @@ pub(super) fn render_provider_config_form(
                                                 transparent_black()
                                             })
                                             .cursor_pointer()
-                                            .hover(move |s| s.bg(tokens.muted.alpha(0.5)))
+                                            .hover(move |s| s.bg(tokens.list_item_hover_bg()))
                                             .flex()
                                             .flex_row()
                                             .items_center()

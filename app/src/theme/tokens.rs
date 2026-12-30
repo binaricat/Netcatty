@@ -235,6 +235,22 @@ impl NetcattyTokens {
         Self::from_preset(resolved_mode, preset, accent_mode, custom_accent)
     }
 
+    pub fn list_item_hover_bg(&self) -> Hsla {
+        if self.resolved_mode == ResolvedThemeMode::Dark {
+            self.foreground.alpha(0.11)
+        } else {
+            self.foreground.alpha(0.07)
+        }
+    }
+
+    pub fn list_item_active_bg(&self) -> Hsla {
+        if self.resolved_mode == ResolvedThemeMode::Dark {
+            self.primary.alpha(0.22)
+        } else {
+            self.primary.alpha(0.14)
+        }
+    }
+
     #[cfg(any(test, target_os = "linux", windows))]
     pub fn midnight() -> Self {
         Self::resolve(

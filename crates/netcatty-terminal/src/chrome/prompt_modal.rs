@@ -271,7 +271,7 @@ where
                 let mut field = div().flex().flex_col().gap(px(6.0)).child(label_row);
                 if let Some(input) = prompt_inputs.get(idx) {
                     if *echo {
-                        field = field.child(render_modal_input_field(input, colors));
+                        field = field.child(render_modal_input_field(Input::new(input), colors));
                     } else {
                         let revealed = prompt_revealed.get(idx).copied().unwrap_or(false);
                         let on_mask = on_action.clone();

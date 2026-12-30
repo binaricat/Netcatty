@@ -860,24 +860,24 @@ impl SyncRuntime {
         self.revision.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn pending_hashes(&self, vault:&VaultRuntime)->Result<(String,Option<String>),DomainError>{
-        let (key,_)=self.unlocked_credentials().ok_or(DomainError::DecryptionFailed)?;
-        let local=vault.cloud_payload_with_chats(self.include_chat_history)?;
-        let hash=|mut value:Value| {
-            if let Some(map)=value.as_object_mut() {
-                for key in ["syncedAt","knownHosts","remoteDesktopCerts","syncMeta","convergentSync"] {map.remove(key);}
+    pub(crate) fn pending_hashes(
+        &self,
+        vault: &VaultRuntime,
+    ) -> Result<(String, Option<String>), DomainError> {
+        let (key, _) = self.unlocked_credentials().ok_or(DomainError::DecryptionFailed)?;
+        let local = vault.cloud_payload_with_chats(self.include_chat_history)?;
+        let records = self.read_replica_store(&key)?;
+        let base = match records.local_snapshot.filter(|_| records.replica.is_some()) {
+            Some(snapshot) => {
+                let payload = serde_json::from_value(strip(snapshot)).map_err(storage)?;
+                Some(self.migration_local(&payload)?)
             }
-            let raw=serde_json::to_vec(&value).map_err(storage)?;
-            use sha2::{Sha256,Digest};
-            Ok::<String,DomainError>(format!("{:x}",Sha256::digest(raw)))
-        };
-        let records=self.read_replica_store(&key)?;
-        let base=if let Some(snapshot)=records.local_snapshot.as_ref().filter(|_|records.replica.is_some()){
-            Some(snapshot.clone())
-        } else {
-            self.state.last_synced_base.as_ref().map(|p|self.migration_local(p)).transpose()?
+            None => self.state.last_synced_base.as_ref().map(|p| self.migration_local(p)).transpose()?,
         };
         let current = self.observed_hosts(self.migration_local(&local)?, base.as_ref().unwrap_or(&Value::Null))?;
+        // Apply the same content comparison as next_revision_if_changed after
+        // projecting both observations to this device's chat and host scope.
+        let hash = |value| canonical_payload_hash(&serde_json::from_value(value).map_err(storage)?);
         Ok((hash(current)?, base.map(hash).transpose()?))
     }
 }

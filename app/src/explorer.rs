@@ -1,5 +1,6 @@
 //! Windows Explorer integration. The command line and the already-open application's
 //! inbox both use the same local-terminal launch path, including App Lock.
+#[cfg(windows)]
 mod inbox;
 mod menu;
 #[cfg(windows)]
@@ -8,11 +9,9 @@ pub(crate) mod requests;
 
 #[cfg(windows)]
 use crate::shell::NetcattyShell;
-use gpui_kit::{App, Global};
 #[cfg(windows)]
 use gpui_kit::Entity;
-#[cfg(windows)]
-use requests::Request;
+use gpui_kit::{App, Global};
 use std::path::PathBuf;
 
 struct Menu {
@@ -63,8 +62,7 @@ fn initialize_menu(
 
 #[cfg(windows)]
 pub(crate) struct Launch {
-    first: Vec<Request>,
-    inbox: Option<inbox::Inbox>,
+    inbox: async_channel::Receiver<inbox::Batch>,
 }
 
 #[cfg(windows)]
@@ -73,26 +71,31 @@ pub(crate) fn start() -> Option<Launch> {
     if cfg!(test) || std::env::var_os("NETCATTY_UI_TEST_PROFILE").is_some() {
         return None;
     }
-    let args = std::env::args_os()
-        .skip(1)
-        .map(|v| v.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let first = requests::parse(&args, &std::env::current_dir().unwrap_or_default());
+    // Match startup_intents: preserve argv[0] and never repair a credential.
+    let argv = std::env::args_os()
+        .map(|v| v.into_string())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_default();
     let mut id = std::collections::hash_map::DefaultHasher::new();
     netcatty_domain::profile_directory::profile_directory().hash(&mut id);
     // Use the current user's local data, even when the profile itself lives on removable media.
     let directory = dirs::data_local_dir()?
         .join("netcatty-gpui")
         .join(format!("explorer-{:016x}", id.finish()));
-    let inbox = match inbox::Inbox::start(&directory, first.clone()) {
+    let inbox = match inbox::start(
+        &directory,
+        &argv,
+        &std::env::current_dir().unwrap_or_default(),
+    ) {
         Ok(None) => std::process::exit(0),
-        Ok(owner) => owner,
-        Err(error) => {
-            eprintln!("Explorer request forwarding failed: {error}");
-            None
+        Ok(Some(owner)) => owner,
+        Err(_) => {
+            // Never open a second writer or retry a possibly accepted launch.
+            eprintln!("Windows launch forwarding failed");
+            std::process::exit(1);
         }
     };
-    Some(Launch { first, inbox })
+    Some(Launch { inbox })
 }
 
 #[cfg(windows)]
@@ -124,26 +127,24 @@ impl Launch {
 
     #[cfg(windows)]
     pub(crate) fn has_startup_requests(&self) -> bool {
-        !self.first.is_empty()
+        !self.inbox.is_empty()
     }
 
     pub(crate) fn listen(self, owner: &Entity<NetcattyShell>, cx: &mut App) {
-        let (tx, rx) = async_channel::bounded(32);
-        if !self.first.is_empty() {
-            let _ = tx.try_send(self.first);
-        }
-        #[cfg(windows)]
-        if let Some(inbox) = self.inbox {
-            std::thread::spawn(move || {
-                if let Err(e) = inbox.listen(|batch| tx.send_blocking(batch).is_ok()) {
-                    eprintln!("Watch Explorer requests: {e}");
-                }
-            });
-        }
         let owner = owner.downgrade();
         cx.spawn(async move |cx| {
-            while let Ok(requests) = rx.recv().await {
+            while let Ok(inbox::Batch { requests, intents }) = self.inbox.recv().await {
                 cx.update(crate::shell::tray::show_main);
+                if !intents.is_empty()
+                    && owner
+                        .update(cx, |shell, cx| shell.enqueue_launch_intents(intents, cx))
+                        .is_err()
+                {
+                    return;
+                }
+                if requests.is_empty() {
+                    continue;
+                }
                 loop {
                     match owner.update(cx, |shell, cx| shell.open_explorer_requests(&requests, cx))
                     {
