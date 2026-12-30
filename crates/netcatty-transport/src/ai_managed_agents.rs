@@ -185,7 +185,7 @@ mod tests {
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::write(&binary, []).unwrap();
         let cmd = agent_command(&entry).unwrap();
-        assert_eq!(cmd.as_std().get_program(), binary.as_os_str());
+        assert_eq!(std::path::Path::new(cmd.as_std().get_program()), binary);
     }
 
     #[test]
