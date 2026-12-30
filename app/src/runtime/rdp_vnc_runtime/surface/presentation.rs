@@ -193,6 +193,11 @@ impl Presenter {
                         self.burst.as_mut().unwrap().extend(now, y, h, wide_band);
                     }
                 }
+                // Cursor rectangles and telemetry can arrive inside an RFB update.
+                // Neither ends the frame nor invalidates its preceding pixels.
+                Event::Cursor(_) | Event::NetworkStats(_) if self.in_update => {
+                    return Some(Update::Event(event));
+                }
                 // Audio often arrives between two bands. It has its own clock.
                 Event::Audio(_) => return Some(Update::Event(event)),
                 _ if self.burst.is_some() => {
