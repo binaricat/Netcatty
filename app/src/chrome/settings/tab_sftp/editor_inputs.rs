@@ -160,6 +160,7 @@ pub(super) fn browse(
     let m = crate::chrome::i18n::Messages::current(cx);
     div().debug_selector(|| "sftp-editor-browse".into()).child(
         NcButton::new("sftp-ext-editor-browse", ui)
+            .track_focus(&view.select_trigger("sftp-ext-editor-browse", cx))
             .variant(NcButtonVariant::Outline)
             .size(NcButtonSize::Sm)
             .font_size(px(14.))

@@ -590,6 +590,12 @@ pub(super) fn render_sftp_tab(
                                 .on_click(cx.listener(|v, _, w, cx| v.open_sftp_dialog(true, w, cx)))))
                         .when(view.state.sftp_editor_open, |row| {
                             let mut fields = vec![editor_bin_state.focus_handle(cx)];
+                            let has_path = !editor_bin_state.read(cx).value().is_empty();
+                            let reset = view.select_trigger("sftp-ext-editor-reset", cx);
+                            let refresh = view.select_trigger("sftp-ext-editor-refresh", cx);
+                            if !view.state.sftp_assoc_picking { fields.push(view.select_trigger("sftp-ext-editor-browse", cx)); }
+                            if has_path { fields.push(reset.clone()); }
+                            if !editor_probing { fields.push(refresh.clone()); }
                             if editor_preset == "Custom" { fields.push(editor_args_state.focus_handle(cx)); }
                             row.child(view.sftp_dialog(fields, &ui, cx)
                                 .child(div().flex().flex_col().gap(px(8.))
@@ -609,10 +615,11 @@ pub(super) fn render_sftp_tab(
                                     ),
                                 )
                                 .child(editor_inputs::browse(view, &ui, cx))
-                                .when(!editor_bin_state.read(cx).value().is_empty(), |row| row.child(
+                                .when(has_path, |row| row.child(
                                     div().id("sftp-reset-tip").debug_selector(|| "sftp-editor-reset".into())
                                         .tooltip(netcatty_ui::controls::nc_tooltip_builder(messages.text("settings.externalEditor.resetPath"), ui))
                                         .child(NcButton::new("sftp-ext-editor-reset", &ui)
+                                        .track_focus(&reset)
                                         .variant(NcButtonVariant::Ghost).size(NcButtonSize::IconSm)
                                         .icon(IconName::RotateCcw)
                                         .accessibility_label(messages.text("settings.externalEditor.resetPath"))
@@ -623,6 +630,7 @@ pub(super) fn render_sftp_tab(
                                                 window,
                                                 &mut *cx,
                                             );
+                                            UiInputRegistry::focus("settings.sftp.external_editor.bin", window, cx);
                                             cx.notify();
                                         }))),
                                 ))
@@ -630,12 +638,14 @@ pub(super) fn render_sftp_tab(
                                             div().id("sftp-refresh-tip")
                                                 .tooltip(netcatty_ui::controls::nc_tooltip_builder(messages.text("settings.externalEditor.redetect"), ui))
                                                 .child(NcButton::new("sftp-ext-editor-refresh", &ui)
+                                                .track_focus(&refresh)
                                                 .variant(NcButtonVariant::Ghost)
                                                 .size(NcButtonSize::IconSm)
                                                 .icon(IconName::RefreshCw)
                                                 .disabled(editor_probing)
                                                 .accessibility_label(messages.text("settings.externalEditor.redetect"))
-                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                .on_click(cx.listener(move |view, _, window, cx| {
+                                                    UiInputRegistry::focus("settings.sftp.external_editor.bin", window, cx);
                                                     bridge::refresh(refresh_rule.clone(), view, cx);
                                                     refresh_editor_cache.update(cx, |cache, _| {
                                                         cache.results.clear();

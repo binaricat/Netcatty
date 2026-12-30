@@ -523,8 +523,13 @@ pub(super) fn attach_sftp_lower_section(
                 ),
         )
         .when(view.state.sftp_assoc_adding, |list| {
+            let browse = view.select_trigger("sftp-assoc-browse", cx);
+            let mut fields = vec![ext.focus_handle(cx), opener.focus_handle(cx)];
+            if !view.state.sftp_assoc_picking {
+                fields.push(browse.clone());
+            }
             list.child(
-                view.sftp_dialog(vec![ext.focus_handle(cx), opener.focus_handle(cx)], ui, cx)
+                view.sftp_dialog(fields, ui, cx)
                     .child(
                         div()
                             .flex()
@@ -561,6 +566,7 @@ pub(super) fn attach_sftp_lower_section(
                                     .child(
                                         div().debug_selector(|| "sftp-assoc-browse".into()).child(
                                             NcButton::new("sftp-assoc-browse", ui)
+                                                .track_focus(&browse)
                                                 .variant(NcButtonVariant::Outline)
                                                 .size(NcButtonSize::IconXs)
                                                 .icon(IconName::Folder)
