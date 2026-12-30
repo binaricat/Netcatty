@@ -22,7 +22,7 @@ fn vnc_options_quality_changes_the_live_rfb_encoding_and_requests_a_full_frame()
             bytes.extend_from_slice(&buffer[..n]);
             while let Some(pos) = bytes.windows(8).position(|msg| {
                 msg[..3] == [2, 0, 0]
-                    && (10..=16).contains(&msg[3])
+                    && (16..=17).contains(&msg[3])
                     && msg[4..] == (-308i32).to_be_bytes()
             }) {
                 let start = pos + 4;
@@ -79,7 +79,7 @@ fn vnc_options_quality_changes_the_live_rfb_encoding_and_requests_a_full_frame()
             .recv_timeout(Duration::from_secs(4))
             .unwrap_or_else(|err| panic!("{label}: {err}"));
         let mut expected = vec![
-            -308, 7, 16, 1, 5, 6, 0, -223, -224, -258, -239, -240, 0x574d5664, -312,
+            -308, 7, 16, 1, 5, 6, 0, -223, -224, -258, -239, -240, 0x574d5664, -312, -313,
         ];
         expected.extend(suffix);
         assert_eq!(values, expected, "{label}");

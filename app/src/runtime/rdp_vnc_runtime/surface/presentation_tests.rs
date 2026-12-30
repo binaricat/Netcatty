@@ -36,8 +36,10 @@ async fn slow_vnc_batch_stays_hidden_until_end_and_discards_truncation() {
     for y in 1..6 {
         tx.try_send(band(y, 80)).unwrap();
     }
+    tx.try_send(Event::Cursor(Default::default())).unwrap();
     tx.try_send(Event::FrameEnd).unwrap();
-    assert_complete(paint.await, 80);
+    assert!(matches!(paint.await, Some(Update::Event(Event::Cursor(_)))));
+    assert_complete(p.next(&rx, || false).await, 80);
 
     tx.try_send(Event::FrameBegin).unwrap();
     tx.try_send(band(0, 170)).unwrap();

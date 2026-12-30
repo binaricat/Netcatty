@@ -433,7 +433,7 @@ fn move_backlog_is_bounded_and_never_swallows_button_or_key_edges() {
     assert_eq!(rx.len(),1);
     q.send(Key(8,true,None));
     q.send(Pointer(1,2,1));
-    q.send(Pointer(2,3,1));
+    for x in 2..=200 { q.send(Pointer(x,3,1)); }
     q.send(Pointer(3,4,0));
     q.send(Pointer(4,5,0));
     q.send(Pointer(5,6,0));
@@ -442,7 +442,7 @@ fn move_backlog_is_bounded_and_never_swallows_button_or_key_edges() {
     let mut next=||rx.try_recv().unwrap().take();
     assert!(matches!(next(),Pointer(9999,1,0)));
     assert!(matches!(next(),Key(8,true,None)));
-    for expected in [(1,2,1),(2,3,1),(3,4,0),(5,6,0),(6,7,8),(6,7,0)] {
+    for expected in [(1,2,1),(200,3,1),(3,4,0),(5,6,0),(6,7,8),(6,7,0)] {
         let Pointer(x,y,b)=next() else {panic!()};
         assert_eq!((x,y,b),expected);
     }
