@@ -31,8 +31,17 @@ use netcatty_domain::models::Host;
 impl NetcattyShell {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn enqueue_ssh_link(&mut self, url: String, cx: &mut Context<Self>) {
+        self.enqueue_launch_intents(vec![scheme_link(url)], cx);
+    }
+
+    #[cfg(any(windows, test, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn enqueue_launch_intents(
+        &mut self,
+        intents: Vec<LaunchIntent>,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_startup_landing();
-        self.pending_deep_links.push(scheme_link(url));
+        self.pending_deep_links.extend(intents);
         cx.notify();
     }
 

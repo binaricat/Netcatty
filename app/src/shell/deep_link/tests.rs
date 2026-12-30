@@ -10,6 +10,78 @@ fn encode_jms(value: &serde_json::Value) -> String {
 }
 
 #[::core::prelude::v1::test]
+fn forwarded_launch_intents_wait_for_unlock_and_dispatch_once() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = crate::shell::ui_test_support::offline_window(root.path());
+    ui.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.pending_deep_links.clear();
+            shell.app_locked = true;
+            // Explicit CLI launches must still bypass the disabled scheme switch.
+            shell
+                .settings_runtime
+                .as_mut()
+                .unwrap()
+                .settings_mut()
+                .extras
+                .insert(
+                    "systemPrefs".into(),
+                    serde_json::json!({"sshDeepLinkEnabled": false}),
+                );
+            shell.enqueue_launch_intents(
+                vec![LaunchIntent {
+                    raw_url: "ssh://guest:fixture@127.0.0.1:1".into(),
+                    tab_name: Some("Forwarded tab".into()),
+                    via_command_line: true,
+                }],
+                cx,
+            );
+            shell.enqueue_launch_intents(
+                vec![LaunchIntent {
+                    raw_url: "telnet://fixture.invalid:2323".into(),
+                    tab_name: None,
+                    via_command_line: false,
+                }],
+                cx,
+            );
+            shell.schedule_pending_deep_links(window, cx);
+            assert_eq!(shell.pending_deep_links.len(), 2);
+            assert_eq!(
+                shell.pending_deep_links[0].tab_name.as_deref(),
+                Some("Forwarded tab")
+            );
+            assert!(shell.pending_deep_links[0].via_command_line);
+            assert_eq!(
+                shell.pending_deep_links[1].raw_url,
+                "telnet://fixture.invalid:2323"
+            );
+            assert!(shell.vault_aside.is_none());
+            shell.app_locked = false;
+            shell.schedule_pending_deep_links(window, cx);
+            assert!(shell.pending_deep_links.is_empty());
+            shell.schedule_pending_deep_links(window, cx);
+        });
+    });
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        let shell = shell.read(cx);
+        assert!(shell.pending_deep_links.is_empty());
+        let tabs: Vec<_> = shell
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == WorkTabKind::Ssh)
+            .collect();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].title, "Forwarded tab");
+        assert!(tabs[0].host_id.is_none());
+        assert_eq!(
+            shell.transient_hosts[&tabs[0].id].password.as_deref(),
+            Some("fixture")
+        );
+    });
+}
+
+#[::core::prelude::v1::test]
 fn ssh_deep_link_opens_a_vault_draft_and_waits_for_unlock() {
     let root = std::env::temp_dir().join(format!("netcatty-deeplink-{}", uuid::Uuid::new_v4()));
     let (_app, shell, mut ui) = window(&root);
