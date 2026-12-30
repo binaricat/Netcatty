@@ -1,4 +1,6 @@
 {
+  "cloudSync.provider.savedCredentialsUnavailable": "本机保存的凭据不可用。请重新连接此服务。",
+  "cloudSync.webdav.savedCredentialsRequireHttps": "恢复已保存的 WebDAV 凭据需要 HTTPS 或本机回环 HTTP（127.0.0.1 或 [::1]）。请使用符合要求的地址重新连接 WebDAV。",
   "cloudSync.localProfileError": "Netcatty 无法安全读写本机数据。请检查是否有其他 Netcatty 实例正在使用这份数据，并确认你有读写权限。",
   "profile.openError": "无法打开本机数据，请检查系统授权后重启 Netcatty。",
   "profile.loading": "正在读取资料库…",

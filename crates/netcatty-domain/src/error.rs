@@ -14,6 +14,12 @@ pub enum DomainError {
     #[error("invalid password or tampered ciphertext")]
     DecryptionFailed,
 
+    #[error("Saved WebDAV credentials require HTTPS or loopback HTTP. Reconnect to WebDAV.")]
+    SavedWebDavRequiresHttps,
+
+    #[error("Saved credentials are missing or unavailable. Reconnect to the provider.")]
+    SavedCredentialsUnavailable,
+
     #[error("previous vault restore was interrupted")]
     InterruptedVaultApply,
 

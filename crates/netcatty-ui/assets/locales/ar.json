@@ -1,4 +1,6 @@
 {
+  "cloudSync.provider.savedCredentialsUnavailable": "بيانات الاعتماد المحلية المحفوظة غير متاحة. أعد الاتصال بمزود الخدمة هذا.",
+  "cloudSync.webdav.savedCredentialsRequireHttps": "تتطلب استعادة بيانات اعتماد WebDAV المحفوظة استخدام HTTPS أو HTTP عبر عنوان الاسترجاع المحلي (127.0.0.1 أو [::1]). أعد الاتصال بـ WebDAV باستخدام أحد هذه العناوين.",
   "cloudSync.localProfileError": "تعذّر على Netcatty قراءة البيانات المحلية أو تحديثها بأمان. تأكد من عدم استخدام نسخة أخرى من Netcatty لهذا الملف الشخصي ومن توفر أذونات القراءة والكتابة لديك.",
   "monitor.systemDisks": "أقسام النظام ({count})",
   "monitor.systemDisksAlert": "تجاوز استخدام قسم النظام 80%؛ تم التوسيع تلقائيًا.",

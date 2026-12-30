@@ -1,4 +1,6 @@
 {
+  "cloudSync.provider.savedCredentialsUnavailable": "로컬에 저장된 자격 증명을 사용할 수 없습니다. 이 서비스에 다시 연결하세요.",
+  "cloudSync.webdav.savedCredentialsRequireHttps": "저장된 WebDAV 자격 증명을 복원하려면 HTTPS 또는 루프백 HTTP(127.0.0.1 또는 [::1])가 필요합니다. 이 주소 중 하나로 WebDAV에 다시 연결하세요.",
   "cloudSync.localProfileError": "Netcatty가 로컬 데이터를 안전하게 읽거나 업데이트할 수 없습니다. 다른 Netcatty 인스턴스가 이 프로필을 사용하고 있지 않은지, 읽기 및 쓰기 권한이 있는지 확인하세요.",
   "profile.openError": "로컬 데이터를 열 수 없습니다. 시스템 접근 권한을 확인하고 Netcatty를 다시 여세요.",
   "profile.loading": "보관함을 불러오는 중…",

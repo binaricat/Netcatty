@@ -1,4 +1,6 @@
 {
+  "cloudSync.provider.savedCredentialsUnavailable": "Las credenciales locales guardadas no están disponibles. Vuelve a conectar este proveedor.",
+  "cloudSync.webdav.savedCredentialsRequireHttps": "Las credenciales guardadas de WebDAV requieren HTTPS o HTTP de bucle local (127.0.0.1 o [::1]). Vuelve a conectar WebDAV con una de estas direcciones.",
   "cloudSync.localProfileError": "Netcatty no pudo leer o actualizar los datos locales de forma segura. Comprueba que otra instancia no esté usando este perfil y que tengas permisos de lectura y escritura.",
   "profile.openError": "No se pudieron abrir los datos locales. Comprueba los permisos y vuelve a abrir Netcatty.",
   "profile.loading": "Cargando la bóveda…",

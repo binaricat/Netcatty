@@ -32,6 +32,12 @@ fn http_code(message: &str) -> Option<u16> {
 
 pub(crate) fn failure(message: &str, m: Messages) -> String {
     use crate::runtime::cloud_connections::plugin::{FAILED, SAVE_FAILED, UNAVAILABLE};
+    if message == netcatty_domain::DomainError::SavedWebDavRequiresHttps.to_string() {
+        return m.text("cloudSync.webdav.savedCredentialsRequireHttps").into();
+    }
+    if message == netcatty_domain::DomainError::SavedCredentialsUnavailable.to_string() {
+        return m.text("cloudSync.provider.savedCredentialsUnavailable").into();
+    }
     if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
         return m.text("profile.partialImport").into();
     }
@@ -41,6 +47,8 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     // Locally generated messages may have already gone through i18n.
     for key in [
         "cloudSync.localProfileError",
+        "cloudSync.webdav.savedCredentialsRequireHttps",
+        "cloudSync.provider.savedCredentialsUnavailable",
         "cloudSync.conflict.decryptFailed",
         "cloudSync.revisionHistory.decryptFailed",
         "cloudSync.revisionHistory.revisionNotFound",

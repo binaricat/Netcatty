@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn saved_login_errors_are_distinct_from_cloud_snapshot_decryption() {
+    use netcatty_domain::DomainError;
+
+    let missing = DomainError::SavedCredentialsUnavailable;
+    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar", "ko"] {
+        let m = Messages::for_locale(locale);
+        let key = "cloudSync.webdav.savedCredentialsRequireHttps";
+        let warning = failure(&DomainError::SavedWebDavRequiresHttps.to_string(), m);
+        assert_ne!(m.text(key), key);
+        assert_eq!(warning, m.text(key));
+        assert_eq!(failure(&warning, m), warning);
+        assert!(warning.contains("HTTPS") && warning.contains("HTTP"));
+        assert_ne!(warning, m.text("cloudSync.conflict.decryptFailed"));
+        assert_eq!(
+            failure(&missing.to_string(), m),
+            m.text("cloudSync.provider.savedCredentialsUnavailable")
+        );
+        assert_ne!(
+            failure(&missing.to_string(), m),
+            m.text("cloudSync.conflict.decryptFailed")
+        );
+        assert_eq!(
+            failure(&DomainError::DecryptionFailed.to_string(), m),
+            m.text("cloudSync.conflict.decryptFailed")
+        );
+    }
+}
+
+#[test]
 fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
     for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
         let m = Messages::for_locale(locale);

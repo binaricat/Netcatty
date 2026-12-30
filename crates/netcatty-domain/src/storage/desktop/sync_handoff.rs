@@ -236,9 +236,8 @@ impl DesktopSync {
         match id {
             "s3" => login.s3 = s3::restore(&row, &login.drafts[id], |s| open_secret(data, s)),
             "webdav" => {
-                login.webdav_password = webdav_field(&row, &login.drafts[id])
-                    .and_then(|s| open_secret(data, s))
-                    .filter(|s| !s.is_empty() && !s.starts_with("enc:"));
+                login.webdav_password =
+                    restore_webdav(&row, &login.drafts[id], |s| open_secret(data, s))?;
                 // The exception belongs to the verified local login, never a draft.
                 login.webdav_allow_insecure = login.webdav_password.is_some()
                     && row["config"]["allowInsecure"] == true;
@@ -475,6 +474,25 @@ fn drafts(db: &Db) -> Value {
     drafts
 }
 
+fn restore_webdav(
+    row: &Value,
+    draft: &Value,
+    open: impl FnOnce(&str) -> Option<Zeroizing<String>>,
+) -> Result<Option<Zeroizing<String>>, DomainError> {
+    if draft["endpoint"]
+        .as_str()
+        .and_then(|s| url::Url::parse(s).ok())
+        .is_some_and(|url| {
+            url.scheme() == "http" && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        })
+    {
+        return Err(DomainError::SavedWebDavRequiresHttps);
+    }
+    Ok(webdav_field(row, draft)
+        .and_then(open)
+        .filter(|s| !s.is_empty() && !s.starts_with("enc:")))
+}
+
 // Electron's password ciphertext does not contain the destination. Require the
 // original connection, including the account label produced by WebDAVAdapter.
 fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
@@ -530,6 +548,65 @@ fn password(data: &Desktop) -> Option<Zeroizing<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn saved_http_webdav_login_returns_the_transport_warning() {
+        let root = std::env::temp_dir().join(format!("netcatty-http-webdav-{}", Uuid::new_v4()));
+        let row = json!({
+            "provider":"webdav", "status":"connected", "resourceId":"/netcatty-vault.json",
+            "account":{"id":"example.invalid:8080","name":"alice@example.invalid:8080"},
+            "config":{"endpoint":"http://example.invalid:8080/dav","authType":"basic",
+                "username":"alice","password":"enc:v1:YWJj","allowInsecure":true}
+        })
+        .to_string();
+        db::install_fixture(&root, &[(Keys::PROVIDER_WEBDAV, &row)]);
+        {
+            let memory = Arc::new(MemorySecretStore::default());
+            let sync = DesktopSync(Desktop::mount(root.clone(), memory.clone(), memory).unwrap());
+            let (_, slot, _) = sync.connections().pop().unwrap();
+            assert!(matches!(
+                sync.login(&slot),
+                Err(DomainError::SavedWebDavRequiresHttps)
+            ));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn webdav_restore_requires_https_or_loopback_before_opening_the_secret() {
+        for endpoint in [
+            "https://example.invalid:8443/dav",
+            "http://127.0.0.1:8080/dav",
+            "http://[::1]:8080/dav",
+            "http://example.invalid:8080/dav",
+        ] {
+            let url = url::Url::parse(endpoint).unwrap();
+            let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+            let draft = json!({"endpoint":endpoint,"authType":"basic","username":"alice"});
+            let row = json!({
+                "provider":"webdav", "status":"connected", "resourceId":"/netcatty-vault.json",
+                "account":{"id":host,"name":format!("alice@{host}")},
+                "config":{"endpoint":endpoint,"authType":"basic","username":"alice",
+                    "password":"enc:v1:YWJj","allowInsecure":true}
+            });
+            let rejected = endpoint == "http://example.invalid:8080/dav";
+            let opened = std::cell::Cell::new(false);
+            let result = restore_webdav(&row, &draft, |encoded| {
+                opened.set(true);
+                assert_eq!(encoded, "YWJj");
+                Some(Zeroizing::new("fixture-password".into()))
+            });
+            if rejected {
+                assert!(webdav_field(&row, &draft).is_none());
+                assert!(matches!(result, Err(DomainError::SavedWebDavRequiresHttps)));
+                assert!(!opened.get());
+            } else {
+                assert_eq!(result.unwrap().unwrap().as_str(), "fixture-password");
+                assert!(opened.get());
+            }
+        }
+    }
 
     #[test]
     fn webdav_requires_the_original_connected_account_and_resource() {

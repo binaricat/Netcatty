@@ -18,6 +18,34 @@ static SETTINGS_BG_HUBS: std::sync::LazyLock<
     parking_lot::Mutex<HashMap<gpui_kit::WindowId, SettingsBgHub>>,
 > = std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
+fn merge_restored_sync_provider(
+    existing: &mut CloudProviderState,
+    initial_creds: &SyncProviderCredentials,
+    restored: CloudProviderState,
+) {
+    if existing.connected || existing.busy || existing.last_error.is_some() {
+        return;
+    }
+    if restored.connected {
+        if existing.creds != *initial_creds {
+            return;
+        }
+        existing.creds = restored.creds;
+        existing.connected = true;
+        existing.account = restored.account;
+        existing.missing_slot = restored.missing_slot;
+        existing.last_error = restored.last_error;
+    } else if restored.last_error.is_some() || restored.missing_slot.is_some() {
+        if restored.account.is_some() {
+            existing.account = restored.account;
+        }
+        if restored.missing_slot.is_some() {
+            existing.missing_slot = restored.missing_slot;
+        }
+        existing.last_error = restored.last_error;
+    }
+}
+
 pub(super) fn request_temp_dir_metrics_refresh(window_id: gpui_kit::WindowId) {
     if let Some(hub) = SETTINGS_BG_HUBS.lock().get(&window_id) {
         let generation = hub
@@ -487,6 +515,10 @@ impl SettingsWindowView {
         view.bg_tasks.push(bg_dispatcher);
         #[cfg(not(test))]
         if let Some((settings_root, bg_vault)) = pending_sync_restore {
+            let initial_creds: HashMap<_, _> = view.state.sync_providers
+                .iter()
+                .map(|p| (p.id.clone(), p.creds.clone()))
+                .collect();
             let restore_bg = cx.background_executor().spawn(async move {
                 let mut restored = SettingsState::default();
                 if let Ok(bg_settings) = SettingsRuntime::open_in_dir(settings_root) {
@@ -504,13 +536,8 @@ impl SettingsWindowView {
                             .iter_mut()
                             .find(|p| p.id == restored.id)
                         {
-                            if !existing.connected && !existing.busy && existing.last_error.is_none()
-                            {
-                                existing.creds = restored.creds;
-                                existing.account = restored.account;
-                                existing.connected = restored.connected;
-                                existing.missing_slot = restored.missing_slot;
-                                existing.last_error = restored.last_error;
+                            if let Some(initial) = initial_creds.get(&restored.id) {
+                                merge_restored_sync_provider(existing, initial, restored);
                             }
                         } else if restored.connected || restored.last_error.is_some() {
                             view.state.sync_providers.push(restored);
@@ -985,5 +1012,98 @@ impl SettingsWindowView {
             crate::chrome::i18n::Messages::current(cx).text("cloudSync.unlock.forgetFailed").into()
         };
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CloudProviderState, merge_restored_sync_provider};
+
+    fn hydrated_provider() -> CloudProviderState {
+        let mut provider = CloudProviderState::unavailable("webdav", "WebDAV");
+        provider.creds.webdav_url = "http://example.invalid/dav".into();
+        provider.creds.webdav_username = "alice".into();
+        provider.creds.s3_endpoint = "https://store.invalid".into();
+        provider.creds.s3_bucket = "draft-bucket".into();
+        provider
+    }
+
+    #[test]
+    fn failed_restore_preserves_hydrated_drafts_and_user_edits() {
+        for edited in [false, true] {
+            let mut existing = hydrated_provider();
+            let initial = existing.creds.clone();
+            if edited {
+                existing.creds.webdav_username = "local-edit".into();
+                existing.creds.s3_bucket = "edited-bucket".into();
+            }
+            let expected = existing.creds.clone();
+            let mut restored = CloudProviderState::unavailable("webdav", "WebDAV");
+            let error = netcatty_domain::DomainError::SavedWebDavRequiresHttps.to_string();
+            restored.last_error = Some(error.clone());
+            restored.missing_slot = Some("saved-slot".into());
+            restored.account = Some("alice@example.invalid".into());
+
+            merge_restored_sync_provider(&mut existing, &initial, restored);
+
+            assert!(existing.creds == expected);
+            assert!(!existing.connected);
+            assert_eq!(existing.last_error, Some(error));
+            assert_eq!(existing.missing_slot.as_deref(), Some("saved-slot"));
+            assert_eq!(existing.account.as_deref(), Some("alice@example.invalid"));
+        }
+    }
+
+    #[test]
+    fn missing_restore_leaves_the_provider_untouched() {
+        let mut existing = hydrated_provider();
+        existing.account = Some("draft-account".into());
+        existing.missing_slot = Some("draft-slot".into());
+        let initial = existing.creds.clone();
+        let restored = CloudProviderState::unavailable("webdav", "WebDAV");
+
+        merge_restored_sync_provider(&mut existing, &initial, restored);
+
+        assert!(existing.creds == initial);
+        assert!(!existing.connected && !existing.busy && existing.last_error.is_none());
+        assert_eq!(existing.account.as_deref(), Some("draft-account"));
+        assert_eq!(existing.missing_slot.as_deref(), Some("draft-slot"));
+    }
+
+    #[test]
+    fn successful_current_restore_replaces_credentials() {
+        let mut existing = hydrated_provider();
+        let initial = existing.creds.clone();
+        let mut restored = hydrated_provider();
+        restored.connected = true;
+        restored.creds.webdav_url = "https://example.invalid/dav".into();
+        restored.creds.webdav_password = "saved-password".into();
+        restored.account = Some("saved-account".into());
+        let expected = restored.creds.clone();
+
+        merge_restored_sync_provider(&mut existing, &initial, restored);
+
+        assert!(existing.creds == expected);
+        assert!(existing.connected);
+        assert_eq!(existing.account.as_deref(), Some("saved-account"));
+        assert!(existing.last_error.is_none());
+    }
+
+    #[test]
+    fn successful_restore_does_not_overwrite_a_local_user_edit() {
+        let mut existing = hydrated_provider();
+        let initial = existing.creds.clone();
+        existing.creds.webdav_url = "https://edited.invalid/dav".into();
+        let expected = existing.creds.clone();
+        let mut restored = hydrated_provider();
+        restored.connected = true;
+        restored.creds.webdav_password = "saved-password".into();
+        restored.account = Some("saved-account".into());
+
+        merge_restored_sync_provider(&mut existing, &initial, restored);
+
+        assert!(existing.creds == expected);
+        assert!(!existing.connected);
+        assert!(existing.account.is_none() && existing.last_error.is_none());
     }
 }

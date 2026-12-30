@@ -51,7 +51,7 @@ pub(super) fn strong_etag(headers: &HeaderMap) -> Option<String> {
 }
 
 /// A token edit keeps the original connection's review key, not its secret.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WebDavBearerScope {
     pub(super) target: [u8; 32],
     pub(super) key: [u8; 32],

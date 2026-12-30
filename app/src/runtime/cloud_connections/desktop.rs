@@ -67,7 +67,7 @@ pub(crate) fn credentials(handoff: &DesktopLogin) -> Result<SyncProviderCredenti
         };
         return Ok(creds);
     }
-    Err(DomainError::DecryptionFailed)
+    Err(DomainError::SavedCredentialsUnavailable)
 }
 
 pub(super) fn row(
@@ -146,6 +146,39 @@ pub(super) fn row(
         }
     }
     Ok(row)
+}
+
+#[cfg(test)]
+#[test]
+fn missing_desktop_login_is_a_local_credential_error() {
+    let error = credentials(&DesktopLogin::default()).err().unwrap();
+    assert!(matches!(error, DomainError::SavedCredentialsUnavailable));
+    for locale in ["zh-CN", "en"] {
+        let m = crate::chrome::i18n::Messages::for_locale(locale);
+        let shown = crate::chrome::settings::sync_feedback::failure(&error.to_string(), m);
+        assert_eq!(shown, m.text("cloudSync.provider.savedCredentialsUnavailable"));
+        assert_ne!(shown, m.text("cloudSync.conflict.decryptFailed"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn saved_webdav_login_credentials_preserve_the_verified_endpoint() {
+    for endpoint in [
+        "https://example.invalid/dav",
+        "http://127.0.0.1:8080/dav",
+        "http://[::1]:8080/dav",
+    ] {
+        let login = DesktopLogin {
+            drafts: json!({"webdav":{"endpoint":endpoint,"username":"alice","authType":"basic"}}),
+            webdav_password: Some(zeroize::Zeroizing::new("fixture-password".into())),
+            ..Default::default()
+        };
+        let restored = credentials(&login).unwrap();
+        assert_eq!(restored.webdav_url, endpoint);
+        assert_eq!(restored.webdav_username, "alice");
+        assert_eq!(restored.webdav_password, "fixture-password");
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

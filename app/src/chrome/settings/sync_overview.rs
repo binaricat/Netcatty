@@ -64,10 +64,10 @@ pub(super) fn restore(
         let Some(display) = saved.get(&provider.id) else {
             continue;
         };
+        provider.account = display.account.clone();
         match vault.cloud_credentials::<SyncProviderCredentials>(&display.credential_slot) {
             Ok(Some(creds)) => {
                 provider.creds = creds;
-                provider.account = display.account.clone();
                 provider.connected = true;
             }
             Ok(None) => {
@@ -629,4 +629,105 @@ pub(crate) fn set_pending(settings:&SettingsRuntime,pending:bool,cx:&mut App){
     if entry.pending_edits==pending{return;}
     entry.pending_edits=pending;
     cx.default_global::<LiveSyncStatus>().0.insert(settings.root_dir().into(),entry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_keeps_drafts_when_a_saved_login_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        let creds = SyncProviderCredentials {
+            webdav_url: "https://example.invalid/dav".into(),
+            webdav_password: "saved-password".into(),
+            ..Default::default()
+        };
+        cloud_connections::remember(
+            &mut settings,
+            &vault,
+            "webdav",
+            &creds,
+            Connection {
+                account: Some("saved-account".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let slot = cloud_connections::list(&settings)["webdav"]
+            .credential_slot
+            .clone();
+        vault.remove_cloud_credentials(&slot).unwrap();
+        let mut state = SettingsState::default();
+        let provider = state
+            .sync_providers
+            .iter_mut()
+            .find(|p| p.id == "webdav")
+            .unwrap();
+        provider.creds.webdav_url = "https://draft.invalid/dav".into();
+        let draft = provider.creds.clone();
+
+        restore(&mut state, Some(&settings), Some(&vault));
+
+        let provider = state
+            .sync_providers
+            .iter()
+            .find(|p| p.id == "webdav")
+            .unwrap();
+        assert!(provider.creds == draft);
+        assert!(!provider.connected);
+        assert_eq!(provider.account.as_deref(), Some("saved-account"));
+        let m = crate::chrome::i18n::Messages::for_locale("en");
+        assert_eq!(
+            super::super::sync_feedback::failure(provider.last_error.as_deref().unwrap(), m),
+            m.text("cloudSync.provider.missingCredentials")
+        );
+    }
+
+    #[test]
+    fn restore_loads_a_saved_webdav_login_and_ignores_missing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        let creds = SyncProviderCredentials {
+            webdav_url: "https://example.invalid/dav".into(),
+            webdav_password: "saved-password".into(),
+            ..Default::default()
+        };
+        cloud_connections::remember(
+            &mut settings,
+            &vault,
+            "webdav",
+            &creds,
+            Connection {
+                account: Some("saved-account".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut state = SettingsState::default();
+        state
+            .sync_providers
+            .iter_mut()
+            .find(|p| p.id == "s3")
+            .unwrap()
+            .creds
+            .s3_bucket = "draft-bucket".into();
+
+        restore(&mut state, Some(&settings), Some(&vault));
+
+        let provider = state
+            .sync_providers
+            .iter()
+            .find(|p| p.id == "webdav")
+            .unwrap();
+        assert!(provider.connected && provider.last_error.is_none());
+        assert!(provider.creds == creds);
+        assert_eq!(provider.account.as_deref(), Some("saved-account"));
+        let missing = state.sync_providers.iter().find(|p| p.id == "s3").unwrap();
+        assert_eq!(missing.creds.s3_bucket, "draft-bucket");
+        assert!(!missing.connected && missing.last_error.is_none());
+    }
 }

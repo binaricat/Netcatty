@@ -1,4 +1,6 @@
 {
+  "cloudSync.provider.savedCredentialsUnavailable": "Saved local credentials are unavailable. Reconnect to this provider.",
+  "cloudSync.webdav.savedCredentialsRequireHttps": "Saved WebDAV credentials require HTTPS or loopback HTTP (127.0.0.1 or [::1]). Reconnect to WebDAV using one of these endpoints.",
   "cloudSync.localProfileError": "Netcatty couldn’t safely read or update local data. Check that no other copy of Netcatty is using this profile and that you have read and write access.",
   "profile.openError": "Unable to open your local data. Check system access and reopen Netcatty.",
   "profile.loading": "Loading your vault…",

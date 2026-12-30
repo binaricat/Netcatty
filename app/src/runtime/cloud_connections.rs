@@ -110,7 +110,7 @@ pub fn disconnect(
 use super::sync_runtime::SyncProviderConfig;
 use netcatty_domain::models::WebDavAuthType;
 
-#[derive(Clone, Default, serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize,serde::Deserialize)]
 #[serde(default)]
 pub struct SyncProviderCredentials {
     #[serde(skip_serializing_if = "Option::is_none")]
