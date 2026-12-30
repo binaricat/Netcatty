@@ -178,6 +178,9 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
     let t = *t;
     let input = UiInputRegistry::ensure(&key, "", labels.text("ai.chat.findDialogue"), w, cx);
     let field = input.clone();
+    let enter_input = input.clone();
+    let enter_panel = rt.clone();
+    let enter_target = composer.to_owned();
     let keys = rt.clone();
     let target = composer.to_owned();
     let button = |id: &'static str, hint: &'static str, text: &'static str, action: Action| {
@@ -208,9 +211,6 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
             let k = &event.keystroke;
             let action = match k.key.as_str() {
                 "escape" => Action::Close,
-                "enter" if field.read(cx).focus_handle(cx).is_focused(w) => {
-                    if k.modifiers.shift { Action::Previous } else { Action::Next }
-                }
                 "f3" => if k.modifiers.shift { Action::Previous } else { Action::Next },
                 _ => return,
             };
@@ -219,7 +219,15 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
             perform(&keys, &target, action, w, cx);
         })
         .child(div().flex().items_center().gap(px(3.)).w_full()
-            .child(div().flex_1().min_w_0().child(Input::new(&input).text_size(px(12.))))
+            .child(div().flex_1().min_w_0()
+                .capture_action(move |enter: &gpui_kit::component::input::Enter, w, cx| {
+                    if enter_input.read(cx).is_composing() { return; }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    let action = if enter.shift { Action::Previous } else { Action::Next };
+                    perform(&enter_panel, &enter_target, action, w, cx);
+                })
+                .child(Input::new(&input).text_size(px(12.))))
             .child(div().text_color(t.muted_foreground).child(count))
             .child(button("ai-find-case", "ai.chat.findCase", "Aa", Action::Case))
             .child(button("ai-find-prev", "terminal.search.prevMatch", "↑", Action::Previous))

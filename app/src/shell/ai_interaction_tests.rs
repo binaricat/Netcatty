@@ -1356,7 +1356,13 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
     ui.simulate_keystrokes("enter");
     await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m10")).then_some(()));
-    ui.simulate_keystrokes("shift-enter escape");
+    ui.simulate_keystrokes("shift-enter");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    ui.simulate_keystrokes("f3");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m10")).then_some(()));
+    ui.simulate_keystrokes("shift-f3");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    ui.simulate_keystrokes("escape");
     await_window(&mut ui, |ui| ui.debug_bounds("ai-dialogue-find").is_none().then_some(()));
     ui.update(|w,cx| assert!(UiInputRegistry::value(w.window_handle().window_id(), &key, cx).is_empty()));
     await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom"));
