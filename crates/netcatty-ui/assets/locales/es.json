@@ -4696,6 +4696,7 @@
   "terminal.browser.scope": "Mostrar en",
   "terminal.browser.selectColor": "Usar {color}",
   "terminal.browser.sshOnly": "Selecciona una terminal SSH para abrir su navegador.",
+  "terminal.browser.unsupportedPlatform": "El navegador integrado no está disponible. Esta sesión requiere {runtime}.",
   "terminal.browser.stop": "Detener",
   "terminal.browser.text": "Texto",
   "terminal.browser.title": "Navegador",

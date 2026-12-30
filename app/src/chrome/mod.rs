@@ -1,5 +1,5 @@
 pub(crate) mod clipboard;
-mod desktop_frame;
+pub(crate) mod desktop_frame;
 pub mod distro_avatar;
 pub mod editor;
 pub mod host_tree;

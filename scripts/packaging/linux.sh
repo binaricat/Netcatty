@@ -83,11 +83,14 @@ license: GPL-3.0-only
 # Let the native installer resolve desktop libraries on minimal installations.
 overrides:
   deb:
+    recommends: ["libwebkit2gtk-4.1-0"]
     scripts:
       postinstall: $PWD/scripts/packaging/linux-restore-entry.sh
       postremove: $PWD/scripts/packaging/linux-remove-entry.sh
     depends: ["libc6 (>= 2.28)", "zlib1g", "libgcc-s1 | libgcc1", "libasound2t64 | libasound2", "libfontconfig1", "libxkbcommon-x11-0", "libx11-xcb1", "libx11-6", "libxi6", "libxrender1", "libxcb-randr0", "libxcb-shape0", "libxcb-xfixes0", "libwayland-client0", "libvulkan1", "libdbus-1-3", "libudev1", "xdg-utils"]
   rpm:
+    # EL8 ships only WebKitGTK 4.0. Keep the rest of the desktop installable.
+    recommends: [webkit2gtk4.1]
     scripts:
       postremove: $PWD/scripts/packaging/linux-remove-entry.sh
     rpm:
@@ -96,6 +99,7 @@ overrides:
     # Minimal EL8 needs the EGL software fallback when Vulkan finds no GPU.
     depends: ["glibc >= 2.28", zlib, libgcc, alsa-lib, fontconfig, libxkbcommon-x11, libX11-xcb, libX11, libXi, libXrender, libxcb, libwayland-client, vulkan-loader, mesa-libEGL, mesa-dri-drivers, dbus-libs, systemd-libs, xdg-utils]
   archlinux:
+    recommends: ["webkit2gtk-4.1: embedded host browser"]
     scripts:
       postinstall: $PWD/scripts/packaging/linux-restore-entry.sh
       postremove: $PWD/scripts/packaging/linux-remove-entry.sh
