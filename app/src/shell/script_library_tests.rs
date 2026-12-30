@@ -268,9 +268,31 @@ fn side_library_context_runs_edits_copies_and_confirms_deletion_on_live_shells()
     }
     ui.simulate_resize(viewport);
     ui.update(|w, cx| w.render_frame(cx));
+    // A focused command may answer a sensitive prompt, but Run All must skip it.
+    let focused = ui.read(|cx| {
+        let s = shell.read(cx);
+        let ws = s.workspace_controller.get_workspace(&s.active_tab_id).unwrap();
+        let ws = ws.read(cx);
+        ws.panes[&ws.focused_session_id].read(cx).session.clone()
+    });
+    ui.read(|cx| focused.read(cx).engine.set_explicit_sensitive_input(true));
+    click(&mut ui, "script-row-library-command");
+    click(&mut ui, "quick-variable-word");
+    ui.simulate_input("private");
+    click(&mut ui, "quick-confirm");
+    until(&mut ui, |_| root.join("deliveries").exists());
     right(&mut ui, "script-row-library-command");
     click(&mut ui, "sp-run-all");
     click(&mut ui, "quick-variable-word");
+    ui.simulate_input("peer");
+    click(&mut ui, "quick-confirm");
+    until(&mut ui, |_| std::fs::read_to_string(root.join("deliveries"))
+        .is_ok_and(|s| s.lines().any(|line| line.starts_with("peer-"))));
+    ui.read(|cx| focused.read(cx).engine.set_explicit_sensitive_input(false));
+    right(&mut ui, "script-row-library-command");
+    click(&mut ui, "sp-run-all");
+    click(&mut ui, "quick-variable-word");
+    ui.simulate_keystrokes(crate::shell::ui_test_support::SELECT_ALL);
     ui.simulate_input("proof");
     click(&mut ui, "quick-confirm");
     until(&mut ui, |_| {
@@ -282,6 +304,10 @@ fn side_library_context_runs_edits_copies_and_confirms_deletion_on_live_shells()
                 == 2
         })
     });
+    let receipts = std::fs::read_to_string(root.join("deliveries")).unwrap();
+    let lines = receipts.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 4, "{receipts}");
+    assert_ne!(lines[0].strip_prefix("private-").unwrap(), lines[1].strip_prefix("peer-").unwrap());
     right(&mut ui, "script-row-library-command");
     click(&mut ui, "sp-edit-row");
     ui.update(|w, cx| {

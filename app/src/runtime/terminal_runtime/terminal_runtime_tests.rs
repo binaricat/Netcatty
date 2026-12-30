@@ -501,6 +501,18 @@ mod tests {
         });
         assert!(ui_rx.try_recv().is_err());
 
+        recording.start_history();
+        rt.block_on(async {
+            assert!(adapter.write_editable_command(Bytes::from_static(b"private-draft"), true).recv().await.unwrap());
+            recording.decode(Some(b"private-"), 10).await;
+            recording.decode(Some(b"draft\r\n"), 11).await;
+            assert!(adapter.write_compose(Bytes::from_static(b"private-run\r"), true).recv().await.unwrap());
+            recording.decode(Some(b"private-run\r\n"), 12).await;
+        });
+        let history = recording.finish_history();
+        assert!(!history.contains("private-"));
+        assert!(history.contains("[sensitive]"));
+
         // Enabling local_echo via TransportEvent::TelnetEchoMode updates the flag and emits to UI.
         rt.block_on(async {
             forward_transport_event_with_echo(
@@ -550,6 +562,8 @@ mod tests {
         let logged = std::fs::read_to_string(&log_path).unwrap();
         assert!(logged.contains("ls\x08 \x08\r\n"));
         assert!(!logged.contains("secret"));
+        assert!(!logged.contains("private-"));
+        assert_eq!(logged.matches("[sensitive]").count(), 2);
 
         // Turning local_echo off suppresses subsequent LocalEcho events.
         rt.block_on(async {

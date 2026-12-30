@@ -267,6 +267,17 @@ impl LiveTerminalAdapter {
                     _ => None,
                 }
             };
+            // An ordinary input prompt classified as sensitive may still echo the
+            // submitted text. Mask that echo in both replay and live recordings.
+            let rewrite = match kind {
+                TerminalWrite::Editable { sensitive: true } | TerminalWrite::Automated { sensitive: true } => {
+                    std::str::from_utf8(&bytes).ok()
+                        .map(|text| text.trim_end_matches(['\r', '\n']))
+                        .filter(|text| !text.is_empty())
+                        .map(|text| (text.to_owned(), "[sensitive]".to_owned()))
+                }
+                _ => rewrite,
+            };
             let _ = self.write_tx.try_send(AdapterCommand::Write {
                 paced_version,
                 bytes: wire.unwrap_or(bytes),
