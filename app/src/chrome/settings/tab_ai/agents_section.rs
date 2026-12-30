@@ -202,6 +202,8 @@ pub(super) fn probe_agent_command(
                     crate::chrome::overlays::toast_error(error.to_string(), None);
                     return;
                 }
+                netcatty_domain::FileVaultStore::record_agent_probe(sr.root_dir(), &row);
+                cx.refresh_windows();
             }
             if let Some(name)=row["name"].as_str(){agent.name=name.to_owned();}
             agent.enabled = row["enabled"].as_bool().unwrap_or(false);

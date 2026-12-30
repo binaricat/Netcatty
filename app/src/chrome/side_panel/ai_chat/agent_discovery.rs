@@ -490,7 +490,7 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                     .cloned()
                     .unwrap_or_default();
                 if reconcile(&mut preview, &found) {
-                    let _ = settings.update_settings(|s| {
+                    let saved = settings.update_settings(|s| {
                         if let Some(rows) =
                             s.ai.extras
                                 .get_mut("externalAgents")
@@ -499,6 +499,11 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                             reconcile(rows, &found);
                         }
                     });
+                    if saved.is_ok() {
+                        for row in preview.iter().filter(|row| row["commandSource"] == "auto") {
+                            netcatty_domain::FileVaultStore::record_agent_probe(&key, row);
+                        }
+                    }
                 }
             }
             cx.global_mut::<Results>().0.insert(
@@ -537,6 +542,7 @@ fn enable(dir: &Path, agent: &Found) -> Result<String, String> {
         })
         .map_err(|e| e.to_string())?;
     selected.ok_or_else(|| "Assistant configuration changed.".to_owned())
+        .inspect(|_| netcatty_domain::FileVaultStore::record_agent_probe(dir, &agent.create()))
 }
 
 pub(super) fn set_enabled(dir: &Path, id: &str, on: bool) -> Result<(), String> {
