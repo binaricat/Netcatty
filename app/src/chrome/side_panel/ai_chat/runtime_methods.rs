@@ -345,6 +345,7 @@ impl LiveAiPanelRuntime {
         let external=config.extras.get("externalAgents").cloned().or_else(||rt.local_ui::<serde_json::Value>("netcatty_ai_external_agents_v1"));
         self.external_agent_info=external.and_then(|v|v.as_array().cloned()).unwrap_or_default();
         self.providers = parse_configured_providers(crate::chrome::settings::tab_ai::stored_provider_configs(config));
+        self.harness_catalog.bind(harness_catalog::scope(self));
         if self.model_pref_scope=="catty" {
             let (provider,model)=model_prefs::effective_catty(&rt,&self.providers);
             self.selected_provider_id=provider.map(|p|p.id.clone());
@@ -359,7 +360,7 @@ impl LiveAiPanelRuntime {
             self.selected_provider_id=None;
             let external = self.external_agent_info.iter().find(|a|a["id"]==self.model_pref_scope && a["enabled"]!=false);
             let stored = model_prefs::stored_model(&rt,&self.model_pref_scope);
-            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored);
+            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored,self.harness_catalog.rows());
             if let Some((rows, selected))=self.codex_model.models_for(&self.model_pref_scope, &stored) {
                 self.external_presets=rows;
                 self.selected_model_id=selected;

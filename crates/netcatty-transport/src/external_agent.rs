@@ -3,6 +3,8 @@
 mod acp;
 pub(crate) mod activity;
 mod claude;
+mod catalog;
+pub use catalog::probe_agent_models;
 mod codex;
 mod grok;
 mod opencode;
@@ -23,7 +25,7 @@ pub const MAX_DURABLE_SCAN_TURNS: usize = 20;
 /// Maximum recent raw messages kept verbatim at the tail of an external bridge context.
 pub const MAX_RECENT_RAW_MESSAGES: usize = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExternalAgentKind {
     CodexSdk,
     CodexAppServer,

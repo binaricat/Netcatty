@@ -78,7 +78,7 @@ impl Preset {
     }
 }
 
-pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str) -> (Vec<Preset>, String) {
+pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str, catalog: &[String]) -> (Vec<Preset>, String) {
     let Some(config) = config else {
         return (Vec::new(), String::new());
     };
@@ -119,17 +119,27 @@ pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str) -> (Ve
         })
         .cloned()
         .collect();
+    let stored = canonical(saved);
+    if !catalog.is_empty() {
+        // Live discovery, not an offline version guess, decides availability.
+        let known = kind.and_then(|k| PRESETS.get(k)).map(Vec::as_slice).unwrap_or_default();
+        rows = catalog.iter().map(|id| {
+            known.iter().find(|p| &p.id == id).cloned().unwrap_or_else(|| Preset::custom(id))
+        }).collect();
+        if !stored.is_empty() && !rows.iter().any(|p| p.matches(&stored)) {
+            rows.push(known.iter().find(|p| p.matches(&stored)).cloned()
+                .unwrap_or_else(|| Preset::custom(&stored)));
+        }
+    }
     for custom in prefs.custom_ids() {
         let id = canonical(custom);
         if !rows.iter().any(|row| row.matches(&id)) {
             rows.push(Preset::custom(&id));
         }
     }
-    let stored = canonical(saved);
-    let base = stored.split('/').next().unwrap_or_default();
-    let keep = kind.is_some_and(|k| {
-        k == "copilot" || (k == "claude" && ["opus", "sonnet", "haiku", "fable"].contains(&base))
-    });
+    // A user selection from an earlier live catalog may not be bundled.
+    // Keep it during cold start, except for deliberately version-gated presets.
+    let keep = kind.is_some_and(|k| !PRESETS[k].iter().any(|p| p.matches(&stored)));
     if keep && !stored.is_empty() && !rows.iter().any(|p| p.matches(&stored)) {
         rows.push(Preset::custom(&stored));
     }

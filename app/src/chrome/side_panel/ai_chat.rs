@@ -40,6 +40,7 @@ pub(crate) mod model_prefs;
 pub(crate) mod desktop_frame;
 pub(crate) mod model_catalog;
 mod external_models;
+mod harness_catalog;
 mod draft_scope;
 pub(crate) mod agent_discovery;
 pub(crate) mod codex_model;
@@ -379,6 +380,7 @@ struct LiveAiPanelRuntime {
     model_prefs:model_prefs::Prefs,
     external_presets: Vec<external_models::Preset>,
     codex_model: codex_model::Probe,
+    harness_catalog: harness_catalog::State,
     model_pref_scope:String,
     catalog:Arc<Mutex<model_catalog::Catalog>>,
     preview_provider:Option<String>,
@@ -451,6 +453,7 @@ impl Default for LiveAiPanelRuntime {
             model_prefs:Default::default(),
             external_presets: Vec::new(),
             codex_model: Default::default(),
+            harness_catalog: Default::default(),
             model_pref_scope:String::new(),
             catalog:Default::default(),
             preview_provider:None,

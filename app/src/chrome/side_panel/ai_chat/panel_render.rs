@@ -28,6 +28,7 @@ pub(crate) fn render_terminal_chat(
 
     rt_arc.lock().refresh_providers_from_settings();
     codex_model::sync(&rt_arc,cx);
+    harness_catalog::sync(&rt_arc,cx);
     // The render snapshot reflects the selected chat and its own agent model.
     let (
         is_streaming,
