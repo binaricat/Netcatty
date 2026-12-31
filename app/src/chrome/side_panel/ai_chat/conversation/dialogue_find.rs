@@ -262,12 +262,13 @@ mod tests {
     fn dialogue_find_reindexes_when_a_turn_finishes_after_a_retry_notice() {
         use netcatty_transport::AiStreamChunk;
         let mut panel = LiveAiPanelRuntime::default();
-        panel.active_session_id = Some("chat".into());
         panel.reply.messages.push(LiveChatMessage::new(
             AiMessageRole::Assistant, "answer".into(), String::new(),
         ));
+        assert!(panel.sync_active_session_snapshot(AiAgentKind::Catty));
+        let session_id = panel.active_session_id.clone().unwrap();
         let apply = |panel: &mut LiveAiPanelRuntime, chunk| {
-            panel.apply_reply_chunk("chat", "answer", chunk, AiAgentKind::Catty);
+            panel.apply_reply_chunk(&session_id, "answer", chunk, AiAgentKind::Catty);
         };
         apply(&mut panel, AiStreamChunk::MessageError("retrying".into()));
         assert!(panel.is_streaming());
