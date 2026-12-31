@@ -229,6 +229,7 @@ impl Render for SettingsWindowView {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
+                            .children(self.topic_bar(cx))
                             .child(
                                 div()
                                     .relative()

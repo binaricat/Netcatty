@@ -45,11 +45,14 @@ pub(super) fn render_terminal_tab(
     let mut proxy_profile_options: Vec<(String, String)> = vec![(String::new(), messages.text("settings.terminal.connection.defaultProxy.none").to_string())];
     proxy_profile_options.extend(view.proxy_choices.iter().cloned());
 
+    use crate::chrome::settings::Topic::*;
+    let topic = view.terminal_topic;
     let root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(24.0))
+        .when(topic.shows(Display), |page| page
         // Terminal Theme (`04-terminal.png` + 198 themes browser)
         .child(section_block(
             &tokens,
@@ -247,23 +250,29 @@ pub(super) fn render_terminal_tab(
                 ],
             ),
         ))
+        )
+        .when(topic.shows(Input), |page| page
         .child(section_block(&tokens,messages.text("settings.terminal.section.keyboard"),
             setting_card(&tokens,[super::super::keyboard::Row::Meta,super::super::keyboard::Row::WordJump,super::super::keyboard::Row::Kitty].into_iter().map(|row|row.render(view,&tokens,cx)).collect()),
         ))
+        )
+        .when(topic.shows(Display), |page| page
         .child(section_block(&tokens,messages.text("settings.terminal.section.accessibility"),
             setting_card(&tokens,vec![setting_row(&tokens,messages.text("settings.terminal.accessibility.minimumContrastRatio"),
                 Some(messages.text("settings.terminal.accessibility.minimumContrastRatio.desc")),
                 terminal_range("term-min-contrast",&tokens,view.state.terminal_minimum_contrast,1..=21,"",|state,v|state.terminal_minimum_contrast=v,cx)).at_setting("terminal-min-contrast", view, cx)])))
+        )
         // Behavior & Keyboard
         .child(section_block(
             &tokens,
             messages.text("settings.terminal.section.behavior"),
             setting_card(
                 &tokens,
-                vec![
+                {
+                let mut rows = Vec::new();
+                if topic.shows(Input) {
+                    rows.extend([
                     Row::ContextChips.render(view, &tokens, cx),
-                    Row::AutoClose.render(view, &tokens, cx),
-                    Row::DisconnectNotice.render(view, &tokens, cx),
                     Row::RightClick.render(view, &tokens, cx),
                     Row::LongPress.render(view, &tokens, cx),
                     Row::Fullscreen.render(view, &tokens, cx),
@@ -278,27 +287,8 @@ pub(super) fn render_terminal_tab(
                     Row::ShiftEnter.render(view, &tokens, cx),
                     Row::ShiftText.render(view, &tokens, cx),
                     Row::ForceText.render(view, &tokens, cx),
-                    setting_row(
-                        &tokens,
-                        messages.text("settings.terminal.behavior.clearWipesScrollback"),
-                        Some(messages.text("settings.terminal.behavior.clearWipesScrollback.desc")),
-                        render_toggle(
-                            "term-clear-wipes-scrollback",
-                            &tokens,
-                            view.state.terminal_clear_wipes_scrollback,
-                            |this, _, cx| {
-                                this.state.terminal_clear_wipes_scrollback =
-                                    !this.state.terminal_clear_wipes_scrollback;
-                                this.save_terminal_input_preferences(cx);
-                            },
-                            cx,
-                        ),
-                    ).at_setting("terminal-clear-wipes-scrollback", view, cx),
                     Row::PreserveSelection.render(view, &tokens, cx),
                     Row::ForcePromptNewLine.render(view, &tokens, cx),
-                    Row::TabDoubleClick.render(view, &tokens, cx),
-                    Row::DynamicTitle.render(view, &tokens, cx),
-                    Row::OscNotifications.render(view, &tokens, cx),
                     setting_row(
                         &tokens,
                         messages.text("settings.terminal.behavior.osc52Clipboard"),
@@ -327,11 +317,19 @@ pub(super) fn render_terminal_tab(
                             cx,
                         ),
                     ).at_setting("terminal-osc52-clipboard", view, cx),
-                    Row::ScrollInput.render(view, &tokens, cx),
-                    Row::ScrollOutput.render(view, &tokens, cx),
-                    Row::ScrollKeyPress.render(view, &tokens, cx),
-                    Row::ScrollPaste.render(view, &tokens, cx),
-                    Row::SmoothScrolling.render(view, &tokens, cx),
+                    ]);
+                }
+                if topic.shows(Display) {
+                    rows.extend([
+                    Row::TabDoubleClick.render(view, &tokens, cx),
+                    Row::DynamicTitle.render(view, &tokens, cx),
+                    ]);
+                }
+                if topic.shows(Connection) {
+                    rows.extend([
+                    Row::AutoClose.render(view, &tokens, cx),
+                    Row::DisconnectNotice.render(view, &tokens, cx),
+                    Row::OscNotifications.render(view, &tokens, cx),
                     setting_row(
                         &tokens,
                         messages.text("settings.terminal.behavior.linkBrowser"),
@@ -381,15 +379,45 @@ pub(super) fn render_terminal_tab(
                             cx,
                         ),
                     ).at_setting("terminal-link-modifier", view, cx),
-                ],
+                    ]);
+                }
+                if topic.shows(Performance) {
+                    rows.extend([
+                    setting_row(
+                        &tokens,
+                        messages.text("settings.terminal.behavior.clearWipesScrollback"),
+                        Some(messages.text("settings.terminal.behavior.clearWipesScrollback.desc")),
+                        render_toggle(
+                            "term-clear-wipes-scrollback",
+                            &tokens,
+                            view.state.terminal_clear_wipes_scrollback,
+                            |this, _, cx| {
+                                this.state.terminal_clear_wipes_scrollback =
+                                    !this.state.terminal_clear_wipes_scrollback;
+                                this.save_terminal_input_preferences(cx);
+                            },
+                            cx,
+                        ),
+                    ).at_setting("terminal-clear-wipes-scrollback", view, cx),
+                    Row::ScrollInput.render(view, &tokens, cx),
+                    Row::ScrollOutput.render(view, &tokens, cx),
+                    Row::ScrollKeyPress.render(view, &tokens, cx),
+                    Row::ScrollPaste.render(view, &tokens, cx),
+                    Row::SmoothScrolling.render(view, &tokens, cx),
+                    ]);
+                }
+                rows
+                },
             ),
         ))
+        .when(topic.shows(Performance), |page| page
         .child(section_block(&tokens, messages.text("settings.terminal.section.scrollback"),
             super::super::terminal_scrollback::number_card(view, &tokens, TerminalNumber::Scrollback, cx)))
+        )
+        .when(topic.shows(Connection), |page| page
         .child(section_block(&tokens, messages.text("settings.terminal.section.startupCommand"),
             super::super::terminal_scrollback::number_card(view, &tokens, TerminalNumber::StartupDelay, cx)))
-        // Keyword Highlights (live rules + add/remove/reset)
-    ;
+        );
     attach_terminal_tab_advanced_sections(
         root, view, &tokens, &ui, messages,
 

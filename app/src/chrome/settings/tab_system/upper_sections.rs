@@ -80,13 +80,15 @@ pub(in crate::chrome::settings) fn render_system_tab(
     let has_password = view.settings_runtime.as_ref().is_some_and(|sr| sr.app_lock_verifier().is_some());
     let app_lock_timeout_str = view.state.app_lock_timeout_minutes.to_string();
 
+    use crate::chrome::settings::Topic::*;
+    let topic = view.system_topic;
     let root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(24.0))
-        .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held
+        .capture_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+            if topic.shows(Security) && matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held
                 && e.keystroke.modifiers == Default::default()
                 && v.select_trigger("sys-proxy-edit", cx).is_focused(w) {
                 v.edit_proxy(w, cx);
@@ -94,6 +96,7 @@ pub(in crate::chrome::settings) fn render_system_tab(
                 cx.stop_propagation();
             }
         }))
+        .when(topic.shows(General), |page| page
         .child(update_card::render_software_update_section(
             view,
             &tokens,
@@ -117,6 +120,8 @@ pub(in crate::chrome::settings) fn render_system_tab(
                     .disabled(!view.state.auto_launch_supported),
             ).at_setting("system-auto-launch", view, cx)).into_any_element()]),
         ))
+        )
+        .when(topic.shows(Security), |page| page
         // Network Proxy (live-updating HTTP Proxy URL + Bypass NcInputs + official SettingHint)
         .child(section_block(
             &tokens,
@@ -367,6 +372,8 @@ pub(in crate::chrome::settings) fn render_system_tab(
                 .child(messages.text("settings.appLock.localOnlyHint"))),
         ))
         .child(super::protection::section(view,cx).at_setting("system-credentials", view, cx))
+        )
+        .when(topic.shows(Storage), |page| page
         // Crash Logs (Electron SettingsSystemTab.tsx:996-1112, settings-307..309)
         .child(section_block(
             &tokens,
@@ -662,6 +669,7 @@ pub(in crate::chrome::settings) fn render_system_tab(
             ),
         ).child(super::diagnostics::hint(&tokens, messages.text("settings.system.crashLogs.hint")))
         .at_setting("system-crash-logs", view, cx))
+        )
         // Temporary Files & Cache (live netcatty_temp_dir + temp_dir_size_bytes + clear_temp_dir)
     ;
     attach_system_tab_lower_sections(root, view, &tokens, &ui, messages, window, &temp_dir_display, unregistered, cx)
