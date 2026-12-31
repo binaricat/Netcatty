@@ -273,6 +273,21 @@ pub(super) fn check_windows_tls_selection(enabled: bool, selected: u32) -> Resul
     Ok(())
 }
 
+pub(super) const WINDOWS_TLS_RETRY_STAGE: &str = "Retrying NLA with Windows TLS";
+
+// Older NLA servers can reject a ClientHello without a common suite with
+// a fatal alert or a TCP reset. Never classify certificate errors by text.
+pub(super) fn retry_windows_tls(selected: u32, err: &std::io::Error, saw_cert: bool) -> bool {
+    cfg!(windows)
+        && !saw_cert
+        && check_windows_tls_selection(true, selected).is_ok()
+        && (err.kind() == std::io::ErrorKind::ConnectionReset
+            || matches!(
+                err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure))
+            ))
+}
+
 /// Build an X.224 Connection Request TPKT PDU carrying an `RDP_NEG_REQ`.
 pub fn build_x224_connection_request(requested_protocols: u32, cookie_user: &str) -> Vec<u8> {
     let cookie = if cookie_user.is_empty() {

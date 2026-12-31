@@ -71,13 +71,14 @@ impl Connection {
         interactive: bool,
     ) -> Result<Active, TransportError> {
         let mut auto_retry_krsa = false;
+        let mut use_windows_tls = self.cfg.windows_tls;
         loop {
             let cfg = &self.cfg;
             let route = &self.route;
             let timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
             let (clip_tx, clip_rx) = mpsc::unbounded_channel();
 
-            let modes = rdp_connection_modes(cfg.security, cfg.windows_tls)?;
+            let modes = rdp_connection_modes(cfg.security, use_windows_tls)?;
             let mut last = String::new();
             let mut negotiated = None;
             let mut standard_only = false;
@@ -177,7 +178,7 @@ impl Connection {
                 }
                 _ => return Err(session_error("Missing RDP security negotiation")),
             };
-            check_windows_tls_selection(cfg.windows_tls, selected)?;
+            check_windows_tls_selection(use_windows_tls, selected)?;
             // Negotiation alone never authorizes sending a password via Standard
             // Security. Ask again on every reconnect and broker handover.
             if selected == RDP_PROTO_STANDARD && cfg.security != RdpSecurityMode::StandardRdp {
@@ -202,7 +203,7 @@ impl Connection {
                 let _ = handshake.try_send(RemoteDesktopEvent::Stage("Establishing TLS".into()));
                 let prefer_krsa = cfg.prefer_rsa_key_exchange || auto_retry_krsa;
                 let (tls_io, cert_der, fingerprint_sha256): (Box<dyn Io>, Vec<u8>, String) =
-                    if cfg.windows_tls {
+                    if use_windows_tls {
                         #[cfg(not(windows))]
                         return Err(session_error("Windows TLS is unavailable"));
                         #[cfg(windows)]
@@ -257,6 +258,13 @@ impl Connection {
                         let stream = match tls_result {
                             Ok(stream) => stream,
                             Err(err) => {
+                                if retry_windows_tls(selected, &err, captured.lock().is_some()) {
+                                    use_windows_tls = true;
+                                    let _ = handshake.try_send(RemoteDesktopEvent::Stage(
+                                        WINDOWS_TLS_RETRY_STAGE.into(),
+                                    ));
+                                    continue;
+                                }
                                 let msg = err.to_string();
                                 if !auto_retry_krsa
                                     && !cfg.prefer_rsa_key_exchange
