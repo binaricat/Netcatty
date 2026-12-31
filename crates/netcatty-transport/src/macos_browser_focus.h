@@ -21,8 +21,47 @@ static BOOL netcatty_focus_page(WKWebView *view, NSView *host) {
 
 @interface NetcattyBrowserPage : WKWebView
 @property(nonatomic, copy) void (^sendShortcut)(NSString *);
+@property(nonatomic, strong) id hostClickMonitor;
 @end
 @implementation NetcattyBrowserPage
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (self.hostClickMonitor) {
+        [NSEvent removeMonitor:self.hostClickMonitor];
+        self.hostClickMonitor = nil;
+    }
+    if (!self.window) return;
+    // GPUI changes pane focus internally. Return AppKit keyboard ownership before
+    // the host handles a click, without intercepting clicks inside WebKit.
+    __weak NetcattyBrowserPage *weakPage = self;
+    __block BOOL trackingHost = NO;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+    self.hostClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+        handler:^NSEvent *(NSEvent *event) {
+            NetcattyBrowserPage *page = weakPage;
+            NSView *host = page.superview;
+            if (event.type == NSEventTypeLeftMouseDown) trackingHost = NO;
+            if (!host || event.window != page.window) return event;
+            if (event.type == NSEventTypeLeftMouseDown) {
+                if (!netcatty_page_has_focus(page) ||
+                    [event.window.contentView hitTest:event.locationInWindow] != host) return event;
+                netcatty_return_focus(page);
+                // AppKit can consume the first click when ending web text editing.
+                // Keep the entire gesture with the pane that received the down.
+                trackingHost = YES;
+                [host mouseDown:event];
+            } else if (!trackingHost) {
+                return event;
+            } else if (event.type == NSEventTypeLeftMouseDragged) {
+                [host mouseDragged:event];
+            } else {
+                trackingHost = NO;
+                [host mouseUp:event];
+            }
+            return nil;
+        }];
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.hiddenOrHasHiddenAncestor || !netcatty_page_has_focus(self) ||
         (event.window && event.window != self.window)) return NO;
