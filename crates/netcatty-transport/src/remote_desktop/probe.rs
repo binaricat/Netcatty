@@ -130,6 +130,7 @@ pub async fn probe_with_cancel(
             security,
             load_balance_info,
         } => {
+            let mut retry_windows = false;
             let first = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(TransportError::Cancelled),
@@ -143,6 +144,7 @@ pub async fn probe_with_cancel(
                         options,
                         &progress,
                         &cancel,
+                        &mut retry_windows,
                     ),
                 ) => res.map_err(|_| TransportError::Timeout("Desktop handshake".into()))?,
             };
@@ -153,18 +155,21 @@ pub async fn probe_with_cancel(
                         && !cancel.is_cancelled()
                         && !options.windows_tls
                         && !options.prefer_rsa_key_exchange
-                        && legacy_tls::is_rsa_key_exchange_retryable_error(&err.to_string())
-                        && legacy_tls::is_available() =>
+                        && (retry_windows || (legacy_tls::is_rsa_key_exchange_retryable_error(&err.to_string())
+                            && legacy_tls::is_available())) =>
                 {
-                    let _ = progress.try_send(RemoteDesktopEvent::Stage(
-                        "Retrying TLS with RSA key exchange".into(),
-                    ));
+                    let stage = if retry_windows {
+                        WINDOWS_TLS_RETRY_STAGE
+                    } else {
+                        "Retrying TLS with RSA key exchange"
+                    };
+                    let _ = progress.try_send(RemoteDesktopEvent::Stage(stage.into()));
                     let retry_stream =
                         dial_stream(&route, proxy.as_ref(), host, port, timeout, &cancel).await?;
                     let retry_options = ProbeOptions {
-                        windows_tls: false,
+                        windows_tls: retry_windows,
                         allow_legacy_tls: options.allow_legacy_tls,
-                        prefer_rsa_key_exchange: true,
+                        prefer_rsa_key_exchange: !retry_windows,
                     };
                     tokio::select! {
                         biased;
@@ -179,6 +184,7 @@ pub async fn probe_with_cancel(
                                 retry_options,
                                 &progress,
                                 &cancel,
+                                &mut retry_windows,
                             ),
                         ) => res.map_err(|_| TransportError::Timeout("Desktop handshake".into()))?,
                     }?
@@ -226,6 +232,7 @@ async fn inspect_tls(
     options: ProbeOptions,
     report: &mut DesktopProbeReport,
     cancel: &CancellationToken,
+    retry: Option<(u32, &mut bool)>,
 ) -> Result<(), TransportError> {
     if cancel.is_cancelled() {
         return Err(TransportError::Cancelled);
@@ -278,7 +285,12 @@ async fn inspect_tls(
     let stream = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(TransportError::Cancelled),
-        res = TlsConnector::from(Arc::new(tls)).connect(server, stream) => res?,
+        res = TlsConnector::from(Arc::new(tls)).connect(server, stream) => {
+            if let (Err(err), Some((selected, retry))) = (&res, retry) {
+                *retry = retry_windows_tls(selected, err, captured.lock().is_some());
+            }
+            res?
+        },
     };
     let session = stream.get_ref().1;
     report.tls = Some(format!(
@@ -316,6 +328,7 @@ fn negotiation_failure(code: u32) -> TransportError {
     protocol_error(detail)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn rdp(
     mut stream: Stream,
     host: &str,
@@ -324,6 +337,7 @@ async fn rdp(
     options: ProbeOptions,
     progress: &async_channel::Sender<RemoteDesktopEvent>,
     cancel: &CancellationToken,
+    retry_windows: &mut bool,
 ) -> Result<DesktopProbeReport, TransportError> {
     if cancel.is_cancelled() {
         return Err(TransportError::Cancelled);
@@ -375,7 +389,7 @@ async fn rdp(
     };
     if selected != 0 {
         let _ = progress.try_send(RemoteDesktopEvent::Stage("TLS handshake".into()));
-        inspect_tls(stream, host, options, &mut report, cancel).await?;
+        inspect_tls(stream, host, options, &mut report, cancel, Some((selected, retry_windows))).await?;
     }
     Ok(report)
 }
@@ -530,7 +544,7 @@ async fn vencrypt(
         stream.write_u32(id).await?;
         if stream.read_u8().await? == 1 {
             let _ = progress.try_send(RemoteDesktopEvent::Stage("TLS handshake".into()));
-            inspect_tls(stream, host, ProbeOptions::default(), report, cancel).await?;
+            inspect_tls(stream, host, ProbeOptions::default(), report, cancel, None).await?;
         }
     }
     Ok(())

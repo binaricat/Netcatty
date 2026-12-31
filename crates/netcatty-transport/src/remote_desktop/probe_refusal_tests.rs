@@ -17,6 +17,49 @@ fn reply(kind: u8, value: u32) -> Vec<u8> {
     bytes
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_probe_and_session_retry_only_an_nla_handshake_failure() {
+    for probe_only in [true, false] {
+        // Fatal handshake_failure (40) versus bad_certificate (42).
+        for (selected, alert, retry) in [(2, 40, true), (2, 42, false), (1, 40, false)] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                request(&mut stream).await;
+                stream.write_all(&reply(2, selected)).await.unwrap();
+                let mut header = [0; 5];
+                stream.read_exact(&mut header).await.unwrap();
+                assert_eq!(header[0], 22);
+                let len = u16::from_be_bytes([header[3], header[4]]);
+                stream.read_exact(&mut vec![0; usize::from(len)]).await.unwrap();
+                stream.write_all(&[21, 3, 3, 0, 2, 2, alert]).await.unwrap();
+                if retry {
+                    let (mut second, _) = listener.accept().await.unwrap();
+                    let req = request(&mut second).await;
+                    assert!(matches!(&req[req.len() - 4..], [2 | 10, 0, 0, 0]));
+                    // A server trying to drop NLA must not receive Client Info.
+                    second.write_all(&reply(2, 1)).await.unwrap();
+                    assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+                }
+            };
+            let client = async {
+                if probe_only {
+                    let (tx, _) = async_channel::unbounded();
+                    let protocol = ProbeProtocol::Rdp { security: RdpSecurityMode::Auto, load_balance_info: None };
+                    probe(DesktopRoute::Direct, None, "127.0.0.1", port, protocol, tx).await.unwrap_err()
+                } else {
+                    let cfg = RdpConfig { hostname: "127.0.0.1".into(), port, ..Default::default() };
+                    RdpSession::connect(cfg).await.err().expect("handshake must fail")
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(4), async { tokio::join!(server, client) }).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+        }
+    }
+}
+
 #[tokio::test]
 async fn unexpected_standard_selection_stops_before_login_without_redial() {
     for security in [
