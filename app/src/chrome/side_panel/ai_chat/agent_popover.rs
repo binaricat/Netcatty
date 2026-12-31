@@ -115,12 +115,7 @@ pub(super) fn render_agent_popover(
         .lock()
         .external_agent_info
         .iter()
-        .filter(|agent| {
-            agent["enabled"] == true
-                && ["sdkBackend", "acpCommand"]
-                    .iter()
-                    .any(|key| agent[key].as_str().is_some_and(|v| !v.is_empty()))
-        })
+        .filter(|agent| netcatty_domain::models::settings::AiSettings::agent_available(agent))
         .filter_map(|a| {
             Some((
                 a["id"].as_str()?.to_owned(),
@@ -312,4 +307,3 @@ pub(super) fn render_agent_popover(
 // ---------------------------------------------------------------------------
 // Composer Footer Popovers (Model / Thinking / Permission / Attach / @ / /)
 // ---------------------------------------------------------------------------
-

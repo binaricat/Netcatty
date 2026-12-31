@@ -2048,14 +2048,19 @@ fn offline_ai_provider_dropdown_and_managed_agent_cards() {
     let saved = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
     assert_eq!(crate::runtime::web_search::config(saved.settings()).provider_id.id(), "exa");
     scroll_click(&mut ui, "settings-ai-subtabs-agents");
-    for card in ["ai-agent-card-codex", "ai-agent-card-claude", "ai-agent-card-copilot",
-        "ai-agent-card-agy", "ai-agent-card-cursor", "ai-agent-card-opencode",
-        "ai-agent-card-grok", "ai-agent-card-codebuddy", "ai-agent-card-mimo"] {
-        assert!(ui.debug_bounds(card).is_some(), "missing {card}");
+    for row in ["ai-agent-row-codex", "ai-agent-row-claude", "ai-agent-row-copilot",
+        "ai-agent-row-agy", "ai-agent-row-cursor", "ai-agent-row-opencode",
+        "ai-agent-row-grok", "ai-agent-row-codebuddy", "ai-agent-row-mimo"] {
+        assert!(ui.debug_bounds(row).is_some(), "missing {row}");
     }
+    assert!(ui.debug_bounds("ai-agent-card-codex").is_none());
     ui.cx.background_executor.advance_clock(std::time::Duration::from_secs(3));
+    scroll_click(&mut ui, "ai-agent-row-mimo");
     wait_for_control(&mut ui, "ai-agent-check-mimo");
+    ui.simulate_keystrokes("escape");
+    scroll_click(&mut ui, "ai-agent-row-cursor");
     wait_for_control(&mut ui, "ai-agent-check-cursor");
+    assert!(ui.debug_bounds("ai-agent-check-mimo").is_none());
     assert!(ui.debug_bounds("ai-agent-reset-cursor").is_none());
 }
 

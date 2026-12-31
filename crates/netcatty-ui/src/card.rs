@@ -369,12 +369,16 @@ pub fn vault_item_surface<E: Styled + InteractiveElement>(
     element: E,
     background: Hsla,
     border: Hsla,
+    foreground: Hsla,
 ) -> E {
     element
         .rounded(px(RADIUS_XL))
         .border_1()
         .border_color(border.alpha(0.8))
         .bg(background)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(4.), foreground.alpha(0.06)).blur_radius(px(12.)),
+        ])
 }
 
 /// Official `.soft-card` (`index.css`): `rounded-xl bg-card border-border/80` + soft shadow.
@@ -400,7 +404,7 @@ impl NcSoftCard {
         }
     }
 
-    /// Flat Vault collection item with the same surface as a host card.
+    /// Vault item sized by its content rather than a fixed-height grid slot.
     pub fn vault_item(tokens: &UiTokens) -> Self {
         Self {
             vault_item: true,
@@ -436,10 +440,7 @@ impl RenderOnce for NcSoftCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
         if let Some(key) = self.grid_hover_lift {
-            let card = vault_item_surface(div().id(key.clone()), t.card, t.border)
-                .when(!self.vault_item, |card| card.shadow(vec![
-                    BoxShadow::new(px(0.), px(4.), t.foreground.alpha(0.06)).blur_radius(px(12.)),
-                ]))
+            let card = vault_item_surface(div().id(key.clone()), t.card, t.border, t.foreground)
                 .w_full()
                 .p(px(self.padding_px))
                 .when(!self.vault_item, |card| card.h_full().py(px(8.)).justify_center())
@@ -451,7 +452,7 @@ impl RenderOnce for NcSoftCard {
             return crate::hover::vault_grid_hover_lift(key, card, window, cx).into_any_element();
         }
         let surface = if self.vault_item {
-            vault_item_surface(div(), t.card, t.border)
+            vault_item_surface(div(), t.card, t.border, t.foreground)
         } else {
             div()
                 .rounded(px(RADIUS_XL))

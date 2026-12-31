@@ -3,6 +3,24 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 use Client::*;
 use Status::*;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn appimage_registration_survives_remount_without_redirecting_other_installs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("Net Catty.AppImage");
+    fs::write(&image, []).unwrap();
+    for mount in [".mount_first", ".mount_next"] {
+        let dir = tmp.path().join(mount);
+        let exe = dir.join("usr/lib/netcatty/netcatty");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, []).unwrap();
+        std::os::unix::fs::symlink("usr/lib/netcatty/netcatty", dir.join("AppRun")).unwrap();
+        assert_eq!(client_executable(&exe, &dir, &image), image);
+        let installed = Path::new("/usr/lib/netcatty/netcatty");
+        assert_eq!(client_executable(installed, &dir, &image), installed);
+    }
+}
+
 fn setup() -> Setup {
     Setup {
         executable: "/Test/Bob's \"Net Cat\" $(echo ignored); /app".into(),

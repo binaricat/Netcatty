@@ -485,17 +485,14 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                args: obj
-                    .get("args")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                args: obj.get("args").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(Value::as_str).map(str::to_owned).collect(),
                 url: obj
                     .get("url")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                enabled: obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                enabled: obj.get("enabled").and_then(Value::as_bool).unwrap_or(false),
             });
         }
         state.ai_mcp_servers = servers;

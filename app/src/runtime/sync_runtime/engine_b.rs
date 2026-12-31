@@ -208,10 +208,11 @@ impl SyncRuntime {
         self.require_unpaused_sync()?;
         let pause = self.review_snapshot.as_ref().filter(|_| !force_push)
             .and_then(|s| s.probe_pause(condition));
-        if pause.is_some() && known_remote.is_some() && self.webdav_review(provider.as_ref())?.as_ref() == pause {
+        if pause.is_some_and(history::WebDavReview::failed_create_probe) && known_remote.is_some()
+            && self.webdav_review(provider.as_ref())?.as_ref() == pause {
             return Err(DomainError::SyncBlocked(Self::WEBDAV_TARGET_APPEARED.into()));
         }
-        let retry = pause.filter(|_| known_remote.is_none() && condition.is_some_and(WebDavCondition::is_create)).cloned();
+        let retry = pause.filter(|p| condition.is_some_and(|c| c.is_create() == known_remote.is_none() && p.retryable(c))).cloned();
         self.push_reviewed_payload(provider, local_payload, local_payload, master_key, known_remote, condition, force_push, retry.as_ref(), false).await
     }
 

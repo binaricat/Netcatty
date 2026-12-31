@@ -95,8 +95,15 @@ fn active_profile(view: &SettingsWindowView) -> Option<Uuid> {
 
 pub(super) fn setup(view: &SettingsWindowView) -> Setup {
     let profile = active_profile(view).unwrap_or_else(Uuid::new_v4);
-    let executable = std::env::current_exe()
-        .ok()
+    let executable = std::env::current_exe().ok();
+    #[cfg(target_os = "linux")]
+    let executable = executable.map(|exe| match (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE")) {
+        (Some(dir), Some(image)) => {
+            crate::runtime::mcp_clients::client_executable(&exe, dir.as_ref(), image.as_ref())
+        }
+        _ => exe,
+    });
+    let executable = executable
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_default();
     Setup {

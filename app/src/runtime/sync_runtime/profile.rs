@@ -328,13 +328,19 @@ impl SyncRuntime {
                 if errors.is_empty() { return Err(stopped); }
                 break;
             }
-            if automatic.is_some() && mirror.id == "webdav"
-                && (self.schedule.webdav_review_required || self.webdav_review(mirror.provider.as_ref())?.is_some())
-            {
-                let error = DomainError::SyncBlocked("WebDAV upload paused. Review both copies and sync manually.".into());
-                progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
-                errors.push((&mirror.connection.name, error));
-                continue;
+            if automatic.is_some() && mirror.id == "webdav" {
+                let pause = self.webdav_review(mirror.provider.as_ref())?;
+                if self.schedule.webdav_review_required || pause.is_some() {
+                    let reason = if pause.is_some_and(|p| p.probe_failed()) {
+                        "WebDAV conditional PUT could not be verified. Upload stopped; check server support."
+                    } else {
+                        "WebDAV upload paused. Review both copies and sync manually."
+                    };
+                    let error = DomainError::SyncBlocked(reason.into());
+                    progress.checked.insert(mirror.id.clone(), Some(error.to_string()));
+                    errors.push((&mirror.connection.name, error));
+                    continue;
+                }
             }
             let mut refreshed_this_mirror;
             match mirror.refresh_if_needed(settings, vault, false).await {

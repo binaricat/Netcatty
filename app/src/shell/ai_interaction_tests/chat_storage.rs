@@ -625,7 +625,9 @@ fn quick_message_list_sorts_titles_enforces_capacity_and_edit_limits() {
     };
     scroll_click(&mut ui, "quick-edit-0");
     assert_eq!(draft(&mut ui).0, "Alpha");
-    scroll_click(&mut ui, "quick-close");
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("quick-save").is_none());
     scroll_click(&mut ui, "quick-add");
     scroll_click(&mut ui, "quick-name");
     ui.update(|w, cx| w.input(&format!("custom{}", "猫".repeat(130)), cx));
@@ -667,10 +669,14 @@ fn user_skills_settings_refresh_warn_and_open_only_the_profile_folder() {
     assert!(ui.debug_bounds("ai-mcp-add-btn").is_none());
     scroll_click(&mut ui, "ai-mcp-servers-toggle");
     scroll_click(&mut ui, "ai-mcp-add-btn");
-    scroll_click(&mut ui, "ai-mcp-servers-toggle");
+    ui.simulate_keystrokes("a escape");
+    ui.run_until_parked();
     assert!(ui.debug_bounds("ai-mcp-save").is_none());
-    scroll_click(&mut ui, "ai-mcp-servers-toggle");
-    scroll_click(&mut ui, "ai-mcp-cancel");
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    click(&mut ui, "ai-mcp-save");
+    assert!(ui.debug_bounds("ai-mcp-save").is_some(), "cancelled name was reused");
+    click(&mut ui, "ai-mcp-cancel");
     scroll_click(&mut ui, "ai-mcp-servers-toggle");
     let path = dir.path().join("Skills");
     let readme = path.join("README.txt");

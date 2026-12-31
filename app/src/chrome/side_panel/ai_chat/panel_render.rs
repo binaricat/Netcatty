@@ -878,7 +878,6 @@ pub(crate) fn render_terminal_chat(
         .when_some(
             model_catalog::render_pre_composer_banner(
                 is_catty,
-                active_provider_snapshot.clone(),
                 &rt_arc,
                 labels,
                 &ui,
@@ -972,4 +971,3 @@ pub(crate) fn render_terminal_chat(
 // ---------------------------------------------------------------------------
 // Message Row (`ChatMessageList.tsx`, `ThinkingBlock.tsx`, `ToolCallGroup.tsx`)
 // ---------------------------------------------------------------------------
-

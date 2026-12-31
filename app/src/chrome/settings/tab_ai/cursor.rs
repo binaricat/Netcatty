@@ -182,6 +182,9 @@ impl SettingsWindowView {
                 row = sr
                     .update_cursor_agent(agent.source.as_ref(), &row)
                     .map_err(|e| e.to_string())?;
+                if cli {
+                    netcatty_domain::FileVaultStore::record_agent_probe(sr.root_dir(), &row);
+                }
             }
             agent.enabled = row["enabled"] == true;
             agent.cli_path = path.to_string();
@@ -388,7 +391,6 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .gap(px(12.))
-        .py(px(16.))
         .text_size(px(12.))
         .line_height(px(16.))
         .child(modes)
@@ -526,24 +528,5 @@ pub(super) fn render(
                 }),
         );
     }
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(32.))
-                .child(netcatty_ui::agent_icon::plain(
-                    netcatty_domain::agent_icon::resolve("cursor", "Cursor", "", "", false),
-                    20.,
-                    t.muted_foreground,
-                ))
-                .child(section_header(&t, labels.text("ai.cursor.title"))),
-        )
-        .child(setting_card(&t, vec![body.into_any_element()]))
-        .into_any_element()
+    body.into_any_element()
 }

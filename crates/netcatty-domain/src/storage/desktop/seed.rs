@@ -4,6 +4,11 @@ use super::*;
 // Strict callers use Db directly. Only the detached snapshot has already
 // completed all storage I/O and validated the LevelDB before reading keys.
 pub(super) trait Reader {
+    // Detached imports and snapshots never authorize a command.
+    fn verified_version(&self, _row: &Value) -> Option<String> {
+        None
+    }
+
     fn read(&self, key: &str) -> Result<Option<String>, DomainError>;
     fn malformed(&self) {}
     fn recovering(&self) -> bool {
