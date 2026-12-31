@@ -23,7 +23,9 @@ fn wait(ui: &mut VisualTestContext, mut ready: impl FnMut(&mut VisualTestContext
     }
 }
 #[::core::prelude::v1::test]
-fn original_pack_previews_only_in_settings_applies_to_windows_and_restores_after_restart() {
+fn theme_swatches_apply_per_mode_persist_and_recover_unavailable_choices() {
+    const DARK: &str = "plugin-theme-swatch-com.netcatty.forest-themes/com.netcatty.forest-themes.dark";
+    const LIGHT: &str = "plugin-theme-swatch-com.netcatty.forest-themes/com.netcatty.forest-themes.light";
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("forest.ncpkg");
     std::fs::write(
@@ -43,73 +45,28 @@ fn original_pack_previews_only_in_settings_applies_to_windows_and_restores_after
         .update_settings(|s| s.theme = "dark".into())
         .unwrap();
     let (app, shell, mut main) = window(root.path());
-    let (store, h, view) = main.update(|w, cx| {
+    let (store, h) = main.update(|w, cx| {
         let store = shell.read(cx).appearance.clone();
         store.update(cx, |s, cx| s.set_theme_mode(ThemeModePreference::Dark, cx));
         shell.update(cx, |s, cx| s.open_settings(w, cx));
         let h = shell.read(cx).settings_window(cx).unwrap();
-        let view = h
-            .update(cx, |root, _, cx| {
-                root.downcast::<gpui_kit::base::Root>()
-                    .unwrap()
-                    .read(cx)
-                    .view()
-                    .clone()
-                    .downcast::<SettingsWindowView>()
-                    .unwrap()
-            })
-            .unwrap();
         // Settings hydrates persisted preferences on opening.
         store.update(cx, |s, cx| s.set_theme_mode(ThemeModePreference::Dark, cx));
-        (store, h, view)
+        (store, h)
     });
     let mut ui = VisualTestContext::from_window(h, &app);
     ui.update(|w, cx| w.render_frame(cx));
     click(&mut ui, "settings-tab-appearance");
-    wait(&mut ui, |ui| {
-        ui.debug_bounds("plugin-theme-select").is_some()
-    });
-    let base = ui.update(|_, cx| store.read(cx).tokens().background);
-    click(&mut ui, "plugin-theme-select");
-    assert!(
-        ui.debug_bounds("plugin-theme-select-popover-option-1")
-            .is_some(),
-        "trigger={:?}, state={:?}",
-        ui.debug_bounds("plugin-theme-select"),
-        ui.update(|w, cx| (w.viewport_size(), view.read(cx).open_select_id.clone()))
-    );
-    click(&mut ui, "plugin-theme-select");
-    assert!(ui
-        .debug_bounds("plugin-theme-select-popover-option-1")
-        .is_none());
-    click(&mut ui, "plugin-theme-select");
-    click(&mut ui, "plugin-theme-select-popover-option-1");
-    click(&mut ui, "plugin-theme-preview");
+    wait(&mut ui, |ui| ui.debug_bounds(DARK).is_some());
+    assert!(ui.debug_bounds(LIGHT).is_none());
+    assert!(ui.debug_bounds("plugin-theme-feedback").is_none());
+    click(&mut ui, DARK);
     let green: Hsla = gpui_kit::rgb(0x101c16).into();
-    ui.update(|_, cx| {
-        assert_eq!(view.read(cx).tokens(cx).background, green);
-        assert_eq!(store.read(cx).tokens().background, base);
-    });
-    ui.update(|w,_|{
-        let viewport=w.viewport_size();
-        assert!(w.painted_quads().iter().any(|q|{
-            let size=size(px(q.bounds.size.width.0/w.scale_factor()),px(q.bounds.size.height.0/w.scale_factor()));
-            size.width>=viewport.width && size.height>=viewport.height && q.background.as_solid()==Some(green)
-        }),"preview must paint the settings window root");
-    });
-    main.update(|w,cx|{
-        w.render_frame(cx);
-        assert!(!w.painted_quads().iter().any(|q|q.background.as_solid()==Some(green)),"a private preview painted the main window");
-    });
-    click(&mut ui, "plugin-theme-cancel");
-    ui.update(|_, cx| assert_eq!(view.read(cx).tokens(cx).background, base));
-    click(&mut ui, "plugin-theme-preview");
-    click(&mut ui, "settings-tab-application");
-    ui.update(|_, cx| assert_eq!(view.read(cx).tokens(cx).background, base));
-    click(&mut ui, "settings-tab-appearance");
-    click(&mut ui, "plugin-theme-select");
-    click(&mut ui, "plugin-theme-select-popover-option-1");
-    click(&mut ui, "plugin-theme-apply");
+    main.update(|_, cx| assert_eq!(store.read(cx).tokens().background, green));
+    click(&mut ui, "appearance-theme-mode-seg-light");
+    assert!(ui.debug_bounds(DARK).is_none());
+    click(&mut ui, LIGHT);
+    click(&mut ui, "appearance-theme-mode-seg-dark");
     let chosen = ui.update(|_, cx| {
         let s = store.read(cx);
         assert_eq!(s.tokens().background, green);
@@ -201,8 +158,17 @@ fn original_pack_previews_only_in_settings_applies_to_windows_and_restores_after
         ui.update(|_, cx| store.read(cx).tokens().background == green)
     });
     click(&mut ui, "settings-tab-appearance");
+    assert!(ui.debug_bounds("plugin-theme-restore").is_none());
+    click(&mut ui, "settings-tab-plugins");
+    click(&mut ui, toggle);
+    wait(&mut ui, |ui| {
+        ui.update(|_, cx| store.read(cx).tokens().palette_id == "host-plugin-fallback")
+    });
+    click(&mut ui, "settings-tab-appearance");
+    assert!(ui.debug_bounds(DARK).is_none());
     let old_revision = ui.update(|_, cx| store.read(cx).plugin_packs.revision());
     click(&mut ui, "plugin-theme-restore");
+    assert!(ui.debug_bounds("plugin-theme-feedback").is_none());
     ui.update(|_, cx| {
         store.update(cx, |s, cx| {
             assert!(s
@@ -216,13 +182,16 @@ fn original_pack_previews_only_in_settings_applies_to_windows_and_restores_after
         assert_eq!(s.tokens().palette_id, "midnight");
         assert!(s.plugin_packs.selected(ResolvedThemeMode::Dark).is_none());
     });
-    click(&mut ui, "plugin-theme-select");
-    click(&mut ui, "plugin-theme-select-popover-option-1");
-    click(&mut ui, "plugin-theme-apply");
+    click(&mut ui, "settings-tab-plugins");
+    click(&mut ui, toggle);
+    click(&mut ui, "settings-tab-appearance");
+    wait(&mut ui, |ui| ui.debug_bounds(DARK).is_some());
+    click(&mut ui, DARK);
     click(&mut ui, "ui-theme-swatch-aurora");
     ui.update(|_, cx| {
         let s = store.read(cx);
         assert!(s.plugin_packs.selected(ResolvedThemeMode::Dark).is_none());
+        assert!(s.plugin_packs.selected(ResolvedThemeMode::Light).is_some());
         assert_eq!(s.tokens().palette_id, "aurora");
     });
     assert_eq!(

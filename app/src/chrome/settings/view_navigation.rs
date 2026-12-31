@@ -113,7 +113,7 @@ impl SettingsWindowView {
         self.settings_focus.cancel();
         self.sync_live_inputs_and_persist(&*cx);
         if self.active_tab != tab {
-            self.theme_pack_picker = Default::default();
+            self.theme_pack_error = None;
             self.state.keyword_editor = None;
             // Each Electron tab mounts a fresh scroll pane. A pending search
             // request will position the new pane after its first layout.
