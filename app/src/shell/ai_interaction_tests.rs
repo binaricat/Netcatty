@@ -2226,6 +2226,9 @@ fn global_manager_filters_moves_exports_and_deletes_selected_chats() {
     search(&mut ui, "Other work");
     click(&mut ui, "ai-manager-menu-0");
     click(&mut ui, "ai-manager-rename");
+    let edit = ui.debug_bounds("ai-history-edit").unwrap();
+    let time = ui.debug_bounds("ai-manager-time-0").unwrap();
+    assert!((time.left() - edit.right() - px(12.)).abs() < px(1.), "{edit:?} {time:?}");
     ui.update(|w, cx| {
         let state = &shell.read(cx).side_panel_state.ai;
         let key = format!(
