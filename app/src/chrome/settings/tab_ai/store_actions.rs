@@ -187,7 +187,7 @@ pub(super) fn open_external_https_url(url: &str) {
 pub(in crate::chrome::settings) fn schedule_agent_probes(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
     let targets: Vec<_> = AGENT_CARD_ORDER.iter().filter_map(|key| {
         let agent = view.state.ai_external_agents.iter().find(|a| a.managed_key() == *key)?;
-        (agent.probe_request == 0 || agent.detected_status == "Not found").then(|| {
+        (agent.probe_request == 0 || matches!(agent.detected_status.as_str(), "Not found" | "Unavailable" | "Timed out")).then(|| {
             (agent.id.clone(), agent.custom_path().to_owned(), agent_probe_delay_ms(key))
         })
     }).collect();

@@ -102,9 +102,11 @@ pub(super) fn probe_agent_command(
             Some(TokioRuntime::spawn(cx, async move {
                 if key == "cursor" {
                     let (result,login)=paths.cursor_status().await;
-                    return (result,login,false,None);
+                    return (result,login,false,None,false);
                 }
-                let (result,installed) = paths.inspect(&key, &typed).await;
+                let Ok((result,installed)) = paths.inspect(&key, &typed).await else {
+                    return (None, false, true, None, true);
+                };
                 let login=if let Some((path,_))=&result {
                     agent_discovery::signed_in(&key,path).await
                 } else {None};
@@ -113,10 +115,10 @@ pub(super) fn probe_agent_command(
                         netcatty_transport::external_agent::probe_codex_app_server(path).await,
                     _ => false,
                 };
-                (result, supported,installed,login)
+                (result, supported,installed,login,false)
             }))
         }) else { return };
-        let (result, supported, installed, login) = task.await.unwrap_or_default();
+        let (result, supported, installed, login, timed_out) = task.await.unwrap_or_default();
         let _ = this.update(cx, |view, cx| {
             let Some(agent) = view.state.ai_external_agents.iter_mut().find(|a| a.id == id) else { return };
             if agent.probe_request != request {
@@ -139,11 +141,12 @@ pub(super) fn probe_agent_command(
                     Some(false)=>format!("Detected signed-out · {path}"),
                     None=>format!("Detected · {path}"),
                 },
+                None if timed_out => "Timed out".into(),
                 None if installed => "Unavailable".into(),
                 None => "Not found".into(),
             };
             cx.notify();
-            if result.is_none() && ((manual && delay_ms == 0) || agent.source.is_none()) {
+            if timed_out || result.is_none() && ((manual && delay_ms == 0) || agent.source.is_none()) {
                 return;
             }
             let env_key = match key.as_str() {
@@ -382,6 +385,8 @@ pub(super) fn render_agent_card(
         (labels.text("ai.cursor.cliLoginOk"),rgb(0x10b981).into())
     } else if status.starts_with("Detected signed-out · ") {
         (labels.text("ai.cursor.cliLoginMissing"),rgb(0xf59e0b).into())
+    } else if status=="Timed out" {
+        (labels.text("ai.chat.titleFeedback.timedOut"),rgb(0xf59e0b).into())
     } else if status=="Unavailable" {
         (labels.text("ai.defaultAgent.unavailable"),rgb(0xf59e0b).into())
     } else if found {

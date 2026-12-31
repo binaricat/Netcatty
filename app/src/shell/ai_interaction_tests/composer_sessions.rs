@@ -1454,7 +1454,9 @@ fn detected_assistant_rescans_enables_and_preserves_settings_across_windows() {
     {
         let (app,shell,mut ui)=open();
         click(&mut ui,"ai-agent-selector");
-        await_window(&mut ui,|u|u.debug_bounds("ai-agent-enable-claude"));
+        // Probes finish independently. Rescan becomes actionable after the last one.
+        await_window(&mut ui,|u|u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-claude").is_some());
         assert!(ui.debug_bounds("ai-agent-enable-agy").is_some(),"agent in login-shell PATH");
         assert!(ui.debug_bounds("sp-ai-agent-opt-hand-picked").is_none());
         assert_eq!(read(), json!([manual.clone()]));
@@ -1465,7 +1467,8 @@ fn detected_assistant_rescans_enables_and_preserves_settings_across_windows() {
         put("mimo","MiMo 1.2.4",0);
         cursor_status(r#"synthetic log {"status":"authenticated","userInfo":{"email":"fixture@example.test"}}"#);
         super::composer_layout::focus_and_press(&mut ui,"ai-agent-rescan","space");
-        await_window(&mut ui,|u|u.debug_bounds("ai-agent-enable-mimo"));
+        await_window(&mut ui,|u|u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-mimo").is_some());
         assert!(ui.debug_bounds("ai-agent-enable-cursor").is_some());
         assert_eq!(std::fs::read_to_string(bin.join("claude.calls")).unwrap(),"--version\n--version\n");
         super::composer_layout::focus_and_press(&mut ui,"ai-agent-enable-claude","enter");
@@ -1528,8 +1531,8 @@ fn grok_discovery_requires_explicit_enable_and_respects_a_late_manual_disable() 
             w.render_frame(cx);
         });
         click(&mut ui, "ai-agent-selector");
-        await_window(&mut ui, |u| u.debug_bounds("ai-agent-enable-grok"));
-        assert!(ui.debug_bounds("ai-agent-rescan").is_some());
+        await_window(&mut ui, |u| u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-grok").is_some());
         let open = || SettingsRuntime::open_in_dir(root.path().into()).unwrap();
         assert!(open().settings().ai.extras.get("externalAgents").is_none_or(|v| v == &json!([])));
         let manual = json!([{"id":"manual","command":"custom-grok","sdkBackend":"grok","enabled":false}]);
