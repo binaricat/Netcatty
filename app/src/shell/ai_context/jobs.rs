@@ -351,7 +351,7 @@ mod tests {
         use crate::chrome::side_panel::ai_chat::pending_terminal_review;
         use crate::shell::ui_test_support::{click, offline_window, wait};
         use gpui_kit::test::TestWindowExt;
-        for (tool, dismiss) in [("terminal_start", true), ("netcatty/jobStart", true), ("netcatty/jobStart", false)] {
+        for (tool, dismiss) in [("terminal_execute", true), ("terminal_start", true), ("netcatty/jobStart", true), ("netcatty/jobStart", false)] {
             let dir = tempfile::tempdir().unwrap();
             let (_app, shell, mut ui) = offline_window(dir.path());
             let generation = ui.update(|w, cx| {
@@ -397,6 +397,8 @@ mod tests {
                 args["target"] = dispatch(&mut ui, &job).unwrap()["target"].clone();
             }
             assert!(ui.update(|_, cx| matches!(shell.read(cx).command_policy(true), Ok((Mode::Confirm, _)))));
+            click(&mut ui, "ai-input-body");
+            let composer = ui.update(|w, cx| w.focused(cx).unwrap());
             let response = ui.update(|w, cx| {
                 let state = shell.read(cx).side_panel_state.ai.clone();
                 let response = pending_terminal_review(&state, w, cx, "focus-review", tool, &args);
@@ -409,7 +411,15 @@ mod tests {
             ui.cx.background_executor.advance_clock(std::time::Duration::from_millis(150));
             ui.run_until_parked();
             ui.update(|w, cx| w.render_frame(cx));
+            assert!(ui.update(|w, _| composer.is_focused(w)), "{tool} stole focus");
+            assert!(response.is_empty());
             if dismiss {
+                // Focus the approval without activating it, then dismiss by keyboard.
+                let button = ui.debug_bounds(once).unwrap();
+                let outside = point(button.left() - px(4.), button.center().y);
+                ui.simulate_mouse_down(button.center(), MouseButton::Left, Default::default());
+                ui.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+                assert!(response.is_empty());
                 ui.simulate_keystrokes("escape");
                 assert!(!response.try_recv().unwrap());
             } else {
