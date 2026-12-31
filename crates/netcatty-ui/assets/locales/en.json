@@ -1181,6 +1181,7 @@
   "cloudSync.provider.pull": "Pull and merge",
   "cloudSync.webdav.targetAppeared": "A WebDAV snapshot now exists at this path. It was not overwritten. Select “Pull and merge” and check the data before uploading.",
   "cloudSync.provider.push": "Upload snapshot",
+  "cloudSync.provider.localCredentials": "Cannot access local sync credentials. Check this device’s secure storage and permissions.",
   "cloudSync.provider.saveFailed": "Could not save the sync connection.",
   "cloudSync.provider.snapshotFile": "Snapshot filename",
   "cloudSync.provider.test": "Test connection",

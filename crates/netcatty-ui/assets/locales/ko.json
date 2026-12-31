@@ -1181,6 +1181,7 @@
   "cloudSync.provider.pull": "가져와서 병합",
   "cloudSync.webdav.targetAppeared": "이 경로에 WebDAV 스냅샷이 새로 생겼습니다. 덮어쓰지 않았습니다. “가져와서 병합”을 선택하고 업로드하기 전에 데이터를 확인하세요.",
   "cloudSync.provider.push": "스냅샷 업로드",
+  "cloudSync.provider.localCredentials": "로컬 동기화 자격 증명에 접근할 수 없습니다. 기기의 보안 저장소와 접근 권한을 확인하세요.",
   "cloudSync.provider.saveFailed": "동기화 연결을 저장할 수 없습니다.",
   "cloudSync.provider.snapshotFile": "스냅샷 파일 이름",
   "cloudSync.provider.test": "연결 테스트",

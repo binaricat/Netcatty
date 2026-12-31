@@ -1181,6 +1181,7 @@
   "cloudSync.provider.pull": "拉取并合并",
   "cloudSync.webdav.targetAppeared": "此路径已有 WebDAV 快照，未覆盖。请先点“拉取并合并”，核对数据后再上传。",
   "cloudSync.provider.push": "上传快照",
+  "cloudSync.provider.localCredentials": "无法访问本机同步凭据。请检查系统安全存储和访问权限。",
   "cloudSync.provider.saveFailed": "无法保存同步连接。",
   "cloudSync.provider.snapshotFile": "快照文件名",
   "cloudSync.provider.test": "测试连接",

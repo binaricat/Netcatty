@@ -273,6 +273,18 @@ impl DesktopSync {
             return self.0.db.commit(&[(key, None)]);
         };
         let mut row = self.object(key)?;
+        // A working server login does not prove this device can still open
+        // the original local credential. Preserve unreadable ciphertext.
+        if id == "webdav" {
+            // A cached Mac key can still decrypt this session after Keychain loss.
+            #[cfg(target_os = "macos")]
+            self.0.fields.verify_key(false)?;
+            for field in ["password", "token"] {
+                if let Some(old) = row["config"][field].as_str().filter(|s| s.starts_with("enc:")) {
+                    let _secret = Zeroizing::new(self.0.fields.open(old)?);
+                }
+            }
+        }
         if expected.is_none() {
             row = json!({});
         }
