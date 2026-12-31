@@ -1531,6 +1531,7 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     assert_eq!(before["title"], row_title);
     assert_eq!(saved["title"], "Renamed audit");
     assert_eq!(saved["messages"], before["messages"]);
+    ui.update(|_, cx| crate::shell::bind_global_keybindings(cx));
     super::ui_test_support::click(&mut ui, "ai-history-rename-0");
     ui.update(|w, cx| {
         w.input("discard", cx);
@@ -1550,6 +1551,10 @@ fn exercise_chat_layout_and_exports(offline: bool) {
         "Renamed audit"
     );
     let search_key = format!("{key}.history-search");
+    ui.update(|w, cx| {
+        let search = UiInputRegistry::ensure(&search_key, "", "Search", w, cx);
+        assert!(search.focus_handle(cx).is_focused(w));
+    });
     let search = |ui: &mut VisualTestContext, text: &str| {
         ui.update(|w, cx| {
             UiInputRegistry::set_value(&search_key, "", w, cx);
