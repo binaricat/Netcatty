@@ -80,6 +80,38 @@ pub(super) fn open_mcp_editor(
     cx.notify();
 }
 
+impl SettingsWindowView {
+    pub(in crate::chrome::settings) fn tool_editor_keys(&self, dialog: NcDialog, cx: &mut Context<Self>) -> NcDialog {
+        let close = self.select_trigger("tool-editor-close", cx);
+        let save = self.select_trigger("tool-editor-save", cx);
+        dialog.confirm_keyboard(&close.clone(), cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+            match e.keystroke.key.as_str() {
+                "tab" if e.keystroke.modifiers.shift && close.is_focused(w) => w.focus(&save, cx),
+                "tab" if !e.keystroke.modifiers.shift && save.is_focused(w) => w.focus(&close, cx),
+                "tab" if e.keystroke.modifiers.shift => w.focus_prev(cx),
+                "tab" => w.focus_next(cx),
+                "enter" | "space" if close.is_focused(w) && !e.is_held => {
+                    if v.state.ai_mcp_editor_open { v.close_mcp_editor(w, cx); }
+                    else { crate::chrome::settings::quick_messages::close(v, w, cx); }
+                }
+                _ => return,
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+        }))
+    }
+
+    pub(in crate::chrome::settings) fn close_mcp_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let trigger = self.state.ai_mcp_editing_id.take()
+            .map(|id| format!("ai-mcp-edit-{id}"))
+            .unwrap_or_else(|| "ai-mcp-add-btn".into());
+        self.state.ai_mcp_editor_open = false;
+        self.state.ai_mcp_editor_error = None;
+        window.focus(&self.select_trigger(&trigger, cx), cx);
+        cx.notify();
+    }
+}
+
 fn guidance_button(view: &SettingsWindowView, cx: &mut Context<SettingsWindowView>) -> NcButton {
     use super::external_mcp::{Dialog, guidance};
     let skills = view.state.ai_tool_integration_mode == "Built-in Only";
@@ -126,6 +158,8 @@ pub(super) fn render_tools_subtab(
                 .child(section_header(&tokens, servers_title))
                 .child(
                     NcButton::new("ai-mcp-add-btn", &ui)
+                        .track_focus(&view.select_trigger("ai-mcp-add-btn", cx))
+                        .accessibility_label(messages.text("ai.mcpServers.add"))
                         .variant(NcButtonVariant::Outline)
                         .size(NcButtonSize::Compact)
                         .icon(IconName::Plus)
@@ -168,28 +202,14 @@ pub(super) fn render_tools_subtab(
         let transport = view.state.ai_mcp_editor_transport;
         let is_editing = view.state.ai_mcp_editing_id.is_some();
 
+        let title = messages.text(if is_editing { "ai.mcpServers.edit" } else { "ai.mcpServers.add" });
         mcp_section = mcp_section.child(
-            NcCard::new(&ui)
-                .p(16.0)
-                .gap(12.0)
+            view.tool_editor_keys(NcDialog::new("ai-mcp-editor", title, &ui), cx)
+                .width(520.)
+                .scroll_within_viewport(32.)
+                .content_gap(12.)
+                .on_close(cx.listener(|v, _, w, cx| v.close_mcp_editor(w, cx)))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.foreground)
-                                .child(if is_editing {
-                                    messages.text("ai.mcpServers.edit")
-                                } else {
-                                    messages.text("ai.mcpServers.add")
-                                }),
-                        )
-                        .child(
                             NcSegmentedControl::new(
                                 "ai-mcp-transport-seg",
                                 vec![
@@ -209,7 +229,6 @@ pub(super) fn render_tools_subtab(
                                 };
                                 cx.notify();
                             })),
-                        ),
                 )
                 .child(
                     NcField::new(messages.text("ai.mcpServers.name"), &ui)
@@ -220,8 +239,8 @@ pub(super) fn render_tools_subtab(
                     el.child(
                         div()
                             .w_full()
-                            .grid()
-                            .grid_cols(2)
+                            .flex()
+                            .flex_col()
                             .gap(px(12.0))
                             .child(
                                 NcField::new(messages.text("ai.mcpServers.command"), &ui).required(true).control(
@@ -258,7 +277,7 @@ pub(super) fn render_tools_subtab(
                             .child(err),
                     )
                 })
-                .child(
+                .footer(
                     div()
                         .flex()
                         .flex_row()
@@ -266,23 +285,21 @@ pub(super) fn render_tools_subtab(
                         .gap(px(8.0))
                         .child(
                             NcButton::new("ai-mcp-cancel", &ui)
+                                .accessibility_label(messages.text("common.cancel"))
                                 .variant(NcButtonVariant::Outline)
                                 .size(NcButtonSize::Compact)
                                 .label(messages.text("common.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.ai_mcp_editor_open = false;
-                                    this.state.ai_mcp_editing_id = None;
-                                    this.state.ai_mcp_editor_error = None;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|v, _, w, cx| v.close_mcp_editor(w, cx))),
                         )
                         .child(
                             NcButton::new("ai-mcp-save", &ui)
+                                .track_focus(&view.select_trigger("tool-editor-save", cx))
+                                .accessibility_label(messages.text("ai.mcpServers.save"))
                                 .variant(NcButtonVariant::Default)
                                 .size(NcButtonSize::Compact)
                                 .icon(IconName::Check)
                                 .label(messages.text("ai.mcpServers.save"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     let name = UiInputRegistry::value(input_owner, "settings.ai.mcp.name", &*cx)
                                         .trim()
                                         .to_string();
@@ -359,11 +376,8 @@ pub(super) fn render_tools_subtab(
                                             enabled: true,
                                         });
                                     }
-                                    this.state.ai_mcp_editor_open = false;
-                                    this.state.ai_mcp_editing_id = None;
-                                    this.state.ai_mcp_editor_error = None;
                                     this.persist_settings(&*cx);
-                                    cx.notify();
+                                    this.close_mcp_editor(window, cx);
                                 })),
                         ),
                 ),
@@ -410,6 +424,8 @@ pub(super) fn render_tools_subtab(
                                     SharedString::from(format!("ai-mcp-edit-{}", srv.id)),
                                     &ui,
                                 )
+                                .track_focus(&view.select_trigger(&format!("ai-mcp-edit-{}", srv.id), cx))
+                                .accessibility_label(messages.text("ai.mcpServers.edit"))
                                 .variant(NcButtonVariant::Outline)
                                 .size(NcButtonSize::Xs)
                                 .label(messages.text("common.edit"))
@@ -456,6 +472,27 @@ pub(super) fn render_tools_subtab(
         .flex()
         .flex_col()
         .gap(px(24.0))
+        .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            if e.keystroke.key == "escape" && v.state.ai_mcp_editor_open {
+                v.close_mcp_editor(w, cx);
+            } else if e.keystroke.key == "escape" && v.quick_editor.is_some() {
+                crate::chrome::settings::quick_messages::close(v, w, cx);
+            } else if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && e.keystroke.modifiers == Default::default() && !e.is_held
+                && v.state.ai_mcp_servers_expanded && !v.state.ai_mcp_editor_open
+                && v.quick_editor.is_none()
+            {
+                if v.select_trigger("ai-mcp-add-btn", cx).is_focused(w) {
+                    open_mcp_editor(v, None, w, cx);
+                } else if let Some(server) = v.state.ai_mcp_servers.iter().find(|s| {
+                    v.select_trigger(&format!("ai-mcp-edit-{}", s.id), cx).is_focused(w)
+                }).cloned() {
+                    open_mcp_editor(v, Some(&server), w, cx);
+                } else { return; }
+            } else { return; }
+            w.prevent_default();
+            cx.stop_propagation();
+        }))
         .child(div().w_full().flex().flex_col().gap(px(8.))
             .child(div().w_full().min_h(px(32.)).flex().justify_between().items_center()
                 .child(section_header(&tokens, messages.text("ai.toolAccess.title")))
