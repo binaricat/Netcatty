@@ -6,7 +6,6 @@ mod opener;
 use super::*;
 use netcatty_transport::external_mcp_loopback::{ExternalMcpMode, shared};
 
-#[cfg(unix)]
 mod clients;
 pub(super) mod guidance;
 mod http_config;
@@ -30,7 +29,6 @@ pub(crate) struct DialogFocus {
     pub(crate) http: FocusHandle,
     pub(crate) http_controls: http_config::HttpFocus,
     pub(crate) clients: FocusHandle,
-    #[cfg(unix)]
     pub(crate) client_controls: clients::Controls,
     pub(crate) close: FocusHandle,
 }
@@ -53,7 +51,6 @@ impl DialogFocus {
             http: cx.focus_handle(),
             http_controls: http_config::HttpFocus::new(cx),
             clients: cx.focus_handle(),
-            #[cfg(unix)]
             client_controls: clients::Controls::new(cx),
             close: cx.focus_handle(),
         }
@@ -73,13 +70,10 @@ impl SettingsWindowView {
             Dialog::Behavior => &self.mcp_focus.behavior,
             Dialog::Http { .. } => &self.mcp_focus.http,
             Dialog::Guidance(_) | Dialog::Skills(_) | Dialog::LoadingSkills(_) => &self.mcp_focus.guidance,
-            #[cfg(unix)]
             Dialog::Clients(state) => {
                 self.mcp_focus.client_controls.remember(&state);
                 &self.mcp_focus.clients
             },
-            #[cfg(not(unix))]
-            Dialog::Clients => &self.mcp_focus.clients,
         };
         window.focus(opener, cx);
         cx.notify();
@@ -356,13 +350,7 @@ pub(super) fn section(
                     .debug_selector(|| "ai-configure-clients-btn".into())
                     .child(
                         view.tool_opener("ai-configure-clients", labels.text("ai.toolSettings.configureClients"), &view.mcp_focus.clients, cx, |view, w, cx| {
-                                #[cfg(unix)]
                                 clients::open(view, w, cx);
-                                #[cfg(not(unix))]
-                                {
-                                    w.focus(&view.mcp_focus.close, cx);
-                                    view.state.mcp_dialog = Some(Dialog::Clients);
-                                }
                                 cx.notify();
                             }),
                     ),
@@ -384,10 +372,7 @@ pub(in crate::chrome::settings) enum Dialog {
         error: Option<http_config::HttpError>,
     },
     Guidance(guidance::Prompt),
-    #[cfg(unix)]
     Clients(clients::State),
-    #[cfg(not(unix))]
-    Clients,
     LoadingSkills(uuid::Uuid),
     Skills(Option<std::path::PathBuf>),
 }
@@ -406,10 +391,7 @@ pub(in crate::chrome::settings) fn dialog(
         Dialog::Http { .. } => "ai.externalMcp.http.title",
         Dialog::LoadingSkills(_) | Dialog::Skills(_) => "ai.toolAccess.skills.file",
         Dialog::Guidance(_) => "ai.toolAccess.mcpPrompt.title",
-        #[cfg(unix)]
         Dialog::Clients(_) => "ai.externalMcp.clientConfiguration",
-        #[cfg(not(unix))]
-        Dialog::Clients => "ai.externalMcp.clientConfiguration",
     };
     let base = NcDialog::new("ai-mcp-dialog", labels.text(title), &ui)
         .width(672.)
@@ -826,7 +808,6 @@ pub(in crate::chrome::settings) fn dialog(
             }
             Some(base.child(body).footer(close).into_any_element())
         }
-        #[cfg(unix)]
         Dialog::Clients(client) => {
             let mut tab = dialog_order::TabOrder::default();
             let body = clients::render(client, view, &mut tab, cx);
@@ -837,63 +818,7 @@ pub(in crate::chrome::settings) fn dialog(
             Some(tab.attach(base, &f.scroll, &f.dismiss, &view.mcp_focus.close, cx)
                 .child(body).footer(close).into_any_element())
         },
-        #[cfg(not(unix))]
-        Dialog::Clients => {
-            let mut body = div().debug_selector(|| "mcp-connection-details".into())
-                .flex().flex_col().gap(px(10.));
-            let exe = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.into_os_string().into_string().ok());
-            if let Some(exe) = exe {
-                let cmd = format!("{exe:?} --tool-cli capabilities --json");
-                body = body.child(super::tools_section::copyable_code_block(
-                    "cli-caps",
-                    Some(labels.text("ai.externalMcp.cliCommand")),
-                    cmd.clone(), view, cx, move |_, _| Some(cmd.clone()),
-                ));
-                if let Some(address) = shared().address().filter(|a| a.ip().is_loopback()) {
-                    let port = address.port();
-                    body =
-                        body.child(labels.text("ai.toolSettings.localClient"))
-                            .child(super::tools_section::copyable_code_block(
-                                "stdio-config",
-                                Some("MCP · stdio"),
-                                stdio_config(&exe, port, "••••••••"),
-                                view, cx,
-                                move |_, _| (shared().address() == Some(address)).then(||
-                                    stdio_config(&exe, port, &shared().bearer_token())
-                                ),
-                            ));
-                } else {
-                    body = body.child(labels.text("ai.externalMcp.http.requiresExternalMcp"));
-                }
-            }
-            if let Some(prefs) = view
-                .settings_runtime
-                .as_ref()
-                .filter(|_| shared().http_address().is_some())
-                .map(|s| s.http_preferences())
-            {
-                body = body.child(http_details(&prefs, view, &mut dialog_order::TabOrder::default(), cx));
-            } else {
-                body = body.child(
-                    NcButton::new("ai-http-open", &ui)
-                        .label(labels.text("ai.toolSettings.configureHttp"))
-                        .on_click(cx.listener(|v, _, w, cx| open_http(v, w, cx))),
-                );
-            }
-            Some(base.child(body).into_any_element())
-        }
     }
-}
-
-#[cfg(not(unix))]
-fn stdio_config(exe: &str, port: u16, token: &str) -> String {
-    serde_json::to_string_pretty(&json!({"mcpServers":{"netcatty":{
-        "command":exe,"args":["--mcp-stdio"],
-        "env":{"NETCATTY_MCP_PORT":port.to_string(),"NETCATTY_MCP_BEARER_TOKEN":token}
-    }}}))
-    .unwrap()
 }
 
 #[cfg(test)]
@@ -921,7 +846,6 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         match name {
-            #[cfg(unix)]
             "clients" => clients::open(self, w, cx),
             "privacy" => crate::chrome::settings::ai_privacy::open(self, w, cx),
             "prompt" => self.state.mcp_dialog = Some(Dialog::Guidance(guidance::Prompt::new(self))),

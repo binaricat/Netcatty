@@ -478,10 +478,25 @@ pub fn build_scp_source_command(
     ))
 }
 
+// Called in a command substitution so disabling glob expansion stays local.
+// Numeric IDs keep the size in field five even when account names contain spaces.
+const FILE_SIZE: &str = r#"file_size() {
+    stat -c %s -- "$1" 2>/dev/null && return
+    stat -f %z -- "$1" 2>/dev/null && return
+    line=$(LC_ALL=C ls -ldn -- "$1" 2>/dev/null) && [ -n "$line" ] || line=$2
+    set -f
+    set -- $line
+    case "${5:-}" in
+        ""|*[!0123456789]*) return 1 ;;
+        *) printf '%s\n' "$5" ;;
+    esac
+}"#;
+
 /// Portable POSIX/BusyBox directory listing (`scpShell.cjs:74-105`).
 pub fn build_list_command(remote_path: &str, encoding: &str) -> Result<String, TransportError> {
     let q = shell_quote_path(remote_path, encoding)?;
     let loop_body = [
+        FILE_SIZE,
         "for f in * .[!.]* ..?*; do",
         "  { [ -e \"$f\" ] || [ -L \"$f\" ]; } || continue",
         "  [ \"$f\" = \".\" ] && continue",
@@ -492,7 +507,7 @@ pub fn build_list_command(remote_path: &str, encoding: &str) -> Result<String, T
         "  lsline=$(ls -ld -- \"$f\" 2>/dev/null)",
         "  mode=$(printf \"%s\\n\" \"$lsline\" | awk '{print $1}')",
         "  owner=$(printf \"%s\\n\" \"$lsline\" | awk '{print $3}')",
-        "  size=$(stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\" 2>/dev/null || echo 0)",
+        r#"  size=$(file_size "$f" "$lsline")"#,
         "  [ -z \"$size\" ] && size=0",
         "  mtime=$(date -r \"$f\" +%s 2>/dev/null || stat -c %Y -- \"$f\" 2>/dev/null || stat -f %m -- \"$f\" 2>/dev/null || echo 0)",
         "  if command -v base64 >/dev/null 2>&1; then b64=$(printf \"%s\" \"$f\" | base64 2>/dev/null | tr -d \"\\r\\n\")",
@@ -619,8 +634,8 @@ pub fn build_stat_command(remote_path: &str, encoding: &str) -> Result<String, T
         "elif [ -d \"$p\" ]; then t=d".to_string(),
         "else t=f; fi".to_string(),
         r#"mode=${listing%% *}"#.to_string(),
-        "size=$(stat -c %s -- \"$p\" 2>/dev/null || stat -f %z -- \"$p\" 2>/dev/null || echo \"?\")"
-            .to_string(),
+        FILE_SIZE.to_string(),
+        r#"size=$(file_size "$p" "$listing")"#.to_string(),
         "mtime=$(date -r \"$p\" +%s 2>/dev/null || stat -c %Y -- \"$p\" 2>/dev/null || stat -f %m -- \"$p\" 2>/dev/null || echo 0)"
             .to_string(),
         "abs=$(cd \"$(dirname -- \"$p\")\" 2>/dev/null && printf \"%s/%s\\n\" \"$(pwd -P 2>/dev/null || pwd)\" \"$(basename -- \"$p\")\" || printf \"%s\\n\" \"$p\")"

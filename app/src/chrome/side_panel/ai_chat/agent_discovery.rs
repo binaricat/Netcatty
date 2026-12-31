@@ -73,7 +73,6 @@ impl Found {
                     == Some(self.command))
     }
     fn populate(&self, row: &mut Value) {
-        row["args"] = json!([]);
         row["sdkBackend"] = json!(self.command);
         row["cliVersion"] = json!(self.version);
         if let Some(key) = self.env_key() {
@@ -89,6 +88,10 @@ impl Found {
     }
     fn create(&self) -> Value {
         let mut row = json!({"id":format!("discovered_{}",self.command),"name":self.name,"icon":self.icon,"command":self.path,"commandSource":"auto","available":true,"enabled":true});
+        row["args"] = json!([]);
+        if self.command == "cursor" {
+            row["cursorAuthMode"] = json!("cli-login");
+        }
         self.populate(&mut row);
         row
     }
@@ -146,6 +149,10 @@ impl SearchPaths {
             base.extend(std::env::split_paths(
                 &std::env::var_os("PATH").unwrap_or_default(),
             ));
+            #[cfg(windows)]
+            if let Some(roaming) = std::env::var_os("APPDATA") {
+                base.push(PathBuf::from(roaming).join("npm"));
+            }
             Self {
                 base,
                 login_shell: shell,
@@ -163,7 +170,7 @@ impl SearchPaths {
                 path.to_string_lossy().into_owned(),
                 "Cursor Agent CLI".into(),
             );
-            if probe(&path, true, &search).await.is_some() {
+            if let Ok(Some(_)) = probe(&path, true, &search).await {
                 return (Some(entry), true);
             }
             first.get_or_insert(entry);
@@ -171,18 +178,46 @@ impl SearchPaths {
         (first, false)
     }
 
+    // MCP status is read-only. Do not launch a client (even --version) on tab selection.
+    #[cfg(windows)]
+    pub(crate) async fn mcp_executable(self, command: &str, home: &Path) -> Option<PathBuf> {
+        let mut dirs = self.ordered().await;
+        dirs.push(home.join(".local/bin"));
+        if command == "grok" {
+            dirs.push(home.join(".grok/bin"));
+        }
+        for dir in dirs {
+            let exe = dir.join(format!("{command}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+            // npm's cmd shim is not a safe argv boundary for a user-owned install path.
+            if command == "codex" && dir.join("codex.cmd").is_file() {
+                let arch = std::env::consts::ARCH;
+                let npm = if arch == "aarch64" { "arm64" } else { "x64" };
+                let native = dir.join(format!("node_modules/@openai/codex/node_modules/@openai/codex-win32-{npm}/vendor/{arch}-pc-windows-msvc"));
+                for path in [native.join("bin/codex.exe"), native.join("codex/codex.exe")] {
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     #[cfg(any(test, not(windows)))]
     pub(crate) async fn resolve(self, command: &str, custom: &str) -> Option<(String, String)> {
-        self.inspect(command, custom).await.0
+        self.inspect(command, custom).await.ok()?.0
     }
 
     pub(crate) async fn inspect(
         self,
         command: &str,
         custom: &str,
-    ) -> (Option<(String, String)>, bool) {
+    ) -> Result<(Option<(String, String)>, bool), tokio::time::error::Elapsed> {
         if !KNOWN.iter().any(|entry| entry.0 == command) {
-            return (None, false);
+            return Ok((None, false));
         }
         let dirs = self.ordered().await;
         resolve_in(&dirs, command, custom).await
@@ -289,20 +324,27 @@ fn authenticated_cursor(stdout: &[u8]) -> bool {
         })
 }
 
-async fn probe(path: &Path, cursor: bool, search: &std::ffi::OsStr) -> Option<String> {
-    let mut process = tokio::process::Command::new(path);
+async fn probe(path: &Path, cursor: bool, search: &std::ffi::OsStr) -> Result<Option<String>, tokio::time::error::Elapsed> {
+    let wait = Duration::from_secs(if cursor { 8 } else { 15 });
+    probe_with_timeout(path, cursor, search, wait).await
+}
+
+async fn probe_with_timeout(path: &Path, cursor: bool, search: &std::ffi::OsStr, wait: Duration) -> Result<Option<String>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(wait, run_probe(path, cursor, search)).await
+}
+
+async fn run_probe(path: &Path, cursor: bool, search: &std::ffi::OsStr) -> Option<String> {
+    let mut process = netcatty_transport::ai_managed_agents::agent_command(path).ok()?;
     #[cfg(windows)]
     process.creation_flags(0x08000000); // CREATE_NO_WINDOW
     process.env("PATH", search);
-    let wait = if cursor {
+    if cursor {
         process
             .args(["status", "--format", "json"])
             .env_remove("CURSOR_API_KEY");
-        8
     } else {
         process.arg("--version");
-        15
-    };
+    }
     let mut child = process
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -312,37 +354,34 @@ async fn probe(path: &Path, cursor: bool, search: &std::ffi::OsStr) -> Option<St
         .ok()?;
     let stdout = child.stdout.take()?;
     let stderr = child.stderr.take()?;
-    tokio::time::timeout(Duration::from_secs(wait), async {
-        let (out, err, status) =
-            tokio::join!(first_bytes(stdout), first_bytes(stderr), child.wait());
-        let status = status.ok()?;
-        let out = out?;
-        if cursor {
-            // Cursor can return status JSON on a nonzero exit. Only retain the login flag.
-            return authenticated_cursor(&out).then(|| "Cursor Agent CLI".to_owned());
-        }
-        if !status.success() {
-            return None;
-        }
-        if out.iter().all(u8::is_ascii_whitespace) {
-            plausible(&err?)
-        } else {
-            plausible(&out)
-        }
-    })
-    .await
-    .ok()?
+    let (out, err, status) =
+        tokio::join!(first_bytes(stdout), first_bytes(stderr), child.wait());
+    let status = status.ok()?;
+    let out = out?;
+    if cursor {
+        // Cursor can return status JSON on a nonzero exit. Only retain the login flag.
+        return authenticated_cursor(&out).then(|| "Cursor Agent CLI".to_owned());
+    }
+    if !status.success() {
+        return None;
+    }
+    if out.iter().all(u8::is_ascii_whitespace) {
+        plausible(&err?)
+    } else {
+        plausible(&out)
+    }
 }
 
 async fn resolve_in(
     dirs: &[PathBuf],
     command: &str,
     custom: &str,
-) -> (Option<(String, String)>, bool) {
+) -> Result<(Option<(String, String)>, bool), tokio::time::error::Elapsed> {
     let mut installed = false;
+    let mut timeout = None;
     let mut seen = std::collections::HashSet::new();
     let Ok(search) = std::env::join_paths(dirs) else {
-        return (None, false);
+        return Ok((None, false));
     };
     for path in paths::candidates(dirs, command, custom) {
         if !path.is_file() {
@@ -356,38 +395,32 @@ async fn resolve_in(
         if command == "codebuddy" && paths::desktop_only(&real) {
             continue;
         }
-        if let Some(version) = probe(&path, command == "cursor", &search).await {
-            return (Some((path.to_string_lossy().into_owned(), version)), true);
+        match probe(&path, command == "cursor", &search).await {
+            Ok(Some(version)) => return Ok((Some((path.to_string_lossy().into_owned(), version)), true)),
+            Ok(None) => {}
+            Err(elapsed) => timeout = Some(elapsed),
         }
     }
-    (None, installed)
+    timeout.map_or(Ok((None, installed)), Err)
 }
 
-async fn scan(paths: SearchPaths) -> Vec<Found> {
+async fn scan(paths: SearchPaths, results: async_channel::Sender<(&'static str, Option<Found>)>) {
     let dirs = paths.ordered().await;
     let candidates = KNOWN.iter().map(|&(command, name, icon)| {
         let dirs = &dirs;
+        let results = &results;
         async move {
-            let (path, version) = resolve_in(dirs, command, "").await.0?;
-            let name = if workbuddy(&path) {
-                "WorkBuddy (CodeBuddy CLI)"
-            } else {
-                name
-            };
-            Some(Found {
-                command,
-                name,
-                icon,
+            // An inconclusive timeout is not evidence of removal.
+            let Ok((entry, _)) = resolve_in(dirs, command, "").await else { return };
+            let found = entry.map(|(path, version)| Found {
+                command, icon, version,
+                name: if workbuddy(&path) { "WorkBuddy (CodeBuddy CLI)" } else { name },
                 path,
-                version,
-            })
+            });
+            let _ = results.send((command, found)).await;
         }
     });
-    futures::future::join_all(candidates)
-        .await
-        .into_iter()
-        .flatten()
-        .collect()
+    futures::future::join_all(candidates).await;
 }
 
 fn reconcile(rows: &mut [Value], found: &[Found]) -> bool {
@@ -467,19 +500,26 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
     state.running = true;
     let key = dir.to_owned();
     let dirs = SearchPaths::current(cx);
-    let task = crate::tokio_bridge::TokioRuntime::handle(cx).spawn(scan(dirs));
+    let (tx, rx) = async_channel::bounded(KNOWN.len());
+    let task = crate::tokio_bridge::TokioRuntime::handle(cx).spawn(scan(dirs, tx));
     cx.spawn(async move |cx| {
-        let result = task.await;
-        let Ok(found) = result else {
-            let _ = cx.update(|cx| {
-                if let Some(scan) = cx.global_mut::<Results>().0.get_mut(&key) {
-                    scan.running = false;
+        let publish = |batch: Vec<(&str, Option<Found>)>, cx: &mut App| {
+            let completed = |name: &str| batch.iter().any(|(command, _)| *command == name);
+            let Some(scan) = cx.global_mut::<Results>().0.get_mut(&key) else { return };
+            scan.rows.retain(|row| !completed(row.command));
+            scan.rows.extend(batch.iter().filter_map(|(_, found)| found.clone()));
+            scan.rows.sort_by_key(|row| KNOWN.iter().position(|entry| entry.0 == row.command));
+            let found = scan.rows.clone();
+            // Only completed probes can invalidate their own managed row.
+            let reconcile = |rows: &mut [Value], found: &[Found]| {
+                let mut changed = false;
+                for row in rows {
+                    if row["id"].as_str().and_then(|id| id.strip_prefix("discovered_")).is_some_and(completed) {
+                        changed |= reconcile(std::slice::from_mut(row), found);
+                    }
                 }
-                cx.refresh_windows();
-            });
-            return;
-        };
-        let _ = cx.update(|cx| {
+                changed
+            };
             if let Ok(mut settings) = SettingsRuntime::open_in_dir(key.clone()) {
                 let mut preview = settings
                     .settings()
@@ -490,25 +530,42 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                     .cloned()
                     .unwrap_or_default();
                 if reconcile(&mut preview, &found) {
-                    let _ = settings.update_settings(|s| {
+                    let mut checked = Vec::new();
+                    let saved = settings.update_settings(|s| {
                         if let Some(rows) =
                             s.ai.extras
                                 .get_mut("externalAgents")
                                 .and_then(Value::as_array_mut)
                         {
-                            reconcile(rows, &found);
+                            for row in rows {
+                                if reconcile(std::slice::from_mut(row), &found) && row["commandSource"] == "auto" {
+                                    checked.push(row.clone());
+                                }
+                            }
                         }
                     });
+                    if saved.is_ok() {
+                        for row in checked {
+                            netcatty_domain::FileVaultStore::record_agent_probe(&key, &row);
+                        }
+                    }
                 }
             }
-            cx.global_mut::<Results>().0.insert(
-                key,
-                Scan {
-                    rows: found,
-                    running: false,
-                    updated: Some(Instant::now()),
-                },
-            );
+            cx.refresh_windows();
+        };
+        while let Ok(first) = rx.recv().await {
+            let mut batch = vec![first];
+            while let Ok(item) = rx.try_recv() {
+                batch.push(item);
+            }
+            let _ = cx.update(|cx| publish(batch, cx));
+        }
+        let finished = task.await.is_ok();
+        let _ = cx.update(|cx| {
+            if let Some(scan) = cx.global_mut::<Results>().0.get_mut(&key) {
+                scan.running = false;
+                scan.updated = finished.then(Instant::now);
+            }
             cx.refresh_windows();
         });
     })
@@ -536,7 +593,9 @@ fn enable(dir: &Path, agent: &Found) -> Result<String, String> {
             rows.push(row);
         })
         .map_err(|e| e.to_string())?;
-    selected.ok_or_else(|| "Assistant configuration changed.".to_owned())
+    let id = selected.ok_or_else(|| "Assistant configuration changed.".to_owned())?;
+    netcatty_domain::FileVaultStore::record_agent_probe(dir, &agent.create());
+    Ok(id)
 }
 
 pub(super) fn set_enabled(dir: &Path, id: &str, on: bool) -> Result<(), String> {
@@ -610,13 +669,13 @@ pub(super) fn section(
                 .child(
                     div()
                         .id("ai-agent-rescan")
-                        .debug_selector(|| "ai-agent-rescan".into())
                         .role(Role::Button)
                         .aria_label(labels.text("ai.chat.rescan"))
                         .text_color(t.muted_foreground.alpha(0.4))
                         .when(running, |s| s.opacity(0.5))
                         .when(!running, |s| {
-                            s.focusable()
+                            s.debug_selector(|| "ai-agent-rescan".into())
+                                .focusable()
                                 .tab_index(0)
                                 .cursor_pointer()
                                 .hover(move |s| s.text_color(t.muted_foreground.alpha(0.7)))

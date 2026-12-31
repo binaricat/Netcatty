@@ -21,13 +21,20 @@ impl SettingsWindowView {
         cx.notify();
     }
 
-    pub(in crate::chrome::settings) fn close_provider_dialog(&mut self, cx: &mut App) {
+    pub(in crate::chrome::settings) fn close_provider_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.state.sync_provider_dialog.take() else {
             return;
         };
         self.open_select_id = None;
         self.state.storage_draft = Default::default();
         UiInputRegistry::remove_prefix(self.input_owner, &format!("settings.sync.{id}."), cx);
+        if self.state.pending_provider_restore.is_some() {
+            let current = self.settings_runtime.as_ref()
+                .map(|settings| crate::runtime::cloud_connections::list(settings))
+                .unwrap_or_default();
+            crate::chrome::settings::sync_overview::reconcile_pending(&mut self.state, &id, &current);
+            self.publish_sync_overview(cx);
+        }
     }
 
     pub(in crate::chrome::settings) fn dismiss_provider_dialog(

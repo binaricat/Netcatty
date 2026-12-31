@@ -2,6 +2,37 @@
 //! snippet, release, retention, and apply-marker seeding (macOS, Linux, Windows).
 use super::*;
 
+#[test]
+fn installed_agent_uses_only_matching_local_probe() {
+    let mut raw = json!({"id":"discovered_codex","sdkBackend":"codex","enabled":true,
+        "commandSource":"manual","available":true,"cliVersion":"untrusted"});
+    let root = std::env::temp_dir();
+    raw["command"] = json!(root.join("codex"));
+    let fixture = SeedFixture::new(&[(chat::AGENTS, &json!([raw]).to_string())]);
+    let store = fixture.store();
+    let data = store.desktop.as_ref().unwrap();
+    let read = || {
+        let mut env = SettingsDiskEnvelope::default();
+        chat::seed(data.as_ref(), &mut env).unwrap();
+        env.settings.ai.extras["externalAgents"][0].clone()
+    };
+    assert_eq!(read()["available"], false);
+    raw["cliVersion"] = json!("1.2.3");
+    data.record_agent_probe(&raw);
+    assert_eq!(read()["available"], true);
+    assert_eq!(read()["command"], raw["command"]);
+    assert_eq!(read()["cliVersion"], "1.2.3");
+    for (field, value) in [("enabled", json!(false)), ("available", json!(false)), ("commandSource", json!("auto"))] {
+        let mut edited = raw.clone();
+        edited[field] = value;
+        data.db.commit(&[(chat::AGENTS, Some(json!([edited]).to_string()))]).unwrap();
+        assert!(!crate::models::settings::AiSettings::agent_available(&read()));
+    }
+    raw["command"] = json!(root.join("other"));
+    data.db.commit(&[(chat::AGENTS, Some(json!([raw]).to_string()))]).unwrap();
+    assert_eq!(read()["available"], false);
+}
+
 pub(super) struct SeedFixture(pub(super) PathBuf);
 
 impl SeedFixture {

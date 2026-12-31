@@ -50,16 +50,37 @@ pub(in crate::storage::desktop) fn initialize_fresh() -> Result<(), DomainError>
 
 #[cfg(target_os = "linux")]
 pub(in crate::storage::desktop) fn profile_key() -> Result<Zeroizing<[u8; 16]>, DomainError> {
+    std::thread::spawn(|| existing_key()?.ok_or_else(unavailable))
+        .join().map_err(|_| unavailable())?
+}
+
+#[cfg(target_os = "linux")]
+fn existing_key() -> Result<Option<Zeroizing<[u8; 16]>>, DomainError> {
     // Never select a write key by trial decryption or by the display label
     // (libsecret labels Netcatty's own item "Chromium Safe Storage").
-    std::thread::spawn(|| {
-        let mut passwords = secret_service_passwords(&[ELECTRON_NAME])?;
-        passwords.extend(kwallet_passwords()?);
-        let [password] = passwords.as_slice() else { return Err(unavailable()) };
-        Ok(derive_key(password))
-    })
-    .join()
-    .map_err(|_| unavailable())?
+    let mut passwords = secret_service_passwords(&[ELECTRON_NAME])?;
+    passwords.extend(kwallet_passwords()?);
+    match passwords.as_slice() {
+        [] => Ok(None),
+        [password] => Ok(Some(derive_key(password))),
+        _ => Err(unavailable()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::storage::desktop) fn protection_ready(fresh: bool) -> Result<bool, DomainError> {
+    use secret_service::{blocking::SecretService, EncryptionType};
+    if existing_key()?.is_some() {
+        return Ok(true);
+    }
+    // Only an unclaimed new profile can use an empty, unlocked keyring.
+    // Actual writes still repeat all first-key checks and reads require a key.
+    if !fresh {
+        return Ok(false);
+    }
+    let service = SecretService::connect(EncryptionType::Dh).map_err(|_| unavailable())?;
+    let collection = service.get_default_collection().map_err(|_| unavailable())?;
+    Ok(!collection.is_locked().map_err(|_| unavailable())?)
 }
 
 #[cfg(target_os = "linux")]
@@ -133,13 +154,13 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
             if bus.list_activatable_names().map_err(|_| unavailable())?
                 .iter().any(|candidate| candidate.as_str() == service)
             {
-                // A D-Bus service file can be installed on GNOME without a
-                // wallet ever having existed. KWallet 5/6 store their wallets
-                // under GenericDataLocation/kwalletd. Only a missing directory
-                // rules this backend out; even a dangling link is inconclusive.
+                // Listing wallets can leave an empty directory even when no
+                // wallet exists. Links, read errors and any entry are inconclusive.
                 let wallets = dirs::data_dir().ok_or_else(unavailable)?.join("kwalletd");
-                if !matches!(wallets.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-                    return Err(unavailable());
+                match wallets.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(meta) if meta.is_dir() && wallets.read_dir().is_ok_and(|mut entries| entries.next().is_none()) => {}
+                    _ => return Err(unavailable()),
                 }
             }
             continue;

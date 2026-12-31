@@ -16,6 +16,7 @@ pub(super) struct Form {
     pub host: Entity<InputState>,
     pub limit: Entity<InputState>,
     error: Option<String>,
+    pub editing: bool,
     key_dirty: bool,
     show_key: bool,
     _subscriptions: Vec<Subscription>,
@@ -68,22 +69,12 @@ impl SettingsWindowView {
         }
     }
 
-    pub(super) fn leave_search_form(&mut self, cx: &mut Context<Self>) {
-        self.flush_search_key(cx);
-        if let Some(form) = self.search_form.take() {
-            if form.key_dirty {
-                if let Some(error) = form.error {
-                    crate::chrome::overlays::toast_error(error, None);
-                }
-            }
-        }
-    }
-
-    pub(super) fn hide_search_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = self.search_form.as_mut().filter(|f| f.show_key) {
-            form.show_key = false;
-            form.key.update(cx, |key, cx| key.set_masked(true, w, cx));
-        }
+    pub(super) fn edit_search_connection(&mut self, host: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.search_form.as_mut() else { return };
+        form.editing = true;
+        let field = if host || !form.config.provider_id.requires_key() { &form.host } else { &form.key };
+        field.focus_handle(cx).focus(w, cx);
+        cx.notify();
     }
 
     pub(super) fn load_search_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,91 +125,51 @@ impl SettingsWindowView {
             cx,
         );
         let limit = input(&cfg.max_results.to_string(), "5", false, window, cx);
-        let mut subscriptions = vec![];
-        for (index, field) in [&key, &host, &limit].into_iter().enumerate() {
-            subscriptions.push(
-                cx.subscribe_in(field, window, move |v, field, event, window, cx| {
-                    let value = field.read(cx).value().to_string();
-                    let change = match (index, event) {
-                        (0, InputEvent::Change) => {
-                            if let Some(form) = v.search_form.as_mut() {
-                                form.key_dirty = true;
-                            }
-                            None
-                        }
-                        (0, InputEvent::Blur) => {
-                            v.flush_search_key(cx);
-                            None
-                        }
-                        (1, InputEvent::Change) if value.is_empty() => {
-                            let fallback = v
-                                .search_form
-                                .as_ref()
-                                .map(|f| f.config.provider_id.endpoint())
-                                .unwrap_or_default();
-                            v.save_search(Edit::Host(String::new()), cx);
-                            field.update(cx, |state, cx| {
-                                state.set_value(fallback.to_owned(), window, cx)
-                            });
-                            None
-                        }
-                        (1, InputEvent::Change) => Some(Edit::Host(value)),
-                        (2, InputEvent::Change) => {
-                            let current = v.search_form.as_ref().map(|f| f.config.max_results);
-                            match value.parse::<u8>().ok().filter(|n| (1..=20).contains(n)) {
-                                Some(n) if Some(n) != current => Some(Edit::Limit(n)),
-                                Some(_) => None,
-                                None => {
-                                    let saved = current.unwrap_or(5).to_string();
-                                    field.update(cx, |state, cx| {
-                                        state.set_value(saved, window, cx)
-                                    });
-                                    None
-                                }
-                            }
-                        }
-                        _ => None,
-                    };
-                    if let Some(edit) = change {
-                        v.save_search(edit, cx);
-                    }
-                }),
-            );
-        }
+        let subscriptions = vec![cx.subscribe(&key, |v, field, event, _| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(form) = v.search_form.as_mut().filter(|f| f.editing && f.key == field) {
+                    form.key_dirty = true;
+                }
+            }
+        }), cx.subscribe_in(&limit, window, |v, field, event, w, cx| {
+            if !matches!(event, InputEvent::Change) { return; }
+            let Some(current) = v.search_form.as_ref().map(|f| f.config.max_results) else { return; };
+            let value = field.read(cx).value().parse::<u8>();
+            match value {
+                Ok(n @ 1..=20) if n != current => { v.save_search(Edit::Limit(n), cx); }
+                Ok(n) if n == current => {}
+                _ => field.update(cx, |state, cx| state.set_value(current.to_string(), w, cx)),
+            }
+        })];
         self.search_form = Some(Form {
             config: cfg,
             key,
             host,
             limit,
             error,
+            editing: false,
             key_dirty: false,
             show_key: false,
             _subscriptions: subscriptions,
         });
     }
 
-    pub(super) fn flush_search_key(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.search_form.as_ref().filter(|form| form.key_dirty) else {
-            return;
-        };
-        let value = form.key.read(cx).value().to_string();
-        if self.save_search(Edit::Key(value), cx) {
-            self.search_form.as_mut().unwrap().key_dirty = false;
+    pub(super) fn finish_search_connection(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if save {
+            let Some(form) = self.search_form.as_ref() else { return; };
+            let host = form.host.read(cx).value().trim().to_owned();
+            let value = form.key.read(cx).value().trim().to_owned();
+            let key = (form.key_dirty && form.config.provider_id.requires_key() && self.vault_runtime.as_ref().is_some_and(|v| {
+                match store::key(v, &form.config) {
+                    Ok(old) => old.as_deref().unwrap_or_default() != value,
+                    Err(_) => !value.is_empty(),
+                }
+            })).then_some(value);
+            if (key.is_some() || host != form.config.endpoint()) && !self.save_search(Edit::Connection { host, key }, cx) { return; }
         }
-    }
-
-    pub(super) fn save_search_before_close(&mut self, cx: &App) {
-        let (Some(form), Some(settings), Some(vault)) = (
-            self.search_form.as_ref().filter(|f| f.key_dirty),
-            self.settings_runtime.as_mut(),
-            self.vault_runtime.as_ref(),
-        ) else {
-            return;
-        };
-        let value = form.key.read(cx).value().to_string();
-        if let Err(error) = store::update(settings, vault, &form.config, Edit::Key(value)) {
-            crate::chrome::overlays::toast_error(error.to_string(), None);
-        }
+        self.load_search_form(w, cx);
+        self.select_trigger("ai-search-edit", cx).focus(w, cx);
+        cx.notify();
     }
 
     fn save_search(&mut self, edit: Edit, cx: &mut Context<Self>) -> bool {
@@ -229,14 +180,6 @@ impl SettingsWindowView {
         ) else {
             return false;
         };
-        if let Edit::Key(next) = &edit {
-            // Do not rotate the key merely by tabbing through the form.
-            if store::key(v, &form.config)
-                .is_ok_and(|current| current.as_deref().unwrap_or_default() == next.trim())
-            {
-                return true;
-            }
-        }
         let limit_only = matches!(edit, Edit::Limit(_));
         match store::update(s, v, &form.config, edit) {
             Ok(config) => {
@@ -312,8 +255,20 @@ pub(super) fn render(
             ),
         ).at_setting("ai-web-search-provider", view, cx),
     ];
-    if cfg.provider_id.requires_key() {
-        rows.push(setting_row(
+    let status = if cfg.provider_id.requires_key() {
+        labels.text(if cfg.credential_slot.is_some() || cfg.sealed_api_key.is_some() {
+            "ai.providers.apiKeyConfigured"
+        } else { "ai.providers.noApiKey" })
+    } else { labels.text("ai.webSearch.apiHost.searxngDescription") };
+    rows.push(setting_row(&tokens, cfg.provider_id.label(), Some(status),
+        NcButton::new("ai-search-edit", &ui).variant(NcButtonVariant::Outline).size(NcButtonSize::Sm)
+            .track_focus(&view.select_trigger("ai-search-edit", cx))
+            .label(labels.text("common.edit"))
+            .on_click(cx.listener(|v, _, w, cx| v.edit_search_connection(false, w, cx))))
+        .into_any_element());
+    let mut fields = vec![];
+    if form.editing && cfg.provider_id.requires_key() {
+        fields.push(setting_row(
             &tokens,
             labels.text("ai.webSearch.apiKey"),
             Some(labels.text("ai.webSearch.apiKey.description")),
@@ -324,13 +279,13 @@ pub(super) fn render(
                 .child(
                     div()
                         .debug_selector(|| "ai-web-search-api-key".into())
-                        .on_mouse_down_out(cx.listener(|v, _, _, cx| v.flush_search_key(cx)))
                         .w(px(256.))
                         .child(NcInput::new(&form.key, &ui).size(NcInputSize::HostField).height(px(36.))),
                 )
                 .child(
                     div()
                         .id("ai-web-search-key-visibility")
+                        .track_focus(&view.select_trigger("ai-web-search-key-visibility", cx))
                         .debug_selector(|| "ai-web-search-key-visibility".into())
                         .size(px(26.))
                         .rounded(px(4.))
@@ -348,17 +303,11 @@ pub(super) fn render(
                             })
                             .size(px(14.)),
                         )
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            if let Some(f) = v.search_form.as_mut() {
-                                f.show_key = !f.show_key;
-                                f.key.update(cx, |key, cx| key.set_masked(!f.show_key, w, cx));
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|v, _, w, cx| v.toggle_search_key(w, cx))),
                 ),
         ).at_setting("ai-web-search-api-key", view, cx));
     }
-    rows.push(setting_row(
+    if form.editing { fields.push(setting_row(
         &tokens,
         labels.text("ai.webSearch.apiHost"),
         Some(labels.text(if cfg.provider_id == Provider::Searxng {
@@ -370,7 +319,7 @@ pub(super) fn render(
             .debug_selector(|| "ai-web-search-api-host".into())
             .w(px(256.))
             .child(NcInput::new(&form.host, &ui).size(NcInputSize::HostField).height(px(36.))),
-    ).at_setting("ai-web-search-api-host", view, cx));
+    ).at_setting("ai-web-search-api-host", view, cx)); }
     rows.push(setting_row(
         &tokens,
         labels.text("ai.webSearch.maxResults"),
@@ -397,7 +346,8 @@ pub(super) fn render(
             .child(NcInput::new(&form.limit, &ui).size(NcInputSize::HostField).height(px(36.)).text_right()),
     ).at_setting("ai-web-search-max-results", view, cx));
     if let Some(error) = &form.error {
-        rows.push(
+        let target = if form.editing { &mut fields } else { &mut rows };
+        target.push(
             div()
                 .text_xs()
                 .text_color(tokens.destructive)
@@ -411,5 +361,52 @@ pub(super) fn render(
         setting_card(&tokens, rows),
     )
     .pt(px(3.)).gap(px(12.))
+    .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+        if !e.is_held && matches!(e.keystroke.key.as_str(), "enter" | "space") && v.select_trigger("ai-search-edit", cx).is_focused(w) {
+            v.edit_search_connection(false, w, cx);
+            w.prevent_default();
+            cx.stop_propagation();
+        }
+    }))
+    .when(form.editing, |root| {
+        let close = view.select_trigger("ai-search-close", cx);
+        let cancel = view.select_trigger("ai-search-cancel", cx);
+        let save = view.select_trigger("ai-search-save", cx);
+        let eye = view.select_trigger("ai-web-search-key-visibility", cx);
+        let mut order = vec![close.clone()];
+        if cfg.provider_id.requires_key() { order.extend([form.key.focus_handle(cx), eye.clone()]); }
+        order.extend([form.host.focus_handle(cx), cancel.clone(), save.clone()]);
+        root.child(NcDialog::new("ai-search-connection", cfg.provider_id.label(), &ui)
+            .width(600.).scroll_within_viewport(24.)
+            .confirm_keyboard(&close, cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                let Some(i) = order.iter().position(|h| h.is_focused(w)) else { return; };
+                let n = order.len();
+                match e.keystroke.key.as_str() {
+                    "tab" => order[(i + if e.keystroke.modifiers.shift { n-1 } else { 1 }) % n].focus(w, cx),
+                    "enter" | "space" if !e.is_held && eye.is_focused(w) => v.toggle_search_key(w, cx),
+                    "enter" | "space" if !e.is_held && (i == 0 || i >= n-2) => v.finish_search_connection(i == n-1, w, cx),
+                    _ => return,
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }))
+            .on_close(cx.listener(|v, _, w, cx| v.finish_search_connection(false, w, cx)))
+            .child(div().flex().flex_col().children(fields))
+            .footer(div().flex().gap(px(8.))
+                .child(NcButton::new("ai-search-cancel", &ui).track_focus(&cancel).variant(NcButtonVariant::Outline)
+                    .label(labels.text("common.cancel")).on_click(cx.listener(|v, _, w, cx| v.finish_search_connection(false, w, cx))))
+                .child(NcButton::new("ai-search-save", &ui).track_focus(&save)
+                    .label(labels.text("common.save")).on_click(cx.listener(|v, _, w, cx| v.finish_search_connection(true, w, cx))))))
+    })
     .into_any_element()
+}
+
+impl SettingsWindowView {
+    fn toggle_search_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.search_form.as_mut() {
+            f.show_key = !f.show_key;
+            f.key.update(cx, |key, cx| key.set_masked(!f.show_key, w, cx));
+            cx.notify();
+        }
+    }
 }

@@ -68,11 +68,13 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.task.changed",
         "cloudSync.task.unverifiedDrive",
         "cloudSync.webdav.validation.conditionalPut",
+        "cloudSync.webdav.restoreHttps",
         "cloudSync.webdav.targetAppeared",
         "cloudSync.task.connectionChanged",
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",
         "cloudSync.task.busy",
+        "sync.autoSync.emptyVaultManual",
     ] {
         if message == key || message == m.text(key) {
             return m.text(key).to_owned();
@@ -87,6 +89,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     let code = http_code(&text);
     let has = |patterns: &[&str]| patterns.iter().any(|needle| text.contains(needle));
     let key = match code {
+        _ if message.strip_prefix("sync blocked: ")
+            == Some(netcatty_domain::storage::DesktopSync::WEBDAV_HTTP_RESTORE) =>
+            "cloudSync.webdav.restoreHttps",
         Some(409 | 412) => "cloudSync.task.changed",
         Some(401) => "cloudSync.task.credentials",
         Some(403) => "cloudSync.task.forbidden",
@@ -94,6 +99,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         Some(429) => "cloudSync.task.rateLimit",
         Some(507) => "cloudSync.task.quota",
         Some(500..=599) => "cloudSync.task.service",
+        _ if has(&["local vault is empty. use download to restore it."]) => {
+            "sync.autoSync.emptyVaultManual"
+        }
         _ if has(&["onedrive session expired"]) => "cloudSync.task.sessionExpired",
         _ if has(&["onedrive token refresh failed"]) => "cloudSync.task.refreshFailed",
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",

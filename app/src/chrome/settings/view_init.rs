@@ -104,7 +104,8 @@ impl SettingsWindowView {
                 || before.active_model_id!=after.active_model_id {
                 tab_ai::invalidate_providers(cx.entity_id());
             }
-            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig") {
+            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig")
+                && !view.search_form.as_ref().is_some_and(|f| f.editing) {
                 view.search_form=None;
             }
             if latest.settings()!=current.settings(){
@@ -170,11 +171,14 @@ impl SettingsWindowView {
             .map(crate::runtime::cloud_connections::list)
             .unwrap_or_default();
         #[cfg(test)]
-        if !saved_cloud_connections.is_empty() {
-            sync_overview::restore(&mut state, settings_runtime.as_ref(), vault_runtime.as_ref());
+        if let Some(vault) = vault_runtime.as_ref().filter(|_| !saved_cloud_connections.is_empty()) {
+            let mut restored = SettingsState::default();
+            sync_overview::restore(&mut restored, &saved_cloud_connections, vault);
+            sync_overview::merge_restored(&mut state, restored.sync_providers,
+                &saved_cloud_connections, &saved_cloud_connections);
         }
         #[cfg(not(test))]
-        let pending_sync_restore: Option<(PathBuf, VaultRuntime)> =
+        let pending_sync_restore =
             if !saved_cloud_connections.is_empty() {
                 for (id, connection) in &saved_cloud_connections {
                     if netcatty_domain::models::is_plugin_cloud_provider_id(id)
@@ -380,6 +384,8 @@ impl SettingsWindowView {
             local_backups_loaded: false,
             backup_controls: tab_sync::BackupControls::new(cx),
             ai_agent_probe_seen: 0,
+            agent_dialog: None,
+            agent_close: cx.focus_handle().tab_stop(true),
             pending_plugin_ids: Default::default(),
             titlebar_drag_pending: Rc::new(Cell::new(false)),
             system_auth_provider: crate::shell::app_lock_system_auth::default_system_auth_provider(),
@@ -489,33 +495,15 @@ impl SettingsWindowView {
         if let Some((settings_root, bg_vault)) = pending_sync_restore {
             let restore_bg = cx.background_executor().spawn(async move {
                 let mut restored = SettingsState::default();
-                if let Ok(bg_settings) = SettingsRuntime::open_in_dir(settings_root) {
-                    sync_overview::restore(&mut restored, Some(&bg_settings), Some(&bg_vault));
-                }
-                restored.sync_providers
+                sync_overview::restore(&mut restored, &saved_cloud_connections, &bg_vault);
+                (restored.sync_providers, saved_cloud_connections)
             });
             let restore_ui = cx.spawn(async move |this, cx| {
-                let providers = restore_bg.await;
+                let (providers, read) = restore_bg.await;
                 let _ = this.update(cx, |view, cx| {
-                    for restored in providers {
-                        if let Some(existing) = view
-                            .state
-                            .sync_providers
-                            .iter_mut()
-                            .find(|p| p.id == restored.id)
-                        {
-                            if !existing.connected && !existing.busy && existing.last_error.is_none()
-                            {
-                                existing.creds = restored.creds;
-                                existing.account = restored.account;
-                                existing.connected = restored.connected;
-                                existing.missing_slot = restored.missing_slot;
-                                existing.last_error = restored.last_error;
-                            }
-                        } else if restored.connected || restored.last_error.is_some() {
-                            view.state.sync_providers.push(restored);
-                        }
-                    }
+                    let Some(settings) = view.settings_runtime.as_ref().filter(|s| s.root_dir() == settings_root) else { return };
+                    let current = crate::runtime::cloud_connections::list(settings);
+                    sync_overview::merge_restored(&mut view.state, providers, &read, &current);
                     view.publish_sync_overview(cx);
                     cx.notify();
                 });
@@ -524,11 +512,10 @@ impl SettingsWindowView {
         }
         view.refresh_system_unlock_status();
         view.restore_sync_unlock();
-        view._subscriptions.push(cx.on_release(|view, cx| {
+        view._subscriptions.push(cx.on_release(|view, _| {
             SETTINGS_BG_HUBS.lock().remove(&view.input_owner);
             permission_grants::forget_sync_cooldown(view.input_owner);
             ai_privacy::forget_sync_cooldown(view.input_owner);
-            view.save_search_before_close(cx);
         }));
         view.refresh_installed_plugins(cx);
         view.credential_availability=view.vault_runtime.as_ref().and_then(|v|v.secrets().protection_available(false));

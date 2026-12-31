@@ -285,7 +285,12 @@ impl Db {
         self.0.write(options, &batch).map_err(|_| invalid())?;
         // This handle excludes Electron writers. Notify other GPUI windows only
         // after the settings batch or provider change is durable.
-        if updates.iter().any(|(key,_)| *key=="netcatty_settings_revision_v1" || key.starts_with("netcatty_provider_") || *key=="netcatty_convergent_sync_config_v2") {
+        if updates.iter().any(|(key, _)| {
+            *key == "netcatty_settings_revision_v1"
+                || key.starts_with("netcatty_provider_")
+                || *key == "netcatty_convergent_sync_config_v2"
+                || electron::AI.iter().any(|(name, _)| name == key)
+        }) {
             *modified = SystemTime::now();
         }
         Ok(())
@@ -295,6 +300,58 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires dbus-run-session and gnome-keyring-daemon"]
+    fn linux_refresh_leaves_first_key_for_the_first_write() {
+        const CHILD: &str = "NETCATTY_TEST_FRESH_KEYRING";
+        if std::env::var_os(CHILD).is_none() {
+            let home = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+            let status = std::process::Command::new("dbus-run-session")
+                .args(["--", "sh", "-ec", r#"
+                    umask 077
+                    printf fixture | gnome-keyring-daemon --unlock --components=secrets
+                    gnome-keyring-daemon --start --components=secrets
+                    exec "$1" linux_refresh_leaves_first_key --ignored
+                "#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .current_dir(&home).env_clear().env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home).env("XDG_RUNTIME_DIR", &home).env(CHILD, "1")
+                .status().unwrap();
+            fs::remove_dir_all(home).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = std::env::current_dir().unwrap().join("profile");
+        drop(Db::open_profile(&root, true).unwrap());
+        let store = Arc::new(MemorySecretStore::default());
+        let data = Desktop::mount(root.clone(), store.clone(), store).unwrap();
+        assert_eq!(data.protection_available(false), None);
+        assert_eq!(data.protection_available(true), Some(true));
+        let settings = json!({"ai":{"providers":[]}});
+        provider_fields::verify_local_restore(None, Some(&settings), &*data, |_| panic!()).unwrap();
+        assert!(data.db.key_request_pending().unwrap());
+        fs::write(root.join("Local State"), "{}").unwrap();
+        assert_eq!(data.protection_available(true), Some(false));
+        fs::remove_file(root.join("Local State")).unwrap();
+        let sealed = data.fields.seal("fixture").unwrap();
+        assert!(!data.db.key_request_pending().unwrap());
+        assert_eq!(data.protection_available(true), Some(true));
+        let payload = SyncPayload {
+            raw_settings_json: Some(json!({"ai":{"providers":[{"id":"lab","apiKey":sealed}]}})),
+            ..Default::default()
+        };
+        let path = data.write_backup(&payload, "before_restore", Default::default(), None).unwrap();
+        let vault = FileVaultStore { desktop: Some(data.clone()), device: None, root_dir: root };
+        vault.restore_with_settings(&path, None, None, || panic!(), 2, Default::default(), |_| Ok(()), |_, next| {
+            assert_eq!(next.payload.raw_settings_json, payload.raw_settings_json);
+            provider_fields::verify_local_restore(None, next.payload.raw_settings_json.as_ref(), &*data, |_| panic!())
+        }).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn first_write_can_create_a_key_but_reopening_never_replaces_it() {

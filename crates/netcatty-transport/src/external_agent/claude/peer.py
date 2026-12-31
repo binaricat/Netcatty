@@ -70,6 +70,9 @@ def send(v):
 
 print(json.dumps(sys.argv[1:]), file=wire)
 v = read()
+if mode in ("second", "mismatch", "rejected", "requests"):
+    for _ in range(2):
+        send(dict(type="system", subtype="ui_invalidate", event="ui.render", session_id="startup"))
 if mode == "initializing":
     Path("ready").touch()
 else:

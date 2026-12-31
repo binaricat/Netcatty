@@ -1831,8 +1831,7 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let stored: Arc<parking_lot::Mutex<Option<Vec<u8>>>> = Arc::new(parking_lot::Mutex::new(None));
-    let probes: Arc<parking_lot::Mutex<std::collections::HashSet<String>>> =
-        Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new()));
+    let probes = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::<String, Vec<u8>>::new()));
     let mode: Arc<parking_lot::Mutex<ServerMode>> =
         Arc::new(parking_lot::Mutex::new(ServerMode::StrictCas));
     let log: Arc<parking_lot::Mutex<Vec<RecordedReq>>> =
@@ -1898,7 +1897,10 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                 let cur_mode = *mode.lock();
                 let (status_code, status_text, etag, resp_body) = if path.starts_with("/dav/netcatty-") {
                     match method.as_str() {
-                        "GET" => (404, "Not Found", None, Vec::new()),
+                        "GET" => match probes.lock().get(&path) {
+                            Some(bytes) => (200, "OK", None, bytes.clone()),
+                            None => (404, "Not Found", None, Vec::new()),
+                        },
                         "DELETE" => {
                             probes.lock().remove(&path);
                             (204, "No Content", None, Vec::new())
@@ -1906,8 +1908,8 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
                         "PUT" => {
                             if cur_mode == ServerMode::Probe503 {
                                 (503, "Service Unavailable", None, Vec::new())
-                            } else if probes.lock().insert(path.clone()) {
-                                (201, "Created", None, Vec::new())
+                            } else if probes.lock().insert(path.clone(), body).is_none() {
+                                (200, "OK", None, Vec::new())
                             } else if cur_mode == ServerMode::IgnorePreconditions {
                                 (204, "No Content", None, Vec::new())
                             } else {
@@ -2360,6 +2362,21 @@ async fn webdav_cas_two_profiles_counterexamples_and_positive_control() {
     assert!(rt_a.webdav_review(&other_target).unwrap().is_none());
     assert!(rt_a.webdav_review(&other_account).unwrap().is_none());
     assert!(rt_a.webdav_review(provider_a.as_ref()).unwrap().is_some());
+
+    // The manual retry must re-probe the same revision, not report a conflict.
+    let error = rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), None)
+        .await.unwrap_err();
+    assert!(error.to_string().contains("conditional PUT"), "{error}");
+    assert!(rt_a.state.pending_conflict.is_none());
+    assert_eq!(target_puts(), 3);
+    *mode.lock() = ServerMode::StrictCas;
+    *stored.lock() = Some(serde_json::to_vec(&v2_replaced).unwrap());
+    assert!(rt_a.sync_profile(&mut vault_a, &mut settings_a, &mut ProfileProgress::default(), None)
+        .await.is_err());
+    assert!(rt_a.state.pending_conflict.is_some());
+    assert_eq!(target_puts(), 3);
+    assert_eq!(remote_digest().unwrap(), v2_replaced_digest);
+    *stored.lock() = Some(serde_json::to_vec(&v3_file).unwrap());
 
     // 5. 409 Conflict on production path: remote untouched and durable pause survives restart.
     *mode.lock() = ServerMode::Conflict409;

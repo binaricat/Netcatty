@@ -659,7 +659,6 @@ impl TerminalSessionEntity {
         !self.attached_popup
             && matches!(self.status, SessionStatus::Disconnected | SessionStatus::Error)
             && self.active_prompt.is_none()
-            && self.auto_reconnect_notice.is_none()
             && self.file_upload.is_none()
             && self.zmodem_overwrite.is_none()
             && self.script_banner.is_none()

@@ -364,6 +364,23 @@ fn remote_desktop_helpers_sanitization_rdp_file_progress_and_formatting() {
     assert!(!err.contains("SECRET_TOKEN_XYZ"));
     assert!(err.contains("local remote-desktop proxy"));
 
+    let messages = netcatty_ui::i18n::Messages::for_locale("en");
+    for (raw, expected) in [
+        ("protocol error: RDP Windows TLS: 不受信任 (os error -2146762487)", "root"),
+        ("protocol error: RDP Windows TLS: mismatch (os error -2146762481)", "hostname"),
+        ("authentication failed: RDP logon failed", "NLA"),
+    ] {
+        let shown = super::desktop_error_hint(raw.into(), &messages);
+        assert!(shown.contains(expected) && shown.ends_with(raw));
+    }
+    for raw in [
+        "protocol error: RDP Windows TLS: expired (os error -2146762495)",
+        "protocol error: VNC (os error -2146762487)",
+        "authentication failed: Incorrect RDP password",
+    ] {
+        assert_eq!(super::desktop_error_hint(raw.into(), &messages), raw);
+    }
+
     // .rdp file strips CR/LF injection & never embeds password
     // Progress steps
     assert_eq!(resolve_progress_step_index("Establishing SSH Bastion tunnel", false, true), 0);

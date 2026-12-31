@@ -329,7 +329,8 @@ pub(in crate::chrome::vault) struct VaultLiveMarkdownEditor {
     pub(super) tokens: UiTokens,
     pub(super) readonly: bool,
     pub(super) font_size_px: f32,
-    scroll_inset: Pixels,
+    scroll_top: Pixels,
+    scroll_bottom: Pixels,
     pub(super) code_font_size_px: f32,
     pub(super) code_font_family: SharedString,
     pub(super) on_change: Option<LiveTextCallback>,
@@ -347,7 +348,8 @@ impl VaultLiveMarkdownEditor {
             tokens: *tokens,
             readonly: false,
             font_size_px: 14.0,
-            scroll_inset: px(0.),
+            scroll_top: px(0.),
+            scroll_bottom: px(0.),
             code_font_size_px: VaultLiveCodeEditor::DEFAULT_FONT_SIZE_PX,
             code_font_family: MONO_FONT_FAMILY.into(),
             on_change: None,
@@ -364,8 +366,9 @@ impl VaultLiveMarkdownEditor {
         self
     }
 
-    pub(in crate::chrome::vault) fn scroll_inset(mut self, inset: Pixels) -> Self {
-        self.scroll_inset = inset;
+    pub(in crate::chrome::vault) fn scroll_insets(mut self, top: Pixels, bottom: Pixels) -> Self {
+        self.scroll_top = top;
+        self.scroll_bottom = bottom;
         self
     }
 
@@ -426,7 +429,8 @@ impl RenderOnce for VaultLiveMarkdownEditor {
         )
         // Transfer the disappearing header's height to the scrollable content.
         // This keeps the text under the pointer and the scroll range unchanged.
-        .pt(self.scroll_inset)
+        .pt(self.scroll_top)
+        .pb(self.scroll_bottom)
     }
 }
 
@@ -614,4 +618,3 @@ impl RenderOnce for VaultBorderlessTitleInput {
 // ---------------------------------------------------------------------------
 // Known Hosts State & Actions
 // ---------------------------------------------------------------------------
-

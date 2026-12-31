@@ -280,7 +280,7 @@ impl X11ClientStatePtr {
             return;
         };
         let mut state = client.0.borrow_mut();
-        if state.composing || state.ximc.is_none() {
+        if state.composing || !state.xim_ready() {
             return;
         }
 
@@ -491,13 +491,6 @@ impl X11Connection {
 
         let xcb_connection = Rc::new(xcb_connection);
 
-        let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
-        let xim_handler = if ximc.is_some() {
-            Some(XimHandler::new())
-        } else {
-            None
-        };
-
         let background_executor = common.borrow().background_executor.clone();
         let connection = X11Connection(X11Client(Rc::new_cyclic(|this| {
             RefCell::new(X11ClientState {
@@ -534,8 +527,8 @@ impl X11Connection {
                 keyboard_focused_window: None,
                 xkb: xkb_state,
                 keyboard_layout,
-                ximc,
-                xim_handler,
+                ximc: None,
+                xim_handler: None,
 
                 compose_state,
                 pre_edit_text: None,
@@ -576,6 +569,20 @@ impl X11Client {
     ) -> anyhow::Result<()> {
         let this = self.0.borrow().this.clone();
         let xcb_connection = self.0.borrow().xcb_connection.clone();
+
+        // Netcatty: subscribe before discovery so a desktop IM starting concurrently
+        // cannot register between the first lookup and the subscription.
+        if std::env::var_os("XMODIFIERS").is_some() {
+            let mut state = self.0.borrow_mut();
+            let root = xcb_connection.setup().roots[state.x_root_index].root;
+            xcb_connection
+                .change_window_attributes(
+                    root,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )
+                .log_err();
+            state.connect_xim().log_err();
+        }
 
         // Safety: Safe if xcb::Connection always returns a valid fd
         let fd = unsafe { FdWrapper::new(Rc::clone(&xcb_connection)) };
@@ -821,7 +828,8 @@ impl X11Client {
 
     pub fn enable_ime(&self) {
         let mut state = self.0.borrow_mut();
-        if !state.has_xim() {
+        // Focus can arrive before XIM_OPEN. The handshake creates the first IC.
+        if !state.xim_ready() {
             return;
         }
 
@@ -866,6 +874,9 @@ impl X11Client {
     pub fn reset_ime(&self) {
         let mut state = self.0.borrow_mut();
         state.composing = false;
+        if !state.xim_ready() {
+            return;
+        }
         if let Some(mut ximc) = state.ximc.take() {
             if let Some(xim_handler) = state.xim_handler.as_ref() {
                 ximc.reset_ic(xim_handler.im_id, xim_handler.ic_id).ok();
@@ -1058,6 +1069,14 @@ impl X11Client {
                     .log_err();
             }
             Event::PropertyNotify(event) => {
+                let mut state = self.0.borrow_mut();
+                if event.window == state.xcb_connection.setup().roots[state.x_root_index].root {
+                    if event.atom == state.atoms.XIM_SERVERS && !state.has_xim() {
+                        state.connect_xim().log_err();
+                    }
+                    return Some(());
+                }
+                drop(state);
                 let window = self.get_window(event.window)?;
                 window
                     .property_notify(event)
@@ -1968,8 +1987,34 @@ impl X11Client {
 }
 
 impl X11ClientState {
+    fn connect_xim(&mut self) -> anyhow::Result<()> {
+        let modifiers = std::env::var("XMODIFIERS").unwrap_or_default();
+        let Some(name) = modifiers.strip_prefix("@im=") else {
+            return Ok(());
+        };
+        // zed-xim allocates a client window even on failed discovery. Ignore
+        // unrelated registrations and stale entries without a selection owner.
+        let conn = &self.xcb_connection;
+        let server = conn
+            .intern_atom(true, format!("@server={name}").as_bytes())?
+            .reply()?
+            .atom;
+        if server == x11rb::NONE || conn.get_selection_owner(server)?.reply()?.owner == x11rb::NONE {
+            return Ok(());
+        }
+        let ximc = X11rbClient::init(Rc::clone(conn), self.x_root_index, Some(name))?;
+        let mut handler = XimHandler::new();
+        handler.window = self.keyboard_focused_window.unwrap_or_default();
+        self.restore_xim(ximc, handler);
+        Ok(())
+    }
+
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
+    }
+
+    fn xim_ready(&self) -> bool {
+        self.xim_handler.as_ref().is_some_and(|handler| handler.connected)
     }
 
     fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {

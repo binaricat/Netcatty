@@ -282,6 +282,7 @@ pub(super) fn render_disconnected_overlay<V: 'static>(
         Some(rd_messages.text("remoteDesktop.auth.cancelled").to_string())
     } else {
         sanitize_remote_desktop_error(last_error)
+            .map(|error| desktop_error_hint(error, &rd_messages))
     };
     let has_error = display_error.is_some();
     // Keep the actions inside a 90% card on split panes. Longer translations

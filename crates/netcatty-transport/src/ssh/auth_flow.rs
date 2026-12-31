@@ -102,6 +102,16 @@ pub(super) async fn authenticate_session<'a>(
     let mut last_error: Option<String> = None;
 
     let mut factor = NextAuthFactor::default();
+    // Log the request, not the vault label or an inferred reason for rejection.
+    let key_attempt = |source: &str, algorithm: Algorithm| {
+        if !matches!(algorithm, Algorithm::Other(_)) {
+            emit_connection_progress(
+                events_tx, hop_num, total_hops, hop_label, hop_addr,
+                ConnectionStage::AuthAttempt,
+                Some(format!("{source} publickey ({algorithm})")),
+            );
+        }
+    };
     // RFC 4252: probe `"none"` first to support passwordless embedded devices and
     // observe server-advertised authentication methods (`11b2-196`).
     emit_connection_progress(
@@ -150,6 +160,7 @@ pub(super) async fn authenticate_session<'a>(
                         key_mat,
                         events_tx,
                         &mut factor,
+                        |alg| key_attempt("configured", alg),
                     )
                     .await
                     {
@@ -206,6 +217,7 @@ pub(super) async fn authenticate_session<'a>(
                     &key_mat,
                     events_tx,
                     &mut factor,
+                    |alg| key_attempt("default file", alg),
                 )
                 .await
                 {
@@ -293,11 +305,11 @@ pub(super) async fn authenticate_session<'a>(
                     ConnectionStage::AuthAttempt,
                     Some("agent".to_string()),
                 );
-                match try_auth_ssh_agent(handle, config, events_tx, &mut factor).await {
+                match try_auth_ssh_agent(handle, config, events_tx, &mut factor, |alg| key_attempt("agent", alg)).await {
                     Ok(true) => return Ok(Cow::Borrowed(config)),
                     Ok(false) => {
                         last_error = Some(
-                            "SSH agent authentication failed (no matching or loaded keys)".into(),
+                            "SSH agent authentication failed".into(),
                         );
                     }
                     Err(TransportError::Cancelled) => return Err(TransportError::Cancelled),
@@ -376,6 +388,7 @@ pub(super) async fn authenticate_session<'a>(
                                     &material,
                                     events_tx,
                                     &mut factor,
+                                    |alg| key_attempt("interactive", alg),
                                 )
                                 .await?
                             }
@@ -523,6 +536,7 @@ pub(super) async fn authenticate_session<'a>(
                         key_mat,
                         events_tx,
                         &mut factor,
+                        |alg| key_attempt("additional factor", alg),
                     )
                     .await?
                     {
@@ -532,7 +546,7 @@ pub(super) async fn authenticate_session<'a>(
                     }
                 }
                 if active_cfg.use_ssh_agent
-                    && try_auth_ssh_agent(handle, active_cfg, events_tx, &mut factor).await?
+                    && try_auth_ssh_agent(handle, active_cfg, events_tx, &mut factor, |alg| key_attempt("agent", alg)).await?
                 {
                     return Ok(interactive_config
                         .map(Cow::Owned)
@@ -560,6 +574,7 @@ pub(super) async fn try_auth_key_material(
     key_mat: &SshKeyMaterial,
     events_tx: &async_channel::Sender<TransportEvent>,
     factor: &mut NextAuthFactor,
+    on_attempt: impl FnOnce(Algorithm),
 ) -> Result<bool, TransportError> {
     let pem_text = if let Some(ref pem) = key_mat.private_key_pem {
         Zeroizing::new(pem.clone())
@@ -744,6 +759,7 @@ pub(super) async fn try_auth_key_material(
     }
 
     let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+    on_attempt(key_with_hash.algorithm());
     let res = handle
         .authenticate_publickey(username.to_string(), key_with_hash)
         .await
@@ -912,6 +928,7 @@ pub(super) async fn try_auth_ssh_agent(
     config: &SshConnectConfig,
     events_tx: &async_channel::Sender<TransportEvent>,
     factor:&mut NextAuthFactor,
+    on_attempt: impl Fn(Algorithm),
 ) -> Result<bool, TransportError> {
     #[cfg(any(unix,windows))]
     {
@@ -978,7 +995,13 @@ pub(super) async fn try_auth_ssh_agent(
             };
             use russh::keys::agent::AgentIdentity;
             let res = match identity {
-                AgentIdentity::PublicKey{..} => handle.authenticate_publickey_with(username, pubkey, hash_alg, proxy.client_mut()).await,
+                AgentIdentity::PublicKey{..} => {
+                    on_attempt(match pubkey.algorithm() {
+                        Algorithm::Rsa { .. } => Algorithm::Rsa { hash: hash_alg },
+                        other => other,
+                    });
+                    handle.authenticate_publickey_with(username, pubkey, hash_alg, proxy.client_mut()).await
+                }
                 AgentIdentity::Certificate{certificate,..} => handle.authenticate_certificate_with(username, certificate, hash_alg, proxy.client_mut()).await,
             };
             if let Some(fido_err) = proxy.take_error() {

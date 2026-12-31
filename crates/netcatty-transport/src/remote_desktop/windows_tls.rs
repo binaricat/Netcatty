@@ -1,4 +1,4 @@
-//! Per-host Schannel compatibility for older RDP servers. TLS 1.2+ only.
+//! Schannel compatibility for older NLA servers. TLS 1.2+ only.
 //! Windows must validate the chain and name before Netcatty's fingerprint check.
 use super::{TransportError, legacy_tls};
 use tokio::io::{AsyncRead, AsyncWrite};

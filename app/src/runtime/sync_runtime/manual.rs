@@ -77,7 +77,7 @@ pub(crate) struct ReviewSnapshot {
 impl ReviewSnapshot {
     pub(super) fn probe_pause(&self, condition: Option<&WebDavCondition>) -> Option<&history::WebDavReview> {
         self.review.as_ref().filter(|pause| {
-            pause.failed_create_probe() && self.condition.as_ref() == condition
+            self.condition.as_ref() == condition && (pause.failed_create_probe() || condition.is_some_and(|c| pause.retryable(c)))
         })
     }
 }
@@ -320,9 +320,10 @@ impl SyncRuntime {
             file.is_some(),
         );
         let snapshot = self.review_snapshot.as_ref();
-        let retry = snapshot.filter(|_| matches!(choice, ManualChoice::Sync)
-            && file.is_none() && condition.as_ref().is_some_and(WebDavCondition::is_create))
-            .and_then(|s| s.probe_pause(condition.as_ref())).cloned();
+        let retry = snapshot.filter(|_| !matches!(choice, ManualChoice::AutomaticWebDav))
+            .and_then(|s| s.probe_pause(condition.as_ref()))
+            .filter(|pause| condition.as_ref().is_some_and(|c| c.is_create() == file.is_none() && pause.retryable(c)))
+            .cloned();
         let review = snapshot.filter(|_| retry.is_none()).and_then(|s| s.review.clone());
         if self.gist_restore_pending && matches!(choice, ManualChoice::Sync) {
             if let (Some(remote), Some(file)) = (&remote, &file) {
@@ -374,7 +375,7 @@ impl SyncRuntime {
                     payload: None,
                     version: meta.version,
                     resource_id: None,
-                    reviewed: None,
+                    reviewed: retry,
                     download: None,
                 });
             }
@@ -463,7 +464,7 @@ impl SyncRuntime {
         }
         if action == CloudSyncConflictAction::DownloadRemote {
             let record = id == "webdav" || remote_version != last_provider_version;
-            return ManualResult::reviewed_download(provider, file, remote, apply, review, record);
+            return ManualResult::reviewed_download(provider, file, remote, apply, review.or(retry), record);
         }
         let previous_hash = self.state.last_content_hash.clone();
         let previous_version = self.state.local_version;
@@ -484,7 +485,7 @@ impl SyncRuntime {
                 self.state.last_content_hash = previous_hash;
                 self.state.local_version = previous_version;
                 let record = id == "webdav" || apply.as_ref().is_some_and(|payload| payload != local);
-                ManualResult::reviewed_download(provider, file, remote, apply, review, record)
+                ManualResult::reviewed_download(provider, file, remote, apply, review.or(retry), record)
             }
             Ok(sent) => {
                 if sent.pushed && seed {
@@ -525,7 +526,7 @@ impl SyncRuntime {
                         remote_version.unwrap_or(sent.version)
                     },
                     resource_id: sent.resource_id,
-                    reviewed: review,
+                    reviewed: if sent.pushed { review } else { review.or(retry) },
                     download: None,
                 })
             }
