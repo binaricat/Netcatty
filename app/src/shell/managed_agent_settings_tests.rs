@@ -489,3 +489,55 @@ esac"#);
     assert_eq!(status(&ui),"Not found");
     assert_eq!(saved(dir.path())[0]["available"],false);
 }
+
+#[cfg(target_os = "macos")]
+#[::core::prelude::v1::test]
+fn attached_first_probe_then_default_survives_restart() {
+    use netcatty_domain::FileVaultStore;
+    const PROFILE: &str = "NETCATTY_AGENT_DEFAULT_FIXTURE";
+    let Some(path) = std::env::var_os(PROFILE) else {
+        // An attached desktop belongs to one process. Reopen the same LevelDB in a fresh one.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("fixture-only"), b"Netcatty").unwrap();
+        for phase in ["select", "restart"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("attached_first_probe_then_default_survives_restart")
+                .env(PROFILE, &root).env("NETCATTY_AGENT_PHASE", phase)
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),
+                "{phase}: {stdout} {}", String::from_utf8_lossy(&output.stderr));
+        }
+        return;
+    };
+    let root = Path::new(&path);
+    let first = std::env::var("NETCATTY_AGENT_PHASE").unwrap() == "select";
+    FileVaultStore::connect_update_fixture(root, root, first.then_some(&[])).unwrap();
+    let open = || SettingsRuntime::open_in_dir(root.into()).unwrap();
+    if first {
+        let bin = root.join("isolated-agent-bin");
+        std::fs::create_dir(&bin).unwrap();
+        write_cli(&bin.join("codex"), r#"[ "$1" = "--version" ] && echo 'codex-cli 0.137.0'"#);
+        let (mut ui, view) = agents_ui(root);
+        settle(&mut ui, &view);
+        assert_eq!(saved(root)[0]["id"], "discovered_codex");
+        let mut stale = open();
+        scroll_click(&mut ui, "ai-default-agent");
+        super::ui_test_support::click(&mut ui, "ai-default-agent-popover-option-1");
+        assert_eq!(view.read_with(&ui, |v, _| v.state.ai_default_agent.clone()), "discovered_codex");
+        assert_eq!(open().settings().ai.extras["defaultAgentId"], "discovered_codex");
+        assert!(stale.save_window_form(|s| {
+            s.ai.extras.insert("defaultAgentId".into(), "catty".into());
+        }).is_err());
+        open().update_settings(|s| {
+            s.ai.extras.get_mut("externalAgents").unwrap()[0]["name"] = "Other window".into();
+        }).unwrap();
+        ui.update(|_, cx| view.update(cx, |v, cx| {
+            v.state.ai_auto_llm_title = !v.state.ai_auto_llm_title;
+            v.persist_settings(cx);
+        }));
+    }
+    assert_eq!(saved(root)[0]["name"], "Other window");
+    assert_eq!(open().settings().ai.extras.get("defaultAgentId").and_then(serde_json::Value::as_str), Some("discovered_codex"));
+}
