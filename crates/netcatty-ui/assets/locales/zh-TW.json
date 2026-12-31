@@ -892,6 +892,7 @@
   "ai.mcpServers.save": "儲存伺服器",
   "ai.mcpServers.missingName": "請輸入伺服器名稱。",
   "ai.mcpServers.missingCommand": "請輸入啟動 stdio MCP 伺服器的命令。",
+  "ai.mcpServers.invalidArgs": "請補上參數中未閉合的引號。",
   "ai.mcpServers.missingUrl": "請輸入 HTTP MCP 伺服器的端點 URL。",
   "ai.mcpServers.empty": "尚未設定外部 MCP 伺服器。新增 stdio 或 HTTP MCP 伺服器可擴充 Agent 工具。",
   "ai.toolAccess.title": "工具介接",

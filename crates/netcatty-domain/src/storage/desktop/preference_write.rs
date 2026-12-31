@@ -201,6 +201,11 @@ impl FileVaultStore {
         if before.settings.external_mcp_enabled != after.settings.external_mcp_enabled {
             updates.insert(chat::MCP_ENABLED.into(), Some(after.settings.external_mcp_enabled.to_string()));
         }
+        // Local launch commands must never be applied by sync or backup restore.
+        let servers = after.settings.ai.extras.get("mcpServers");
+        if servers != before.settings.ai.extras.get("mcpServers") {
+            updates.insert(chat::MCP_SERVERS.into(), servers.map(Value::to_string));
+        }
         let sync = |env: &SettingsDiskEnvelope| env.settings.extras.get("syncPrefs").cloned().unwrap_or_default();
         sync_handoff::DesktopSync(data.clone()).edit_prefs(&sync(before), &sync(after), &mut updates)?;
         updates.insert("netcatty_settings_revision_v1".into(), Some(after.revision.to_string()));

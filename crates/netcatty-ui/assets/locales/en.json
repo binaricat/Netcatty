@@ -892,6 +892,7 @@
   "ai.mcpServers.save": "Save Server",
   "ai.mcpServers.missingName": "Server name is required.",
   "ai.mcpServers.missingCommand": "Stdio MCP server requires a command.",
+  "ai.mcpServers.invalidArgs": "Close the unmatched quote in the arguments.",
   "ai.mcpServers.missingUrl": "HTTP MCP server requires an endpoint URL.",
   "ai.mcpServers.empty": "No external MCP servers configured. Add a stdio or HTTP MCP server to extend agent tools.",
   "ai.toolAccess.title": "Tool Access",

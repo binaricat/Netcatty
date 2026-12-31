@@ -29,7 +29,7 @@ pub(super) fn open_mcp_editor(
         );
         let _ = UiInputRegistry::ensure(
             "settings.ai.mcp.args",
-            &m.args,
+            &netcatty_domain::shell_args::format(&m.args),
             "-y @modelcontextprotocol/server-filesystem /tmp",
             window,
             &mut *cx,
@@ -290,9 +290,7 @@ pub(super) fn render_tools_subtab(
                                         UiInputRegistry::value(input_owner, "settings.ai.mcp.command", &*cx)
                                             .trim()
                                             .to_string();
-                                    let args = UiInputRegistry::value(input_owner, "settings.ai.mcp.args", &*cx)
-                                        .trim()
-                                        .to_string();
+                                    let args = UiInputRegistry::value(input_owner, "settings.ai.mcp.args", &*cx);
                                     let url = UiInputRegistry::value(input_owner, "settings.ai.mcp.url", &*cx)
                                         .trim()
                                         .to_string();
@@ -318,6 +316,16 @@ pub(super) fn render_tools_subtab(
                                         cx.notify();
                                         return;
                                     }
+                                    let args = if transport == McpServerTransport::Stdio {
+                                        let Some(argv) = netcatty_domain::shell_args::parse_balanced(&args) else {
+                                            this.state.ai_mcp_editor_error = Some(messages.text("ai.mcpServers.invalidArgs").to_string());
+                                            cx.notify();
+                                            return;
+                                        };
+                                        argv
+                                    } else {
+                                        Vec::new()
+                                    };
                                     if let Some(edit_id) = this.state.ai_mcp_editing_id.clone() {
                                         if let Some(existing) = this
                                             .state
@@ -384,20 +392,10 @@ pub(super) fn render_tools_subtab(
                 .enumerate()
                 .map(|(idx, srv)| {
                     let srv_clone = srv.clone();
-                    let detail = match srv.transport {
-                        McpServerTransport::Stdio => {
-                            if srv.args.is_empty() {
-                                format!("stdio · {}", srv.command)
-                            } else {
-                                format!("stdio · {} {}", srv.command, srv.args)
-                            }
-                        }
-                        McpServerTransport::Http => format!("http · {}", srv.url),
-                    };
                     setting_row(
                         &tokens,
                         srv.name.clone(),
-                        Some(&detail),
+                        None,
                         div()
                             .flex()
                             .flex_row()

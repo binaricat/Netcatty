@@ -9,6 +9,7 @@ pub(super) const MCP_ENABLED: &str = "netcatty_ai_external_mcp_enabled_v1";
 pub(super) const HTTP_ENABLED: &str = "netcatty_ai_external_mcp_http_enabled_v1";
 pub(super) const HTTP_CUSTOM: &str = "netcatty_ai_external_mcp_http_allow_custom_bind_v1";
 pub(super) const AGENTS: &str = "netcatty_ai_external_agents_v1";
+pub(super) const MCP_SERVERS: &str = "netcatty_ai_mcp_servers_v1";
 pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyReselect", "netcatty_catty_reselect_v1"),
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
@@ -130,6 +131,9 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         initial.local_ui.insert(CLIENT_PROFILE.into(), id.into());
     }
     let ai = &mut initial.settings.ai;
+    if let Some(rows) = db.json::<Vec<Value>>(MCP_SERVERS)? {
+        ai.extras.insert("mcpServers".into(), Value::Array(rows));
+    }
     for (field, key) in RESELECT {
         if db.flag(key)? == Some(true) {
             initial.local_ui.insert(field.into(), true.into());
