@@ -1277,6 +1277,12 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     bubble_bounds(&mut ui);
     wheel(&mut ui,400.);
     let button = await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom"));
+    let row = ui.debug_bounds("ai-message-row-106").unwrap();
+    let viewport = ui.debug_bounds("ai-messages-scroll").unwrap();
+    for control in [button, ui.debug_bounds("ai-jump-toggle").unwrap()] {
+        assert!(control.left() >= row.right() && control.right() <= viewport.right(),
+            "transcript navigation overlaps the reading column: {control:?} vs {row:?}");
+    }
     let center = button.center();
     let drag = |ui: &mut VisualTestContext, start| {
         let end = center + point(px(70.), px(0.));
