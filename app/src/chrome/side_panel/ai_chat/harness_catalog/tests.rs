@@ -68,7 +68,9 @@ fn harness_catalog_previous_success_is_scoped_and_expires_at_twelve_hours() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(CACHE);
     let now = TTL * 3;
-    let entry = Entry { fetched_at: now, models: vec!["gpt-6.2-sol".into()] };
+    let entry = Entry { fetched_at: now, models: vec![
+        "default".into(), "sonnet[1m]".into(), "opus[1m]".into(), "haiku".into(),
+    ] };
     save(&file, "first", &entry).unwrap();
     assert!(load(&file, "other").is_none());
     let cached = load(&file, "first").unwrap();
@@ -77,6 +79,8 @@ fn harness_catalog_previous_success_is_scoped_and_expires_at_twelve_hours() {
     assert!(!cached.fresh(now - 1));
     assert!(!valid(&[]));
     assert!(!valid(&["unexpected message".into()]));
+    assert!(!valid(&["[1m]".into()]));
+    assert!(!valid(&["sonnet[other]".into()]));
     assert!(valid(&["opencode-go/qwen4-max".into()]));
     assert_eq!(load(&file, "first").unwrap().models, entry.models);
 }

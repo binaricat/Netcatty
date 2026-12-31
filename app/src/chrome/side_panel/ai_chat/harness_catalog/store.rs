@@ -23,9 +23,16 @@ impl Entry {
 }
 
 pub(super) fn valid(rows: &[String]) -> bool {
-    !rows.is_empty() && rows.len() <= 800 && rows.iter().all(|id|
-        !id.is_empty() && id.len() <= 256 && !id.starts_with('-')
-        && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-/:".contains(&c)))
+    !rows.is_empty()
+        && rows.len() <= 800
+        && rows.iter().all(|id| {
+            // Claude Code advertises long-context aliases such as sonnet[1m].
+            let base = id.strip_suffix("[1m]").unwrap_or(id);
+            !base.is_empty()
+                && id.len() <= 256
+                && !base.starts_with('-')
+                && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-/:".contains(&c))
+        })
 }
 
 fn read<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
