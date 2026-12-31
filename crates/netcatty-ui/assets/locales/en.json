@@ -4266,7 +4266,7 @@
   "sync.autoSync.emptyVaultConflict.restore": "Restore from Cloud",
   "sync.autoSync.emptyVaultConflict.restoreDesc": "Recommended — recover your hosts, keys, and snippets from the cloud backup",
   "sync.autoSync.emptyVaultConflict.title": "Empty Vault Detected",
-  "sync.autoSync.emptyVaultManual": "Cannot sync: the local vault is empty. Restore from a local backup or enable Force Push in the sync panel first.",
+  "sync.autoSync.emptyVaultManual": "Your local vault is empty. Download a cloud backup or add data before syncing.",
   "sync.autoSync.failedTitle": "Sync failed",
   "sync.autoSync.inspectFailedMessage": "Could not reach the cloud to check for changes. Auto-sync will retry when data changes or the app is restarted.",
   "sync.autoSync.inspectFailedTitle": "Sync paused",

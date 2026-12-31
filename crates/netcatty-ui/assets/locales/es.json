@@ -4266,7 +4266,7 @@
   "sync.autoSync.emptyVaultConflict.restore": "Restaurar desde la nube",
   "sync.autoSync.emptyVaultConflict.restoreDesc": "Recomendado: recupera tus hosts, claves y fragmentos de la copia de seguridad en la nube",
   "sync.autoSync.emptyVaultConflict.title": "Se detectó un vault vacío",
-  "sync.autoSync.emptyVaultManual": "No se puede sincronizar: el vault local está vacío. Restaura desde una copia de seguridad local o activa primero el push forzado en el panel de sincronización.",
+  "sync.autoSync.emptyVaultManual": "La bóveda local está vacía. Descarga una copia de seguridad de la nube o añade datos antes de sincronizar.",
   "sync.autoSync.failedTitle": "La sincronización falló",
   "sync.autoSync.inspectFailedMessage": "No se pudo contactar la nube para buscar cambios. La sincronización automática reintentará cuando los datos cambien o la aplicación se reinicie.",
   "sync.autoSync.inspectFailedTitle": "Sincronización en pausa",
