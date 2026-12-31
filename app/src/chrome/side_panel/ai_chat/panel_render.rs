@@ -291,7 +291,7 @@ pub(crate) fn render_terminal_chat(
                 },
                 show_scope_tabs: true,
                 global_content:state.history_scope_global.then(||global_manager::render(rt_arc.clone(),state,&composer_key,&sessions_snapshot,dispatch.clone(),&ui,window,cx)),
-                rename_editor: (!state.history_scope_global).then(||history_rename::editor(rt_arc.clone(), &composer_key, &ui, window, cx)).flatten(),
+                rename_editor: (!state.history_scope_global).then(||history_rename::editor(rt_arc.clone(), &composer_key, search_input.focus_handle(cx), &ui, window, cx)).flatten(),
                 labels,
                 status: if searching {
                     Some((labels.text("ai.chat.searchingSessions"), true))

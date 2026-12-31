@@ -517,7 +517,7 @@ pub(in crate::chrome::side_panel::ai_chat) fn render(
                     .map(|tab| Action::Focus(id.clone(), tab))
                     .unwrap_or_else(|| Action::Open(id.clone()));
                 let edit = if list_renaming.as_deref() == Some(id.as_str()) {
-                    history_rename::editor(list_panel.clone(), &rename_key, &t, w, cx)
+                    history_rename::editor(list_panel.clone(), &rename_key, input.focus_handle(cx), &t, w, cx)
                         .and_then(|(row_id, e)| (row_id.as_ref() == id).then_some(e))
                 } else {
                     None
