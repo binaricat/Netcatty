@@ -123,9 +123,9 @@ impl SettingsWindowView {
         let m = crate::chrome::i18n::Messages::current(cx);
         let items = choices.iter().map(|topic| NcSegmentItem::new(topic.id(), topic.label(m))).collect();
         let ui = to_ui_tokens(&self.tokens(cx));
-        Some(div().w_full().flex_shrink_0().px(px(24.)).pt(px(16.)).child(
+        Some(div().w_full().flex().flex_shrink_0().px(px(24.)).pt(px(16.)).child(
             NcSegmentedControl::new("settings-topics", items, selected.id(), &ui)
-                .tabs_layout().track(ui.muted)
+                .tabs_layout().full_width(false).track(ui.muted)
                 .on_select(sections::view_value_cb(cx, move |view, id: SharedString, _, cx| {
                     if let Some(topic) = choices.iter().find(|item| item.id() == id.as_ref()) {
                         view.select_topic(*topic, cx);
