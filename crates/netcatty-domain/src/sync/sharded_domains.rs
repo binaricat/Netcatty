@@ -385,13 +385,27 @@ pub fn build_sharded_publish_plan_with_orphans(
                 .map(|s| s.retired_objects.clone())
                 .unwrap_or_default();
             // Fold in any unpublished uploads or discovered orphan sibling keys that are not
-            // currently active. Exclude `remote_state.manifest_key` here: if the manifest turns
-            // out unchanged it stays live and must never be retired/GC'd; if the manifest changes,
-            // the branch below explicitly retires `old_manifest` with `now_ms`.
-            let prior_manifest_key = remote_state.and_then(|s| s.manifest_key.as_deref());
+            // currently active and were not live in `remote_state`. Excluding every previously
+            // live key (manifest, config, and known blobs) guarantees that:
+            // 1. A still-live manifest is never retired/GC'd.
+            // 2. Any formerly live config/blob/manifest superseded by this write starts a fresh
+            //    7-day grace period at `now_ms`, rather than inheriting a stale timestamp from an
+            //    unacknowledged initial upload.
+            let mut previously_live_keys: BTreeSet<&str> = BTreeSet::new();
+            if let Some(prev) = remote_state {
+                if let Some(k) = prev.manifest_key.as_deref() {
+                    previously_live_keys.insert(k);
+                }
+                if let Some(k) = prev.config_key.as_deref() {
+                    previously_live_keys.insert(k);
+                }
+                for k in prev.known_blobs.values() {
+                    previously_live_keys.insert(k.as_str());
+                }
+            }
             for (orphan_key, discovered_at) in extra_retired_objects {
                 if !active_keys.contains(orphan_key)
-                    && prior_manifest_key != Some(orphan_key.as_str())
+                    && !previously_live_keys.contains(orphan_key.as_str())
                 {
                     retired_objects
                         .entry(orphan_key.clone())
@@ -887,5 +901,30 @@ mod tests {
                 .copied(),
             Some(now_after_grace)
         );
+
+        // When a formerly live config or blob key remained in `extra_retired_objects` with a
+        // stale timestamp (>7 days old) and is now superseded by a new edit, it must NOT be
+        // immediately scheduled for GC — its 7-day grace window must begin at `now_after_grace`.
+        let old_cfg_key = state_clean.config_key.clone().unwrap();
+        let old_blob_key = state_clean.known_blobs.values().next().unwrap().clone();
+        let mut stale_live_shards = BTreeMap::new();
+        stale_live_shards.insert(old_cfg_key.clone(), 1_000);
+        stale_live_shards.insert(old_blob_key.clone(), 1_000);
+
+        let mut edited_doc = doc.clone();
+        edited_doc["settings"]["theme"] = json!("light");
+        edited_doc["aiSessions"][0]["messages"] = json!([{"role":"user","content":"updated"}]);
+        let plan_edited = build_sharded_publish_plan_with_orphans(
+            &edited_doc,
+            Some(&state_clean),
+            &stale_live_shards,
+            now_after_grace,
+        )
+        .unwrap();
+        assert!(!plan_edited.gc_candidates.contains(&old_cfg_key));
+        assert!(!plan_edited.gc_candidates.contains(&old_blob_key));
+        let edited_retired = &plan_edited.manifest_to_upload.as_ref().unwrap().1.retired_objects;
+        assert_eq!(edited_retired.get(&old_cfg_key).copied(), Some(now_after_grace));
+        assert_eq!(edited_retired.get(&old_blob_key).copied(), Some(now_after_grace));
     }
 }

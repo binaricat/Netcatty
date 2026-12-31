@@ -1818,26 +1818,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sibling_google_drive_binds_lookup_to_selected_file_id_name() {
+    async fn sibling_google_drive_binds_namespace_to_unique_file_id_and_isolates_duplicate_names() {
+        let ns_a = GoogleDriveSyncProvider::drive_primary_namespace("primary-file-42");
+        let ns_b = GoogleDriveSyncProvider::drive_primary_namespace("primary-file-99");
+        assert_ne!(ns_a, ns_b);
+
+        let shard_a = format!("{ns_a}.ncshard.config-abc-12345678.enc.json");
+        let shard_b = format!("{ns_b}.ncshard.config-def-87654321.enc.json");
+        let shard_a_for_srv = shard_a.clone();
+        let shard_b_for_srv = shard_b.clone();
         let base = spawn_mock_http_server(move |method, path, _headers, _body| {
-            if method == "GET" && path == "/drive/v3/files/primary-file-42?fields=id,name" {
+            if method == "GET" && path.starts_with("/drive/v3/files?") {
+                if path.contains(&shard_a_for_srv) {
+                    let body = serde_json::json!({
+                        "files": [{"id": "cfg-id-a", "name": shard_a_for_srv}]
+                    });
+                    return (
+                        200,
+                        vec![("Content-Type".into(), "application/json".into())],
+                        body.to_string().into_bytes(),
+                    );
+                }
+                // Listing returns all files in appDataFolder; provider must filter by its own file_id namespace.
+                let body = serde_json::json!({
+                    "files": [
+                        {"id": "cfg-id-a", "name": shard_a_for_srv},
+                        {"id": "cfg-id-b", "name": shard_b_for_srv}
+                    ]
+                });
                 return (
                     200,
                     vec![("Content-Type".into(), "application/json".into())],
-                    br#"{"id":"primary-file-42","name":"work.json"}"#.to_vec(),
+                    body.to_string().into_bytes(),
                 );
             }
-            if method == "GET"
-                && path.starts_with("/drive/v3/files?")
-                && path.contains("work.json.ncshard.config-abc-12345678.enc.json")
-            {
-                return (
-                    200,
-                    vec![("Content-Type".into(), "application/json".into())],
-                    br#"{"files":[{"id":"cfg-id-9","name":"work.json.ncshard.config-abc-12345678.enc.json"}]}"#.to_vec(),
-                );
-            }
-            if method == "GET" && path == "/drive/v3/files/cfg-id-9?alt=media" {
+            if method == "GET" && path == "/drive/v3/files/cfg-id-a?alt=media" {
                 return (
                     200,
                     vec![("Content-Type".into(), "application/json".into())],
@@ -1848,20 +1863,42 @@ mod tests {
         })
         .await;
 
+        // Brand-new provider with no file_id yet defers multi-object sharding until primary exists.
+        let uninitialized = GoogleDriveSyncProvider::new("tok".into(), None, None).unwrap();
+        assert!(!uninitialized.supports_multi_object());
+
         // Device B received the valid primary `file_id` but kept default filename `netcatty-vault.json`.
-        let drive = GoogleDriveSyncProvider::new(
+        let drive_a = GoogleDriveSyncProvider::new(
             "tok".into(),
             Some("primary-file-42".into()),
             Some("netcatty-vault.json".into()),
         )
         .unwrap()
-        .with_api_base(base);
-        let bytes = drive
+        .with_api_base(base.clone());
+        assert!(drive_a.supports_multi_object());
+        let bytes = drive_a
             .get_object("config-abc-12345678.enc.json")
             .await
             .unwrap()
-            .expect("must resolve sibling under selected primary's real Drive name `work.json`");
+            .expect("must resolve sibling via primary file_id namespace regardless of filename");
         assert_eq!(bytes, br#"{"ok":true}"#);
+
+        // Two same-named Drive backups (`netcatty-vault.json`) with distinct file_ids never list each other's shards.
+        let drive_b = GoogleDriveSyncProvider::new(
+            "tok".into(),
+            Some("primary-file-99".into()),
+            Some("netcatty-vault.json".into()),
+        )
+        .unwrap()
+        .with_api_base(base);
+        assert_eq!(
+            drive_a.list_objects("").await.unwrap(),
+            vec!["config-abc-12345678.enc.json".to_owned()]
+        );
+        assert_eq!(
+            drive_b.list_objects("").await.unwrap(),
+            vec!["config-def-87654321.enc.json".to_owned()]
+        );
     }
 
     #[tokio::test]
