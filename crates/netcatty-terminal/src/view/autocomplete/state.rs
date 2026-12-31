@@ -56,6 +56,7 @@ impl TerminalView {
             cols,
             |buf, reliable| engine.aligned_prompt(buf, reliable, mac_cwd.as_deref()),
         );
+        self.completion.query_suppressed = !outcome.schedule_fetch;
         if outcome.clear_state {
             self.completion.clear();
         } else if let Some(sync_input) = outcome.sync_popup_input {

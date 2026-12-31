@@ -3,6 +3,188 @@ use crate::RecordingByteSink;
 use crate::TerminalConfig;
 use gpui_kit::{test::TestWindowExt, VisualTestContext};
 
+fn with_prompt(
+    ghost: bool,
+    run: impl FnOnce(&mut VisualTestContext, Entity<TerminalView>, Arc<RecordingByteSink>),
+) {
+    let mut app = gpui_kit::TestAppContext::single();
+    let sink = RecordingByteSink::new();
+    let session = app.update(|cx| {
+        gpui_kit::init(cx);
+        let session = cx.new(|cx| {
+            TerminalSessionEntity::new(
+                "history",
+                "Local",
+                "local",
+                "local",
+                sink.clone(),
+                None,
+                None,
+                TerminalConfig::default(),
+                cx,
+            )
+        });
+        session.update(cx, |s, cx| s.set_status(SessionStatus::Connected, cx));
+        session
+    });
+    let (view, ui) =
+        app.add_window_view(|_, cx| TerminalView::new(session.clone(), Default::default(), cx));
+    {
+        ui.update(|w, cx| {
+            cx.set_global(Preferences {
+                enabled: true,
+                popup: !ghost,
+                ghost,
+                debounce_ms: 0,
+                skip_path_completion: true,
+                ..Default::default()
+            });
+            session.update(cx, |s, _| {
+                s.completion_os = "linux";
+                s.engine.feed_bytes(b"user@host:~$ ");
+            });
+            let v = view.read(cx);
+            let host = session.read(cx).completion_host_key();
+            for command in ["git status", "git status -sb"] {
+                netcatty_domain::completion_history::record(
+                    &mut v.callbacks.completion_history.borrow_mut(),
+                    command,
+                    &host,
+                    "linux",
+                    chrono::Utc::now().timestamp_millis(),
+                );
+            }
+            v.focus_handle.clone().focus(w, cx);
+            w.render_frame(cx);
+        });
+        run(ui, view, sink);
+    }
+}
+
+fn echo_line(ui: &mut VisualTestContext, view: &Entity<TerminalView>, line: &str) {
+    ui.update(|w, cx| {
+        let engine = &view.read(cx).session.read(cx).engine;
+        engine.feed_bytes(format!("\r\x1b[2Kuser@host:~$ {line}").as_bytes());
+        assert_eq!(engine.completion_line().unwrap().0, line);
+        w.render_frame(cx);
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| w.render_frame(cx));
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_history_arrows_from_empty_prompt_do_not_query_popup_or_ghost() {
+    for ghost in [false, true] {
+        for (key, sequence) in [("up", "\x1b[A"), ("down", "\x1b[B")] {
+            with_prompt(ghost, |ui, view, sink| {
+                ui.simulate_keystrokes(key);
+                echo_line(ui, &view, "git sta");
+                ui.simulate_keystrokes("up down");
+                echo_line(ui, &view, "git status");
+                assert_eq!(sink.written_utf8(), format!("{sequence}\x1b[A\x1b[B"));
+                ui.read(|cx| {
+                    let c = &view.read(cx).completion;
+                    assert!(c.last_query.is_none());
+                    assert!(c.suggestions.is_empty());
+                    assert!(c.ghost.is_none());
+                    assert!(!c.tracker.ghost.visible);
+                });
+            });
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_non_fetch_inputs_cancel_pending_queries_until_an_edit() {
+    for ghost in [false, true] {
+        for data in [
+            "\x10",
+            "\x0e",
+            "\x12",
+            "\r",
+            "\x03",
+            "\x15",
+            "\x1b[200~git status\x1b[201~",
+            "echo one\nnext",
+        ] {
+            with_prompt(ghost, |ui, view, _| {
+                ui.simulate_input("gi");
+                ui.update(|w, cx| {
+                    view.read(cx).session.read(cx).engine.feed_bytes(b"gi");
+                    w.render_frame(cx);
+                    view.update(cx, |v, cx| {
+                        assert!(v.completion.last_query.is_some());
+                        v.note_completion_input(data, cx);
+                    });
+                });
+                echo_line(ui, &view, "git sta");
+                ui.read(|cx| {
+                    let c = &view.read(cx).completion;
+                    assert!(c.baseline.is_empty(), "{data:?}");
+                    assert!(c.suggestions.is_empty(), "{data:?}");
+                    assert!(c.ghost.is_none(), "{data:?}");
+                });
+            });
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_editing_recalled_history_reenables_popup_and_ghost() {
+    for ghost in [false, true] {
+        for backspace in [false, true] {
+            with_prompt(ghost, |ui, view, _| {
+                ui.simulate_keystrokes("up");
+                echo_line(ui, &view, "git status");
+                let edited = if backspace {
+                    ui.simulate_keystrokes("backspace");
+                    "git statu"
+                } else {
+                    ui.simulate_input(" -s");
+                    "git status -s"
+                };
+                echo_line(ui, &view, edited);
+                ui.read(|cx| {
+                    let c = &view.read(cx).completion;
+                    assert!(c.last_query.is_some());
+                    assert_eq!(c.baseline, edited);
+                    assert!(!c.suggestions.is_empty());
+                    if ghost {
+                        assert!(c.ghost.as_ref().is_some_and(|s| s.starts_with(edited)));
+                        assert!(c.tracker.ghost.visible);
+                    }
+                });
+            });
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_typing_opens_popup_and_arrows_still_preview_suggestions() {
+    with_prompt(false, |ui, view, sink| {
+        ui.simulate_input("gi");
+        echo_line(ui, &view, "gi");
+        ui.read(|cx| assert!(view.read(cx).is_completion_popup_open()));
+        sink.writes.lock().clear();
+        ui.simulate_keystrokes("down");
+        ui.read(|cx| {
+            let c = &view.read(cx).completion;
+            assert_eq!(c.selected, Some(0));
+            assert!(c.tracker.preview_active);
+            assert!(!c.query_suppressed);
+        });
+        ui.simulate_keystrokes("up");
+        ui.read(|cx| {
+            let c = &view.read(cx).completion;
+            assert_eq!(c.selected, None);
+            assert!(!c.query_suppressed);
+        });
+        let sent = sink.written_utf8();
+        assert!(!sent.contains("\x1b[A") && !sent.contains("\x1b[B"));
+        assert!(sent.ends_with("\x15gi"));
+    });
+}
+
 fn with_popup(
     run: impl FnOnce(&mut VisualTestContext, Entity<TerminalView>, Arc<RecordingByteSink>),
 ) {
