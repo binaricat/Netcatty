@@ -13,9 +13,7 @@ pub mod rdp_vnc_runtime;
 #[allow(dead_code)]
 pub mod settings_runtime;
 pub(crate) mod app_update;
-#[cfg(unix)]
 pub(crate) mod mcp_clients;
-#[cfg(unix)]
 pub(crate) mod mcp_skill;
 #[allow(dead_code)]
 pub mod sftp_runtime;

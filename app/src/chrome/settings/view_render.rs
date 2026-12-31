@@ -54,7 +54,6 @@ impl Render for SettingsWindowView {
         let target=self.target_tokens(cx);
         let main_revision=self.appearance.read(cx).main_palette_revision;
         self.displayed_palette=Some(self.theme_transition.paint(target,main_revision,"settings",false,target.plugin_security_contrast().is_none(),window,cx));
-        #[cfg(unix)]
         if self.active_tab != SettingsTab::Ai || self.state.ai_sub_tab != AiSubTab::Tools {
             self.mcp_focus.client_controls.reset_selection();
         }

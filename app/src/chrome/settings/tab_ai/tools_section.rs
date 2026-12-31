@@ -708,7 +708,6 @@ pub(in crate::chrome::settings) fn copyable_code_block(
                                     .when(guide && !empty, |button| button.track_focus(&view.mcp_focus.copy_guide))
                                     .when_some(view.mcp_focus.http_controls.copy.get(id).filter(|_| !empty && matches!(view.state.mcp_dialog, Some(super::external_mcp::Dialog::Http { .. }))), |button, handle| button.track_focus(handle))
                                     .when(!empty, |button| {
-                                        #[cfg(unix)]
                                         if matches!(view.state.mcp_dialog, Some(super::external_mcp::Dialog::Clients(_))) {
                                             if let Some(h) = view.mcp_focus.client_controls.copy.get(id) {
                                                 return button.track_focus(h);
