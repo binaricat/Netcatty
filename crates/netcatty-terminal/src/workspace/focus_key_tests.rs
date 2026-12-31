@@ -789,6 +789,34 @@ fn split_drag_cancellation_discards_preview_even_if_a_late_release_arrives() {
 }
 
 #[::core::prelude::v1::test]
+fn idle_terminal_fits_after_sidebar_layout_without_output_or_input() {
+    workspace(WorkspaceViewMode::Focus, 2, |ui, ws, sinks| {
+        let session = ui.read(|cx| ws.read(cx).session("pane-0", cx).unwrap());
+        let initial = ui.read(|cx| session.read(cx).engine.dimensions());
+        for sink in &sinks {
+            sink.resizes.lock().clear();
+        }
+        ui.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            ws.update(cx, |ws, cx| {
+                ws.focus_sidebar_width += 96.;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        });
+        // An idle PTY won't wake the view for a second render.
+        if ui.update(|w, cx| w.simulate_next_frame(cx)) > 0 {
+            ui.update(|w, cx| w.render_frame(cx));
+        }
+        let fitted = ui.read(|cx| session.read(cx).engine.dimensions());
+        assert!(fitted.0 < initial.0);
+        assert_eq!(fitted.1, initial.1);
+        assert_eq!(&*sinks[0].resizes.lock(), &[(fitted.0 as u16, fitted.1 as u16)]);
+        assert!(sinks[1].resizes.lock().is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn focus_sidebar_drag_only_resizes_the_visible_pty_on_commit() {
     workspace(WorkspaceViewMode::Focus, 2, |ui, ws, sinks| {
         let settle = |ui: &mut VisualTestContext| {
