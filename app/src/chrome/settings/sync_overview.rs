@@ -65,9 +65,7 @@ pub(super) fn merge_restored(
             continue;
         }
         if state.sync_provider_dialog.as_ref() == Some(&restored.id) {
-            if restored.connected {
-                state.pending_provider_restore = Some((saved.credential_slot.clone(), restored));
-            }
+            state.pending_provider_restore = Some((saved.credential_slot.clone(), restored));
             continue;
         }
         let Some(row) = state.sync_providers.iter_mut().find(|p| p.id == restored.id) else {

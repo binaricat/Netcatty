@@ -30,6 +30,35 @@ fn restore_drafts_missing_or_failed_logins_do_not_clear_fields() {
 }
 
 #[test]
+fn restore_drafts_show_late_failure_after_cancel_only_for_the_current_login() {
+    let start = slots("one");
+    let mut background = SettingsState::default();
+    let reason = netcatty_domain::storage::DesktopSync::WEBDAV_HTTP_RESTORE;
+    provider(&mut background, "webdav").last_error = Some(reason.into());
+    for (current, saved, expected) in [
+        (slots("one"), false, Some(reason)),
+        (slots("one"), true, None),
+        (slots("other"), false, None),
+        (BTreeMap::new(), false, None),
+    ] {
+        let mut state = SettingsState::default();
+        state.sync_provider_dialog = Some("webdav".into());
+        provider(&mut state, "webdav").creds.webdav_username = "editing".into();
+        merge_restored(&mut state, background.sync_providers.clone(), &start, &start);
+        let row = provider(&mut state, "webdav");
+        assert!(row.last_error.is_none());
+        assert_eq!(row.creds.webdav_username, "editing");
+        row.connected = saved;
+        state.sync_provider_dialog = None;
+        reconcile_pending(&mut state, "webdav", &current);
+        let row = provider(&mut state, "webdav");
+        assert_eq!(row.last_error.as_deref(), expected);
+        assert_eq!(row.connected, saved);
+        assert_eq!(row.creds.webdav_username, "editing");
+    }
+}
+
+#[test]
 fn restore_drafts_only_apply_current_success_outside_open_dialog() {
     let mut background = SettingsState::default();
     let row = provider(&mut background, "webdav");
