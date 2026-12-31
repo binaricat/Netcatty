@@ -288,6 +288,24 @@ pub fn resolve_progress_step_index(stage: &str, ws_ready: bool, tunneled: bool) 
     0
 }
 
+pub(crate) fn desktop_error_hint(raw: String, messages: &netcatty_ui::i18n::Messages) -> String {
+    // Schannel's localized description varies, but native-tls includes the OS code.
+    let key = if raw.starts_with("protocol error: RDP Windows TLS: ") {
+        if raw.ends_with("(os error -2146762487)") {
+            "remoteDesktop.error.untrustedRoot"
+        } else if raw.ends_with("(os error -2146762481)") {
+            "remoteDesktop.error.nameMismatch"
+        } else {
+            return raw;
+        }
+    } else if raw == "authentication failed: RDP logon failed" {
+        "remoteDesktop.error.logonFailed"
+    } else {
+        return raw;
+    };
+    format!("{}\n{raw}", messages.text(key))
+}
+
 /// Official `sanitizeRemoteDesktopError` (`RemoteDesktopPane.tsx:158-169`).
 /// Strips local loopback proxy URLs (`ws://127.0.0.1:PORT/rd?...`) and `?token=...` secrets.
 pub fn sanitize_remote_desktop_error(raw: Option<&str>) -> Option<String> {

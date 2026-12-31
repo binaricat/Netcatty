@@ -624,6 +624,7 @@ impl RenderOnce for RemoteDesktopAuthDialog {
             .gap(px(12.))
             // Destructive error alert banner (`RemoteDesktopAuthDialog.tsx:127-136`)
             .when_some(self.error_message, |dlg, err| {
+                let err = desktop_error_hint(err, &rd_messages);
                 dlg.child(
                     div()
                         .flex()
