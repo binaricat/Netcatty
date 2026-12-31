@@ -1350,6 +1350,61 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     assert_eq!(read().active_model_id.as_deref(),Some("private-model"));
 }
 
+#[cfg(target_os = "macos")]
+#[::core::prelude::v1::test]
+fn installed_agent_requires_local_discovery_and_stays_writable_after_reloading_settings() {
+    use crate::shell::ui_test_support::{click, window};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+    let bin = root.join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let cli = bin.join("claude");
+    std::fs::write(&cli, "#!/bin/sh\n[ \"$*\" = --version ] || exit 1\necho 'Claude Code 2.1.354'\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mount = || netcatty_domain::FileVaultStore::desktop_fixture(root, root.into(), true).unwrap();
+    let settings = || SettingsRuntime::open_in_dir(root.into()).unwrap();
+    {
+        let _store = mount();
+        settings().update_settings(|s| {
+            s.ai.extras.insert("externalAgents".into(), json!([
+                {"id":"discovered_claude","sdkBackend":"claude","commandSource":"auto","enabled":true,"available":true,"command":"/untrusted/claude"},
+                {"id":"discovered_codex","sdkBackend":"codex","commandSource":"auto","enabled":true,"available":true,"command":"/missing/codex"}
+            ]));
+        }).unwrap();
+    }
+    for _ in 0..2 {
+        let _store = mount();
+        assert_eq!(settings().settings().ai.extras["externalAgents"][0]["available"], false);
+        let (_app, shell, mut ui) = window(root);
+        let key = ui.update(|w, cx| {
+            let key = shell.update(cx, |s, cx| {
+                s.tabs.push(WorkTabItem{id:"local".into(),title:"Local".into(),kind:WorkTabKind::Local,distro:None,host_id:None,address:None,status:SessionStatus::Disconnected});
+                s.set_active_tab_id("local".into());
+                s.side_panel_state.open_tool(SidePanelTool::AiCatty);
+                cx.notify();
+                composer_input_key(&s.side_panel_state.ai, "local")
+            });
+            w.render_frame(cx);
+            key
+        });
+        click(&mut ui, "ai-agent-selector");
+        await_window(&mut ui, |u| u.debug_bounds("sp-ai-agent-opt-discovered_claude"));
+        assert!(ui.debug_bounds("sp-ai-agent-opt-discovered_codex").is_none());
+        click(&mut ui, "sp-ai-agent-opt-discovered_claude");
+        let loaded = settings();
+        let agent = &loaded.settings().ai.extras["externalAgents"][0];
+        assert_eq!(agent["command"], json!(cli));
+        assert_eq!(agent["cliVersion"], "Claude Code 2.1.354");
+        click(&mut ui, "ai-input-body");
+        ui.update(|w, cx| {
+            w.input("local draft", cx);
+            assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), &key, cx), "local draft");
+        });
+    }
+}
+
 #[cfg(unix)]
 #[::core::prelude::v1::test]
 fn detected_assistant_rescans_enables_and_preserves_settings_across_windows() {

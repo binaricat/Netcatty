@@ -73,7 +73,6 @@ impl Found {
                     == Some(self.command))
     }
     fn populate(&self, row: &mut Value) {
-        row["args"] = json!([]);
         row["sdkBackend"] = json!(self.command);
         row["cliVersion"] = json!(self.version);
         if let Some(key) = self.env_key() {
@@ -89,6 +88,10 @@ impl Found {
     }
     fn create(&self) -> Value {
         let mut row = json!({"id":format!("discovered_{}",self.command),"name":self.name,"icon":self.icon,"command":self.path,"commandSource":"auto","available":true,"enabled":true});
+        row["args"] = json!([]);
+        if self.command == "cursor" {
+            row["cursorAuthMode"] = json!("cli-login");
+        }
         self.populate(&mut row);
         row
     }
@@ -490,15 +493,25 @@ pub(crate) fn ensure(dir: &Path, refresh: bool, cx: &mut App) {
                     .cloned()
                     .unwrap_or_default();
                 if reconcile(&mut preview, &found) {
-                    let _ = settings.update_settings(|s| {
+                    let mut checked = Vec::new();
+                    let saved = settings.update_settings(|s| {
                         if let Some(rows) =
                             s.ai.extras
                                 .get_mut("externalAgents")
                                 .and_then(Value::as_array_mut)
                         {
-                            reconcile(rows, &found);
+                            for row in rows {
+                                if reconcile(std::slice::from_mut(row), &found) && row["commandSource"] == "auto" {
+                                    checked.push(row.clone());
+                                }
+                            }
                         }
                     });
+                    if saved.is_ok() {
+                        for row in checked {
+                            netcatty_domain::FileVaultStore::record_agent_probe(&key, &row);
+                        }
+                    }
                 }
             }
             cx.global_mut::<Results>().0.insert(
@@ -536,7 +549,9 @@ fn enable(dir: &Path, agent: &Found) -> Result<String, String> {
             rows.push(row);
         })
         .map_err(|e| e.to_string())?;
-    selected.ok_or_else(|| "Assistant configuration changed.".to_owned())
+    let id = selected.ok_or_else(|| "Assistant configuration changed.".to_owned())?;
+    netcatty_domain::FileVaultStore::record_agent_probe(dir, &agent.create());
+    Ok(id)
 }
 
 pub(super) fn set_enabled(dir: &Path, id: &str, on: bool) -> Result<(), String> {

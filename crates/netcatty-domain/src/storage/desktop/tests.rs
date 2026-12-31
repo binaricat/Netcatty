@@ -106,6 +106,47 @@ fn only_an_empty_global_bookmark_array_marks_a_clear() {
 
 #[cfg(feature = "desktop-fixtures")]
 #[test]
+fn installed_agent_probe_survives_settings_reopen_but_not_profile_restart() {
+    let raw = json!([{"id":"discovered_codex","sdkBackend":"codex","enabled":true,
+        "commandSource":"auto","command":"codex","available":true}]);
+    let f = Fixture::new(&[(chat::AGENTS, &raw.to_string())]);
+    fs::write(f.0.join("fixture-only"), b"Netcatty").unwrap();
+    let open = || FileVaultStore::desktop_fixture(&f.0, f.0.clone(), true).unwrap();
+    let read = || {
+        let mut env = SettingsDiskEnvelope::default();
+        FileVaultStore::seed_desktop_preferences(&f.0, &mut env).unwrap();
+        env
+    };
+    let store = open();
+    let exe = f.0.join("fixture-cli");
+    fs::write(&exe, b"fixture").unwrap();
+    for source in ["auto", "manual"] {
+        let before = read();
+        let mut after = before.clone();
+        let row = &mut after.settings.ai.extras.get_mut("externalAgents").unwrap()[0];
+        row["commandSource"] = json!(source);
+        row["command"] = json!(exe);
+        row["cliVersion"] = json!("1.2.3");
+        row["available"] = json!(true);
+        let checked = row.clone();
+        FileVaultStore::save_desktop_preferences(&f.0, &before, &after).unwrap();
+        FileVaultStore::record_agent_probe(&f.0, &checked);
+        let refreshed = read();
+        let agent = &refreshed.settings.ai.extras["externalAgents"][0];
+        assert!(crate::models::settings::AiSettings::agent_available(agent));
+        assert_eq!(agent["command"], json!(exe));
+        assert_eq!(agent["cliVersion"], "1.2.3");
+        assert!(refreshed.local_ui.get("electronAgentPathDrafts").is_none());
+    }
+    drop(store);
+    let _store = open();
+    let initial = read();
+    assert_eq!(initial.settings.ai.extras["externalAgents"][0]["available"], false);
+    assert_eq!(initial.local_ui["electronAgentPathDrafts"]["codex"], json!(exe));
+}
+
+#[cfg(feature = "desktop-fixtures")]
+#[test]
 fn installed_agent_edits_preserve_unexposed_fields_and_do_not_activate_manual_paths() {
     let path = std::env::temp_dir().join("fixture-cli");
     let raw = json!([
@@ -510,7 +551,9 @@ fn mixed_shared_profile_preserves_quarantined_rows_across_edits_and_restore() {
         let mut incoming = view["ai"].clone();
         incoming["providers"][0]["name"] = "after".into();
         ai::stage(data, &mut view["ai"], incoming.as_object_mut().unwrap(), &mut updates).unwrap();
+        let before = data.db.settings_modified();
         data.db.commit(&updates).unwrap();
+        assert_ne!(before, data.db.settings_modified(), "provider-only sync must refresh open settings and chats");
     }
     for _ in 0..2 {
         let store = open();
