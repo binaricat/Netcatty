@@ -189,7 +189,10 @@ impl NetcattyShell {
                         }
                         Err(error) => {
                             probe.report = Some(ConnectionTestReport {
-                                error: Some(error.to_string()),
+                                error: Some(crate::chrome::remote_desktop_pane::desktop_error_hint(
+                                    error.to_string(),
+                                    &netcatty_ui::i18n::Messages::current(cx),
+                                )),
                                 ..Default::default()
                             })
                         }
