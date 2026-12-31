@@ -191,6 +191,7 @@ impl Default for SettingsState {
             sftp_associations: Vec::new(),
             sftp_assoc_error: None,
             sftp_assoc_adding: false,
+            sftp_editor_open: false,
             sftp_assoc_picking: false,
 
             // Official AI defaults (`useAISettingsState.ts`, `infrastructure/ai/types.ts`)

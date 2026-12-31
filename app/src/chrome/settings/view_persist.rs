@@ -936,7 +936,7 @@ impl SettingsWindowView {
 
     /// Only live fields belong here. Dialog drafts are committed by Save.
     pub(super) fn sync_live_inputs_and_persist(&mut self, cx: &App) {
-        let mut dirty = tab_sftp::editor_inputs::sync(self, cx);
+        let mut dirty = false;
         if UiInputRegistry::contains(self.input_owner, "settings.terminal.local_start_dir", cx) {
             let val = UiInputRegistry::value(self.input_owner, "settings.terminal.local_start_dir", cx);
             if val != self.state.terminal_local_start_dir {

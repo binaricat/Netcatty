@@ -84,6 +84,14 @@ impl SettingsWindowView {
             }
             return;
         }
+        if self.state.sftp_editor_open || self.state.sftp_assoc_adding {
+            if key == "escape" {
+                self.finish_sftp_dialog(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.pending_local_reset.is_some()
             || self.plugin_preferences.is_some()
             || self.state.app_lock_dialog_mode.is_some()
