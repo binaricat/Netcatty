@@ -51,6 +51,8 @@ pub(super) struct AiTabStore {
     pub(super) add_modal_tab: ProviderPickerTab,
     pub(super) remove_confirm: Option<(String, String)>,
     pub(super) editor: Option<ProviderEditorSession>,
+    pub(super) new_provider: Option<ProviderConfig>,
+    pub(super) editor_scroll: ScrollHandle,
 }
 
 impl Default for AiTabStore {
@@ -64,6 +66,8 @@ impl Default for AiTabStore {
             add_modal_tab: ProviderPickerTab::All,
             remove_confirm: None,
             editor: None,
+            new_provider: None,
+            editor_scroll: ScrollHandle::new(),
         }
     }
 }
@@ -481,7 +485,9 @@ pub(super) fn open_provider_config_editor(
 
     with_ai_store(entity_id, |store| {
         store.editor = Some(session);
+        store.editor_scroll = ScrollHandle::new();
     });
+    UiInputRegistry::focus("settings.ai.provider.name", window, cx);
 
     // Decrypt stored API key and custom headers cleanly off-thread so Keychain never stalls UI.
 
