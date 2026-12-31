@@ -24,6 +24,8 @@
   "ai.agentQuestions.title": "Разрешить агенту задавать вопросы",
   "ai.agentSettings": "Настройки агента",
   "ai.agents": "Агенты",
+  "ai.agents.checkSave": "Проверить и сохранить",
+  "ai.agents.external": "Внешние агенты",
   "ai.agy.check": "Проверить",
   "ai.agy.customPathPlaceholder": "например, /usr/local/bin/agy",
   "ai.agy.description": "Экспериментальная бета-версия: CLI агента Google Antigravity через официальный протокол ACP (agy acp --stdio). Поддержка пока ограничена и не прошла полноценного тестирования — используйте на свой страх и риск. Выполните вход через agy в терминале и выберите его как внешнего агента.",

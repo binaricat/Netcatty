@@ -537,6 +537,11 @@ impl SettingsWindowView {
         self.highlighted_anchor_id = Some(target);
         self.settings_focus.request(target, cx);
         self.collapse_search(window, cx);
+        if entry.ai_sub_tab == Some(AiSubTab::Agents) {
+            if let Some(key) = target.strip_prefix("ai-").filter(|key| tab_ai::AGENT_CARD_ORDER.contains(key)) {
+                self.open_agent_dialog(key, window, cx);
+            }
+        }
         if target == "ai-external-mcp-approval-alert" {
             self.open_behavior(window, cx);
         }

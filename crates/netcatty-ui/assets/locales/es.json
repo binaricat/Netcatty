@@ -24,6 +24,8 @@
   "ai.agentQuestions.title": "Permitir que el agente haga preguntas",
   "ai.agentSettings": "Configuración del agente",
   "ai.agents": "Agentes",
+  "ai.agents.checkSave": "Comprobar y guardar",
+  "ai.agents.external": "Agentes externos",
   "ai.agy.check": "Verificar",
   "ai.agy.customPathPlaceholder": "p. ej. /usr/local/bin/agy",
   "ai.agy.description": "Beta experimental: CLI del agente de codificación Antigravity de Google conectado mediante el Agent Client Protocol oficial (agy acp --stdio). El soporte aún es limitado y no ha sido probado a fondo; úsalo bajo tu propia responsabilidad. Inicia sesión con agy en tu terminal y selecciónalo como agente externo.",

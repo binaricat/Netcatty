@@ -12,8 +12,9 @@ fn settings_parity_capture() {
     let page = std::env::var("NETCATTY_CAPTURE_PAGE").unwrap_or_default();
     let extras = page == "shortcuts-extra";
     let arabic = page == "ar-all";
-    let review = matches!(page.as_str(), "review-light" | "review-dark");
-    let dark = page == "review-dark";
+    let agents = matches!(page.as_str(), "agents-light" | "agents-dark");
+    let review = agents || matches!(page.as_str(), "review-light" | "review-dark");
+    let dark = matches!(page.as_str(), "review-dark" | "agents-dark");
     let locale = if arabic { "ar" } else if dark { "zh-CN" } else { "en" };
     let isolated = tempfile::tempdir().unwrap();
     let root = isolated.path();
@@ -90,7 +91,12 @@ fn settings_parity_capture() {
                 crate::theme::ThemeModePreference::Light
             };
             view.read(cx).appearance.clone().update(cx, |store, cx| store.set_theme_mode(theme, cx));
-            w.resize(gpui_kit::size(px(if dark { 800. } else { 980. }), px(680.)));
+            let (width, height) = match (agents, dark) {
+                (true, true) => (820., 600.),
+                (true, false) => (980., 720.),
+                (false, _) => (if dark { 800. } else { 980. }, 680.),
+            };
+            w.resize(gpui_kit::size(px(width), px(height)));
             w.bounds_changed(cx);
         }).unwrap();
         app.run_until_parked();
@@ -193,7 +199,9 @@ fn settings_parity_capture() {
         ("reset-dialog", SettingsTab::SyncCloud, AiSubTab::Providers),
     ] {
         if name == "theme-picker" && page != name { continue; }
-        if review {
+        if agents {
+            if !matches!(name, "agents" | "agents-list" | "codex" | "agents-claude" | "agents-cursor") { continue; }
+        } else if review {
             if !matches!(name, "application" | "plugins" | "system" | "appearance" | "terminal"
                 | "shortcuts" | "ai" | "sftp" | "sync-cloud-providers" | "sync-cloud-status"
                 | "provider-invalid" | "safety-invalid" | "storage-logs" | "storage-temp"

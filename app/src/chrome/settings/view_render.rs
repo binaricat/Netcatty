@@ -89,7 +89,10 @@ impl Render for SettingsWindowView {
                 self.ai_agent_probe_seen = self.state.ai_agent_probe_generation;
                 tab_ai::schedule_agent_probes(self, cx);
             }
-        } else { self.cursor_form = None; }
+        } else {
+            self.agent_dialog = None;
+            self.cursor_form = None;
+        }
         let unlocked = self.sync_runtime.try_lock().ok().map(|rt| {
             let st = rt.state();
             self.state.sync_master_key_configured = st.master_key_config.is_some();

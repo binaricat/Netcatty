@@ -24,6 +24,8 @@
   "ai.agentQuestions.title": "에이전트 질문 허용",
   "ai.agentSettings": "에이전트 설정",
   "ai.agents": "에이전트",
+  "ai.agents.checkSave": "확인 및 저장",
+  "ai.agents.external": "외부 에이전트",
   "ai.agy.check": "확인",
   "ai.agy.customPathPlaceholder": "예: /usr/local/bin/agy",
   "ai.agy.description": "실험적 베타: 공식 Agent Client Protocol(agy acp --stdio)로 연결하는 Google의 Antigravity 코딩 에이전트 CLI입니다. 지원 기능이 아직 제한적이고 충분히 검증되지 않았으므로 사용에 따른 위험은 사용자가 부담합니다. 터미널에서 agy로 로그인한 다음 외부 코딩 에이전트로 선택하세요.",

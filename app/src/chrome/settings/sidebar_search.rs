@@ -55,6 +55,14 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.shell_ui.editor.is_some() { return; }
+        if self.agent_dialog.is_some() {
+            if event.keystroke.key == "escape" && self.open_select_id.is_none() {
+                self.close_agent_dialog(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.active_tab == SettingsTab::Ai && tab_ai::picker_search_key(self, event, window, cx) {
             return;
         }
@@ -237,6 +245,9 @@ impl SettingsWindowView {
 impl SettingsWindowView {
     // Select triggers register their focus handles while constructing the row.
     fn search_focus(&self, id: &str, cx: &App) -> FocusHandle {
+        if self.agent_dialog.is_some() {
+            return self.agent_close.clone();
+        }
         let trigger = match id {
             "terminal-link-browser" => "term-link-browser",
             "terminal-autocomplete-history-scope" => "term-autocomplete-scope",

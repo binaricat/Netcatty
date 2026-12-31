@@ -24,6 +24,8 @@
   "ai.agentQuestions.title": "Allow agent questions",
   "ai.agentSettings": "Agent Settings",
   "ai.agents": "Agents",
+  "ai.agents.checkSave": "Check and save",
+  "ai.agents.external": "External agents",
   "ai.agy.check": "Check",
   "ai.agy.customPathPlaceholder": "e.g. /usr/local/bin/agy",
   "ai.agy.description": "Experimental Beta: Google's Antigravity coding agent CLI connected via the official Agent Client Protocol (agy acp --stdio). Feature coverage is still limited and not yet thoroughly tested — use at your own risk. Sign in with agy in your terminal, then select it as an external coding agent.",
