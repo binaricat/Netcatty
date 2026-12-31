@@ -183,6 +183,20 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
     let enter_target = composer.to_owned();
     let keys = rt.clone();
     let target = composer.to_owned();
+    // The desktop shell binds Escape before key-down listeners. Only dismiss
+    // the focused find bar, leaving the parent overlay and composer intact.
+    let dismiss = {
+        let panel = rt.clone();
+        let composer = composer.to_owned();
+        let input = input.clone();
+        move |w: &mut Window, cx: &mut App| {
+            if input.read(cx).is_composing() { return; }
+            w.prevent_default();
+            cx.stop_propagation();
+            perform(&panel, &composer, Action::Close, w, cx);
+        }
+    };
+    let input_escape = dismiss.clone();
     let button = |id: &'static str, hint: &'static str, text: &'static str, action: Action| {
         let panel = rt.clone();
         let target = composer.to_owned();
@@ -206,6 +220,8 @@ pub(in crate::chrome::side_panel::ai_chat) fn bar(
     Some(div().id("ai-dialogue-find").debug_selector(|| "ai-dialogue-find".into())
         .w_full().flex_shrink_0().flex().flex_col().px(px(8.)).py(px(4.))
         .border_b_1().border_color(t.border).text_size(px(12.)).text_color(t.foreground)
+        .capture_action(move |_: &gpui_kit::base::input::Escape, w, cx| input_escape(w, cx))
+        .capture_action(move |_: &crate::shell::DismissOverlayAction, w, cx| dismiss(w, cx))
         .capture_key_down(move |event,w,cx| {
             if field.read(cx).is_composing() { return; }
             let k = &event.keystroke;

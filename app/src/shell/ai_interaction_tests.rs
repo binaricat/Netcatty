@@ -1348,6 +1348,7 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     // Open only in the focused chat. Navigating through dialogue must not
     // type the query into the composer or submit a turn on Enter.
     ui.update(|w, cx| {
+        crate::shell::bind_global_keybindings(cx);
         UiInputRegistry::focus(&key, w, cx);
         w.press(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" }, cx);
     });
