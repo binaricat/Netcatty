@@ -6,6 +6,19 @@ publish.workspace = true
 license.workspace = true
 description = "Netcatty native desktop application."
 
+# Declare `mod shell` beside main.rs, outside include! macro expansion.
+[[example]]
+name = "verify_plugin_ime"
+path = "src/plugin_ime_window_test.rs"
+
+[[example]]
+name = "verify_plugin_menu"
+path = "src/plugin_menu_window_test.rs"
+
+[[example]]
+name = "verify_plugin_picker"
+path = "src/plugin_picker_window_test.rs"
+
 [build-dependencies]
 embed-resource = "3.0.12"
 

@@ -1,5 +1,5 @@
 //! Drive the app's own AppKit text client, not InputState setters or global keystrokes.
-use crate::chrome::{plugins::semantic_renderer, vault::sidebar::VaultNavSidebarPrefs};
+use crate::chrome::plugins::semantic_renderer;
 use crate::runtime::{plugin_host_views as host, sidepanel_runtime::LiveSidePanelController};
 use crate::tokio_bridge::TokioRuntime;
 use gpui_kit::component::input::{InputEvent as Change, InputState, TextareaState};
@@ -544,6 +544,7 @@ pub fn run() {
         _ => panic!("unknown test plugin"),
     };
     let profile = tempfile::tempdir().unwrap();
+    std::env::set_var("NETCATTY_UI_TEST_PROFILE", profile.path());
     gpui_kit::application()
         .with_assets(crate::assets::AppAssets)
         .with_quit_mode(QuitMode::Explicit)
@@ -552,7 +553,6 @@ pub fn run() {
             TokioRuntime::init(cx);
             cx.set_global(netcatty_ui::i18n::Messages::for_locale("en"));
             crate::assets::register_startup_fonts(cx);
-            VaultNavSidebarPrefs::bind_storage_path(profile.path().join("sidebar.json"), cx);
             let controller = Arc::new(
                 LiveSidePanelController::for_settings_profile(Some(profile.path())).unwrap(),
             );
