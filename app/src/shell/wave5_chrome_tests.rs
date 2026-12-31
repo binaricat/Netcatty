@@ -10,6 +10,24 @@ fn frame(ui: &mut VisualTestContext) {
 }
 
 #[::core::prelude::v1::test]
+fn top_bar_agent_stays_closed_after_a_tab_round_trip() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = window(root.path());
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.set_active_tab_id("workspace-a".into());
+            s.handle_top_tabs_action(TopTabsAction::ToggleAiPanel, w, cx);
+            assert_eq!(s.side_panel_state.focused_tool(), Some(SidePanelTool::AiCatty));
+            s.handle_top_tabs_action(TopTabsAction::ToggleAiPanel, w, cx);
+            assert!(!s.side_panel_state.open);
+            s.set_active_tab_id("workspace-b".into());
+            s.set_active_tab_id("workspace-a".into());
+            assert!(!s.side_panel_state.open);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn side_panel_keeps_one_child_order_across_left_right_and_bottom_docks() {
     let root = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = window(root.path());

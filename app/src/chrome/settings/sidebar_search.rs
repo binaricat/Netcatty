@@ -59,7 +59,23 @@ impl SettingsWindowView {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.search_form.as_ref().is_some_and(|form| form.editing) {
+            if key == "escape" {
+                self.finish_search_connection(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         let mods = event.keystroke.modifiers;
+        if self.state.proxy_editor_open {
+            if key == "escape" {
+                self.finish_proxy(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.state.sftp_editor_open || self.state.sftp_assoc_adding {
             if key == "escape" {
                 self.finish_sftp_dialog(false, window, cx);

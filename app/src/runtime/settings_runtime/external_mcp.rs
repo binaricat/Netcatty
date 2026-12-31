@@ -7,7 +7,6 @@ use netcatty_transport::external_mcp_loopback::{ExternalMcpConfig, ExternalMcpMo
 const MODE: &str = "netcatty_ai_external_mcp_mode_v1";
 const IDLE: &str = "netcatty_ai_external_mcp_idle_timeout_minutes_v1";
 
-#[cfg(unix)]
 const CLIENT_PROFILE: &str = "external_mcp_stdio_profile";
 
 const HTTP: &str = "netcatty_ai_external_mcp_http";
@@ -27,13 +26,11 @@ impl SettingsRuntime {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn client_profile(&self) -> Option<uuid::Uuid> {
         self.local_ui::<String>(CLIENT_PROFILE)?.parse().ok()
     }
 
     // Do not activate discovery on dialog open or during status checks.
-    #[cfg(unix)]
     pub(crate) fn enable_client_profile(&mut self, id: uuid::Uuid, handle: &tokio::runtime::Handle) -> Result<(), String> {
         let stored = self.update_local_ui::<String>(CLIENT_PROFILE, |value| {
             if value.parse::<uuid::Uuid>().is_err() { *value = id.to_string(); }
@@ -52,7 +49,6 @@ impl SettingsRuntime {
             server.stop();
             return Err(e.to_string());
         }
-        #[cfg(unix)]
         if let Some(id) = self.client_profile() {
             if let Err(e) = server.register_client_profile(id, handle) {
                 server.stop();

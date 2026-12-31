@@ -397,7 +397,13 @@ pub(in crate::chrome::settings) fn render_settings_select(
                             options,
                             &ui,
                         )
-                        .when(view.state.sync_provider_dialog.is_some() || view.state.mcp_dialog.is_some() || (id.starts_with("pset-") && view.plugin_preferences.is_some()), |popover| popover.in_dialog())
+                        .when(
+                            view.state.sync_provider_dialog.is_some()
+                                || view.state.mcp_dialog.is_some()
+                                || id == "ai-adv-reasoning-effort"
+                                || (id.starts_with("pset-") && view.plugin_preferences.is_some()),
+                            |popover| popover.in_dialog(),
+                        )
                         .selected(current)
                         .settings_style()
                         .min_w(min_width.max(192.0))

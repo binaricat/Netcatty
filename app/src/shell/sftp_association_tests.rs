@@ -54,6 +54,12 @@ fn sftp_associations_create_edit_confirm_remove_and_sync_default() {
     wait(&mut ui, "empty list", |ui| {
         ui.debug_bounds("sftp-assoc-empty").is_some()
     });
+    scroll_click(&mut ui, "sftp-ext-editor-trust-policy");
+    click(&mut ui, "sftp-ext-editor-trust-policy-popover-option-2");
+    assert_eq!(read()["externalEditor"]["defaultTrustPolicy"], "deny");
+    // The desktop reader omits empty associations on the next read.
+    SettingsRuntime::open_in_dir(root.path().to_owned()).unwrap()
+        .update_settings(|s| { s.extras.remove("fileAssociations"); }).unwrap();
     scroll_click(&mut ui, "sftp-assoc-toggle");
     scroll_click(&mut ui, "sftp-assoc-add-btn");
     assert!(ui.debug_bounds("sftp-assoc-error").is_some());
@@ -119,6 +125,7 @@ fn sftp_associations_create_edit_confirm_remove_and_sync_default() {
         ui.debug_bounds("sftp-assoc-empty").is_some()
     });
     assert_eq!(saved_file_opener("a.yaml", &read()), None);
+    assert!(!read().contains_key("fileAssociations"));
     scroll_click(&mut ui, "sftp-default-opener");
     click(&mut ui, "sftp-default-opener-popover-option-2");
     app.simulate_path_prompt_response(|_| Some(vec![path.clone()]));

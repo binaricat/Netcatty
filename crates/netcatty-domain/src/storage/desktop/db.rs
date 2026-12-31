@@ -281,7 +281,12 @@ impl Db {
         self.0.write(options, &batch).map_err(|_| invalid())?;
         // This handle excludes Electron writers. Notify other GPUI windows only
         // after the settings batch or provider change is durable.
-        if updates.iter().any(|(key,_)| *key=="netcatty_settings_revision_v1" || key.starts_with("netcatty_provider_") || *key=="netcatty_convergent_sync_config_v2") {
+        if updates.iter().any(|(key, _)| {
+            *key == "netcatty_settings_revision_v1"
+                || key.starts_with("netcatty_provider_")
+                || *key == "netcatty_convergent_sync_config_v2"
+                || electron::AI.iter().any(|(name, _)| name == key)
+        }) {
             *modified = SystemTime::now();
         }
         Ok(())

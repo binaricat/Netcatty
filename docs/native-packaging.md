@@ -27,10 +27,17 @@ and calendar month. Only the base image and system packages are included.
 A manual build on main warms the shared cache. A build on a feature branch
 can restore that cache and any new image it saves stays on the branch.
 
-Main-branch checks and trusted preview runs populate separate dependency
-caches. A workspace version bump keeps the cache key. Changes to dependencies,
-the lockfile or Cargo settings update it. Release runs read the dependency
-caches without saving signed products or secrets.
+Main-branch Linux checks save one debug snapshot per Rust toolchain per UTC
+ISO week. Cargo still checks the current lockfile on every run. This leaves
+room for packaging caches when dependencies change frequently.
+
+Package dependency keys ignore workspace version bumps but track dependency,
+lockfile and Cargo configuration changes. Intel needs an exact match, including
+the SDK and toolchain. Other targets can restore an older prefix match.
+After dependency changes, warm Intel before tagging with an unsigned
+`build-packages` dispatch on `main` targeting `darwin-x64`. Select `full_packages`
+to bypass any existing preview binary. Release runs only read these snapshots.
+Check **Actions dependencies** separately from the R2 hit rate in the job summary.
 
 Manual quick previews also save the unsigned desktop executable and the Mac
 recovery launcher in GitHub Actions before packaging. Repeating a preview

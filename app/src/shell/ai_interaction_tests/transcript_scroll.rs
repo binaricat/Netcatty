@@ -89,12 +89,12 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
                 "the last reply is far outside the viewport"
             );
             let viewport = ui.debug_bounds("ai-messages-scroll").unwrap();
-            let mut visible = 0;
+            let mut first_reply = None;
             macro_rules! check_replies {
                 ($($i:literal),*) => {
                     $(if let Some(row) = ui.debug_bounds(concat!("ai-message-row-", stringify!($i))) {
                         if row.bottom() > viewport.top() && row.top() < viewport.bottom() {
-                            visible += 1;
+                            first_reply.get_or_insert((concat!("ai-message-row-", stringify!($i)), row.top()));
                             assert!(ui.debug_bounds(concat!("sp-ai-reply-", stringify!($i))).is_some(),
                                 "missing visible reply {}", $i);
                         }
@@ -105,7 +105,19 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
                 111, 113, 115, 117, 119, 121, 123, 125, 127, 129, 131, 133, 135, 137, 139, 141,
                 143, 145, 147, 149, 151, 153, 155, 157, 159
             );
-            assert!(visible > 0);
+            let (reply, top) = first_reply.expect("a reply in the viewport");
+            for dx in [100., -100.] {
+                let edge = ui.debug_bounds("shell-side-panel-resize-right").unwrap().center();
+                crate::shell::ui_test_support::drag_points(&mut ui, edge, edge + point(px(dx), px(0.)));
+                ui.update(|w, cx| w.render_frame(cx));
+                assert!((ui.debug_bounds(reply).unwrap().top() - top).abs() < px(2.));
+                let height = position(&mut ui).2;
+                if dx > 0. {
+                    assert!(height > limit + px(100.), "offscreen replies did not rewrap");
+                } else {
+                    assert!((height - limit).abs() < px(2.));
+                }
+            }
         }
     }
     samples.sort_unstable();

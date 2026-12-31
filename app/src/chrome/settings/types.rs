@@ -279,7 +279,7 @@ impl ExternalAgentConfig {
             cli_path: command.into(),
             cli_args: Self::stored_arguments(row),
             enabled: row["enabled"].as_bool().unwrap_or(false),
-            detected_status: if !command.is_empty() && (row["available"] == true || row["enabled"] == true) {
+            detected_status: if !command.is_empty() && row["available"] == true {
                 format!("Detected · {command}")
             } else {
                 "Not checked".into()
@@ -353,7 +353,7 @@ pub struct McpServerConfig {
     pub name: String,
     pub transport: McpServerTransport,
     pub command: String,
-    pub args: String,
+    pub args: Vec<String>,
     pub url: String,
     pub enabled: bool,
 }
@@ -757,6 +757,7 @@ pub struct SettingsState {
     pub auto_launch_enabled: bool,
     pub auto_launch_supported: bool,
     pub network_proxy_mode: &'static str,
+    pub proxy_editor_open: bool,
     pub network_proxy_url: String,
     pub network_proxy_bypass: String,
     pub app_lock_enabled: bool,

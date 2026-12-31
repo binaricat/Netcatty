@@ -360,6 +360,7 @@ impl Default for SettingsState {
             auto_launch_enabled: false,
             auto_launch_supported: false,
             network_proxy_mode: "Use system proxy",
+            proxy_editor_open: false,
             network_proxy_url: String::new(),
             network_proxy_bypass: DEFAULT_HTTP_NETWORK_PROXY_BYPASS.to_string(),
             app_lock_enabled: false,

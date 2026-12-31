@@ -126,6 +126,7 @@ fn search_settings_keep_keys_private_and_catty_calls_the_selected_service() {
     scroll_click(&mut ui, "ai-web-search-provider-popover-option-1");
     scroll_click(&mut ui, "ai-web-search-enable");
     assert!(!available());
+    scroll_click(&mut ui, "ai-search-edit");
     let key_control = ui.debug_bounds("ai-web-search-api-key").unwrap();
     assert_eq!(key_control.size.width, px(256.));
     assert_eq!(key_control.size.height, px(36.));
@@ -135,6 +136,7 @@ fn search_settings_keep_keys_private_and_catty_calls_the_selected_service() {
     scroll_click(&mut ui, "ai-web-search-key-visibility");
     scroll_click(&mut ui, "ai-web-search-api-key");
     ui.simulate_input("fixture-for-exa-only");
+    click(&mut ui, "ai-search-save");
     scroll_click(&mut ui, "ai-web-search-max-results");
     ui.run_until_parked();
     let read = || {
@@ -181,8 +183,11 @@ fn search_settings_keep_keys_private_and_catty_calls_the_selected_service() {
             .unwrap()
             .is_none()
     }));
+    scroll_click(&mut ui, "ai-search-edit");
+    assert!(ui.debug_bounds("ai-web-search-api-key").is_none());
     scroll_click(&mut ui, "ai-web-search-api-host");
     ui.simulate_input(&endpoint);
+    click(&mut ui, "ai-search-save");
     ui.run_until_parked();
     assert!(available());
     assert_eq!(read().endpoint(), endpoint);
@@ -268,10 +273,37 @@ fn web_search_hides_key_on_tab_change_and_lock_and_routes_hidden_search_result()
     assert_eq!(limit(),5);
     let masked = |ui:&mut VisualTestContext|ui.update(|_,cx| view.read(cx).web_key_masked(cx));
     assert!(masked(&mut ui));
+    let revision = || SettingsRuntime::open_in_dir(dir.path().into()).unwrap().revision();
+    let before = revision();
+    ui.update(|w,cx|view.update(cx,|v,cx|v.capture_search_target("ai-web-search-api-key",w,cx)));
+    ui.update(|w,cx|w.render_frame(cx));
     scroll_click(&mut ui,"ai-web-search-api-key");
     ui.simulate_input("temporary-test-value");
     scroll_click(&mut ui,"ai-web-search-key-visibility");
     assert!(!masked(&mut ui));
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert_eq!(revision(), before);
+    assert!(ui.debug_bounds("ai-web-search-api-key").is_none());
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    assert!(masked(&mut ui));
+    ui.simulate_input("saved-fixture");
+    click(&mut ui, "ai-web-search-api-host");
+    ui.simulate_keystrokes(super::ui_test_support::SELECT_ALL);
+    ui.simulate_input("https://search.example.test");
+    assert_eq!(revision(), before);
+    click(&mut ui, "ai-search-save");
+    let saved = crate::runtime::web_search::config(SettingsRuntime::open_in_dir(dir.path().into()).unwrap().settings());
+    assert_eq!(saved.endpoint(), "https://search.example.test");
+    main.update(|_,cx| {
+        let vault = shell.read(cx).vault_runtime.as_ref().unwrap();
+        assert!(crate::runtime::web_search::key(vault, &saved).unwrap().as_deref() == Some("saved-fixture"));
+    });
+    let after = revision();
+    scroll_click(&mut ui,"ai-search-edit");
+    click(&mut ui, "ai-search-save");
+    assert_eq!(revision(), after);
     scroll_click(&mut ui,"settings-ai-subtabs-providers");
     scroll_click(&mut ui,"settings-ai-subtabs-search");
     assert!(masked(&mut ui),"returning to search exposed the key");
@@ -283,6 +315,7 @@ fn web_search_hides_key_on_tab_change_and_lock_and_routes_hidden_search_result()
     assert_eq!(ui.update(|_,cx|view.read(cx).highlighted_anchor_id),Some("ai-web-search-provider"));
     scroll_click(&mut ui,"ai-web-search-provider");
     scroll_click(&mut ui,"ai-web-search-provider-popover-option-0");
+    scroll_click(&mut ui,"ai-search-edit");
     scroll_click(&mut ui,"ai-web-search-key-visibility");
     assert!(!masked(&mut ui));
     main.update(|_,cx|shell.update(cx,|s,cx|s.lock_profile(AppLockReason::Manual,cx)));
@@ -306,12 +339,12 @@ fn stale_search_form_cannot_move_or_replace_another_windows_key() {
         let mut second = open();
         let replaced = update(&mut second,vault,&saved,Edit::Key("new".into())).unwrap();
         let revision = second.revision();
-        for edit in [Edit::Key("stale".into()),Edit::Host("https://invalid.test".into()),Edit::Provider(Provider::Exa)] {
+        for edit in [Edit::Key("stale".into()),Edit::Connection { host: "https://invalid.test".into(), key: Some("draft".into()) },Edit::Provider(Provider::Exa)] {
             assert!(update(&mut first,vault,&saved,edit).is_err());
             assert_eq!(open().revision(),revision);
             assert!(key(vault,&replaced).unwrap().as_deref()==Some("new"));
         }
-        let moved = update(&mut second,vault,&replaced,Edit::Host("https://example.test".into())).unwrap();
+        let moved = update(&mut second,vault,&replaced,Edit::Connection { host: "https://example.test".into(), key: None }).unwrap();
         assert!(update(&mut first,vault,&replaced,Edit::Key("misdirected".into())).is_err());
         let merged = update(&mut first,vault,&replaced,Edit::Limit(11)).unwrap();
         assert_eq!(moved.endpoint(),merged.endpoint());

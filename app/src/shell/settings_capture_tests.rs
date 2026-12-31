@@ -457,12 +457,8 @@ fn settings_parity_capture() {
         }
         if matches!(name, "provider-headers" | "provider-invalid" | "provider-advanced") {
             app.update_window(handle, |_, w, cx| {
-                // First reveal the off-screen button so GPUI registers its bounds.
+                // Scroll the editor body, leaving the fixed actions visible.
                 view.update(cx, |v, cx| v.capture_provider_end(-w.viewport_size().height * 3., cx));
-                w.render_frame(cx);
-                // Invalid headers disable Save and Test. Cancel is on the same baseline.
-                let delta = w.viewport_size().height - w.find("ai-provider-cancel").bounds().bottom();
-                view.update(cx, |v, cx| v.capture_provider_end(delta, cx));
                 w.render_frame(cx);
                 if name == "provider-invalid" {
                     assert!(w.find("ai-provider-form-error").bounds().size.height > px(0.));

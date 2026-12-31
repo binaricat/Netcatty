@@ -13,9 +13,27 @@
       "defaultThinkingLevel": "medium"
     },
     {
+      "id": "claude-opus-5-6",
+      "name": "Opus 5.6",
+      "minCliVersion": "2.1.354",
+      "thinkingLevels": ["low", "medium", "high", "max"],
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "name": "Sonnet 5.6",
+      "minCliVersion": "2.1.354",
+      "thinkingLevels": ["low", "medium", "high", "max"],
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-fable-5-2",
+      "name": "Fable 5.2",
+      "minCliVersion": "2.1.321"
+    },
+    {
       "id": "claude-opus-5-5",
       "name": "Opus 5.5",
-      "description": "Flagship",
       "thinkingLevels": [
         "low",
         "medium",
@@ -27,8 +45,7 @@
     },
     {
       "id": "claude-fable-5-1",
-      "name": "Fable 5.1",
-      "description": "Latest Fable"
+      "name": "Fable 5.1"
     },
     {
       "id": "claude-sonnet-5-5",
@@ -123,7 +140,6 @@
     {
       "id": "gpt-5.6-sol",
       "name": "GPT-5.6 Sol",
-      "description": "Latest",
       "thinkingLevels": [
         "low",
         "medium",
@@ -174,6 +190,18 @@
         "xhigh"
       ],
       "defaultThinkingLevel": "medium"
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol"
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra"
     },
     {
       "id": "gpt-5.4",

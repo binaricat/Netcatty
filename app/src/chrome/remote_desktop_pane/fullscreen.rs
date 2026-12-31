@@ -149,6 +149,9 @@ pub(super) fn floating(
     }
     let pill = div()
         .id("rd-fullscreen-toolbar-wrapper")
+        // Only the pill owns local input. Its full-width centering row must
+        // leave the desktop interactive on both sides.
+        .occlude()
         .on_hover(move |over, w, cx| {
             if let Some(s) = session(&id, cx) {
                 s.reveal.over = *over;

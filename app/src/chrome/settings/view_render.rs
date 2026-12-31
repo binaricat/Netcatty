@@ -60,7 +60,7 @@ impl Render for SettingsWindowView {
         }
         if self.active_tab != SettingsTab::Ai || self.state.ai_sub_tab != AiSubTab::Tools {self.chat_storage=Default::default();self.quick_editor=None;}
         if let Some(screen) = self.lock_screen.render_if_locked(window, cx) {
-            self.hide_search_key(window, cx);
+            self.search_form = None;
             self.cursor_form = None;
             self.sync_disconnect = None;
             self.close_provider_dialog(cx);
@@ -76,8 +76,8 @@ impl Render for SettingsWindowView {
         } else { self.blocklist = None; }
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Search {
             if self.search_form.is_none() { self.load_search_form(window, cx); }
-        } else if self.search_form.is_some() {
-            self.leave_search_form(cx);
+        } else {
+            self.search_form = None;
         }
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Tools {user_skills::enter(self,cx);} else {user_skills::leave(self);}
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Agents {
