@@ -744,6 +744,8 @@ pub struct SettingsState {
     pub(crate) sync_oauth_attempt_seq: u64,
     pub(super) storage_draft: tab_sync::StorageDraft,
     pub sync_provider_dialog: Option<String>,
+    // In-memory only; never expose restored credentials to an active editor.
+    pub(super) pending_provider_restore: Option<(String, CloudProviderState)>,
     pub sync_providers: Vec<CloudProviderState>,
     pub sync_backups: Vec<netcatty_domain::models::VaultBackupInfo>,
     pub backup_encryption_available: bool,

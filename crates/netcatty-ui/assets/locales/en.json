@@ -1304,6 +1304,7 @@
   "cloudSync.webdav.validation.conditionalPut": "Upload stopped because Netcatty could not verify conditional writes. Check that the WebDAV folder allows file creation and deletion and the server supports conditional PUT requests.",
   "cloudSync.webdav.validation.digest": "This WebDAV server did not offer a supported Digest challenge. Check the endpoint and authentication method.",
   "cloudSync.webdav.validation.endpoint": "Enter a valid WebDAV endpoint.",
+  "cloudSync.webdav.restoreHttps": "Saved WebDAV sign-in cannot be restored over non-loopback HTTP. Use HTTPS or reconnect manually.",
   "cloudSync.webdav.validation.token": "Token is required.",
   "common.add": "Add",
   "common.advanced": "Advanced",

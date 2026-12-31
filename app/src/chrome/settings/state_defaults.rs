@@ -276,6 +276,7 @@ impl Default for SettingsState {
             sync_oauth_attempt_seq: 0,
             storage_draft: Default::default(),
             sync_provider_dialog: None,
+            pending_provider_restore: None,
             sync_providers: vec![
                 CloudProviderState {
                     host: Default::default(), plugin: None, missing_slot: None,

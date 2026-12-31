@@ -1304,6 +1304,7 @@
   "cloudSync.webdav.validation.conditionalPut": "无法确认 WebDAV 条件写入是否生效，已停止上传。请检查目录是否允许创建和删除文件，以及服务器是否支持条件 PUT 请求。",
   "cloudSync.webdav.validation.digest": "WebDAV 服务器未提供支持的 Digest 认证质询，请检查端点地址和认证方式。",
   "cloudSync.webdav.validation.endpoint": "请输入有效的 WebDAV 端点。",
+  "cloudSync.webdav.restoreHttps": "无法为非回环 HTTP 地址自动恢复 WebDAV 登录。请改用 HTTPS 或手动重新连接。",
   "cloudSync.webdav.validation.token": "请输入 Token。",
   "common.add": "添加",
   "common.advanced": "高级",

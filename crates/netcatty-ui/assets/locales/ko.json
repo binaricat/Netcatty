@@ -1304,6 +1304,7 @@
   "cloudSync.webdav.validation.conditionalPut": "Netcatty가 조건부 쓰기를 검증할 수 없어 업로드를 중단했습니다. WebDAV 폴더에서 파일 생성과 삭제가 허용되는지, 서버가 조건부 PUT 요청을 지원하는지 확인하세요.",
   "cloudSync.webdav.validation.digest": "이 WebDAV 서버는 지원되는 Digest 챌린지를 제공하지 않았습니다. 엔드포인트와 인증 방식을 확인하세요.",
   "cloudSync.webdav.validation.endpoint": "올바른 WebDAV 엔드포인트를 입력하십시오.",
+  "cloudSync.webdav.restoreHttps": "루프백이 아닌 HTTP 주소에서는 저장된 WebDAV 로그인을 복원할 수 없습니다. HTTPS를 사용하거나 수동으로 다시 연결하세요.",
   "cloudSync.webdav.validation.token": "토큰은 필수입니다.",
   "common.add": "추가",
   "common.advanced": "고급",

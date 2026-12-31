@@ -3279,6 +3279,7 @@
   "cloudSync.webdav.validation.conditionalPut": "توقف الرفع لتعذّر التحقق من الكتابة المشروطة. تأكد من أن مجلد WebDAV يسمح بإنشاء الملفات وحذفها وأن الخادم يدعم طلبات PUT المشروطة.",
   "cloudSync.webdav.validation.digest": "لم يقدّم خادم WebDAV طلب مصادقة Digest مدعومًا. تحقّق من العنوان وطريقة المصادقة.",
   "cloudSync.webdav.validation.endpoint": "أدخل نقطة نهاية WebDAV صالحة.",
+  "cloudSync.webdav.restoreHttps": "لا يمكن استعادة تسجيل دخول WebDAV المحفوظ عبر HTTP خارج عنوان الاسترجاع المحلي. استخدم HTTPS أو أعد الاتصال يدويًا.",
   "cloudSync.webdav.validation.credentials": "اسم المستخدم وكلمة المرور مطلوبان.",
   "cloudSync.webdav.validation.token": "الرمز المميز مطلوب.",
   "cloudSync.s3.title": "إعدادات S3",
