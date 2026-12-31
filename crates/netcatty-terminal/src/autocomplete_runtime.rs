@@ -857,6 +857,45 @@ mod tests {
     }
 
     #[test]
+    fn non_fetch_inputs_clear_completions_and_edits_schedule_fetch_again() {
+        for data in [
+            "\x1b[A",
+            "\x1b[B",
+            "\x1bOA",
+            "\x1bOB",
+            "\x10",
+            "\x0e",
+            "\x12",
+            "\r",
+            "\n",
+            "\x03",
+            "\x15",
+            "\x1b[200~git status\x1b[201~",
+            "echo one\nnext",
+        ] {
+            for edit in [" -s", "\x7f", "\x08", "\x17"] {
+                let mut tracker = AutocompleteInputTracker::default();
+                let prompt = |_: &str, _: bool| AlignedPromptResult {
+                    prompt: PromptDetectionResult {
+                        is_at_prompt: true,
+                        prompt_text: "$ ".into(),
+                        user_input: String::new(),
+                        cursor_offset: 0,
+                    },
+                    aligned_typed: None,
+                    allow_external_providers: true,
+                };
+                let outcome = tracker.handle_input(data, true, true, true, 1, 80, prompt);
+                assert!(outcome.clear_state, "{data:?}");
+                assert!(!outcome.schedule_fetch, "{data:?}");
+                assert_eq!(outcome.sync_popup_input, Some(None));
+                let outcome = tracker.handle_input(edit, true, true, true, 1, 80, prompt);
+                assert!(outcome.schedule_fetch, "{data:?} followed by {edit:?}");
+            }
+        }
+    }
+
+    #[test]
     fn input_tracker_handles_enter_ctrl_editing_ghost_and_pre_echo_wait() {
         let mut tracker = AutocompleteInputTracker::default();
         let prompt_ok = |buf: &str, _rel: bool| AlignedPromptResult {
