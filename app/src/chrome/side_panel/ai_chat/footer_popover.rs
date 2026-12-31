@@ -163,7 +163,12 @@ pub(super) fn render_footer_popover(
 
             let external = agent != AiAgentKind::Catty;
             let presets = if external {rt_arc.lock().external_presets.clone()} else {Vec::new()};
-            let allow_manual = !external || {let rt=rt_arc.lock(); !presets.is_empty() && !rt.codex_model.pending_for(&rt.model_pref_scope) && !rt.codex_model.restricts_picker(&rt.model_pref_scope)};
+            let allow_manual = !external || {
+                let rt = rt_arc.lock();
+                (!presets.is_empty() || rt.harness_catalog.enabled())
+                    && !rt.codex_model.pending_for(&rt.model_pref_scope)
+                    && !rt.codex_model.restricts_picker(&rt.model_pref_scope)
+            };
             let catalog=if external { presets.iter().map(|p|crate::chrome::settings::tab_ai::FetchedModel{id:p.id.clone(),name:Some(p.name.clone()),context_window:None}).collect() }
                 else {active_provider.map(|p|{let (catalog,dir)={let state=rt_arc.lock();(state.catalog.clone(),state.settings_dir.clone())};model_catalog::models(p,dir.as_deref(),&catalog,cx)}).unwrap_or_default()};
             let models:Vec<String>=catalog.iter().map(|m|m.id.clone()).collect();
@@ -431,12 +436,36 @@ pub(super) fn render_footer_popover(
                 !panel.codex_model.restricts_picker(&panel.model_pref_scope)
             };
             if show_preset_source {
-                let source=labels.text("ai.chat.modelCatalogSourcePresets");
-                pop=pop.child(div().id("ai-model-source-presets").debug_selector(||"ai-model-source-presets".into())
+                let panel=rt_arc.lock();
+                let catalog=&panel.harness_catalog;
+                let source=labels.text(catalog.source());
+                let refresh=labels.text("ai.chat.refreshModelList");
+                let rt=rt_arc.clone();
+                let mut footer=div().id("ai-model-source-presets").debug_selector(||"ai-model-source-presets".into())
+                    .flex().items_center().justify_between().gap(px(6.))
                     .border_t_1().border_color(t.border.alpha(0.40)).px(px(10.)).py(px(4.))
-                    .text_size(px(10.)).text_color(t.muted_foreground.alpha(0.45))
+                    .text_size(px(11.)).text_color(t.muted_foreground)
                     .tooltip(move|w,cx|netcatty_ui::controls::text_tooltip(source).build(w,cx))
-                    .child(div().min_w_0().truncate().child(source)));
+                    .child(div().min_w_0().truncate().child(source));
+                if catalog.loading {
+                    footer=footer.child(labels.text("ai.chat.loadingModels"));
+                } else if catalog.enabled() {
+                    footer=footer.child(div().id("ai-refresh-agent-models").focusable().tab_index(0)
+                        .role(Role::Button).aria_label(refresh).cursor_pointer().text_color(t.foreground)
+                        .on_click(move |_, _, cx| {
+                            let mut panel = rt.lock();
+                            panel.settings_mtime = None;
+                            panel.harness_catalog.force = true;
+                            drop(panel);
+                            cx.refresh_windows();
+                        })
+                        .child(refresh));
+                }
+                pop=pop.child(footer);
+                if catalog.failed() && !catalog.loading {
+                    pop=pop.child(div().px(px(10.)).pb(px(4.)).text_size(px(11.))
+                        .text_color(t.muted_foreground).child(labels.text("ai.chat.modelCatalogWarning")));
+                }
             }
 
             Some(

@@ -191,6 +191,12 @@ impl LiveAiPanelRuntime {
     }
 
     pub(super) fn toggle_popover(&mut self, target: ActivePopover) {
+        // Claude's local card is saved separately from the general settings DB.
+        if target == ActivePopover::Model && self.active_popover != Some(target)
+            && matches!(self.model_pref_scope.as_str(), "claude" | "discovered_claude")
+        {
+            self.settings_mtime = None;
+        }
         if self.active_popover==Some(ActivePopover::Notes) {self.note_picker=Default::default();}
         if target==ActivePopover::Model { if self.active_popover!=Some(target){self.codex_model=Default::default();} self.preview_provider=None;self.model_focus=Some(ModelSearchFocus::Clear);self.catalog=Default::default(); }
         if self.active_popover == Some(target) {
@@ -342,6 +348,7 @@ impl LiveAiPanelRuntime {
         let external=config.extras.get("externalAgents").cloned().or_else(||rt.local_ui::<serde_json::Value>("netcatty_ai_external_agents_v1"));
         self.external_agent_info=external.and_then(|v|v.as_array().cloned()).unwrap_or_default();
         self.providers = parse_configured_providers(crate::chrome::settings::tab_ai::stored_provider_configs(config));
+        self.harness_catalog.bind(harness_catalog::scope(self));
         if self.model_pref_scope=="catty" {
             let (provider,model)=model_prefs::effective_catty(&rt,&self.providers);
             self.selected_provider_id=provider.map(|p|p.id.clone());
@@ -356,7 +363,7 @@ impl LiveAiPanelRuntime {
             self.selected_provider_id=None;
             let external = self.external_agent_info.iter().find(|a|a["id"]==self.model_pref_scope && a["enabled"]!=false);
             let stored = model_prefs::stored_model(&rt,&self.model_pref_scope);
-            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored);
+            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored,self.harness_catalog.rows());
             if let Some((rows, selected))=self.codex_model.models_for(&self.model_pref_scope, &stored) {
                 self.external_presets=rows;
                 self.selected_model_id=selected;

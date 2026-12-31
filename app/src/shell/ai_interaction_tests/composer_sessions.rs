@@ -1271,7 +1271,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     let root=tempfile::tempdir().unwrap();
     let mut config=SettingsRuntime::open_in_dir(root.path().into()).unwrap();
     config.update_local_ui::<Value>("netcatty_ai_external_agents_v1",|v|*v=json!([
-        {"id":"draft-codex","name":"Codex fixture","command":"C:\\tools\\codex.cmd","sdkBackend":"codex","cliVersion":"codex-cli 0.141.0","enabled":true},
+        {"id":"draft-codex","name":"Codex fixture","command":"C:\\tools\\codex.cmd","sdkBackend":"codex","cliVersion":"codex-cli 0.144.0","enabled":true},
         {"id":"draft-buddy","name":"Buddy fixture","command":"codebuddy","sdkBackend":"codebuddy","enabled":true}
     ])).unwrap();
     config.update_settings(|s|{
@@ -1298,20 +1298,20 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
         click(&mut ui,"ai-model");
         assert!(ui.debug_bounds("ai-model-providers").is_none());
         assert!(ui.debug_bounds("ai-model-source-presets").is_some());
-        ui.update(|w,cx|w.input("5.6 Sol",cx));
+        ui.update(|w,cx|w.input("6.3 Astra",cx));
         assert!(ui.debug_bounds("ai-model-all-0").is_none(),"old CLI should hide gated models");
-        ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("5.4 Mini",cx);});
+        ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("5.6 Luna",cx);});
         await_window(&mut ui,|u|u.debug_bounds("ai-model-all-0"));
         click(&mut ui,"ai-model-all-0");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/medium");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/medium");
         click(&mut ui,"ai-thinking");click(&mut ui,"ai-thinking-option-0");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
         choose(&mut ui,"sp-ai-agent-opt-draft-buddy");
         click(&mut ui,"ai-model");
         ui.update(|w,cx|w.input("fixture-dedicated-model",cx));
         click(&mut ui,"ai-model-custom");
         assert_eq!(read().extras["agentModelMap"]["draft-buddy"],"fixture-dedicated-model");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
         assert!(read().extras.get("agentProviderMap").is_none());
     }
     let (_app,_shell,mut ui)=open();
@@ -1323,7 +1323,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     let prefs=SettingsRuntime::open_in_dir(root.path().into()).unwrap().local_ui::<Value>("netcatty_ai_composer_model_prefs_v1").unwrap();
     assert_eq!(prefs["draft-buddy"]["recent"][0]["custom"],true);
     assert!(prefs["draft-codex"]["recent"][0].get("custom").is_none());
-    assert_eq!(prefs["draft-codex"]["recent"][0]["modelId"],"gpt-5.4-mini");
+    assert_eq!(prefs["draft-codex"]["recent"][0]["modelId"],"gpt-5.6-luna");
     // The config probe reads only the model projection. A custom provider can
     // lock the picker even when no account is logged in or assistant is running.
     let home=root.path().join("isolated-codex-config");
@@ -1337,7 +1337,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("other-model",cx);});
     assert!(ui.debug_bounds("ai-model-custom").is_none());
     ui.update(|w,cx|w.press("enter",cx));
-    assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+    assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
     click(&mut ui,"ai-model");
     std::fs::write(&path,"model = 'local#ignored'\nmodel_provider = 'openai'\n[model_providers.openai]\n").unwrap();
     click(&mut ui,"ai-model");

@@ -18,6 +18,15 @@ pub use config::ClaudeOptions;
 const CANCELLED: &str = "external agent cancelled";
 const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
+pub(super) fn spawn_configured(
+    command: &str, args: &mut Vec<String>, cwd: &Path, options: &ClaudeOptions,
+) -> Result<Process, String> {
+    if let Some(settings) = options.settings.as_ref() {
+        args.extend(["--settings".into(), settings.clone()]);
+    }
+    Process::spawn_with_env(command, args, cwd, &options.env)
+}
+
 pub(super) fn argv() -> Vec<String> {
     [
         "--output-format",
@@ -65,6 +74,14 @@ pub(crate) fn argv_for_request(request: &ClaudeRequest<'_>) -> Vec<String> {
         }
     }
     if let Some(model) = request.model.map(str::trim).filter(|s| !s.is_empty()) {
+        // Only the picker effort suffix belongs in --effort.
+        let model = match model.split_once('/') {
+            Some((id, effort @ ("low" | "medium" | "high" | "xhigh" | "max"))) if !id.is_empty() => {
+                args.extend(["--effort".into(), effort.to_owned()]);
+                id
+            }
+            _ => model,
+        };
         args.push("--model".into());
         args.push(model.to_owned());
     }
@@ -166,11 +183,7 @@ pub async fn run_configured_claude_turn(
         return Err("invalid Claude resume session ID".into());
     }
     let mut args = argv_for_request(&request);
-    if let Some(settings) = options.settings.as_ref() {
-        args.push("--settings".into());
-        args.push(settings.clone());
-    }
-    let mut child = Process::spawn_with_env(request.command, &args, &cwd, &options.env)?;
+    let mut child = spawn_configured(request.command, &mut args, &cwd, &options)?;
     let mut client = Client {
         input: child.0.stdin.take().ok_or("Claude stdin unavailable")?,
         output: BufReader::new(child.0.stdout.take().ok_or("Claude stdout unavailable")?),

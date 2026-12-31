@@ -14,6 +14,8 @@ pub(super) struct Preset {
     pub thinking_levels: Vec<String>,
     default_thinking_level: Option<String>,
     encode_default_thinking: Option<bool>,
+    // Retain effort metadata for saved and CLI-advertised models, not offline suggestions.
+    catalog_only: bool,
     min_cli_version: Option<String>,
 }
 static PRESETS: LazyLock<BTreeMap<String, Vec<Preset>>> = LazyLock::new(|| {
@@ -78,7 +80,7 @@ impl Preset {
     }
 }
 
-pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str) -> (Vec<Preset>, String) {
+pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str, catalog: &[String]) -> (Vec<Preset>, String) {
     let Some(config) = config else {
         return (Vec::new(), String::new());
     };
@@ -108,28 +110,41 @@ pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str) -> (Ve
         })
     };
     let version = config["cliVersion"].as_str().and_then(version);
+    let stored = canonical(saved);
     let mut rows: Vec<_> = kind
         .and_then(|k| PRESETS.get(k))
         .into_iter()
         .flatten()
         .filter(|p| {
+            if p.catalog_only {
+                return p.matches(&stored);
+            }
             p.min_cli_version
                 .as_ref()
                 .is_none_or(|min| version.is_some() && version >= self::version(min))
         })
         .cloned()
         .collect();
+    if !catalog.is_empty() {
+        // Live discovery, not an offline version guess, decides availability.
+        let known = kind.and_then(|k| PRESETS.get(k)).map(Vec::as_slice).unwrap_or_default();
+        rows = catalog.iter().map(|id| {
+            known.iter().find(|p| &p.id == id).cloned().unwrap_or_else(|| Preset::custom(id))
+        }).collect();
+        if !stored.is_empty() && !rows.iter().any(|p| p.matches(&stored)) {
+            rows.push(known.iter().find(|p| p.matches(&stored)).cloned()
+                .unwrap_or_else(|| Preset::custom(&stored)));
+        }
+    }
     for custom in prefs.custom_ids() {
         let id = canonical(custom);
         if !rows.iter().any(|row| row.matches(&id)) {
             rows.push(Preset::custom(&id));
         }
     }
-    let stored = canonical(saved);
-    let base = stored.split('/').next().unwrap_or_default();
-    let keep = kind.is_some_and(|k| {
-        k == "copilot" || (k == "claude" && ["opus", "sonnet", "haiku", "fable"].contains(&base))
-    });
+    // A user selection from an earlier live catalog may not be bundled.
+    // Keep it during cold start, except for deliberately version-gated presets.
+    let keep = kind.is_some_and(|k| !PRESETS[k].iter().any(|p| p.matches(&stored)));
     if keep && !stored.is_empty() && !rows.iter().any(|p| p.matches(&stored)) {
         rows.push(Preset::custom(&stored));
     }

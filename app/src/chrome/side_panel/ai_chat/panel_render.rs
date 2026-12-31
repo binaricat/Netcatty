@@ -28,6 +28,7 @@ pub(crate) fn render_terminal_chat(
 
     rt_arc.lock().refresh_providers_from_settings();
     codex_model::sync(&rt_arc,cx);
+    harness_catalog::sync(&rt_arc,cx);
     // The render snapshot reflects the selected chat and its own agent model.
     let (
         is_streaming,
@@ -547,7 +548,11 @@ pub(crate) fn render_terminal_chat(
     let (external_current, external_thinking, has_external_models) = {
         let panel=rt_arc.lock();
         let current=panel.external_presets.iter().find(|p|p.matches(&active_model_id));
-        (current.map(|p|p.name.clone()),current.filter(|p|!p.thinking_levels.is_empty()).map(|p|p.level(&active_model_id).unwrap_or_default().to_owned()), !panel.external_presets.is_empty())
+        // An old or unversioned CLI may have no compatible offline choices.
+        // Keep discovery reachable without bypassing a custom Codex catalog.
+        let can_discover = panel.harness_catalog.enabled()
+            && !panel.codex_model.restricts_picker(&panel.model_pref_scope);
+        (current.map(|p|p.name.clone()),current.filter(|p|!p.thinking_levels.is_empty()).map(|p|p.level(&active_model_id).unwrap_or_default().to_owned()), !panel.external_presets.is_empty() || can_discover)
     };
     let has_model_picker = if is_catty {has_enabled_providers} else {has_external_models};
     let model_label:SharedString=if is_catty{
