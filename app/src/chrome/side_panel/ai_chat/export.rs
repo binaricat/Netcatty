@@ -153,6 +153,9 @@ pub(super) fn display(record: &Value, ext: &str) -> String {
 }
 pub(super) fn menu(
     rt: Arc<Mutex<LiveAiPanelRuntime>>,
+    state: &AiChatPanelState,
+    agent: AiAgentKind,
+    composer: &str,
     t: &UiTokens,
     window: &Window,
     cx: &App,
@@ -163,7 +166,7 @@ pub(super) fn menu(
     let trigger = rt.lock().menu_trigger_bounds;
     let below = (window.viewport_size().height - trigger.bottom() - px(14.)).max(px(0.));
     let above = (trigger.top() - px(14.)).max(px(0.));
-    const MENU_HEIGHT: f32 = 2. + 12. + 23. + 3. * 31.5;
+    const MENU_HEIGHT: f32 = 2. + 12. + 23. + 4. * 31.5;
     let open_below = below >= px(MENU_HEIGHT.ceil()) || below >= above;
     let available = if open_below { below } else { above };
     let heading_text = div()
@@ -298,6 +301,36 @@ pub(super) fn menu(
                 }),
         );
     }
+    let source = rt.lock().draft_stamp();
+    let panel = rt.clone();
+    let state = state.clone();
+    let key = composer.to_owned();
+    let label = labels.text("ai.chat.handoff.action");
+    menu = menu.child(
+        div()
+            .id("ai-handoff")
+            .debug_selector(|| "ai-handoff".into())
+            .focusable()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(label)
+            .w_full()
+            .h(px(31.5))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .rounded(px(netcatty_ui::tokens::RADIUS_LG))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .hover(move |style| style.bg(t.accent).text_color(t.accent_foreground))
+            .child(Icon::new(IconName::MessageSquare).size(px(13.)).flex_shrink_0())
+            .child(div().min_w_0().truncate().child(label))
+            .on_click(move |_, window, cx| {
+                handoff::start(&panel, &source, &state, agent, &key, window, cx);
+            }),
+    );
     let (anchor, y) = if open_below {
         (Anchor::TopRight, trigger.bottom() + px(6.))
     } else {

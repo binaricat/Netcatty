@@ -943,7 +943,7 @@ pub(crate) fn render_terminal_chat(
         )
         .when_some(
             render_footer_popover(
-                on_submit_composer.clone(),active_popover,state.has_mentionable_notes,
+                on_submit_composer.clone(),active_popover,state,
                 model_picker_providers_view,
                 &providers_snapshot,
                 active_provider_snapshot.as_ref(),
