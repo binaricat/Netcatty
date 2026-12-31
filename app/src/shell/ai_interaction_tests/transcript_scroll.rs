@@ -129,6 +129,48 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
     );
     assert!((position(&mut ui).0 + limit).abs() < px(2.));
     assert!(ui.debug_bounds("sp-ai-reply-159").is_some());
+    click(&mut ui, "ai-jump-toggle");
+    click(&mut ui, "ai-jump-option-1");
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let top = ui.debug_bounds("ai-message-row-2")?.top();
+        ((top - ui.debug_bounds("ai-messages-scroll")?.top()).abs() < px(12.)).then_some(())
+    });
+    let decision = ui.update(|w, cx| {
+        let state = shell.read(cx).side_panel_state.ai.clone();
+        crate::chrome::side_panel::ai_chat::pending_terminal_review(
+            &state, w, cx, "scroll-review", "terminal_execute",
+            &json!({"sessionId":"scroll-tab","command":"printf QA5222"}),
+        )
+    });
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let viewport = ui.debug_bounds("ai-messages-scroll")?;
+        let row = ui.debug_bounds("ai-message-row-161")?;
+        let action = ui.debug_bounds("sp-ai-tc-161-0-approve-once")?;
+        (row.top() >= viewport.top() && row.bottom() <= viewport.bottom() + px(1.)
+            && action.bottom() <= row.bottom()).then_some(())
+    });
+    ui.simulate_event(ScrollEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.), px(360.))),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+        source: ScrollSource::Pointer,
+    });
+    ui.run_until_parked();
+    ui.cx.background_executor.advance_clock(Duration::from_millis(500));
+    ui.update(|w, cx| w.render_frame(cx));
+    let (offset, _, limit) = position(&mut ui);
+    assert!(offset + limit > px(300.), "pending review reclaimed scrolling");
+    assert!(decision.is_empty());
+    click(&mut ui, "ai-scroll-bottom");
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let (offset, _, limit) = position(ui);
+        ((offset + limit).abs() < px(2.)).then_some(())
+    });
+    click(&mut ui, "sp-ai-tc-161-0-reject");
     app.quit();
 }
 

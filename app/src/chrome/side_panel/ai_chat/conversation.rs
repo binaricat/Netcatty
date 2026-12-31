@@ -292,7 +292,13 @@ pub(super) fn render(
                     .detach();
             }
         }
-        let follow_frame = if initial {
+        if state.pending_jump {
+            state.approval_scroll.cancel();
+        }
+        let approval_scroll_exec = state.approval_scroll.pending_target;
+        let follow_frame = if approval_scroll_exec.is_some() {
+            false
+        } else if initial {
             scroll.scroll_to_bottom();
             true
         } else {
@@ -305,14 +311,6 @@ pub(super) fn render(
             None
         } else {
             target.zip(state.animation)
-        };
-        let approval_scroll_exec = if state.approval_scroll.waiting_layout {
-            // Wait one layout frame so the auto-expanded approval card has final bounds.
-            state.approval_scroll.waiting_layout = false;
-            window.on_next_frame(|w, _| w.refresh());
-            None
-        } else {
-            state.approval_scroll.pending_target.take()
         };
         let hidden = messages.len().saturating_sub(state.visible);
         let reset = initial
@@ -344,28 +342,6 @@ pub(super) fn render(
             codex_plan,
         )
     };
-    if let Some(scroll_target) = approval_scroll_exec {
-        match scroll_target {
-            approvals::ApprovalScrollTarget::Row(row_idx) => {
-                let item_idx = row_idx.saturating_sub(hidden) + usize::from(hidden > 0);
-                if let Some(item) = scroll.bounds_for_item(item_idx) {
-                    let next_y = approvals::compute_scroll_into_view_block_end(
-                        scroll.bounds().bottom().as_f32(),
-                        item.bottom().as_f32(),
-                        scroll.max_offset().y.as_f32(),
-                        scroll.offset().y.as_f32(),
-                    );
-                    scroll.set_offset(point(scroll.offset().x, px(next_y)));
-                } else {
-                    scroll.scroll_to_bottom();
-                }
-            }
-            approvals::ApprovalScrollTarget::Bottom => {
-                scroll.scroll_to_bottom();
-            }
-        }
-        window.on_next_frame(|w, _| w.refresh());
-    }
     if let Some((target, (started, from))) = target {
         let row = target - hidden + usize::from(hidden > 0);
         if let Some(item) = scroll.bounds_for_item(row) {
@@ -392,6 +368,7 @@ pub(super) fn render(
     let release = rt.clone();
     let release_outside = rt.clone();
     let measured_scroll = scroll.clone();
+    let approval_view = rt.clone();
     let wheel_scroll = scroll.clone();
     let handle = scroll.clone();
     let rows = snapshot.into_iter().enumerate().map(|(index, row)| {
@@ -814,6 +791,28 @@ pub(super) fn render(
         .on_children_prepainted(move |_, w, _| {
             // Rewrapping earlier rows moves the same message to a new pixel offset.
             let offset = measured_scroll.offset();
+            if let Some(target) = approval_scroll_exec {
+                // Nested card content can grow over several layouts. Stop once its
+                // measured end settles, even if the approval is still pending.
+                let limit = measured_scroll.max_offset().y;
+                let y = match target {
+                    approvals::ApprovalScrollTarget::Row(index) => {
+                        let row = index.saturating_sub(hidden) + usize::from(hidden > 0);
+                        measured_scroll.bounds_for_item(row).map_or(-limit, |item| {
+                            (measured_scroll.bounds().bottom() - item.bottom()).clamp(-limit, px(0.))
+                        })
+                    }
+                    approvals::ApprovalScrollTarget::Bottom => -limit,
+                };
+                let mut view = approval_view.lock();
+                let reveal = &mut view.transcript.approval_scroll;
+                if reveal.last_offset.replace(y) == Some(y) {
+                    reveal.cancel();
+                } else {
+                    measured_scroll.set_offset(point(offset.x, y));
+                    w.on_next_frame(|w, _| w.refresh());
+                }
+            }
             if let Some((index, inset)) = resize_anchor {
                 if let Some(row) = measured_scroll.bounds_for_item(index) {
                     let inset = inset.max(px(1.) - row.size.height);
