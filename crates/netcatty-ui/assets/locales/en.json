@@ -918,7 +918,7 @@
   "ai.toolSettings.showSecret": "Show secret",
   "ai.toolSettings.unsaved": "Unsaved changes",
   "ai.toolSettings.viewPrompt": "View setup prompt",
-  "ai.toolSettings.localClient": "Copied stdio configuration includes a secret token. Keep it private. Copy it again after a restart or token rotation. The local CLI uses the same two environment variables.",
+  "ai.toolSettings.localClient": "Copy the stdio configuration once. It contains no token. In Always-on mode, reconnect with the same configuration after restarting Netcatty.",
   "ai.toolSettings.viewSkills": "View CLI guidance",
   "ai.userSkills.description": "Open the Netcatty skills folder to add your own skill directories. Netcatty scans these skills automatically and injects only lightweight indexes unless a skill clearly matches the current request.",
   "ai.userSkills.empty": "No user skills found yet. Open the folder to add skill directories with a SKILL.md file.",

@@ -918,7 +918,7 @@
   "ai.toolSettings.showSecret": "비밀 값 표시",
   "ai.toolSettings.unsaved": "저장되지 않은 변경 사항",
   "ai.toolSettings.viewPrompt": "설정 프롬프트 보기",
-  "ai.toolSettings.localClient": "복사한 stdio 구성에는 비밀 토큰이 포함되어 있습니다. 외부에 노출하지 마세요. 다시 시작하거나 토큰을 교체한 뒤에는 다시 복사하세요. 로컬 CLI도 동일한 환경 변수 두 개를 사용합니다.",
+  "ai.toolSettings.localClient": "stdio 구성에는 토큰이 없으며 한 번만 복사하면 됩니다. 항상 켜기 모드에서는 Netcatty를 다시 시작한 후에도 같은 구성으로 다시 연결할 수 있습니다.",
   "ai.toolSettings.viewSkills": "CLI 안내 보기",
   "ai.userSkills.description": "Netcatty 스킬 폴더를 열어 직접 만든 스킬 디렉터리를 추가하세요. Netcatty는 이 스킬들을 자동으로 스캔하며, 스킬이 현재 요청과 명확히 일치하지 않는 한 가벼운 색인만 주입합니다.",
   "ai.userSkills.empty": "아직 사용자 스킬이 없습니다. 폴더를 열어 SKILL.md 파일이 있는 스킬 디렉터리를 추가하세요.",
