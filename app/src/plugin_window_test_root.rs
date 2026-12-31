@@ -8,13 +8,20 @@ mod mac_fonts;
 mod main_window;
 mod model;
 mod runtime;
-mod shell;
 mod theme;
 mod tokio_bridge;
 mod ui_bridge;
-use crate::shell::NetcattyShell;
+mod upgrade_macos;
+mod upgrade_startup;
+use crate::assets::{AppAssets, register_startup_fonts};
+use crate::shell::{NetcattyShell, bind_global_keybindings};
+use crate::theme::init_appearance;
+use crate::tokio_bridge::TokioRuntime;
+use crate::ui_bridge::{ResizeLayoutGlobal, UiInputRegistry};
+use crate::upgrade_startup::pending as upgrade_pending;
 use gpui_kit::*;
 const WINDOW_TITLE: &str = "Netcatty plugin test";
+fn upgrade_failed() -> ! { std::process::exit(1) }
 fn trim_allocator_heap() {}
 fn schedule_allocator_trim(_: &App) {}
 fn macos_traffic_light_position() -> Option<Point<Pixels>> {
