@@ -120,7 +120,7 @@ impl TerminalSessionEntity {
                             }
                         };
                         self.is_awaiting_user_input = true;
-                        self.push_connection_log("Server requested password authentication.");
+                        self.push_connection_log("Waiting for login credentials.");
                     }
                     TerminalPrompt::Passphrase { key_label, .. } => {
                         self.is_awaiting_user_input = true;

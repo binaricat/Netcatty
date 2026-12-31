@@ -271,7 +271,7 @@ pub fn build_preferred_algorithms(
 
 /// Check the final lists after backend capability filtering and the ECDSA switch.
 pub(super) fn checked_preferred(config: &SshConnectConfig) -> Result<Preferred, TransportError> {
-    let prefs = build_preferred_algorithms(
+    let mut prefs = build_preferred_algorithms(
         config.legacy_algorithms,
         config.skip_ecdsa_host_key,
         config.algorithms.as_ref(),
@@ -292,6 +292,9 @@ pub(super) fn checked_preferred(config: &SshConnectConfig) -> Result<Preferred, 
             )));
         }
     }
+    // RFC 8308: request server-sig-algs. This marker is not a KEX algorithm
+    // and must not make an otherwise empty user selection valid.
+    prefs.kex.to_mut().push(kex::EXTENSION_SUPPORT_AS_CLIENT);
     Ok(prefs)
 }
 
