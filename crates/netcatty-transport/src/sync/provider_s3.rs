@@ -446,40 +446,73 @@ impl CloudSyncService for S3SyncProvider {
                 )));
             }
             let xml = String::from_utf8_lossy(&download(resp, IDLE).await?).into_owned();
-            let mut rest = xml.as_str();
-            while let Some(start) = rest.find("<Key>") {
-                let after = &rest[start + 5..];
-                let Some(end) = after.find("</Key>") else {
-                    break;
-                };
-                let key = &after[..end];
-                if let Some(rel) = key.strip_prefix(&base_prefix) {
-                    if validate_relative_object_key(rel).is_ok() {
-                        out.push(rel.to_owned());
-                    }
-                }
-                rest = &after[end + 6..];
-            }
-            let truncated = xml.contains("<IsTruncated>true</IsTruncated>");
-            let next_token = xml
-                .find("<NextContinuationToken>")
-                .and_then(|start| {
-                    let after = &xml[start + 23..];
-                    after
-                        .find("</NextContinuationToken>")
-                        .map(|end| after[..end].to_owned())
-                })
-                .filter(|t| !t.is_empty());
-            if truncated {
-                if let Some(token) = next_token {
-                    continuation_token = Some(token);
-                    continue;
+            let (page_keys, next_token) = parse_s3_list_objects_v2_xml(&xml, &base_prefix)?;
+            for rel in page_keys {
+                if !out.iter().any(|x| x == &rel) {
+                    out.push(rel);
                 }
             }
-            break;
+            match next_token {
+                Some(token) => continuation_token = Some(token),
+                None => break,
+            }
         }
         Ok(out)
     }
+}
+
+/// Parse an S3 `ListObjectsV2` XML response with proper XML entity decoding for
+/// `<Key>`, `<IsTruncated>`, and `<NextContinuationToken>`.
+pub(super) fn parse_s3_list_objects_v2_xml(
+    xml: &str,
+    base_prefix: &str,
+) -> Result<(Vec<String>, Option<String>), TransportError> {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    let doc = roxmltree::Document::parse(trimmed)
+        .map_err(|_| TransportError::Protocol("Invalid S3 ListObjectsV2 XML response".into()))?;
+    let mut keys = Vec::new();
+    let mut truncated = false;
+    let mut next_token: Option<String> = None;
+
+    for child in doc.root_element().children().filter(|n| n.is_element()) {
+        let tag = child.tag_name().name();
+        if tag.eq_ignore_ascii_case("Contents") {
+            for key_node in child
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("Key"))
+            {
+                let key: String = key_node
+                    .children()
+                    .filter(|n| n.is_text())
+                    .filter_map(|n| n.text())
+                    .collect();
+                if let Some(rel) = key.strip_prefix(base_prefix) {
+                    if validate_relative_object_key(rel).is_ok() && !keys.iter().any(|x| x == rel) {
+                        keys.push(rel.to_owned());
+                    }
+                }
+            }
+        } else if tag.eq_ignore_ascii_case("IsTruncated") {
+            let val: String = child
+                .children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            truncated = val.trim().eq_ignore_ascii_case("true");
+        } else if tag.eq_ignore_ascii_case("NextContinuationToken") {
+            let val: String = child
+                .children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            let trimmed_tok = val.trim();
+            if !trimmed_tok.is_empty() {
+                next_token = Some(trimmed_tok.to_owned());
+            }
+        }
+    }
+
+    Ok((keys, truncated.then_some(next_token).flatten()))
 }
 
 // ---------------------------------------------------------------------------

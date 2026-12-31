@@ -79,6 +79,7 @@ pub struct GoogleDriveSyncProvider {
     pub(super) client: Client,
     pub(super) access_token: String,
     pub(super) file_id: Mutex<Option<String>>,
+    pub(super) resolved_primary_name: Mutex<Option<String>>,
     pub(super) sibling_ids: Mutex<HashMap<String, String>>,
     pub(super) filename: String,
     pub(super) api_base: String,
@@ -101,10 +102,73 @@ impl GoogleDriveSyncProvider {
             client: build_http_client()?,
             access_token,
             file_id: Mutex::new(file_id.filter(|s| !s.is_empty())),
+            resolved_primary_name: Mutex::new(None),
             sibling_ids: Mutex::new(HashMap::new()),
             filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
             api_base: "https://www.googleapis.com".into(),
         })
+    }
+
+    /// Resolve the sibling namespace owner name bound to the selected primary Drive file.
+    /// When a backup is selected by `file_id` (e.g. second-device credentials handoff where
+    /// the local `filename` hint still defaults to `netcatty-vault.json`), fetch the primary's
+    /// actual Drive `name` once and cache it so all shard GET/PUT/DELETE/LIST calls share the
+    /// primary's real namespace.
+    async fn primary_sibling_owner(&self) -> Result<String, TransportError> {
+        if let Some(name) = self.resolved_primary_name.lock().clone() {
+            return Ok(name);
+        }
+        let selected_id = self.file_id.lock().clone();
+        let Some(id) = selected_id else {
+            return Ok(self.filename.clone());
+        };
+        let url = format!(
+            "{}/drive/v3/files/{}?fields=id,name",
+            self.api_base,
+            encode_uri_component(&id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "Google Drive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "Google Drive API is not enabled or access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(self.filename.clone());
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "Google Drive primary metadata lookup failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        if let Some(name) = body
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            *self.resolved_primary_name.lock() = Some(name.to_owned());
+            return Ok(name.to_owned());
+        }
+        Ok(self.filename.clone())
     }
 
     fn metadata_upload_url(&self, id: &str) -> String {
@@ -251,6 +315,7 @@ impl CloudSyncService for GoogleDriveSyncProvider {
             {
                 Some(obj) => {
                     *self.file_id.lock() = Some(obj.id.clone());
+                    *self.resolved_primary_name.lock() = Some(obj.name);
                     obj.id
                 }
                 None => return Ok((None, None)),
@@ -338,6 +403,15 @@ impl CloudSyncService for GoogleDriveSyncProvider {
             .ok_or_else(|| TransportError::Protocol("missing Google Drive file id".into()))?
             .to_string();
         *self.file_id.lock() = Some(id.clone());
+        if existing.is_none() {
+            let created_name = json
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&self.filename);
+            *self.resolved_primary_name.lock() = Some(created_name.to_owned());
+        }
         Ok(id)
     }
 
@@ -434,7 +508,8 @@ impl CloudSyncService for GoogleDriveSyncProvider {
     }
 
     async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
-        let name = sibling_object_path(&self.filename, relative_key)?;
+        let owner_name = self.primary_sibling_owner().await?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
         let Some(id) = self.find_app_data_file_id(&name).await? else {
             return Ok(None);
         };
@@ -473,7 +548,8 @@ impl CloudSyncService for GoogleDriveSyncProvider {
     }
 
     async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
-        let name = sibling_object_path(&self.filename, relative_key)?;
+        let owner_name = self.primary_sibling_owner().await?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
         let existing = self.find_app_data_file_id(&name).await?;
         let resp = if let Some(id) = existing {
             self.client
@@ -526,7 +602,8 @@ impl CloudSyncService for GoogleDriveSyncProvider {
     }
 
     async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
-        let name = sibling_object_path(&self.filename, relative_key)?;
+        let owner_name = self.primary_sibling_owner().await?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
         if let Some(id) = self.find_app_data_file_id(&name).await? {
             self.delete(&id).await?;
             self.sibling_ids.lock().remove(&name);
@@ -535,7 +612,8 @@ impl CloudSyncService for GoogleDriveSyncProvider {
     }
 
     async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
-        let (base_prefix, full_prefix) = sibling_object_prefix(&self.filename, prefix)?;
+        let owner_name = self.primary_sibling_owner().await?;
+        let (base_prefix, full_prefix) = sibling_object_prefix(&owner_name, prefix)?;
         let query = format!(
             "name contains '{}'",
             escape_drive_query_literal(&full_prefix)
@@ -1145,13 +1223,23 @@ impl CloudSyncService for OneDriveSyncProvider {
     }
 
     async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
-        let (base_prefix, full_prefix) = sibling_object_prefix(&self.filename, prefix)?;
+        let (_base_prefix, _full_prefix) = sibling_object_prefix(&self.filename, prefix)?;
+        let (dir, owner) = sibling_namespace(&self.filename);
+        let owner_prefix = format!("{owner}{SIBLING_NAMESPACE_MARKER}");
+        let match_prefix = format!("{owner_prefix}{prefix}");
         let base_origin = url::Url::parse(&self.graph_base)
             .map_err(|e| TransportError::Protocol(format!("Invalid OneDrive graph base: {e}")))?;
-        let mut next_url = format!(
-            "{}/me/drive/special/approot/children?$top=1000",
-            self.graph_base
-        );
+        let mut next_url = match dir {
+            Some(d) => format!(
+                "{}/me/drive/special/approot:/{}:/children?$top=1000",
+                self.graph_base,
+                s3_encode_path(d)
+            ),
+            None => format!(
+                "{}/me/drive/special/approot/children?$top=1000",
+                self.graph_base
+            ),
+        };
         let mut out = Vec::new();
         for _ in 0..50 {
             let resp = self
@@ -1161,6 +1249,9 @@ impl CloudSyncService for OneDriveSyncProvider {
                 .send()
                 .await
                 .map_err(|e| TransportError::Connect(e.to_string()))?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                return Ok(out);
+            }
             if resp.status() == StatusCode::UNAUTHORIZED {
                 return Err(TransportError::Auth(format!(
                     "OneDrive list failed: HTTP {}",
@@ -1184,9 +1275,11 @@ impl CloudSyncService for OneDriveSyncProvider {
                 .flatten()
             {
                 if let Some(name) = item.get("name").and_then(Value::as_str) {
-                    if name.starts_with(&full_prefix) {
-                        if let Some(rel) = name.strip_prefix(&base_prefix) {
-                            if validate_relative_object_key(rel).is_ok() {
+                    if name.starts_with(&match_prefix) {
+                        if let Some(rel) = name.strip_prefix(&owner_prefix) {
+                            if validate_relative_object_key(rel).is_ok()
+                                && !out.iter().any(|x| x == rel)
+                            {
                                 out.push(rel.to_owned());
                             }
                         }

@@ -1794,6 +1794,102 @@ mod tests {
             "must never PUT a shard onto a catch-all WebDAV endpoint that routes unknown paths to the primary backup"
         );
     }
+
+    #[test]
+    fn sibling_s3_list_objects_xml_decodes_entities_and_continuation_token() {
+        let (base_prefix, _) = sibling_object_prefix("team&a/netcatty-vault.json", "").unwrap();
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok&amp;page=2</NextContinuationToken>
+  <Contents><Key>team&amp;a/netcatty-vault.json</Key></Contents>
+  <Contents><Key>team&amp;a/netcatty-vault.json.ncshard.ai-blob-aaa-11111111.enc.json</Key></Contents>
+  <Contents><Key>team&amp;a/netcatty-vault.json.ncshard.config-bbb-22222222.enc.json</Key></Contents>
+</ListBucketResult>"#;
+        let (keys, next) = parse_s3_list_objects_v2_xml(xml, &base_prefix).unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "ai-blob-aaa-11111111.enc.json".to_owned(),
+                "config-bbb-22222222.enc.json".to_owned(),
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("tok&page=2"));
+    }
+
+    #[tokio::test]
+    async fn sibling_google_drive_binds_lookup_to_selected_file_id_name() {
+        let base = spawn_mock_http_server(move |method, path, _headers, _body| {
+            if method == "GET" && path == "/drive/v3/files/primary-file-42?fields=id,name" {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"id":"primary-file-42","name":"work.json"}"#.to_vec(),
+                );
+            }
+            if method == "GET"
+                && path.starts_with("/drive/v3/files?")
+                && path.contains("work.json.ncshard.config-abc-12345678.enc.json")
+            {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"files":[{"id":"cfg-id-9","name":"work.json.ncshard.config-abc-12345678.enc.json"}]}"#.to_vec(),
+                );
+            }
+            if method == "GET" && path == "/drive/v3/files/cfg-id-9?alt=media" {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"ok":true}"#.to_vec(),
+                );
+            }
+            (404, vec![], vec![])
+        })
+        .await;
+
+        // Device B received the valid primary `file_id` but kept default filename `netcatty-vault.json`.
+        let drive = GoogleDriveSyncProvider::new(
+            "tok".into(),
+            Some("primary-file-42".into()),
+            Some("netcatty-vault.json".into()),
+        )
+        .unwrap()
+        .with_api_base(base);
+        let bytes = drive
+            .get_object("config-abc-12345678.enc.json")
+            .await
+            .unwrap()
+            .expect("must resolve sibling under selected primary's real Drive name `work.json`");
+        assert_eq!(bytes, br#"{"ok":true}"#);
+    }
+
+    #[tokio::test]
+    async fn sibling_onedrive_list_objects_enumerates_subdirectory_parent() {
+        let base = spawn_mock_http_server(move |method, path, _headers, _body| {
+            if method == "GET"
+                && path == "/v1.0/me/drive/special/approot:/backups:/children?$top=1000"
+            {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"value":[
+                        {"id":"1","name":"vault.json"},
+                        {"id":"2","name":"vault.json.ncshard.ai-blob-aaa-11111111.enc.json"},
+                        {"id":"3","name":"vault.ncvault.json.ncshard.ai-blob-other.enc.json"}
+                    ]}"#.to_vec(),
+                );
+            }
+            (404, vec![], vec![])
+        })
+        .await;
+
+        let od = OneDriveSyncProvider::new("tok".into(), Some("backups/vault.json".into()))
+            .unwrap()
+            .with_graph_base(format!("{base}/v1.0"));
+        let listed = od.list_objects("").await.unwrap();
+        assert_eq!(listed, vec!["ai-blob-aaa-11111111.enc.json".to_owned()]);
+    }
 }
 
 #[cfg(test)]
