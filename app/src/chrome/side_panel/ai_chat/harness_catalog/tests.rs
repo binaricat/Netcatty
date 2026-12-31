@@ -111,6 +111,53 @@ fn harness_catalog_presets_are_unique_and_claude_effort_is_opt_in() {
 }
 
 #[::core::prelude::v1::test]
+fn harness_catalog_matches_only_the_selected_windows_npm_package() {
+    let dir = tempfile::tempdir().unwrap();
+    for (backend, entry) in [
+        ("claude", "@anthropic-ai/claude-code/cli.js"),
+        ("copilot", "@github/copilot/npm-loader.js"),
+    ] {
+        let cli = dir.path().join("node_modules").join(entry);
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+        let mut panel = LiveAiPanelRuntime::default();
+        panel.settings_dir = Some(dir.path().into());
+        panel.selected_agent_id = Some(backend.into());
+        panel.model_pref_scope = backend.into();
+        panel.external_agent_info = vec![serde_json::json!({
+            "id":backend, "enabled":true, "sdkBackend":backend, "command":cli
+        })];
+        assert!(scope(&panel).is_some(), "{backend}");
+        let unrelated = dir.path().join(cli.file_name().unwrap());
+        std::fs::write(&unrelated, "").unwrap();
+        panel.external_agent_info[0]["command"] = serde_json::json!(unrelated);
+        assert!(scope(&panel).is_none());
+        panel.external_agent_info[0]["command"] = serde_json::json!(cli);
+        let other = if backend == "claude" { "copilot" } else { "claude" };
+        panel.external_agent_info[0]["sdkBackend"] = other.into();
+        assert!(scope(&panel).is_none());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn harness_catalog_codex_offline_choices_do_not_override_live_or_saved_models() {
+    let agent = serde_json::json!({"sdkBackend":"codex","cliVersion":"0.180.0"});
+    let prefs = model_prefs::Prefs::default();
+    let resolve = |saved: &str, live: &[String]| external_models::resolve(Some(&agent), &prefs, saved, live);
+    let (rows, _) = resolve("", &[]);
+    assert_eq!(rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [
+        "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+        "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna",
+    ]);
+    let (saved, selected) = resolve("gpt-5.5/high", &[]);
+    assert_eq!(selected, "gpt-5.5/high");
+    assert!(saved.iter().any(|p| p.id == "gpt-5.5" && p.level(&selected) == Some("high")));
+    let (live, _) = resolve("", &["gpt-5.6-sol".into()]);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, "gpt-5.6-sol");
+}
+
+#[::core::prelude::v1::test]
 fn harness_catalog_uses_launch_eligibility_and_profile_revision() {
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("claude");

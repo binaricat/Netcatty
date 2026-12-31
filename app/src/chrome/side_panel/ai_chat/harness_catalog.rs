@@ -37,7 +37,8 @@ pub(super) fn scope(panel: &LiveAiPanelRuntime) -> Option<Scope> {
     // Do not execute arbitrary ACP commands or pass configured agent arguments.
     let path = std::path::Path::new(&launch.command);
     let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
-    if stem != backend && !matches!((backend,stem.as_str()),
+    if stem != backend && !agent_discovery::matches_npm_entry(path, backend)
+        && !matches!((backend,stem.as_str()),
         ("cursor","cursor-agent"|"agent") | ("mimo","mimocode") | ("agy","antigravity")) {
         return None;
     }

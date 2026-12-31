@@ -14,6 +14,8 @@ pub(super) struct Preset {
     pub thinking_levels: Vec<String>,
     default_thinking_level: Option<String>,
     encode_default_thinking: Option<bool>,
+    // Retain effort metadata for saved and CLI-advertised models, not offline suggestions.
+    catalog_only: bool,
     min_cli_version: Option<String>,
 }
 static PRESETS: LazyLock<BTreeMap<String, Vec<Preset>>> = LazyLock::new(|| {
@@ -108,18 +110,21 @@ pub(super) fn resolve(config: Option<&Value>, prefs: &Prefs, saved: &str, catalo
         })
     };
     let version = config["cliVersion"].as_str().and_then(version);
+    let stored = canonical(saved);
     let mut rows: Vec<_> = kind
         .and_then(|k| PRESETS.get(k))
         .into_iter()
         .flatten()
         .filter(|p| {
+            if p.catalog_only {
+                return p.matches(&stored);
+            }
             p.min_cli_version
                 .as_ref()
                 .is_none_or(|min| version.is_some() && version >= self::version(min))
         })
         .cloned()
         .collect();
-    let stored = canonical(saved);
     if !catalog.is_empty() {
         // Live discovery, not an offline version guess, decides availability.
         let known = kind.and_then(|k| PRESETS.get(k)).map(Vec::as_slice).unwrap_or_default();

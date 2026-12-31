@@ -240,12 +240,12 @@
         "max",
         "ultra"
       ],
-      "defaultThinkingLevel": "low",
+      "defaultThinkingLevel": "medium",
       "minCliVersion": "0.180.0"
     },
     {
-      "id": "gpt-6.2-sol",
-      "name": "GPT-6.2 Sol",
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
       "thinkingLevels": [
         "low",
         "medium",
@@ -258,8 +258,8 @@
       "minCliVersion": "0.169.0"
     },
     {
-      "id": "gpt-6.2-astra",
-      "name": "GPT-6.2 Astra",
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
       "thinkingLevels": [
         "low",
         "medium",
@@ -310,7 +310,7 @@
         "max",
         "ultra"
       ],
-      "defaultThinkingLevel": "low",
+      "defaultThinkingLevel": "medium",
       "minCliVersion": "0.169.0"
     },
     {
@@ -352,7 +352,8 @@
         "ultra"
       ],
       "defaultThinkingLevel": "low",
-      "minCliVersion": "0.144.0"
+      "minCliVersion": "0.144.0",
+      "catalogOnly": true
     },
     {
       "id": "gpt-5.6-terra",
@@ -366,7 +367,8 @@
         "ultra"
       ],
       "defaultThinkingLevel": "medium",
-      "minCliVersion": "0.144.0"
+      "minCliVersion": "0.144.0",
+      "catalogOnly": true
     },
     {
       "id": "gpt-5.6-luna",
@@ -390,7 +392,8 @@
         "high",
         "xhigh"
       ],
-      "defaultThinkingLevel": "medium"
+      "defaultThinkingLevel": "medium",
+      "catalogOnly": true
     },
     {
       "id": "gpt-5.4",
@@ -401,7 +404,8 @@
         "high",
         "xhigh"
       ],
-      "defaultThinkingLevel": "medium"
+      "defaultThinkingLevel": "medium",
+      "catalogOnly": true
     },
     {
       "id": "gpt-5.4-mini",
@@ -413,7 +417,8 @@
         "high",
         "xhigh"
       ],
-      "defaultThinkingLevel": "medium"
+      "defaultThinkingLevel": "medium",
+      "catalogOnly": true
     },
     {
       "id": "gpt-5.2",
@@ -424,7 +429,8 @@
         "high",
         "xhigh"
       ],
-      "defaultThinkingLevel": "medium"
+      "defaultThinkingLevel": "medium",
+      "catalogOnly": true
     }
   ],
   "agy": [

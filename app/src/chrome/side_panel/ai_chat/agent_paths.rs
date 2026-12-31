@@ -27,6 +27,23 @@ pub(super) fn bundled(root: &Path, key: &str) -> Vec<PathBuf> {
 #[cfg(windows)]
 pub(super) use windows_candidates as candidates;
 
+fn npm_entry(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "opencode" => "opencode-ai/bin/opencode.exe",
+        "codex" => "@openai/codex/bin/codex.js",
+        "copilot" => "@github/copilot/npm-loader.js",
+        "codebuddy" => "@tencent-ai/codebuddy-code/bin/codebuddy",
+        "mimo" => "@mimo-ai/cli/mimo.js",
+        "claude" => "@anthropic-ai/claude-code/cli.js",
+        _ => return None,
+    })
+}
+
+pub(crate) fn matches_npm_entry(path: &Path, key: &str) -> bool {
+    cfg!(any(windows, test)) && path.is_absolute() && npm_entry(key)
+        .is_some_and(|entry| path.ends_with(Path::new("node_modules").join(entry)))
+}
+
 // npm publishes a pair of shell shims. Use the installed package entry point
 // directly instead of interpreting the shim or passing agent arguments to cmd.
 #[cfg(any(windows, test))]
@@ -66,15 +83,7 @@ pub(super) fn windows_candidates(dirs: &[PathBuf], key: &str, custom: &str) -> V
         } else {
             dir.join("node_modules")
         };
-        let entry = match key {
-            "opencode" => "opencode-ai/bin/opencode.exe",
-            "codex" => "@openai/codex/bin/codex.js",
-            "copilot" => "@github/copilot/npm-loader.js",
-            "codebuddy" => "@tencent-ai/codebuddy-code/bin/codebuddy",
-            "mimo" => "@mimo-ai/cli/mimo.js",
-            "claude" => "@anthropic-ai/claude-code/cli.js",
-            _ => continue,
-        };
+        let Some(entry) = npm_entry(key) else { continue };
         let target = modules.join(entry);
         if target.is_file() {
             paths.push(target);

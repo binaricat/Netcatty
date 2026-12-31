@@ -13,7 +13,7 @@ mod login;
 #[path = "agent_paths.rs"]
 mod paths;
 pub(crate) use login::signed_in;
-pub(crate) use paths::workbuddy;
+pub(crate) use paths::{matches_npm_entry, workbuddy};
 pub(crate) fn workbuddy_installed() -> bool {
     paths::candidates(&[], "codebuddy", "")
         .iter()
