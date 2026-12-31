@@ -374,7 +374,7 @@ mod tests {
         }
 
         // Case B & C: Non-201 2xx probe create (200 OK) and weak probe ETag (201 + W/"weak")
-        // both return Unsupported AND issue a cleanup DELETE on the probe with 0 writes to /vault.json.
+        // Missing readback and weak validators both stop before the target PUT.
         for (probe_status, probe_etag) in [(200u16, None), (201u16, Some("W/\"weak\""))] {
             let ops = Arc::new(Mutex::new(Vec::new()));
             let seen = ops.clone();
@@ -407,8 +407,8 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, TransportError::Unsupported(_)),
-                "expected Unsupported for ({probe_status}, {probe_etag:?}), got {err:?}"
+                matches!(err, TransportError::WebDavProbe(_)),
+                "expected probe failure for ({probe_status}, {probe_etag:?}), got {err:?}"
             );
             let recorded = ops.lock();
             assert!(recorded.iter().all(|(_, p)| p != "/vault.json"));

@@ -45,42 +45,57 @@ impl DocumentScroll {
 
     pub(super) fn button(&self, ui: UiTokens, label: &'static str) -> impl IntoElement {
         let scroll = self.clone();
-        div()
-            .id("note-back-to-top")
-            .debug_selector(|| "note-back-to-top".into())
-            .role(Role::Button)
-            .aria_label(label)
-            .tab_index(0)
-            .tooltip(netcatty_ui::controls::nc_tooltip_builder(label, ui))
-            .absolute()
-            .right(px(20.))
-            .bottom(px(20.))
-            .size(px(36.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(ui.popover)
-            .border_1()
-            .border_color(ui.border.alpha(0.65))
-            .shadow(ui.shadow_md())
-            .text_color(ui.muted_foreground)
-            .hover(move |el| {
-                el.text_color(ui.primary)
-                    .border_color(ui.primary.alpha(0.5))
-            })
-            .block_mouse_except_scroll()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                w.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, w, cx| {
-                cx.stop_propagation();
+        floating_button(
+            "note-back-to-top",
+            label,
+            IconName::ArrowUp,
+            ui,
+            move |w, cx| {
                 scroll.to_top(w, cx);
-            })
-            .child(Icon::new(IconName::ArrowUp).size(px(17.)))
+            },
+        )
     }
+}
+
+pub(super) fn floating_button(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    ui: UiTokens,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .tooltip(netcatty_ui::controls::nc_tooltip_builder(label, ui))
+        .size(px(36.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(ui.popover)
+        .border_1()
+        .border_color(ui.border.alpha(0.65))
+        .shadow(ui.shadow_md())
+        .text_color(ui.muted_foreground)
+        .hover(move |el| {
+            el.text_color(ui.primary)
+                .border_color(ui.primary.alpha(0.5))
+        })
+        .block_mouse_except_scroll()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            on_click(w, cx);
+        })
+        .child(Icon::new(icon).size(px(17.)))
 }
 
 /// A single timeline per active note. Scroll position only switches the target.

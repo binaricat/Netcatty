@@ -4,6 +4,52 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Use the same executable and argv boundary for discovery, sign-in and turns.
+/// npm's JS entry points are not Windows executables. Never pass the prompt
+/// or ACP arguments through a shell, or search the project directory for Node.
+pub fn agent_command(program: impl AsRef<std::path::Path>) -> std::io::Result<tokio::process::Command> {
+    let path = program.as_ref();
+    // Own the native Codex process, not the Node wrapper. Interrupt and
+    // kill-on-drop must not depend on the launcher's child cleanup policy.
+    #[cfg(windows)]
+    if path.ends_with("@openai/codex/bin/codex.js") {
+        let package = path.parent().unwrap().parent().unwrap();
+        let (platform, target) = match std::env::consts::ARCH {
+            "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+            _ => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        };
+        let roots = [
+            package.join("node_modules/@openai").join(platform),
+            package.with_file_name(platform),
+            package.to_owned(),
+        ];
+        return roots.into_iter()
+            .flat_map(|root| {
+                let vendor = root.join("vendor").join(target);
+                // npm 0.180.0 uses bin; older releases such as 0.120.0 use codex.
+                [vendor.join("bin/codex.exe"), vendor.join("codex/codex.exe")]
+            })
+            .find(|exe| exe.is_absolute() && exe.is_file())
+            .map(tokio::process::Command::new)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Codex native package not found"));
+    }
+    #[cfg(windows)]
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+        || path.ends_with("node_modules/@tencent-ai/codebuddy-code/bin/codebuddy")
+    {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        let node = std::env::split_paths(&search)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("node.exe"))
+            .find(|exe| exe.is_file())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Node.js not found on PATH"))?;
+        let mut command = tokio::process::Command::new(node);
+        command.arg(path).env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+        return Ok(command);
+    }
+    Ok(tokio::process::Command::new(path))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ManagedAgentKey {
@@ -125,6 +171,33 @@ pub fn matches_managed_agent_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn npm_codex_manages_the_native_child_even_when_node_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = dir.path().join("npm prefix/node_modules/@openai");
+        let entry = scope.join("codex/bin/codex.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, []).unwrap();
+        assert!(agent_command(&entry).is_err());
+        let vendor = if cfg!(target_arch = "aarch64") {
+            "codex-win32-arm64/vendor/aarch64-pc-windows-msvc"
+        } else {
+            "codex-win32-x64/vendor/x86_64-pc-windows-msvc"
+        };
+        let nested = scope.join("codex/node_modules/@openai").join(vendor);
+        for binary in [
+            scope.join(vendor).join("codex/codex.exe"),
+            nested.join("codex/codex.exe"),
+            nested.join("bin/codex.exe"),
+        ] {
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(&binary, []).unwrap();
+            let cmd = agent_command(&entry).unwrap();
+            assert_eq!(std::path::Path::new(cmd.as_std().get_program()), binary);
+        }
+    }
 
     #[test]
     fn recognizes_all_nine_managed_agents_and_matches_configs() {

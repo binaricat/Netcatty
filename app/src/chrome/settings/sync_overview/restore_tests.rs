@@ -42,11 +42,34 @@ fn restore_drafts_only_apply_current_success_outside_open_dialog() {
         assert!(!provider(&mut state, "webdav").connected);
     }
     state.sync_provider_dialog = Some("webdav".into());
+    provider(&mut state, "webdav").creds.webdav_username = "editing".into();
     merge_restored(&mut state, background.sync_providers.clone(), &start, &start);
     assert!(!provider(&mut state, "webdav").connected);
+    assert_eq!(provider(&mut state, "webdav").creds.webdav_username, "editing");
     state.sync_provider_dialog = None;
-    merge_restored(&mut state, background.sync_providers, &start, &start);
+    reconcile_pending(&mut state, "webdav", &start);
     let row = provider(&mut state, "webdav");
     assert!(row.connected);
     assert_eq!(row.creds.webdav_username, "verified");
+}
+
+#[test]
+fn restore_drafts_do_not_resurrect_replaced_or_removed_logins_after_dismissal() {
+    for current in [BTreeMap::new(), slots("other"), slots("one")] {
+        let mut state = SettingsState::default();
+        let mut background = SettingsState::default();
+        provider(&mut background, "s3").connected = true;
+        state.sync_provider_dialog = Some("s3".into());
+        merge_restored(&mut state, background.sync_providers, &slots("one"), &slots("one"));
+        state.sync_provider_dialog = None;
+        let saved = current.get("s3").is_some_and(|c| c.credential_slot == "one");
+        let row = provider(&mut state, "s3");
+        row.connected = saved;
+        row.creds.s3_bucket = "new".into();
+        reconcile_pending(&mut state, "s3", &current);
+        assert!(state.pending_provider_restore.is_none());
+        let row = provider(&mut state, "s3");
+        assert_eq!(row.connected, saved);
+        assert_eq!(row.creds.s3_bucket, "new");
+    }
 }

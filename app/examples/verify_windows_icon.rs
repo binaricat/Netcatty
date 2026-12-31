@@ -2,7 +2,7 @@
 #[cfg(windows)]
 struct Variant {
     id: &'static str,
-    preview_bytes: &'static [u8],
+    platform_bytes: &'static [u8],
 }
 #[cfg(windows)]
 #[path = "../src/app_icon/windows.rs"]
@@ -15,7 +15,7 @@ fn main() {
         CreateWindowExW, DestroyWindow, SendMessageW, ICON_BIG, ICON_SMALL, WM_GETICON,
         WS_OVERLAPPEDWINDOW,
     };
-    macro_rules! designs { ($($id:literal),*) => { &[$(Variant { id: $id, preview_bytes: include_bytes!(concat!("../assets/brand/variants/",$id,".png")) }),*] }; }
+    macro_rules! designs { ($($id:literal),*) => { &[$(Variant { id: $id, platform_bytes: include_bytes!(concat!("../assets/brand/variants/",$id,".png")) }),*] }; }
     const DESIGNS: &[Variant] = designs!(
         "original",
         "bright",

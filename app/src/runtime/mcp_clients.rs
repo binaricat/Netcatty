@@ -11,6 +11,21 @@ const NAME: &str = "netcatty-external";
 const MAX_OUTPUT: u64 = 1024 * 1024;
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(target_os = "linux")]
+pub(crate) fn client_executable(exe: &Path, appdir: &Path, image: &Path) -> std::path::PathBuf {
+    // AppRun resolves into a per-launch mount. Ignore inherited AppImage
+    // variables unless this process is the entry point of that AppDir.
+    if appdir.is_absolute()
+        && image.is_absolute()
+        && exe == appdir.join("usr/lib/netcatty/netcatty")
+        && appdir.join("AppRun").canonicalize().is_ok_and(|path| path == exe)
+        && image.is_file()
+    {
+        return image.to_owned();
+    }
+    exe.to_owned()
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Client {
     Codex,

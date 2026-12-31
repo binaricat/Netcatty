@@ -61,9 +61,13 @@ pub(super) fn merge_restored(
             continue;
         }
         let Some(saved) = read.get(&restored.id) else { continue };
-        if current.get(&restored.id).is_none_or(|c| c.credential_slot != saved.credential_slot)
-            || state.sync_provider_dialog.as_ref() == Some(&restored.id)
-        {
+        if current.get(&restored.id).is_none_or(|c| c.credential_slot != saved.credential_slot) {
+            continue;
+        }
+        if state.sync_provider_dialog.as_ref() == Some(&restored.id) {
+            if restored.connected {
+                state.pending_provider_restore = Some((saved.credential_slot.clone(), restored));
+            }
             continue;
         }
         let Some(row) = state.sync_providers.iter_mut().find(|p| p.id == restored.id) else {
@@ -81,6 +85,17 @@ pub(super) fn merge_restored(
         row.missing_slot = restored.missing_slot;
         row.last_error = restored.last_error;
     }
+}
+
+pub(super) fn reconcile_pending(
+    state: &mut SettingsState, id: &str, current: &BTreeMap<String, Connection>,
+) {
+    let Some((slot, restored)) = state.pending_provider_restore.take() else { return };
+    if restored.id != id || current.get(id).is_none_or(|c| c.credential_slot != slot) {
+        return;
+    }
+    // A successful submit already populated the row and must take priority.
+    merge_restored(state, vec![restored], current, current);
 }
 
 pub(super) fn restore(

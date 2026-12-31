@@ -1,7 +1,6 @@
 //! Non-interactive CLI status probes. Only a typed decision leaves this module.
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 
 pub(crate) async fn signed_in(agent: &str, path: &str) -> Option<bool> {
     let args: &[&str] = match agent {
@@ -9,7 +8,7 @@ pub(crate) async fn signed_in(agent: &str, path: &str) -> Option<bool> {
         "claude" => &["auth", "status", "--json"],
         _ => return None,
     };
-    let mut cmd = Command::new(path);
+    let mut cmd = netcatty_transport::ai_managed_agents::agent_command(path).ok()?;
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(Stdio::null())

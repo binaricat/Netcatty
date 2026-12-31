@@ -359,9 +359,12 @@ pub(super) fn scroll_click(ui: &mut VisualTestContext, id: &'static str) {
         let bounds = ui.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
         let height = ui.update(|w, _| w.viewport_size().height);
         let center = bounds.center();
-        let pane = ui.debug_bounds("settings-scroll-pane")
+        let dialog = ui.debug_bounds("ai-provider-editor-body");
+        let pane = dialog.or_else(|| ui.debug_bounds("settings-scroll-pane"))
             .filter(|p| center.x >= p.left() && center.x <= p.right());
-        let (top, bottom) = pane.map_or((px(45.),height-px(80.)),|p|(p.top()+px(12.),p.bottom()-px(32.)));
+        let (top, bottom) = pane.map_or((px(45.),height-px(80.)),|p| {
+            if dialog.is_some() { (p.top(), p.bottom()) } else { (p.top()+px(12.),p.bottom()-px(32.)) }
+        });
         if (top..bottom).contains(&center.y) {
             click(ui, id);
             return;

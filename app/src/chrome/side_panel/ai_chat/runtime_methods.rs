@@ -297,17 +297,13 @@ impl LiveAiPanelRuntime {
 
     pub(super) fn refresh_providers_from_settings(&mut self) {
         let Some(dir) = self.settings_dir.as_ref() else { return };
-        let settings_path = dir.join("settings.json");
-        let mtime = std::fs::metadata(&settings_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
+        let mtime = SettingsRuntime::settings_modified_at(dir);
         let pref_scope=self.visible_agent_id(AiAgentKind::Catty).to_owned();
         if self.settings_mtime.is_some() && self.settings_mtime == mtime && self.model_pref_scope==pref_scope {
             return;
         }
-        self.settings_mtime = mtime;
-
         let Ok(rt) = SettingsRuntime::open_in_dir(dir.clone()) else {
+            self.settings_mtime = None;
             self.tool_integration_mode = "disabled";
             self.providers.clear();
             self.selected_model_id.clear();
@@ -315,6 +311,7 @@ impl LiveAiPanelRuntime {
             self.reply.context_usage = None;
             return;
         };
+        self.settings_mtime = mtime;
         self.manager.saved_active = global_manager::selected_scopes(&rt);
         slash::settings_changed(self,&rt);
         if self.plugin.is_none() && self.active_session_id.is_none()

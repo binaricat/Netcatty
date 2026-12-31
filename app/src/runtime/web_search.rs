@@ -43,7 +43,7 @@ pub(crate) enum Edit {
     Enabled(bool),
     Provider(Provider),
     Key(String),
-    Host(String),
+    Connection { host: String, key: Option<String> },
     Limit(u8),
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn update(
 ) -> Result<Config, DomainError> {
     let mut stored = None;
     let mut sealed = None;
-    if let Edit::Key(value) = &edit {
+    if let Edit::Key(value) | Edit::Connection { key: Some(value), .. } = &edit {
         if !value.trim().is_empty() {
             if vault.shares_desktop() {
                 sealed = Some(vault.seal_ai_credential(value.trim())?);
@@ -87,7 +87,10 @@ pub(crate) fn update(
             ));
         }
         let mut next = current.clone();
-        let replace_key = matches!(edit, Edit::Key(_) | Edit::Provider(_));
+        if let Edit::Connection { host, .. } = &edit {
+            next.api_host = host.clone();
+        }
+        let replace_key = matches!(edit, Edit::Key(_) | Edit::Provider(_) | Edit::Connection { key: Some(_), .. });
         if replace_key {
             next.sealed_api_key = None;
         }
@@ -98,12 +101,12 @@ pub(crate) fn update(
                 next.api_host = p.endpoint().into();
                 removed = next.credential_slot.take();
             }
-            Edit::Key(_) => {
+            Edit::Key(_) | Edit::Connection { key: Some(_), .. } => {
                 removed = next.credential_slot;
                 next.credential_slot = stored;
                 next.sealed_api_key = sealed;
             }
-            Edit::Host(host) => next.api_host = host,
+            Edit::Connection { key: None, .. } => {}
             Edit::Limit(limit) => next.max_results = limit.clamp(1, 20),
         }
         let mut wire =

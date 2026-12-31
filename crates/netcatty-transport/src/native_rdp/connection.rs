@@ -19,6 +19,22 @@ pub(super) struct Active {
     pub clip_rx: mpsc::UnboundedReceiver<ClipCommand>,
 }
 
+fn dynamic_channels(
+    audio_enabled: bool,
+    events: &async_channel::Sender<RemoteDesktopEvent>,
+) -> ironrdp_dvc::DrdynvcClient {
+    let mut dvc = ironrdp_dvc::DrdynvcClient::new()
+        .with_dynamic_channel(ironrdp_displaycontrol::client::DisplayControlClient::new(|_| Ok(Vec::new())))
+        .with_dynamic_channel(graphics::pipeline());
+    if audio_enabled {
+        // GNOME Remote Desktop sends formats on AUDIO_PLAYBACK_DVC before falling back to RDPSND.
+        dvc.attach_dynamic_channel(ironrdp_rdpsnd::client::RdpsndDvc::new(Box::new(
+            audio::AudioHandler::new(events.clone()),
+        )));
+    }
+    dvc
+}
+
 impl Connection {
     pub(super) fn new(cfg: RdpConfig, route: DesktopRoute) -> Self {
         Self {
@@ -78,13 +94,7 @@ impl Connection {
                         .map_err(|_| TransportError::Timeout("RDP connection".into()))??;
                 let dial_latency = dial.elapsed();
                 let mut framed = TokioFramed::new(stream);
-                let dvc = ironrdp_dvc::DrdynvcClient::new()
-                    .with_dynamic_channel(
-                        ironrdp_displaycontrol::client::DisplayControlClient::new(|_| {
-                            Ok(Vec::new())
-                        }),
-                    )
-                    .with_dynamic_channel(graphics::pipeline());
+                let dvc = dynamic_channels(cfg.audio_enabled, &events);
                 let mut config = settings(cfg, requested);
                 let info = cfg
                     .load_balance_info
@@ -381,6 +391,38 @@ mod tests {
         sspi::credssp::{NStatusCode, TsRequest},
         ConnectorError, ConnectorErrorKind as Kind,
     };
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn grd_can_negotiate_audio_on_a_dynamic_channel() {
+        use ironrdp_rdpsnd::pdu::{AudioFormat, ServerAudioFormatPdu, ServerAudioOutputPdu, Version, WaveFormat};
+        use ironrdp_svc::SvcProcessor;
+
+        let (tx, _rx) = async_channel::bounded(1);
+        let mut dvc = dynamic_channels(true, &tx);
+        // DYNVC_CREATE followed immediately by DYNVC_DATA on the same server-assigned ID.
+        let create = b"\x10\x09AUDIO_PLAYBACK_DVC\0";
+        dvc.process(create).unwrap();
+        let mut data = vec![0x30, 9];
+        let formats = ServerAudioOutputPdu::AudioFormat(ServerAudioFormatPdu {
+            version: Version::V8,
+            formats: vec![AudioFormat {
+                format: WaveFormat::PCM,
+                n_channels: 2,
+                n_samples_per_sec: 44100,
+                n_avg_bytes_per_sec: 176400,
+                n_block_align: 4,
+                bits_per_sample: 16,
+                data: None,
+            }],
+        });
+        data.extend(ironrdp_core::encode_vec(&formats).unwrap());
+        assert!(!dvc.process(&data).unwrap().is_empty());
+
+        let mut muted = dynamic_channels(false, &tx);
+        muted.process(create).unwrap();
+        assert!(muted.get_dvc_by_channel_id::<ironrdp_rdpsnd::client::RdpsndDvc>(9).is_none());
+    }
 
     #[test]
     fn standard_gcc_requires_encryption_before_client_info() {

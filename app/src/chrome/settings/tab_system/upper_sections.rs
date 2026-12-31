@@ -5,6 +5,27 @@ use gpui_kit::component::scroll::Scrollbar;
 #[path = "update_card.rs"]
 pub(crate) mod update_card;
 
+impl SettingsWindowView {
+    fn edit_proxy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.state.proxy_editor_open = true;
+        UiInputRegistry::focus("settings.system.proxy.url", w, cx);
+        cx.notify();
+    }
+
+    pub(in crate::chrome::settings) fn finish_proxy(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if save {
+            let url = UiInputRegistry::value(self.input_owner, "settings.system.proxy.url", cx);
+            self.state.network_proxy_url = crate::chrome::settings::sanitize_proxy_url(&url);
+            self.state.network_proxy_bypass = UiInputRegistry::value(self.input_owner, "settings.system.proxy.bypass", cx).trim().to_owned();
+            self.persist_settings(cx);
+        }
+        self.state.proxy_editor_open = false;
+        UiInputRegistry::remove_prefix(self.input_owner, "settings.system.proxy.", cx);
+        self.select_trigger("sys-proxy-edit", cx).focus(w, cx);
+        cx.notify();
+    }
+}
+
 pub(in crate::chrome::settings) fn render_system_tab(
     view: &SettingsWindowView,
     window: &mut Window,
@@ -64,6 +85,15 @@ pub(in crate::chrome::settings) fn render_system_tab(
         .flex()
         .flex_col()
         .gap(px(24.0))
+        .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held
+                && e.keystroke.modifiers == Default::default()
+                && v.select_trigger("sys-proxy-edit", cx).is_focused(w) {
+                v.edit_proxy(w, cx);
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+        }))
         .child(update_card::render_software_update_section(
             view,
             &tokens,
@@ -126,28 +156,55 @@ pub(in crate::chrome::settings) fn render_system_tab(
                         if view.state.network_proxy_mode == "Custom proxy" {
                             rows.push(setting_row(
                                 &tokens,
-                                messages.text("settings.system.networkProxy.url"),
-                                Some(messages.text("settings.system.networkProxy.url.desc")),
-                                div().w(px(256.0)).child(
-                                    NcInput::new(&proxy_url_state, &ui)
-                                        .size(NcInputSize::Sm)
-                                        .monospace(true),
-                                ),
-                            ).at_setting("system-network-proxy-url", view, cx));
-                            rows.push(setting_row(
-                                &tokens,
-                                messages.text("settings.system.networkProxy.bypass"),
-                                Some(messages.text("settings.system.networkProxy.bypass.desc")),
-                                div().w(px(256.0)).child(
-                                    NcInput::new(&proxy_bypass_state, &ui)
-                                        .size(NcInputSize::Sm)
-                                        .monospace(true),
-                                ),
-                            ).at_setting("system-network-proxy-bypass", view, cx));
+                                messages.text("settings.system.networkProxy.mode.custom"),
+                                None,
+                                NcButton::new("sys-proxy-edit", &ui)
+                                    .track_focus(&view.select_trigger("sys-proxy-edit", cx))
+                                    .accessibility_label(messages.text("settings.system.networkProxy.mode.custom"))
+                                    .variant(NcButtonVariant::Outline).size(NcButtonSize::Sm)
+                                    .label(messages.text("common.edit"))
+                                    .on_click(cx.listener(|v, _, w, cx| v.edit_proxy(w, cx))),
+                            ).into_any_element());
                         }
                         rows
                     },
                 ))
+                .when(view.state.proxy_editor_open, |root| {
+                    let close = view.select_trigger("sys-proxy-close", cx);
+                    let cancel = view.select_trigger("sys-proxy-cancel", cx);
+                    let save = view.select_trigger("sys-proxy-save", cx);
+                    let order = [close.clone(), proxy_url_state.focus_handle(cx), proxy_bypass_state.focus_handle(cx), cancel.clone(), save.clone()];
+                    root.child(NcDialog::new("sys-proxy-dialog", messages.text("settings.system.networkProxy.mode.custom"), &ui)
+                        .width(510.).scroll_within_viewport(24.)
+                        .confirm_keyboard(&close, cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                            let Some(i) = order.iter().position(|h| h.is_focused(w)) else { return; };
+                            match e.keystroke.key.as_str() {
+                                "tab" => order[(i + if e.keystroke.modifiers.shift { 4 } else { 1 }) % 5].focus(w, cx),
+                                "enter" | "space" if !e.is_held && matches!(i, 0 | 3 | 4) => v.finish_proxy(i == 4, w, cx),
+                                _ => return,
+                            }
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                        .on_close(cx.listener(|v, _, w, cx| v.finish_proxy(false, w, cx)))
+                        .child(div().flex().flex_col().gap(px(6.))
+                            .child(NcField::new(messages.text("settings.system.networkProxy.url"), &ui)
+                                .control(NcInput::new(&proxy_url_state, &ui).size(NcInputSize::Sm).monospace(true)))
+                            .child(div().text_size(px(12.)).text_color(tokens.muted_foreground).child(messages.text("settings.system.networkProxy.url.desc")))
+                            .at_setting("system-network-proxy-url", view, cx))
+                        .child(div().flex().flex_col().gap(px(6.))
+                            .child(NcField::new(messages.text("settings.system.networkProxy.bypass"), &ui)
+                                .control(NcInput::new(&proxy_bypass_state, &ui).size(NcInputSize::Sm).monospace(true)))
+                            .child(div().text_size(px(12.)).text_color(tokens.muted_foreground).child(messages.text("settings.system.networkProxy.bypass.desc")))
+                            .at_setting("system-network-proxy-bypass", view, cx))
+                        .footer(div().flex().justify_end().gap(px(8.))
+                            .child(NcButton::new("sys-proxy-cancel", &ui).track_focus(&cancel)
+                                .variant(NcButtonVariant::Outline).label(messages.text("common.cancel"))
+                                .on_click(cx.listener(|v, _, w, cx| v.finish_proxy(false, w, cx))))
+                            .child(NcButton::new("sys-proxy-save", &ui).track_focus(&save)
+                                .label(messages.text("common.save"))
+                                .on_click(cx.listener(|v, _, w, cx| v.finish_proxy(true, w, cx))))))
+                })
                 .child(
                     div()
                         .text_size(px(12.0))

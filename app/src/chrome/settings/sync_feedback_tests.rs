@@ -17,7 +17,7 @@ fn service_errors_show_http_restore_policy_not_a_cloud_decryption_error() {
 
 #[test]
 fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
-    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar"] {
+    for locale in ["zh-CN", "zh-TW", "en", "ru", "es", "ar", "ko"] {
         let m = Messages::for_locale(locale);
         let local = netcatty_domain::DomainError::Storage(
             "Cannot safely read or update the Netcatty desktop profile.".into(),
@@ -25,6 +25,12 @@ fn service_errors_show_localized_reason_without_untrusted_response_bodies() {
         let shown = failure(&local.to_string(), m);
         assert_eq!(shown, m.text("cloudSync.localProfileError"));
         assert_eq!(failure(&shown, m), shown);
+        let empty = netcatty_domain::DomainError::SyncBlocked(
+            "Local vault is empty. Use Download to restore it.".into(),
+        );
+        let reason = m.text("sync.autoSync.emptyVaultManual");
+        assert_eq!(failure(&empty.to_string(), m), reason);
+        assert_eq!(failure(reason, m), reason);
         for (raw, key) in [
             ("Cloud GET HTTP 403", "cloudSync.task.forbidden"),
             (

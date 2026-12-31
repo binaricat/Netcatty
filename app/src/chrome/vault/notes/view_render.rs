@@ -540,20 +540,15 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
     let tree_gap = if sidebar { 4. } else { ((notes_sidebar_w - 12. - 8. * 24.) / 7.).clamp(0., 4.) };
     let tree_toggle = |cx: &mut Context<V>| {
         let callback = on_action.clone();
-        let (key, icon) = if show_tree {
-            ("notes.layout.hideTree", IconName::PanelLeftClose)
-        } else {
-            ("notes.layout.showTree", IconName::PanelLeftOpen)
-        };
-        tool("note-tree-toggle", key)
+        tool("note-tree-toggle", "notes.layout.hideTree")
             .tab_index(0)
-            .w(px(if show_tree { tree_tool_width } else { 24. }))
+            .w(px(tree_tool_width))
             .h(px(24.)).flex_shrink_0().rounded(px(6.))
             .flex().items_center().justify_center().cursor_pointer()
             .text_color(muted)
             .hover(move |el| el.bg(icon_hover_bg).text_color(fg))
             .on_click(cx.listener(move |v, _, w, cx| callback(v, NotesAction::ToggleTree, w, cx)))
-            .child(Icon::new(icon).size(px(15.)))
+            .child(Icon::new(IconName::PanelLeftClose).size(px(15.)))
     };
     let is_dragging_notes_sidebar = resize_snap
         .active_drag
@@ -917,11 +912,6 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
         on_action.clone(),
         cx,
     );
-    // The restore button belongs to the workspace, independent of the selected note,
-    // document width, scrolling, and the presence of an editor header.
-    let root = root.when(!sidebar && !show_tree, |root| {
-        root.child(tree_toggle(cx).absolute().left(px(5.)).top(px(4.)))
-    });
     append_notes_popovers(
         root,
         group_trigger,

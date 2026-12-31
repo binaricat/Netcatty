@@ -401,14 +401,6 @@ impl SettingsWindowView {
                 cx.notify();
                 return;
             }
-            if self.state.ai_mcp_editor_open {
-                self.state.ai_mcp_editor_open = false;
-                self.state.ai_mcp_editing_id = None;
-                self.state.ai_mcp_editor_error = None;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             if self.state.custom_theme_editor.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
@@ -526,6 +518,9 @@ impl SettingsWindowView {
             self.load_search_form(window, cx);
         }
         let target = self.visible_search_target(entry);
+        if matches!(target, "system-network-proxy-url" | "system-network-proxy-bypass") {
+            self.state.proxy_editor_open = true;
+        }
         // The backup-history trigger belongs to the welcome page, outside the
         // setup form. Leave setup through the same cleanup path as Cancel.
         if target == "sync-local-backups" && self.state.sync_setup_open && !self.state.sync_master_key_busy {
@@ -534,8 +529,16 @@ impl SettingsWindowView {
         self.highlighted_anchor_id = Some(target);
         self.settings_focus.request(target, cx);
         self.collapse_search(window, cx);
+        if entry.ai_sub_tab == Some(AiSubTab::Agents) {
+            if let Some(key) = target.strip_prefix("ai-").filter(|key| tab_ai::AGENT_CARD_ORDER.contains(key)) {
+                self.open_agent_dialog(key, window, cx);
+            }
+        }
         if target == "ai-external-mcp-approval-alert" {
             self.open_behavior(window, cx);
+        }
+        if matches!(target, "ai-web-search-api-key" | "ai-web-search-api-host") {
+            self.edit_search_connection(target == "ai-web-search-api-host", window, cx);
         }
     }
 

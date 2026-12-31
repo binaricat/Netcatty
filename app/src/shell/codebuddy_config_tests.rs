@@ -13,6 +13,7 @@ fn codebuddy_config_is_local_bound_and_preserves_network_and_env() {
     let command = cli.to_str().unwrap();
     let (mut ui, view) = agents_ui(dir);
     settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codebuddy");
     let launch = |command: &str, argv: &[String]| {
         for_launch(Some(dir), "discovered_codebuddy", command, argv)
     };
@@ -47,6 +48,7 @@ fn codebuddy_config_is_local_bound_and_preserves_network_and_env() {
         .is_none());
     let (mut reopened, other) = agents_ui(dir);
     settle(&mut reopened, &other);
+    open_agent(&mut reopened, "ai-agent-row-codebuddy");
     assert_eq!(launch(command, &args).unwrap().1, Some(revision));
     assert_eq!(
         reopened.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), key, cx)),
