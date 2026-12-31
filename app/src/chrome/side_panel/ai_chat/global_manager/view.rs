@@ -542,11 +542,16 @@ pub(in crate::chrome::side_panel::ai_chat) fn render(
                         .when(row.active, |s| {
                             s.child(div().size(px(6.)).rounded_full().bg(t.primary))
                         })
-                        .child(div().min_w_0().truncate().text_size(px(13.)).child(
-                            edit.unwrap_or_else(|| {
-                                div().truncate().child(row.title.clone()).into_any_element()
-                            }),
-                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(edit.is_some(), |s| s.flex_1())
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(edit.unwrap_or_else(|| {
+                                    div().truncate().child(row.title.clone()).into_any_element()
+                                })),
+                        )
                         .when(row.elsewhere.is_some(), |s| {
                             s.child(
                                 div()
