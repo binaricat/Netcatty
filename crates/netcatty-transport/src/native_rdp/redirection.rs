@@ -132,17 +132,31 @@ impl Handover {
                 "RDP server sent an empty redirection request",
             ));
         }
+        // GNOME Remote Desktop 50.2 sets LB_PASSWORD_IS_PK_ENCRYPTED even
+        // for its UTF-16 one-time credentials (grd_session_rdp_send_server_redirection).
+        // Only recognize that handover on NLA. Other PK cookies stay opaque.
+        let one_time = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_graphic());
+        let grd_handover = (selected == RDP_PROTO_HYBRID_NLA
+            || selected == ironrdp_pdu::nego::SecurityProtocol::HYBRID_EX.bits())
+            && info.is_some()
+            && pdu.redirection_guid.is_some()
+            && pdu.target_certificate.is_some()
+            && user.as_deref().is_some_and(one_time);
         if let Some(user) = user {
             cfg.username = user;
             cfg.domain = domain;
         } else if domain.is_some() {
             cfg.domain = domain;
         }
-        if !pdu
+        let encrypted = pdu
             .flags
-            .contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED)
-        {
-            if let Some(text) = cookie.as_deref().and_then(password_text) {
+            .contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED);
+        if !encrypted || grd_handover {
+            if let Some(text) = cookie
+                .as_deref()
+                .and_then(password_text)
+                .filter(|s| !encrypted || one_time(s))
+            {
                 cfg.password = Some(text);
             }
         }
@@ -172,6 +186,47 @@ mod tests {
         assert!(!allowed(&pdu, "target.test", Some("server.test")));
         assert!(allowed(&pdu, "[::1]:3389", Some("server.test")));
         assert!(allowed(&Default::default(), "target.test", None));
+    }
+
+    #[test]
+    fn gnome_nla_handover_uses_the_one_time_pair_without_reinterpreting_other_pk_cookies() {
+        let pdu = ServerRedirectionPdu {
+            flags: ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED,
+            username: Some("temporary-user01".into()),
+            password: Some(
+                "temporary-pass01\0"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ),
+            load_balance_info: Some(b"12345".to_vec()),
+            redirection_guid: Some(vec![1; 50]),
+            target_certificate: Some(Default::default()),
+            ..Default::default()
+        };
+        let follow = |pdu, protocol| {
+            let mut cfg = RdpConfig {
+                password: Some("initial".into()),
+                ..Default::default()
+            };
+            Handover::default()
+                .follow(&mut cfg, &DesktopRoute::Direct, pdu, protocol)
+                .unwrap();
+            cfg.password.unwrap()
+        };
+        assert_eq!(
+            follow(pdu.clone(), RDP_PROTO_HYBRID_NLA),
+            "temporary-pass01"
+        );
+        assert_eq!(follow(pdu.clone(), RDP_PROTO_STANDARD), "initial");
+        let mut opaque = pdu.clone();
+        opaque.password = Some(vec![0xff; 128]);
+        assert_eq!(follow(opaque, RDP_PROTO_HYBRID_NLA), "initial");
+        let other = ServerRedirectionPdu {
+            redirection_guid: None,
+            ..pdu
+        };
+        assert_eq!(follow(other, RDP_PROTO_HYBRID_NLA), "initial");
     }
 
     #[test]
