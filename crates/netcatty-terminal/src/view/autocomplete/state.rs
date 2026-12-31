@@ -59,6 +59,7 @@ impl TerminalView {
         self.completion.query_suppressed = !outcome.schedule_fetch;
         if outcome.clear_state {
             self.completion.clear();
+            self.completion.dismissed = None;
         } else if let Some(sync_input) = outcome.sync_popup_input {
             let reconciled = crate::autocomplete_runtime::reconcile_autocomplete_suggestions(
                 &self.completion.suggestions,

@@ -130,6 +130,67 @@ fn autocomplete_non_fetch_inputs_cancel_pending_queries_until_an_edit() {
 }
 
 #[::core::prelude::v1::test]
+fn autocomplete_clearing_a_dismissed_line_reopens_popup_for_the_same_input() {
+    for (key, sequence) in [("ctrl-u", "\x15"), ("enter", "\r"), ("ctrl-c", "\x03")] {
+        for render_empty_line in [false, true] {
+            with_prompt(false, |ui, view, sink| {
+                ui.simulate_input("g");
+                echo_line(ui, &view, "g");
+                ui.read(|cx| assert!(view.read(cx).is_completion_popup_open()));
+                ui.simulate_keystrokes("escape");
+                echo_line(ui, &view, "g");
+                ui.read(|cx| {
+                    let v = view.read(cx);
+                    assert_eq!(v.completion.dismissed.as_deref(), Some("g"));
+                    assert!(!v.is_completion_popup_open());
+                });
+
+                ui.simulate_keystrokes(key);
+                ui.update(|w, cx| {
+                    view.read(cx).session.read(cx).engine.feed_bytes(b"\r\x1b[2Kuser@host:~$ ");
+                    if render_empty_line {
+                        w.render_frame(cx);
+                    }
+                    // Deliver the replacement echo before the next render.
+                    view.update(cx, |v, cx| v.replace_text_in_range(None, "g", w, cx));
+                    view.read(cx).session.read(cx).engine.feed_bytes(b"g");
+                });
+                echo_line(ui, &view, "g");
+                assert_eq!(sink.written_utf8(), format!("g{sequence}g"));
+                ui.read(|cx| assert!(view.read(cx).is_completion_popup_open()));
+            });
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_tab_suppresses_queries_until_the_next_edit() {
+    with_prompt(false, |ui, view, sink| {
+        ui.simulate_input("g");
+        echo_line(ui, &view, "g");
+        ui.read(|cx| assert!(view.read(cx).is_completion_popup_open()));
+        ui.simulate_keystrokes("tab");
+        for line in ["g", "git", "g"] {
+            echo_line(ui, &view, line);
+            ui.read(|cx| {
+                let v = view.read(cx);
+                assert!(v.completion.query_suppressed);
+                assert!(v.completion.baseline.is_empty());
+                assert!(!v.is_completion_popup_open());
+            });
+        }
+        ui.simulate_input("i");
+        echo_line(ui, &view, "gi");
+        assert_eq!(sink.written_utf8(), "g\ti");
+        ui.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.completion.query_suppressed);
+            assert!(v.is_completion_popup_open());
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn autocomplete_editing_recalled_history_reenables_popup_and_ghost() {
     for ghost in [false, true] {
         for backspace in [false, true] {
