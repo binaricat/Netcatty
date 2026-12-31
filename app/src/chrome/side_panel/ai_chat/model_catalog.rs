@@ -275,24 +275,30 @@ pub(super) fn retry(
 /// (`AIChatPanelContent.tsx:540-571`, `06a-049`).
 pub(super) fn render_pre_composer_banner(
     is_catty: bool,
-    active_provider: Option<ConfiguredProvider>,
     rt_arc: &Arc<Mutex<LiveAiPanelRuntime>>,
     labels: netcatty_ui::i18n::Messages,
     tokens: &UiTokens,
 ) -> Option<AnyElement> {
-    let (steer_warning, catalog, settings_dir) = {
+    let (steer_warning, catalog, settings_dir, failed_provider) = {
         let rt = rt_arc.lock();
+        // A preview can fail before Catty has any binding. Retry only the
+        // configuration that produced the warning, even after the picker closes.
+        let guard = rt.catalog.lock();
+        let failed = guard.error.as_ref().and_then(|_| rt.providers.iter().find(|p| {
+            p.enabled && guard.key == Some(fingerprint(&p.config, rt.settings_dir.as_deref()))
+        }));
         (
             rt.reply.steer_warning.clone().map(SharedString::from),
             rt.catalog.clone(),
             rt.settings_dir.clone(),
+            failed.cloned(),
         )
     };
     let (model_catalog_warning, model_catalog_warning_dismissed, model_catalog_loading) =
         if is_catty {
             let guard = catalog.lock();
             (
-                guard.error.clone().map(SharedString::from),
+                failed_provider.as_ref().and(guard.error.clone()).map(SharedString::from),
                 guard.warning_dismissed,
                 guard.loading,
             )
@@ -300,7 +306,7 @@ pub(super) fn render_pre_composer_banner(
             (None, false, false)
         };
     let on_retry: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>> =
-        active_provider.map(|provider| {
+        failed_provider.map(|provider| {
             let catalog_retry = catalog.clone();
             let dir_retry = settings_dir.clone();
             let cb: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> =

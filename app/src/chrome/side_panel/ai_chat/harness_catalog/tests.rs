@@ -11,7 +11,7 @@ fn harness_catalog_recovers_after_restart_and_failed_probe() {
     let scope = Scope {
         root: dir.path().to_owned(), agent: "fixture".into(), backend: "grok".into(),
         kind: ExternalAgentKind::Grok, runtime: "grok".into(), command: cli.to_str().unwrap().into(),
-        version: "1.0".into(), cursor_cli: false,
+        version: "1.0".into(), cursor_cli: false, revision: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let get = |probe| runtime.block_on(fetch(scope.clone(), probe));
@@ -96,15 +96,40 @@ fn harness_catalog_fallback_keeps_selection_and_thinking() {
 }
 
 #[::core::prelude::v1::test]
-fn harness_catalog_electron_cache_requires_exact_identity() {
+fn harness_catalog_presets_are_unique_and_claude_effort_is_opt_in() {
+    let presets: serde_json::Value = serde_json::from_str(include_str!("../external_model_presets.json")).unwrap();
+    for (backend, entries) in presets.as_object().unwrap() {
+        let mut seen = std::collections::HashSet::new();
+        for row in entries.as_array().unwrap() {
+            assert!(seen.insert(row["id"].as_str().unwrap()), "duplicate in {backend}");
+        }
+    }
+    let agent = serde_json::json!({"sdkBackend":"claude","cliVersion":"2.1.400"});
+    let (rows, selected) = external_models::resolve(Some(&agent), &Default::default(), "claude-sonnet-4-6", &[]);
+    assert_eq!(selected, "claude-sonnet-4-6");
+    assert_eq!(rows.iter().find(|p| p.id == selected).unwrap().select(Some("high")), "claude-sonnet-4-6/high");
+}
+
+#[::core::prelude::v1::test]
+fn harness_catalog_uses_launch_eligibility_and_profile_revision() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join(LEGACY);
-    let raw = serde_json::json!({"version":1,"entries":{"match":{"backend":"grok",
-        "fetchedAt":"2026-12-30T02:31:58.928Z","models":[{"id":"grok-4.7","name":"Grok"}]}}});
-    std::fs::write(&file, raw.to_string()).unwrap();
-    assert!(legacy(&file,"grok","wrong").is_none());
-    assert!(legacy(&file,"claude","match").is_none());
-    assert_eq!(legacy(&file,"grok","match").unwrap().models, ["grok-4.7"]);
-    assert_eq!(legacy(&file,"grok","match").unwrap().fetched_at, 1798597918928);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), raw.to_string());
+    let cli = dir.path().join("claude");
+    std::fs::write(&cli, "").unwrap();
+    let mut rt = LiveAiPanelRuntime::default();
+    rt.settings_dir = Some(dir.path().into());
+    rt.selected_agent_id = Some("claude".into());
+    rt.model_pref_scope = "claude".into();
+    rt.external_agent_info = vec![serde_json::json!({"id":"claude","enabled":true,"sdkBackend":"claude","command":cli})];
+    let first = scope(&rt).unwrap();
+    let edited = Scope { revision: Some(uuid::Uuid::new_v4()), ..first.clone() };
+    assert_ne!(first.key(), edited.key());
+    let mut state = State::default();
+    state.bind(Some(first));
+    state.force = true;
+    let request = state.request.clone();
+    state.bind(Some(edited));
+    assert!(state.force);
+    assert!(!Arc::ptr_eq(&state.request, &request));
+    rt.external_agent_info[0]["available"] = false.into();
+    assert!(scope(&rt).is_none());
 }

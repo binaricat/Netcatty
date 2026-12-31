@@ -42,6 +42,7 @@ fn codex_auth_window_login_cancel_refresh_and_logout_use_only_a_fake_cli() {
     );
     let (mut ui, view) = agents_ui(dir.path());
     settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codex");
     let card = |u: &mut VisualTestContext| view.read_with(u, |v, _| v.state.cli_codex.clone());
     let ready = |u: &mut VisualTestContext| {
         !card(u).loading && card(u).integration == CodexIntegration::NotLoggedIn

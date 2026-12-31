@@ -1,4 +1,4 @@
-use super::ui_test_support::{click, scroll_click, window};
+use super::ui_test_support::{click, scroll_click, offline_window as window};
 use super::*;
 use gpui_kit::test::TestWindowExt;
 
@@ -58,13 +58,6 @@ fn settings_provider_icon_selection_upload_save_and_reopen() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     scroll_click(&mut ui,"ai-icon-close");
-    for _ in 0..30 {
-        let bounds=ui.debug_bounds("ai-provider-save").unwrap();
-        let height=ui.update(|w,_|w.viewport_size().height);
-        if (px(35.)..height-px(2.)).contains(&bounds.center().y){break;}
-        ui.simulate_event(ScrollEvent{position:point(px(600.),height*0.72),delta:ScrollDelta::Pixels(point(px(0.),px(-380.))),..Default::default()});
-        ui.update(|w,cx|w.render_frame(cx));
-    }
     click(&mut ui,"ai-provider-save");
     let saved = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
     let record = &saved.settings().ai.providers[0];
@@ -84,6 +77,8 @@ fn settings_provider_icon_selection_upload_save_and_reopen() {
 
 #[::core::prelude::v1::test]
 fn short_window_ai_provider_dialog_scrolls_to_custom_provider() {
+    use gpui_kit::EntityInputHandler;
+
     let dir = tempfile::tempdir().unwrap();
     let (app, shell, mut main) = window(dir.path());
     let handle = main.update(|w, cx| shell.update(cx, |s, cx| {
@@ -126,7 +121,34 @@ fn short_window_ai_provider_dialog_scrolls_to_custom_provider() {
     assert_eq!(close, ui.debug_bounds("ai-add-modal-close").unwrap());
     click(&mut ui, custom);
     assert!(ui.debug_bounds("ai-add-provider-modal-card").is_none());
-    assert!(ui.debug_bounds("ai-provider-save").is_some());
+    let save = ui.debug_bounds("ai-provider-save").unwrap();
+    let body = ui.debug_bounds("ai-provider-editor-body").unwrap();
+    assert!(save.top() >= body.bottom() && save.bottom() < px(400.));
+    ui.simulate_event(ScrollEvent { position: body.center(), delta: ScrollDelta::Pixels(point(px(0.),px(-520.))), ..Default::default() });
+    ui.update(|w,cx| w.render_frame(cx));
+    assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
+    ui.simulate_input("Discard draft");
+    let (name, draft) = ui.update(|w, cx| {
+        let field = UiInputRegistry::input(w.window_handle().window_id(), "settings.ai.provider.name", cx).unwrap();
+        assert!(field.focus_handle(cx).is_focused(w));
+        let draft = field.read(cx).value().to_string();
+        field.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "zh", Some(2..2), w, cx);
+            assert!(input.is_composing());
+        });
+        (field, draft)
+    });
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert_eq!(ui.debug_bounds("ai-provider-save"), Some(save));
+    ui.update(|_, cx| {
+        assert!(!name.read(cx).is_composing());
+        assert_eq!(name.read(cx).value().to_string(), draft);
+    });
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("ai-provider-save").is_none());
+    assert!(SettingsRuntime::open_in_dir(dir.path().into()).unwrap().settings().ai.providers.is_empty());
 }
 
 #[::core::prelude::v1::test]
@@ -230,6 +252,11 @@ fn provider_picker_first_input_localized_terms_and_keyboard_scope() {
     paint(&mut ui);
     click(&mut ui, "ai-modal-use-custom");
     assert!(ui.debug_bounds("ai-provider-save").is_some());
+    ui.update(|w,cx| UiInputRegistry::set_value("settings.ai.provider.name", "My draft", w, cx));
+    click(&mut ui, "ai-provider-save");
+    let saved = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+    assert_eq!(saved.settings().ai.providers.len(), 1);
+    assert_eq!(saved.settings().ai.providers[0]["name"], "My draft");
 }
 
 #[::core::prelude::v1::test]

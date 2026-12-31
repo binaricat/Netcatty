@@ -447,7 +447,13 @@ pub(super) fn render_footer_popover(
                 } else if catalog.enabled() {
                     footer=footer.child(div().id("ai-refresh-agent-models").focusable().tab_index(0)
                         .role(Role::Button).aria_label(refresh).cursor_pointer().text_color(t.foreground)
-                        .on_click(move|_,_,cx|{rt.lock().harness_catalog.force=true;cx.refresh_windows();})
+                        .on_click(move |_, _, cx| {
+                            let mut panel = rt.lock();
+                            panel.settings_mtime = None;
+                            panel.harness_catalog.force = true;
+                            drop(panel);
+                            cx.refresh_windows();
+                        })
                         .child(refresh));
                 }
                 pop=pop.child(footer);

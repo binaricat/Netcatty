@@ -133,13 +133,13 @@ fn kwallet_passwords() -> Result<Vec<Zeroizing<Vec<u8>>>, DomainError> {
             if bus.list_activatable_names().map_err(|_| unavailable())?
                 .iter().any(|candidate| candidate.as_str() == service)
             {
-                // A D-Bus service file can be installed on GNOME without a
-                // wallet ever having existed. KWallet 5/6 store their wallets
-                // under GenericDataLocation/kwalletd. Only a missing directory
-                // rules this backend out; even a dangling link is inconclusive.
+                // Listing wallets can leave an empty directory even when no
+                // wallet exists. Links, read errors and any entry are inconclusive.
                 let wallets = dirs::data_dir().ok_or_else(unavailable)?.join("kwalletd");
-                if !matches!(wallets.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-                    return Err(unavailable());
+                match wallets.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(meta) if meta.is_dir() && wallets.read_dir().is_ok_and(|mut entries| entries.next().is_none()) => {}
+                    _ => return Err(unavailable()),
                 }
             }
             continue;

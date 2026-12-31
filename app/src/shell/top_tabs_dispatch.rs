@@ -160,13 +160,7 @@ impl NetcattyShell {
                         self.set_active_tab_id(id);
                     }
                 }
-                if self.side_panel_state.open
-                    && self.side_panel_state.focused_tool() == Some(SidePanelTool::AiCatty)
-                {
-                    self.side_panel_state.open = false;
-                } else {
-                    self.side_panel_state.open_tool(SidePanelTool::AiCatty);
-                }
+                self.side_panel_state.toggle_tool_from_external_trigger(SidePanelTool::AiCatty);
             }
             TopTabsAction::ToggleSyncPopover => {
                 self.top_bar_popover =

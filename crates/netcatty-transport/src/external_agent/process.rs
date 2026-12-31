@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::time::timeout;
 
 /// Mirror of Electron `electron/bridges/aiBridge/sdk/env.cjs` `DANGEROUS_ENV_KEYS`:
@@ -102,7 +102,8 @@ impl Process {
         mcp: Option<(u16, &str)>,
     ) -> Result<Self, String> {
         let env = build_sanitized_env(std::env::vars(), extra_env);
-        let mut cmd = Command::new(command);
+        let mut cmd =
+            crate::ai_managed_agents::agent_command(command).map_err(|e| e.to_string())?;
         #[cfg(windows)]
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd.args(args)
@@ -122,6 +123,27 @@ impl Process {
         #[cfg(unix)]
         cmd.process_group(0);
         crate::external_mcp_loopback::skills::configure_child(&mut cmd);
+        // Older npm Codex wrappers put their bundled rg first on PATH. Apply
+        // this after skills so its launcher stays on the child PATH too.
+        #[cfg(windows)]
+        if Path::new(command).ends_with("@openai/codex/bin/codex.js")
+            && Path::new(cmd.as_std().get_program()).ends_with("codex/codex.exe")
+        {
+            let exe = Path::new(cmd.as_std().get_program());
+            let tools = exe.parent().unwrap().parent().unwrap().join("path");
+            if tools.is_dir() {
+                let path = cmd
+                    .as_std()
+                    .get_envs()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(std::ffi::OsStr::new("PATH")))
+                    .and_then(|(_, v)| v)
+                    .unwrap_or_default();
+                let existing = std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty());
+                let updated = std::env::join_paths(std::iter::once(tools).chain(existing))
+                    .map_err(|e| e.to_string())?;
+                cmd.env("PATH", updated);
+            }
+        }
         // Only an explicit, live loopback endpoint may replace the
         // inherited variables cleared above. Never store its token on disk.
         if let Some((port, token)) = mcp {
@@ -173,6 +195,44 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn npm_codex_turn_keeps_bundled_tools_before_system_path() {
+        let exe = std::env::current_exe().unwrap();
+        if exe.ends_with("codex/codex.exe") {
+            std::fs::write("child-path", std::env::var("PATH").unwrap()).unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("npm prefix/node_modules/@openai/codex");
+        let entry = package.join("bin/codex.js");
+        let target = if cfg!(target_arch = "aarch64") {
+            "aarch64-pc-windows-msvc"
+        } else {
+            "x86_64-pc-windows-msvc"
+        };
+        let vendor = package.join("vendor").join(target);
+        let tools = vendor.join("path");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(vendor.join("codex")).unwrap();
+        std::fs::copy(exe, vendor.join("codex/codex.exe")).unwrap();
+        let output = dir.path().join("child-path");
+        let mut child = Process::spawn(
+            entry.to_str().unwrap(),
+            &["npm_codex_turn_keeps_bundled_tools_before_system_path"],
+            dir.path(),
+        )
+        .unwrap();
+        assert!(child.0.wait().await.unwrap().success());
+        let path = std::fs::read_to_string(output).unwrap();
+        let mut dirs = std::env::split_paths(&path);
+        assert_eq!(dirs.next().unwrap(), tools);
+        assert!(
+            dirs.eq(std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .filter(|p| !p.as_os_str().is_empty()))
+        );
+    }
 
     #[test]
     fn sanitized_env_strips_dangerous_keys_and_preserves_safe_vars() {

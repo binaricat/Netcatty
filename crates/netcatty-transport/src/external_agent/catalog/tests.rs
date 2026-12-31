@@ -20,13 +20,16 @@ async fn catalog_probes_never_submit_a_prompt() {
     for (kind, script, expected) in [
         (Grok, r#"test "$*" = "--no-auto-update models" && echo '* grok-4.7 (default)'"#, "grok-4.7"),
         (OpenCode, r#"test "$*" = models && echo 'provider/visible'"#, "provider/visible"),
-        (ClaudeCode, r#"read -r line
+        (ClaudeCode, r#"test "$ANTHROPIC_MODEL" = fixture || exit 1
+case "$*" in *--settings*fixture*) ;; *) exit 1;; esac
+read -r line
 case "$line" in *initialize*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"netcatty-models","response":{"models":[{"value":"opus"}]}}}';; esac"#, "opus"),
         (Copilot, r#"read -r header
 printf 'Content-Length: 60\r\n\r\n%s' '{"jsonrpc":"2.0","id":1,"result":{"models":[{"id":"auto"}]}}'"#, "auto"),
     ] {
         std::fs::write(&cli, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(probe_agent_models(kind,cli.to_str().unwrap(),dir.path()).await.unwrap(), [expected]);
+        let opts = super::super::ClaudeOptions::local(None, Some(r#"{"model":"fixture"}"#), "ANTHROPIC_MODEL=fixture").unwrap();
+        assert_eq!(probe_agent_models(kind,cli.to_str().unwrap(),dir.path(), &opts).await.unwrap(), [expected]);
     }
 }

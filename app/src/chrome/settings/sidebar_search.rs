@@ -55,11 +55,35 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.shell_ui.editor.is_some() { return; }
+        if self.agent_dialog.is_some() {
+            if event.keystroke.key == "escape" && self.open_select_id.is_none() {
+                self.close_agent_dialog(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.active_tab == SettingsTab::Ai && tab_ai::picker_search_key(self, event, window, cx) {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.search_form.as_ref().is_some_and(|form| form.editing) {
+            if key == "escape" {
+                self.finish_search_connection(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         let mods = event.keystroke.modifiers;
+        if self.state.proxy_editor_open {
+            if key == "escape" {
+                self.finish_proxy(false, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.pending_local_reset.is_some()
             || self.plugin_preferences.is_some()
             || self.state.app_lock_dialog_mode.is_some()
@@ -68,6 +92,8 @@ impl SettingsWindowView {
             || self.state.sync_backup_history_open
             || self.state.sync_unlock_dialog.is_some()
             || self.state.sync_backup_retention_open
+            || self.state.ai_mcp_editor_open
+            || self.quick_editor.is_some()
             || self.state.mcp_dialog.is_some()
         {
             return;
@@ -221,6 +247,9 @@ impl SettingsWindowView {
 impl SettingsWindowView {
     // Select triggers register their focus handles while constructing the row.
     fn search_focus(&self, id: &str, cx: &App) -> FocusHandle {
+        if self.agent_dialog.is_some() {
+            return self.agent_close.clone();
+        }
         let trigger = match id {
             "terminal-link-browser" => "term-link-browser",
             "terminal-autocomplete-history-scope" => "term-autocomplete-scope",

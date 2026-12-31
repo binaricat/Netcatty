@@ -36,7 +36,7 @@ pub(super) fn append_provider_config_tail(
     ctx: ProviderFormTailCtx<'_>,
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
-) -> AnyElement {
+) -> (Div, Div) {
     let ProviderFormTailCtx {
         view,
         input_owner,
@@ -449,7 +449,7 @@ pub(super) fn append_provider_config_tail(
                             .right_0()
                             .child(list_box),
                     )
-                    .with_priority(Z_POPOVER),
+                    .with_priority(netcatty_ui::overlay::Z_DIALOG_POPOVER),
                 )
             }),
     );
@@ -633,8 +633,7 @@ pub(super) fn append_provider_config_tail(
     );
 
     // 10. Actions row: Save, Test Connection, Cancel + live probe status
-    form = form.child(
-        div()
+    let actions = div()
             .pt(px(4.0))
             .flex()
             .flex_col()
@@ -647,6 +646,7 @@ pub(super) fn append_provider_config_tail(
                     .gap(px(8.0))
                     .child(
                         NcButton::new("ai-provider-save", &ui)
+                            .track_focus(&view.select_trigger("ai-provider-save", cx))
                             .variant(NcButtonVariant::Default)
                             .size(NcButtonSize::Sm)
                             .height(px(32.))
@@ -656,12 +656,13 @@ pub(super) fn append_provider_config_tail(
                             .label(messages.text("common.save"))
                             .accessibility_label(messages.text("common.save"))
                             .disabled(save_disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                handle_save_provider_form(input_owner, this, cx);
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                handle_save_provider_form(w, this, cx);
                             })),
                     )
                     .child(
                         NcButton::new("ai-provider-test", &ui)
+                            .track_focus(&view.select_trigger("ai-provider-test", cx))
                             .variant(NcButtonVariant::Outline)
                             .size(NcButtonSize::Sm)
                             .height(px(32.))
@@ -686,6 +687,7 @@ pub(super) fn append_provider_config_tail(
                     )
                     .child(
                         NcButton::new("ai-provider-cancel", &ui)
+                            .track_focus(&view.select_trigger("ai-provider-cancel", cx))
                             .variant(NcButtonVariant::Ghost)
                             .size(NcButtonSize::Sm)
                             .height(px(32.))
@@ -693,18 +695,7 @@ pub(super) fn append_provider_config_tail(
                             .gap_px(px(6.))
                             .label(messages.text("common.cancel"))
                             .accessibility_label(messages.text("common.cancel"))
-                            .on_click(cx.listener(move |_this, _, _, cx| {
-                                let eid = cx.entity_id();
-                                with_ai_store(eid, |store| {
-                                    store.editor = None;
-                                });
-                                UiInputRegistry::remove_prefix(
-                                    input_owner,
-                                    "settings.ai.provider.",
-                                    &mut *cx,
-                                );
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|v, _, w, cx| close_provider_editor(v, w, cx))),
                     ),
             )
             .when(ed.is_testing || ed.probe_result.is_some(), |el| {
@@ -724,10 +715,9 @@ pub(super) fn append_provider_config_tail(
                     (tokens.muted_foreground, String::new())
                 };
                 el.child(div().text_size(px(11.5)).text_color(color).child(text))
-            }),
-    );
+            });
 
-    form.into_any_element()
+    (form, actions)
 }
 
 fn toggle_tls(input_owner: gpui_kit::WindowId, cx: &mut Context<SettingsWindowView>) {

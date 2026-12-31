@@ -1,6 +1,7 @@
 //! External picker only. The Catty provider catalog and custom Codex allowlist
 //! have their own lifecycles. Opening a picker never waits for a CLI.
 use super::*;
+use crate::chrome::settings::tab_ai::claude_config;
 use netcatty_transport::external_agent::{ExternalAgentKind, probe_agent_models};
 use std::{path::PathBuf, sync::Weak, time::UNIX_EPOCH};
 
@@ -19,11 +20,12 @@ pub(super) struct Scope {
     command: String,
     version: String,
     cursor_cli: bool,
+    revision: Option<uuid::Uuid>,
 }
 
 pub(super) fn scope(panel: &LiveAiPanelRuntime) -> Option<Scope> {
     let row = panel.external_agent_info.iter().find(|r| r["id"] == panel.model_pref_scope)?;
-    if row["available"] != true || !panel.agent_eligible(AiAgentKind::Catty) {
+    if !panel.agent_eligible(AiAgentKind::Catty) {
         return None;
     }
     let launch = panel.resolve_external_agent_launch(AiAgentKind::Catty)?;
@@ -39,8 +41,15 @@ pub(super) fn scope(panel: &LiveAiPanelRuntime) -> Option<Scope> {
         ("cursor","cursor-agent"|"agent") | ("mimo","mimocode") | ("agy","antigravity")) {
         return None;
     }
+    let root = panel.settings_dir.clone()?;
+    let revision = if kind == ExternalAgentKind::ClaudeCode {
+        claude_config::for_launch(Some(&root), &launch.agent_id, &launch.command).ok()?.1
+    } else {
+        None
+    };
     Some(Scope {
-        root: panel.settings_dir.clone()?,
+        root,
+        revision,
         agent: launch.agent_id,
         backend: backend.to_owned(),
         kind,
@@ -67,7 +76,9 @@ pub(super) struct State {
 impl State {
     pub(super) fn bind(&mut self, scope: Option<Scope>) {
         if self.scope != scope {
-            *self = Self { scope, ..Default::default() };
+            let force = self.force && self.scope.as_ref().zip(scope.as_ref())
+                .is_some_and(|(old, new)| old.agent == new.agent && old.command == new.command);
+            *self = Self { scope, force, ..Default::default() };
         }
     }
 
@@ -108,14 +119,21 @@ fn now() -> u64 {
 }
 
 async fn fetch(scope: Scope, probe: bool) -> Option<Entry> {
-    let (key, old) = scope.keys();
+    let key = scope.key();
     let file = scope.root.join(CACHE);
     if !probe {
-        return load(&file, &key).or_else(|| legacy(&scope.root.join(LEGACY), &scope.backend, &old));
+        return load(&file, &key);
     }
     let cwd = netcatty_transport::local_pty::netcatty_temp_dir().join("external-agent-cwd");
     std::fs::create_dir_all(&cwd).ok()?;
-    let mut models = probe_agent_models(scope.kind, &scope.command, &cwd).await?;
+    let options = if scope.kind == ExternalAgentKind::ClaudeCode {
+        let (options, revision) = claude_config::for_launch(Some(&scope.root), &scope.agent, &scope.command).ok()?;
+        if revision != scope.revision { return None; }
+        options
+    } else {
+        Default::default()
+    };
+    let mut models = probe_agent_models(scope.kind, &scope.command, &cwd, &options).await?;
     if !valid(&models) { return None; }
     let mut seen = std::collections::HashSet::new();
     models.retain(|id| seen.insert(id.clone()));

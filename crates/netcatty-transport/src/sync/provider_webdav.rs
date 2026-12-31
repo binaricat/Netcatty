@@ -24,6 +24,11 @@ pub struct WebDavCondition {
 }
 
 impl WebDavCondition {
+    pub fn replacement_fingerprint(&self) -> Option<String> {
+        let (etag, len) = self.existing.as_ref()?;
+        Some(sha256_hex(format!("{}\0{etag}\0{len}", self.target).as_bytes()))
+    }
+
     /// Only a missing target permits an If-None-Match: * create.
     pub fn is_create(&self) -> bool {
         self.existing.is_none() && !self.no_etag_fallback && self.gist_revision.is_none()
@@ -205,12 +210,25 @@ impl WebDavSyncProvider {
         if status != StatusCode::NOT_FOUND {
             return Err(unsupported());
         }
-        let put = || self.client.put(probe.clone()).header(CONTENT_TYPE, "application/json").body("{}");
+        let body = format!(r#"{{"probe":"{}"}}"#, uuid::Uuid::new_v4());
+        let put = || self.client.put(probe.clone()).header(CONTENT_TYPE, "application/json").body(body.clone());
         let created = self.send(put().header(IF_NONE_MATCH, "*")).await?;
         if created.status().is_server_error() {
             return Err(TransportError::Io(format!("WebDAV temp PUT failed: HTTP {}", created.status())));
         }
-        if created.status() != StatusCode::CREATED {
+        // Some DAV servers return 200 for creation. Confirm our unique sibling
+        // exists before interpreting a rejection as evidence of conditional PUT.
+        let stored = match created.status() {
+            StatusCode::CREATED => true,
+            StatusCode::OK => match self.send(self.client.get(probe.clone()).header("Cache-Control", "no-cache")).await {
+                Ok(response) if response.status() == StatusCode::OK => {
+                    response.bytes().await.is_ok_and(|bytes| bytes == body.as_bytes())
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !stored {
             if created.status().is_success() {
                 let _ = self.send(self.client.delete(probe)).await;
             }
@@ -559,13 +577,8 @@ impl CloudSyncService for WebDavSyncProvider {
         }
         let body = serde_json::to_vec(file)
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
-        self.check_conditional_put(&target, condition.existing.is_some()).await.map_err(|error| {
-            if condition.is_create() {
-                TransportError::WebDavCreateProbe(error.to_string())
-            } else {
-                error
-            }
-        })?;
+        self.check_conditional_put(&target, condition.existing.is_some()).await
+            .map_err(|error| TransportError::WebDavProbe(error.to_string()))?;
         let put = self.client.put(&target).header(CONTENT_TYPE, "application/json");
         let request = match &condition.existing {
             Some((etag, len)) => put.header("If-Match", etag).body(pad_body_to_at_least(&body, *len)),

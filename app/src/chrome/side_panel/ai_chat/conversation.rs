@@ -8,6 +8,7 @@ mod answer_input;
 #[cfg(all(test,feature="ui-tests"))]
 mod answer_tests;
 use super::*;
+use crate::ui_bridge::{ResizeLayoutGlobal, ResizeTarget};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -191,6 +192,11 @@ pub(super) fn render(
     let measured_width = scroll.bounds().size.width;
     let measured_limit = scroll.max_offset().y;
     let was_at_bottom = measured_limit + scroll.offset().y <= px(70.);
+    let resizing = ResizeLayoutGlobal::snapshot(window.window_handle().window_id(), cx)
+        .active_drag
+        .is_some_and(|drag| {
+            matches!(drag.target, ResizeTarget::SidePanelLeft | ResizeTarget::SidePanelRight)
+        });
     let now = cx.background_executor().now();
     let pending_gate =
         netcatty_transport::ai::approval_gate::global_approval_gate().pending_approvals();
@@ -207,6 +213,7 @@ pub(super) fn render(
         approval_scroll_exec,
         menu_open,
         selected,
+        resize_anchor,
         snapshot,
         forkable,
         codex_plan,
@@ -312,7 +319,17 @@ pub(super) fn render(
             || state.bottom.selecting
             || state.animation.is_some()
             || approval_scroll_exec.is_some();
-        let snapshot = state.measurements.snapshot(messages, hidden, &scroll, window.rem_size(), reset);
+        let mut resize_anchor = None;
+        if !reset && (resizing || state.measurements.resizing) {
+            if state.bottom.locked {
+                scroll.scroll_to_bottom();
+            } else {
+                resize_anchor = Some(scroll.logical_scroll_top());
+            }
+        }
+        let snapshot = state.measurements.snapshot(
+            messages, hidden, &scroll, window.rem_size(), reset, resizing,
+        );
         (
             hidden,
             state.bottom.locked,
@@ -321,6 +338,7 @@ pub(super) fn render(
             approval_scroll_exec,
             state.menu_open,
             state.pinned.clone(),
+            resize_anchor,
             snapshot,
             forkable,
             codex_plan,
@@ -794,7 +812,18 @@ pub(super) fn render(
     );
     div()
         .on_children_prepainted(move |_, w, _| {
+            // Rewrapping earlier rows moves the same message to a new pixel offset.
+            let offset = measured_scroll.offset();
+            if let Some((index, inset)) = resize_anchor {
+                if let Some(row) = measured_scroll.bounds_for_item(index) {
+                    let inset = inset.max(px(1.) - row.size.height);
+                    let y = measured_scroll.bounds().top() - row.top() + inset;
+                    let y = y.clamp(-measured_scroll.max_offset().y, px(0.));
+                    measured_scroll.set_offset(point(offset.x, y));
+                }
+            }
             if follow_frame
+                || offset != measured_scroll.offset()
                 || measured_limit != measured_scroll.max_offset().y
                 || measured_width != measured_scroll.bounds().size.width
             {
@@ -861,4 +890,3 @@ pub(super) fn render(
 #[cfg(test)]
 #[path = "conversation_tests.rs"]
 mod plan_review_tests;
-

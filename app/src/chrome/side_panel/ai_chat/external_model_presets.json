@@ -11,12 +11,30 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-opus-5-6",
+      "name": "Opus 5.6",
+      "minCliVersion": "2.1.354",
+      "thinkingLevels": ["low", "medium", "high", "max"],
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "name": "Sonnet 5.6",
+      "minCliVersion": "2.1.354",
+      "thinkingLevels": ["low", "medium", "high", "max"],
+      "encodeDefaultThinking": false
+    },
+    {
+      "id": "claude-fable-5-2",
+      "name": "Fable 5.2",
+      "minCliVersion": "2.1.321"
     },
     {
       "id": "claude-opus-5-5",
       "name": "Opus 5.5",
-      "description": "Flagship",
       "thinkingLevels": [
         "low",
         "medium",
@@ -28,8 +46,7 @@
     },
     {
       "id": "claude-fable-5-1",
-      "name": "Fable 5.1",
-      "description": "Latest Fable"
+      "name": "Fable 5.1"
     },
     {
       "id": "claude-sonnet-5-5",
@@ -79,7 +96,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-opus-5",
@@ -91,7 +108,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-fable-5",
@@ -103,7 +120,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-opus-4-8",
@@ -115,7 +132,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-opus-4-7",
@@ -127,7 +144,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-opus-4-6",
@@ -138,7 +155,7 @@
         "high",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-sonnet-4-6",
@@ -149,7 +166,7 @@
         "high",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "sonnet",
@@ -161,7 +178,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "haiku",
@@ -173,7 +190,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "opus",
@@ -185,7 +202,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "fable",
@@ -197,7 +214,7 @@
         "xhigh",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     },
     {
       "id": "claude-haiku-4-5-20251001",
@@ -208,7 +225,7 @@
         "high",
         "max"
       ],
-      "defaultThinkingLevel": "medium"
+      "encodeDefaultThinking": false
     }
   ],
   "codex": [

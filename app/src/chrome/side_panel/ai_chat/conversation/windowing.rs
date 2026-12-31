@@ -8,6 +8,7 @@ use std::sync::Weak;
 #[derive(Default)]
 pub(super) struct Measurements {
     width: Pixels,
+    pub(super) resizing: bool,
     rem: Pixels,
     first: usize,
     rows: Vec<RowKey>,
@@ -70,13 +71,16 @@ impl Measurements {
         scroll: &ScrollHandle,
         rem: Pixels,
         reset: bool,
+        resizing: bool,
     ) -> Vec<Row> {
         let width = scroll.bounds().size.width;
         let visible = scroll.top_item().saturating_sub(1)..=scroll.bottom_item().saturating_add(1);
         let count = messages.len() - first;
+        // During a live drag, offscreen heights are estimates. Measure every row
+        // on release, even if the pointer came back to the original width.
         let reuse = !reset
             && count > 12
-            && self.width == width
+            && (resizing || (!self.resizing && self.width == width))
             && width > px(0.)
             && self.rem == rem
             && self.first == first
@@ -117,6 +121,7 @@ impl Measurements {
             .collect();
         *self = Self {
             width,
+            resizing,
             rem,
             first,
             rows: keys,

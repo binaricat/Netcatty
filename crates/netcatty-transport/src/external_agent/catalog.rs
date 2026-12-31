@@ -7,7 +7,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const LIMIT: u64 = 1024 * 1024;
 
-pub async fn probe_agent_models(kind: ExternalAgentKind, command: &str, cwd: &Path) -> Option<Vec<String>> {
+pub async fn probe_agent_models(
+    kind: ExternalAgentKind, command: &str, cwd: &Path, claude: &super::ClaudeOptions,
+) -> Option<Vec<String>> {
     use ExternalAgentKind::*;
     let args: &[&str] = match kind {
         CodexSdk | CodexAppServer => return super::probe_codex_models(command, cwd).await,
@@ -19,7 +21,12 @@ pub async fn probe_agent_models(kind: ExternalAgentKind, command: &str, cwd: &Pa
         Copilot => &["--headless", "--no-auto-update", "--stdio"],
         Acp => return None,
     };
-    let mut child = Process::spawn(command, args, cwd).ok()?;
+    let mut child = if kind == ClaudeCode {
+        let mut args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        super::claude::spawn_configured(command, &mut args, cwd, claude)
+    } else {
+        Process::spawn(command, args, cwd)
+    }.ok()?;
     let output = child.0.stdout.take()?.take(LIMIT + 1);
     let mut input = child.0.stdin.take()?;
     let request = async {

@@ -1096,14 +1096,15 @@ fn notes_layout_controls_preserve_document_and_restore_preferences() {
     click(&mut ui, "note-tree-toggle");
     assert!(ui.debug_bounds("notes-tree-search-toggle").is_none());
     let restore = ui.debug_bounds("note-tree-toggle").unwrap();
-    assert!((restore.left() - search.left()).abs() <= px(2.));
-    // The visible toolbar centers its icons above a one-pixel bottom border.
-    assert!((restore.top() - search.top()).abs() <= px(0.5));
+    assert_eq!(restore.size, gpui_kit::size(px(36.), px(36.)));
+    assert_eq!(wide.right() - restore.right(), px(20.));
+    assert_eq!(wide.bottom() - restore.bottom(), px(20.));
     let hidden = ui.debug_bounds(canvas).unwrap();
     assert_eq!(hidden.size.width, column.size.width);
     assert!(hidden.left() < column.left());
     click(&mut ui, "note-outline-toggle");
     assert!(ui.debug_bounds("note-outline").is_some());
+    assert_eq!(ui.debug_bounds(canvas).unwrap().right() - ui.debug_bounds("note-tree-toggle").unwrap().right(), px(20.));
     assert_eq!(ui.debug_bounds(canvas).unwrap().size.width, column.size.width);
     assert_eq!(ui.read(|cx| shell.read(cx).vault_subpages.notes.editor_rev), rev);
     click(&mut ui, "note-outline-close");
@@ -1258,8 +1259,16 @@ fn notes_header_tracks_body_scroll_and_returns_to_top_in_all_modes() {
         assert!(body.contains(&back.center()));
         assert_eq!(body.right() - back.right(), px(20.));
         assert_eq!(body.bottom() - back.bottom(), px(20.));
+        click(&mut ui, "note-tree-toggle");
+        settle(&mut ui);
+        let restore = ui.debug_bounds("note-tree-toggle").unwrap();
+        let raised = ui.debug_bounds(button).unwrap();
+        assert_eq!(restore, back);
+        assert_eq!(raised.left(), restore.left());
+        assert_eq!(restore.top() - raised.bottom(), px(8.));
+        let collapsed = positions(&mut ui);
         scroll(&mut ui, canvas, -450.);
-        assert_eq!(positions(&mut ui), original);
+        assert_eq!(positions(&mut ui), collapsed);
         finish_fade(&mut ui);
         assert_eq!(ui.debug_bounds(canvas).unwrap().top(), top - height, "{mode:?}");
         assert!(ui.debug_bounds(button).is_some());
@@ -1268,6 +1277,9 @@ fn notes_header_tracks_body_scroll_and_returns_to_top_in_all_modes() {
         finish_fade(&mut ui);
         assert_eq!(ui.debug_bounds(canvas).unwrap().top(), top);
         assert!(ui.debug_bounds(button).is_none(), "{mode:?}");
+        assert_eq!(ui.debug_bounds("note-tree-toggle").unwrap(), restore);
+        click(&mut ui, "note-tree-toggle");
+        settle(&mut ui);
         assert_eq!(positions(&mut ui), original);
         scroll(&mut ui, canvas, -250.);
         click(&mut ui, "note-item-b");
