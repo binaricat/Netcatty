@@ -247,6 +247,10 @@ impl Client<'_> {
             }
             self.remaining -= n;
             let frame: Value = serde_json::from_slice(&line).map_err(|_| "invalid Claude JSON")?;
+            // A CLI redraw can precede even the initialize response. It carries no turn data.
+            if frame["type"] == "system" && frame["subtype"] == "ui_invalidate" {
+                continue;
+            }
             if frame["type"] != "control_request" {
                 return Ok(frame);
             }
