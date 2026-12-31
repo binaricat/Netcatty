@@ -104,7 +104,8 @@ impl SettingsWindowView {
                 || before.active_model_id!=after.active_model_id {
                 tab_ai::invalidate_providers(cx.entity_id());
             }
-            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig") {
+            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig")
+                && !view.search_form.as_ref().is_some_and(|f| f.editing) {
                 view.search_form=None;
             }
             if latest.settings()!=current.settings(){
@@ -524,11 +525,10 @@ impl SettingsWindowView {
         }
         view.refresh_system_unlock_status();
         view.restore_sync_unlock();
-        view._subscriptions.push(cx.on_release(|view, cx| {
+        view._subscriptions.push(cx.on_release(|view, _| {
             SETTINGS_BG_HUBS.lock().remove(&view.input_owner);
             permission_grants::forget_sync_cooldown(view.input_owner);
             ai_privacy::forget_sync_cooldown(view.input_owner);
-            view.save_search_before_close(cx);
         }));
         view.refresh_installed_plugins(cx);
         view.credential_availability=view.vault_runtime.as_ref().and_then(|v|v.secrets().protection_available(false));

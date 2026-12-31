@@ -540,6 +540,9 @@ impl SettingsWindowView {
         if target == "ai-external-mcp-approval-alert" {
             self.open_behavior(window, cx);
         }
+        if matches!(target, "ai-web-search-api-key" | "ai-web-search-api-host") {
+            self.edit_search_connection(target == "ai-web-search-api-host", window, cx);
+        }
     }
 
     pub(crate) fn collapse_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
