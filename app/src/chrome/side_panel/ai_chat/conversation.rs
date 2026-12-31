@@ -13,6 +13,8 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 const PAGE: usize = 50;
+const NAV_SIZE: f32 = 28.;
+const NAV_INSET: f32 = 5.;
 
 #[derive(Default)]
 pub(super) struct Transcript {
@@ -420,8 +422,9 @@ pub(super) fn render(
         .track_scroll(&scroll)
         .size_full()
         .overflow_y_scroll()
-        .pl(px(26.))
-        .pr(px(28.))
+        // Keep the same text width and reserve the right gutter for both jump buttons.
+        .pl(px(16.))
+        .pr(px(NAV_SIZE + 2. * NAV_INSET))
         .py(px(8.))
         .flex()
         .flex_col()
@@ -840,11 +843,8 @@ pub(super) fn render(
             el.child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
+                    .right(px(NAV_INSET))
                     .bottom(px(12.))
-                    .flex()
-                    .justify_center()
                     .child(
                         div()
                             .id("sp-ai-scroll-bottom")
@@ -857,7 +857,7 @@ pub(super) fn render(
                             .tab_index(0)
                             .role(Role::Button)
                             .debug_selector(|| "ai-scroll-bottom".into())
-                            .size(px(28.))
+                            .size(px(NAV_SIZE))
                             .rounded(px(RADIUS_FULL))
                             .border_1()
                             .border_color(t.border.alpha(0.4))
