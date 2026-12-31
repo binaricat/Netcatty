@@ -441,8 +441,12 @@ fn ssh_network_loss_reopens_the_shell_without_replaying_startup() {
     let (writes, received) = async_channel::unbounded();
     let task = rt.spawn(async move {
         let config = recorder_config();
-        for _ in 0..2 {
+        for connection in 1..=9 {
             let (stream, _) = listener.accept().await.unwrap();
+            // After automatic recovery, reject five consecutive SSH handshakes.
+            if (3..=7).contains(&connection) {
+                continue;
+            }
             let socket = stream.into_std().unwrap();
             connections.send(socket.try_clone().unwrap()).await.unwrap();
             let peer = server::run_stream(config.clone(), tokio::net::TcpStream::from_std(socket).unwrap(), Recorder {
@@ -492,6 +496,35 @@ fn ssh_network_loss_reopens_the_shell_without_replaying_startup() {
     ui.run_until_parked();
     ui.read(|cx| session.read(cx).sink.send_bytes(bytes::Bytes::from_static(b"after\r")));
     expect(&mut ui, b"after\r");
+
+    sockets.try_recv().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+    for attempt in 1..=5 {
+        wait(&mut ui, "next scheduled retry", |ui| ui.read(|cx| {
+            session.read(cx).auto_reconnect_notice.is_some()
+        }));
+        ui.cx.background_executor.advance_clock(Duration::from_secs(5));
+        ui.run_until_parked();
+        assert!(sockets.is_empty(), "unexpected recovery on attempt {attempt}");
+    }
+    wait(&mut ui, "retry budget exhausted", |ui| ui.read(|cx| {
+        let state = session.read(cx);
+        state.auto_reconnect_notice.is_none() && state.can_reconnect_on_enter()
+    }));
+    ui.cx.background_executor.advance_clock(Duration::from_secs(10));
+    ui.run_until_parked();
+    click(&mut ui, "terminal-disconnected-notice");
+    ui.simulate_keystrokes("enter");
+    expect(&mut ui, b"initial\r");
+
+    sockets.try_recv().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+    wait(&mut ui, "retry pending", |ui| ui.read(|cx| session.read(cx).auto_reconnect_notice.is_some()));
+    click(&mut ui, "terminal-disconnected-notice");
+    ui.simulate_keystrokes("enter");
+    expect(&mut ui, b"initial\r");
+    ui.cx.background_executor.advance_clock(Duration::from_secs(6));
+    ui.run_until_parked();
+    ui.read(|cx| session.read(cx).sink.send_bytes(bytes::Bytes::from_static(b"still here\r")));
+    expect(&mut ui, b"still here\r");
     app.quit();
     task.abort();
 }

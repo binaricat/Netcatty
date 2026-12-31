@@ -246,12 +246,17 @@ impl TerminalSessionManager {
         }
     }
     pub fn plan_automatic_retry(&mut self,event:&SshAttemptEvent)->Option<u32>{
+        const MAX_AUTO_ATTEMPTS: u32 = 5;
         let entry=self.sessions.get_mut(&event.id)?;
         if entry.manually_stopped || !event.adapter.ptr_eq(&Arc::downgrade(&entry.adapter)){return None;}
         match event.outcome{
             SshAttemptOutcome::Ready=>{entry.auto_attempt=0;None}
             SshAttemptOutcome::Failed if entry.auto_attempt==0=>None,
-            _=>{entry.auto_attempt=entry.auto_attempt.saturating_add(1);Some(entry.auto_attempt)}
+            _ if entry.auto_attempt >= MAX_AUTO_ATTEMPTS => None,
+            _ => {
+                entry.auto_attempt += 1;
+                Some(entry.auto_attempt)
+            }
         }
     }
     pub(crate) fn set_next_ssh_input_compatibility(&mut self, id: &str, enabled: Option<bool>) {
