@@ -331,8 +331,8 @@ impl Element for TerminalElement {
         let font_size = px(self.config.font_size.clamp(8.0, 48.0));
         let text_system = window.text_system();
         let mut font = self.base_font(false, false);
-        if cfg!(target_os = "windows") {
-            let fallback = ascii_metrics::windows_fallback(&self.config.font_family, |family| {
+        if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
+            let fallback = ascii_metrics::platform_fallback(&self.config.font_family, |family| {
                 let mut probe = font.clone();
                 if family != self.config.font_family {
                     probe.family = SharedString::from(family.to_owned());
