@@ -108,7 +108,10 @@ impl NetcattyShell {
                 } else if is_workspace {
                     TopTabContextKind::Workspace { is_active }
                 } else {
-                    TopTabContextKind::Session { is_active }
+                    TopTabContextKind::Session {
+                        is_active,
+                        can_add_session: self.can_append_session_target(&tab_id, cx),
+                    }
                 };
                 // A pointer context menu on the tab strip returns to the document.
                 // Keyboard triggers return to their focused tab button instead.

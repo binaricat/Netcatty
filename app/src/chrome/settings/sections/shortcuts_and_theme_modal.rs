@@ -41,7 +41,7 @@ pub(super) const OFFICIAL_SHORTCUTS: &[ShortcutRowSpec] = &[
     ShortcutRowSpec { id: "command-palette", label: "Open Command Palette", mac: "⌘ + K", pc: "Ctrl + K", category: "App" },
     ShortcutRowSpec { id: "quick-switch", label: "Quick Switch", mac: "⌘ + J", pc: "Ctrl + J", category: "App" },
     ShortcutRowSpec { id: "new-workspace", label: "New Workspace", mac: "⌘ + Shift + J", pc: "Ctrl + Shift + J", category: "App" },
-    ShortcutRowSpec { id: "add-session-to-workspace", label: "Add Session to Workspace", mac: "⌘ + N", pc: "Ctrl + N", category: "App" },
+    ShortcutRowSpec { id: "add-session-to-workspace", label: "Add Session to Workspace", mac: "⌘ + Shift + N", pc: "Ctrl + Shift + N", category: "App" },
     ShortcutRowSpec { id: "snippets", label: "Open Snippets", mac: "⌘ + Shift + S", pc: "Ctrl + Shift + S", category: "App" },
     ShortcutRowSpec { id: "broadcast", label: "Switch the Broadcast Mode", mac: "⌘ + B", pc: "Ctrl + B", category: "App" },
     ShortcutRowSpec { id: "toggle-side-panel", label: "Toggle Side Panel", mac: "⌘ + \\", pc: "Ctrl + \\", category: "App" },

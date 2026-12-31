@@ -129,6 +129,15 @@ impl NetcattyShell {
                     .is_some_and(|w| w.root.pane_count() > 1))
     }
 
+    /// Returns true for existing workspaces as well as standalone terminal tabs
+    /// (`Ssh` / `Local`) that can be auto-promoted into a workspace when appending sessions.
+    pub(super) fn can_append_session_target(&self, id: &str, cx: &App) -> bool {
+        self.is_workspace_add_target(id, cx)
+            || self.tabs.iter().any(|tab| {
+                tab.id == id && matches!(tab.kind, WorkTabKind::Ssh | WorkTabKind::Local)
+            })
+    }
+
     pub(super) fn append_workspace_targets(
         &mut self,
         workspace_id: &str,
@@ -150,7 +159,12 @@ impl NetcattyShell {
         if self.app_locked {
             return Err("The app is locked.".into());
         }
-        if !self.is_workspace_add_target(workspace_id, cx) {
+        let allowed = if external_mcp {
+            self.is_workspace_add_target(workspace_id, cx)
+        } else {
+            self.can_append_session_target(workspace_id, cx)
+        };
+        if !allowed {
             return Err("Workspace no longer available.".into());
         }
         let launches = self.workspace_target_launches(
@@ -183,6 +197,12 @@ impl NetcattyShell {
             if !self.restore_terminal_workspace(&target, cx) {
                 return Err("Workspace no longer available.".into());
             }
+        }
+        if !self.is_workspace_add_target(workspace_id, cx) {
+            self.workspace_tab_ids.insert(workspace_id.to_owned());
+            self.workspace_controller
+                .promote_to_workspace(workspace_id, cx);
+            self.promote_side_panel_for_workspace(workspace_id, cx);
         }
         let theme = self.current_terminal_theme(cx);
         let created = launches

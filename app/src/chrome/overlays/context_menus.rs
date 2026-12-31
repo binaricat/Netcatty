@@ -122,7 +122,7 @@ pub fn render_top_tab_context_menu<V: 'static>(
                 cx,
             ));
         }
-        TopTabContextKind::Session { .. } => {
+        TopTabContextKind::Session { can_add_session, .. } => {
             rows.push(make_item(
                 "tab-ctx-copy".into(),
                 messages.text("tabs.copyTab").to_owned(),
@@ -147,6 +147,16 @@ pub fn render_top_tab_context_menu<V: 'static>(
                 OverlayAction::TabConvertToWorkspace(tab_id.clone()),
                 cx,
             ));
+            if *can_add_session {
+                rows.push(make_item(
+                    "tab-ctx-add-session".into(),
+                    messages.text("tabs.addSessionToWorkspace").to_owned(),
+                    fg,
+                    true,
+                    OverlayAction::TabAddSessionToWorkspace(tab_id.clone()),
+                    cx,
+                ));
+            }
             if !session_host.and_then(|host| host.protocol.as_ref()).is_some_and(|p| p.is_plugin()) {
                 rows.push(make_item(
                     "tab-ctx-move-new-window".into(),
