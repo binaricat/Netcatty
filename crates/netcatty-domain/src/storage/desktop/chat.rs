@@ -9,14 +9,52 @@ pub(super) const MCP_ENABLED: &str = "netcatty_ai_external_mcp_enabled_v1";
 pub(super) const HTTP_ENABLED: &str = "netcatty_ai_external_mcp_http_enabled_v1";
 pub(super) const HTTP_CUSTOM: &str = "netcatty_ai_external_mcp_http_allow_custom_bind_v1";
 pub(super) const AGENTS: &str = "netcatty_ai_external_agents_v1";
+pub(super) const MCP_SERVERS: &str = "netcatty_ai_mcp_servers_v1";
 pub(super) const RESELECT: [(&str, &str); 2] = [
     ("cattyReselect", "netcatty_catty_reselect_v1"),
     ("cattyTitleReselect", "netcatty_catty_title_reselect_v1"),
 ];
 
-/// Expose references to known managed CLIs, never an executable path, shell
-/// arguments, environment or credentials. The native scanner must resolve
-/// the program on this device before the composer can use it.
+/// Only a successful probe on this attached profile can authorize a launch.
+/// No serialized "available" flag, arguments or environment grant that authority.
+pub(super) struct AgentProbe {
+    command: String,
+    source: String,
+    version: String,
+}
+
+impl AgentProbe {
+    pub(super) fn version_for(&self, row: &Value) -> Option<String> {
+        (row["available"] == true && row["command"] == self.command && row["commandSource"] == self.source)
+            .then(|| self.version.clone())
+    }
+}
+
+impl super::Desktop {
+    pub(super) fn record_agent_probe(&self, row: &Value) {
+        let Some(id) = row["id"].as_str() else { return };
+        let Ok(mut probes) = self.agent_probes.lock() else { return };
+        probes.remove(id);
+        let (Some(path), Some(source), Some(version)) = (
+            row["command"].as_str(), row["commandSource"].as_str(), row["cliVersion"].as_str()
+        ) else { return };
+        if row["available"] == true && std::path::Path::new(path).is_absolute() {
+            probes.insert(id.into(), AgentProbe {
+                command: path.into(), source: source.into(), version: version.into(),
+            });
+        }
+    }
+}
+
+impl super::FileVaultStore {
+    /// Call only with the result of a local managed CLI check, after saving it.
+    pub fn record_agent_probe(root: &std::path::Path, row: &Value) {
+        if let Some(data) = super::active(root) {
+            data.record_agent_probe(row);
+        }
+    }
+}
+
 fn managed_agent(row: &Value) -> Option<Value> {
     let id = row["id"].as_str()?;
     let key = id.strip_prefix("discovered_")?;
@@ -88,11 +126,13 @@ fn manual_path(row: &Value) -> Option<&str> {
 }
 
 pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Result<(), DomainError> {
-    #[cfg(unix)]
     if let Some(id) = db.read(CLIENT_PROFILE)? {
         initial.local_ui.insert(CLIENT_PROFILE.into(), id.into());
     }
     let ai = &mut initial.settings.ai;
+    if let Some(rows) = db.json::<Vec<Value>>(MCP_SERVERS)? {
+        ai.extras.insert("mcpServers".into(), Value::Array(rows));
+    }
     for (field, key) in RESELECT {
         if db.flag(key)? == Some(true) {
             initial.local_ui.insert(field.into(), true.into());
@@ -103,9 +143,13 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         let mut seen = std::collections::HashSet::new();
         let mut agents = Vec::new();
         for row in &rows {
-            let Some(agent) = managed_agent(row) else { continue };
+            let Some(mut agent) = managed_agent(row) else { continue };
             if !seen.insert(agent["id"].clone()) { continue; }
-            if let Some(path) = manual_path(row) {
+            if let Some(version) = db.verified_version(row) {
+                agent["command"] = row["command"].clone();
+                agent["available"] = true.into();
+                agent["cliVersion"] = version.into();
+            } else if let Some(path) = manual_path(row) {
                 drafts.insert(agent["sdkBackend"].as_str().unwrap().to_owned(), path.into());
             }
             agents.push(agent);

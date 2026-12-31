@@ -382,8 +382,10 @@ impl Element for TerminalElement {
         let next_cols = ((avail_w / f32::from(cell_width)).floor() as usize).clamp(2, 500);
         let next_rows = ((avail_h / f32::from(line_height)).floor() as usize).clamp(1, 300);
 
-        {
+        let grid_changed = {
             let mut m = self.metrics_out.lock();
+            let changed = (m.cols, m.rows) != (next_cols, next_rows)
+                || m.bounds.size.width <= px(32.) || m.bounds.size.height <= px(24.);
             m.origin = bounds.origin + self.paint_inset();
             m.bounds = bounds;
             m.cell_width = cell_width;
@@ -391,12 +393,18 @@ impl Element for TerminalElement {
             m.gutter_width = gutter_width;
             m.cols = next_cols;
             m.rows = next_rows;
-        }
+            changed
+        };
 
         if (next_cols != self.snapshot.cols || next_rows != self.snapshot.rows)
             && bounds.size.width > px(32.0)
             && bounds.size.height > px(24.0)
         {
+            // TerminalView fits the PTY during render, before prepaint knows the
+            // new sidebar bounds. An idle shell may never produce another frame.
+            if grid_changed {
+                window.request_animation_frame();
+            }
             if let Some(cb) = &self.on_grid_resized {
                 cb(next_cols as u16, next_rows as u16);
             }

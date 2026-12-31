@@ -26,6 +26,8 @@ pub mod script_runner;
 pub mod output_triggers;
 pub mod external_agent;
 pub mod external_mcp_loopback;
+#[cfg(windows)]
+pub mod windows_peer;
 pub mod serial;
 pub mod sftp;
 pub mod ssh;

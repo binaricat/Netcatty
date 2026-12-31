@@ -51,6 +51,8 @@ pub(super) struct AiTabStore {
     pub(super) add_modal_tab: ProviderPickerTab,
     pub(super) remove_confirm: Option<(String, String)>,
     pub(super) editor: Option<ProviderEditorSession>,
+    pub(super) new_provider: Option<ProviderConfig>,
+    pub(super) editor_scroll: ScrollHandle,
 }
 
 impl Default for AiTabStore {
@@ -64,6 +66,8 @@ impl Default for AiTabStore {
             add_modal_tab: ProviderPickerTab::All,
             remove_confirm: None,
             editor: None,
+            new_provider: None,
+            editor_scroll: ScrollHandle::new(),
         }
     }
 }
@@ -187,7 +191,7 @@ pub(super) fn open_external_https_url(url: &str) {
 pub(in crate::chrome::settings) fn schedule_agent_probes(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
     let targets: Vec<_> = AGENT_CARD_ORDER.iter().filter_map(|key| {
         let agent = view.state.ai_external_agents.iter().find(|a| a.managed_key() == *key)?;
-        (agent.probe_request == 0 || agent.detected_status == "Not found").then(|| {
+        (agent.probe_request == 0 || matches!(agent.detected_status.as_str(), "Not found" | "Unavailable" | "Timed out")).then(|| {
             (agent.id.clone(), agent.custom_path().to_owned(), agent_probe_delay_ms(key))
         })
     }).collect();
@@ -481,7 +485,9 @@ pub(super) fn open_provider_config_editor(
 
     with_ai_store(entity_id, |store| {
         store.editor = Some(session);
+        store.editor_scroll = ScrollHandle::new();
     });
+    UiInputRegistry::focus("settings.ai.provider.name", window, cx);
 
     // Decrypt stored API key and custom headers cleanly off-thread so Keychain never stalls UI.
 

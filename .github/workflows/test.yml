@@ -47,9 +47,10 @@ jobs:
         with:
           persist-credentials: false
       - id: deps
+        # Cargo revalidates this debug cache with --locked. Avoid crowding out
+        # package snapshots with a new ~650 MB archive per dependency change.
         run: |
-          key=$(python3 scripts/packaging/dependency_key.py)
-          echo "key=check-linux-x64-1.100.1-$key" >> "$GITHUB_OUTPUT"
+          echo "key=check-linux-x64-1.100.1-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6.1.0
         id: cache
         with:

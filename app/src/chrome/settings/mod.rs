@@ -221,6 +221,8 @@ pub struct SettingsWindowView {
     local_backups_loaded: bool,
     pub(crate) backup_controls: tab_sync::BackupControls,
     ai_agent_probe_seen: u64,
+    agent_dialog: Option<&'static str>,
+    agent_close: FocusHandle,
     pending_plugin_ids: std::collections::HashSet<String>,
     titlebar_drag_pending: Rc<Cell<bool>>,
     shell_ui:local_shell::ShellUi,

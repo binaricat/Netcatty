@@ -8,7 +8,15 @@ fn inactive_kwallet_package_without_wallet_data_is_not_a_failed_lookup() {
         let root = std::env::current_dir().unwrap();
         assert_eq!(dirs::data_dir().as_ref(), Some(&root));
         assert!(kwallet_passwords().is_ok_and(|passwords| passwords.is_empty()));
-        fs::create_dir(root.join("kwalletd")).unwrap();
+        let wallets = root.join("kwalletd");
+        fs::create_dir(&wallets).unwrap();
+        assert!(kwallet_passwords().is_ok_and(|passwords| passwords.is_empty()));
+        fs::write(wallets.join("kdewallet.kwl"), b"fixture").unwrap();
+        assert!(kwallet_passwords().is_err());
+        fs::rename(&wallets, root.join("saved")).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), &wallets).unwrap();
+        assert!(kwallet_passwords().is_err());
+        fs::create_dir(root.join("missing")).unwrap();
         assert!(kwallet_passwords().is_err());
         return;
     }

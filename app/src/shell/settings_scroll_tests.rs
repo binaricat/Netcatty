@@ -318,6 +318,24 @@ fn settings_search_command_navigation_conditional_targets() {
             assert!(!v.search_expanded && !v.state.app_lock_enabled);
         });
     }
+    use crate::ui_bridge::UiInputRegistry;
+    let url = "settings.system.proxy.url";
+    ui.update(|w, cx| UiInputRegistry::set_value(url, "http://discard.invalid", w, cx));
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("sys-proxy-save").is_none());
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), url, cx), "");
+        UiInputRegistry::set_value(url, "http://user:fixture@proxy.invalid:8080", w, cx);
+        UiInputRegistry::set_value("settings.system.proxy.bypass", " localhost,example.invalid ", w, cx);
+    });
+    click(&mut ui, "sys-proxy-save");
+    let persisted = crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+    let proxy = &persisted.settings().extras["networkProxy"];
+    assert_eq!(proxy["url"], "http://proxy.invalid:8080");
+    assert_eq!(proxy["bypass"], "localhost,example.invalid");
 }
 
 #[path = "settings_system_anchor_tests.rs"]

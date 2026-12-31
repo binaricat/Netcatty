@@ -48,7 +48,7 @@ async fn local_stdio_lifecycle_and_invalid_bearer() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 "#;
-    client.stdio(&input[..], &mut output).await.unwrap();
+    client.stdio(&input[..], &mut output, &[]).await.unwrap();
     let replies = String::from_utf8(output)
         .unwrap()
         .lines()
@@ -70,6 +70,43 @@ async fn local_stdio_lifecycle_and_invalid_bearer() {
         true
     );
     client.close().await;
+    server.stop();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stdio_profile_restores_loaded_toolsets_after_rotation() {
+    crate::init_tls_crypto_provider();
+    let server = ExternalMcpLoopback::new();
+    let port = server.start().await.unwrap().port();
+    let id = uuid::Uuid::new_v4();
+    let handle = tokio::runtime::Handle::current();
+    server.register_client_profile(id, &handle).unwrap();
+    let mut client = Client::new(port, server.bearer_token()).unwrap();
+    let (input, mut writer) = io::pipe().unwrap();
+    let (output, sink) = io::pipe().unwrap();
+    let bridge = tokio::task::spawn_blocking(move || {
+        let args = ["--client-profile".into(), id.to_string()];
+        handle.block_on(client.stdio(io::BufReader::new(input), sink, &args))
+    });
+    let mut replies = io::BufReader::new(output).lines();
+    let mut rpc = |msg: Value| {
+        writeln!(writer, "{msg}").unwrap();
+        serde_json::from_str::<Value>(&replies.next().unwrap().unwrap()).unwrap()
+    };
+    assert!(rpc(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))["result"].is_object());
+    for (i, set) in ["sessions", "sessions", "unknown"].iter().enumerate() {
+        let reply = rpc(json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call",
+            "params":{"name":"load_netcatty_tools","arguments":{"toolset":set}}}));
+        assert_eq!(reply["result"]["isError"] == true, *set == "unknown");
+    }
+    server.rotate_token();
+    let list = rpc(json!({"jsonrpc":"2.0","id":5,"method":"tools/list"}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "session_recover"));
+    assert!(!tools.iter().any(|t| t["name"] == "terminal_execute_bulk"));
+    drop(writer);
+    bridge.await.unwrap().unwrap();
     server.stop();
 }
 

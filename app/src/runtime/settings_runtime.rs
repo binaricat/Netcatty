@@ -161,10 +161,12 @@ impl SettingsRuntime {
     }
 
     pub(crate) fn settings_modified(&self) -> Option<std::time::SystemTime> {
-        if self.desktop_baseline.is_some() {
-            return netcatty_domain::FileVaultStore::desktop_settings_modified(&self.root_dir);
-        }
-        fs::metadata(self.root_dir.join(SETTINGS_FILE_NAME)).ok()?.modified().ok()
+        Self::settings_modified_at(&self.root_dir)
+    }
+
+    pub(crate) fn settings_modified_at(root: &Path) -> Option<std::time::SystemTime> {
+        netcatty_domain::FileVaultStore::desktop_settings_modified(root)
+            .or_else(|| fs::metadata(root.join(SETTINGS_FILE_NAME)).ok()?.modified().ok())
     }
 
     pub(crate) fn message_cap_in_dir(dir: &Path) -> Option<usize> {

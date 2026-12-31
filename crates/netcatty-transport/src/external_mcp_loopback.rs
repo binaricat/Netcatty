@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub mod cli;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "external_mcp_loopback/discovery_windows.rs")]
 mod discovery;
 pub mod skills;
 pub mod http_security;
@@ -89,7 +89,6 @@ pub trait ExternalMcpToolDispatcher: Send + Sync {
 pub struct ExternalMcpLoopback {
     // A stop invalidates binds in progress. Never hold this guard across await.
     lifecycle: Arc<parking_lot::Mutex<u64>>,
-    #[cfg(unix)]
     registration: Arc<RwLock<Option<discovery::Registration>>>,
     addr: Arc<RwLock<Option<SocketAddr>>>,
     server_idle: Arc<RwLock<Option<Duration>>>,
@@ -109,7 +108,6 @@ impl ExternalMcpLoopback {
     pub fn new() -> Self {
         Self {
             lifecycle: Default::default(),
-            #[cfg(unix)]
             registration: Default::default(),
             addr: Arc::new(RwLock::new(None)),
             server_idle: Arc::new(RwLock::new(None)),
@@ -347,7 +345,6 @@ impl ExternalMcpLoopback {
         *self.addr.write() = None;
         self.session_cancel.read().cancel();
         self.sessions.write().clear();
-        #[cfg(unix)]
         self.registration.write().take();
         self.disable_http_endpoint();
         true

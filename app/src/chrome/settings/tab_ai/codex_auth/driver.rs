@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::{Child, Command},
+    process::Child,
 };
 
 pub(super) struct Client {
@@ -242,7 +242,7 @@ impl Client {
         cwd: Option<&Path>,
     ) -> Result<(bool, Vec<u8>, Vec<u8>)> {
         let (home, codex) = self.paths()?;
-        let mut cmd = Command::new(&self.path);
+        let mut cmd = netcatty_transport::ai_managed_agents::agent_command(&self.path).map_err(|_| ())?;
         cmd.args(args)
             .current_dir(cwd.unwrap_or(&home))
             .env_clear()

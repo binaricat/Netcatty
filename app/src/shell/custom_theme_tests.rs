@@ -117,15 +117,20 @@ fn active_terminal_colors_the_side_panel_frame_and_readable_notes_controls() {
     }
     let (_app, shell, mut ui) = window(path);
     let open = |ui: &mut VisualTestContext, host: &str| {
-        ui.update(|w, cx| shell.update(cx, |s, cx| {
+        let tab = ui.update(|w, cx| shell.update(cx, |s, cx| {
             s.activate_vault_host(host.into(), w, cx);
-            s.side_panel_state.open_tool(SidePanelTool::Notes);
-            cx.notify();
+            s.handle_side_panel_action(SidePanelAction::OpenTool(SidePanelTool::Notes), w, cx);
             s.active_tab_id.clone()
-        }))
+        }));
+        // Each terminal owns its search state. Only an active search paints the button fill.
+        ui.update(|w, cx| w.render_frame(cx));
+        assert!(ui.debug_bounds("notes-tree-search-row").is_none());
+        click(ui, "notes-tree-search-toggle");
+        tab
     };
     let assert_palette = |ui: &mut VisualTestContext, expected: &netcatty_terminal::themes::TerminalTheme| {
         ui.update(|w, cx| w.render_frame(cx));
+        assert!(ui.debug_bounds("notes-tree-search-row").is_some());
         let toolbar = ui.debug_bounds("terminal-side-panel-toolbar").unwrap();
         let button = ui.debug_bounds("notes-tree-search-toggle").unwrap();
         let toolbar_palette = expected.surface_colors();
@@ -153,8 +158,6 @@ fn active_terminal_colors_the_side_panel_frame_and_readable_notes_controls() {
     let dark=netcatty_terminal::themes::theme_by_id("dracula").unwrap();
     let light=netcatty_terminal::themes::theme_by_id("solarized-light").unwrap();
     let first = open(&mut ui, "dracula");
-    ui.update(|w, cx| w.render_frame(cx));
-    click(&mut ui, "notes-tree-search-toggle");
     assert_palette(&mut ui, &dark);
     open(&mut ui, "solarized-light"); assert_palette(&mut ui, &light);
     let tab: &'static str = Box::leak(format!("work-tab-{first}").into_boxed_str());
