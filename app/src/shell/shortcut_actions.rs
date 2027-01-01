@@ -30,17 +30,17 @@ impl NetcattyShell {
         self.top_bar_popover = None;
         self.next_id_seq += 1;
         let id = format!("tab-local-{}", self.next_id_seq);
-        let title=chosen.as_ref().map(|s|s.name.clone()).unwrap_or_else(||"Local Terminal".to_owned());
+        let mut config = LocalPtyConfig::default();
+        crate::runtime::local_shell::configure(&mut config, None, self.settings_runtime.as_ref());
+        let title = chosen.as_ref().map(|shell| shell.name.clone())
+            .or_else(|| crate::runtime::local_shell::configured_title(&config))
+            .unwrap_or_else(|| "Local Terminal".to_owned());
         if let Some(shell)=chosen{
-            let mut config=LocalPtyConfig::default();
-            crate::runtime::local_shell::configure(&mut config,None,self.settings_runtime.as_ref());
             self.local_sessions.insert(id.clone(),netcatty_domain::models::settings::RestoredLocalShell{
                 local_shell:Some(shell.path),local_shell_args:Some(shell.args),local_shell_name:Some(shell.name),
                 local_start_dir:directory.or(config.cwd).map(|p|p.to_string_lossy().into_owned()),..Default::default()
             });
         } else if let Some(directory) = directory {
-            let mut config=LocalPtyConfig::default();
-            crate::runtime::local_shell::configure(&mut config,None,self.settings_runtime.as_ref());
             if let Some(target)=config.launch_target.as_mut() {
                 target.directory=Some(directory.to_string_lossy().into_owned());
             }

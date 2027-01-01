@@ -111,6 +111,25 @@ pub(crate) fn configure(
     apply_target(configured_target(host, settings), config);
 }
 
+pub(crate) fn configured_title(config: &LocalPtyConfig) -> Option<String> {
+    let requested = config.launch_target.as_ref()?.program.as_deref()?;
+    let program = config.program.as_deref().unwrap_or(requested);
+    let matches = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
+        } else {
+            a == b
+        }
+    };
+    let shells = discover_local_shells();
+    let shell = shells.iter().find(|shell| {
+        matches(&shell.path, program)
+            || (!program.contains(['/', '\\'])
+                && (matches(base(&shell.path), program) || matches(&shell.id, program)))
+    });
+    Some(shell.map_or_else(|| base(program).to_owned(), |shell| shell.name.clone()))
+}
+
 /// An SSH session addressed to `localhost` uses the system shell unless the host specifies one.
 pub(crate) fn configure_ssh_localhost(
     config: &mut LocalPtyConfig,
@@ -129,6 +148,17 @@ pub(crate) fn configure_workspace_local(
     settings: Option<&SettingsRuntime>,
 ) {
     configure(config, None, settings);
+}
+
+pub(crate) fn configure_selected_shell(
+    config: &mut LocalPtyConfig,
+    shell: &LocalShellInfo,
+    settings: Option<&SettingsRuntime>,
+) {
+    let mut target = configured_target(None, settings);
+    target.program = Some(shell.path.clone());
+    target.args = Some(shell.args.clone());
+    apply_target(target, config);
 }
 
 /// The create picker snapshots the raw saved local host. A startup command belongs

@@ -25,19 +25,31 @@ impl NetcattyShell {
         workspace_id: &str,
         operation: WorkspaceOperation,
         local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
         host_ids: &[String],
     ) -> Result<Vec<PaneLaunch>, String> {
         let mut launches = Vec::new();
-        if local {
+        let local_shells = local.then_some(None).into_iter().chain(shells.iter().map(Some));
+        for shell in local_shells {
             let mut config = LocalPtyConfig::default();
-            crate::runtime::local_shell::configure_workspace_local(
-                &mut config,
-                self.settings_runtime.as_ref(),
-            );
+            let title = if let Some(shell) = shell {
+                crate::runtime::local_shell::configure_selected_shell(
+                    &mut config,
+                    shell,
+                    self.settings_runtime.as_ref(),
+                );
+                shell.name.clone()
+            } else {
+                crate::runtime::local_shell::configure_workspace_local(
+                    &mut config, self.settings_runtime.as_ref(),
+                );
+                crate::runtime::local_shell::configured_title(&config)
+                    .unwrap_or_else(|| "Local Terminal".into())
+            };
             launches.push(PaneLaunch {
                 tab: WorkTabItem {
                     id: workspace_id.to_owned(),
-                    title: "Local Terminal".into(),
+                    title,
                     address: Some("localhost".into()),
                     host_id: None,
                     distro: None,
@@ -156,6 +168,18 @@ impl NetcattyShell {
         external_mcp: bool,
         cx: &mut Context<Self>,
     ) -> Result<Vec<String>, String> {
+        self.append_workspace_selection(workspace_id, local, &[], host_ids, external_mcp, cx)
+    }
+
+    pub(super) fn append_workspace_selection(
+        &mut self,
+        workspace_id: &str,
+        local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
+        host_ids: &[String],
+        external_mcp: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<String>, String> {
         if self.app_locked {
             return Err("The app is locked.".into());
         }
@@ -171,6 +195,7 @@ impl NetcattyShell {
             workspace_id,
             WorkspaceOperation::Append,
             local,
+            shells,
             host_ids,
         )?;
         if external_mcp
@@ -226,12 +251,28 @@ impl NetcattyShell {
         host_ids: &[String],
         cx: &mut Context<Self>,
     ) -> Result<Option<String>, String> {
+        self.create_workspace_selection(local, &[], host_ids, cx)
+    }
+
+    pub(super) fn create_workspace_selection(
+        &mut self,
+        local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
+        host_ids: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>, String> {
         if self.app_locked {
             return Err("The app is locked.".into());
         }
         let workspace_id = format!("ws-{}", uuid::Uuid::new_v4());
         let mut launches = self
-            .workspace_target_launches(&workspace_id, WorkspaceOperation::Create, local, host_ids)?
+            .workspace_target_launches(
+                &workspace_id,
+                WorkspaceOperation::Create,
+                local,
+                shells,
+                host_ids,
+            )?
             .into_iter();
         let Some(PaneLaunch {
             tab,

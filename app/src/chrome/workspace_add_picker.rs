@@ -1,5 +1,6 @@
 //! Session target selection shared by workspace creation and append.
 use crate::chrome::distro_avatar::{render_host_distro_badge_with_override, AvatarSize};
+use crate::chrome::overlays::{quick_switcher_host_matches, quick_switcher_shell_matches};
 use crate::model::HostEntry;
 use crate::runtime::vault_runtime::domain_host_to_ui;
 use crate::theme::AppearanceStoreHandle;
@@ -14,13 +15,15 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use netcatty_domain::{models::Host, vault_search::VaultSearch};
+use netcatty_domain::models::Host;
+use netcatty_transport::LocalShellInfo;
 use netcatty_ui::prelude::{step_list_index, NcButton, NcButtonSize, NcButtonVariant, UiTokens};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum WorkspaceTarget {
     Local,
+    Shell(String),
     Host(String),
 }
 
@@ -30,9 +33,11 @@ pub(crate) enum WorkspaceAddEvent {
     Add(Vec<WorkspaceTarget>),
 }
 
-struct PickerHost {
-    host: HostEntry,
-    group: Option<String>,
+#[derive(Clone, Copy)]
+enum Item {
+    Local,
+    Shell(usize),
+    Host(usize),
 }
 
 #[derive(Copy, Clone)]
@@ -41,7 +46,7 @@ enum Row {
     Heading(&'static str),
     Item {
         cursor: usize,
-        host_index: Option<usize>,
+        item: Item,
     },
 }
 
@@ -59,7 +64,8 @@ pub(crate) struct WorkspaceAddPicker {
     title: Option<String>,
     can_name: bool,
     name_input: Entity<InputState>,
-    hosts: Vec<PickerHost>,
+    hosts: Vec<HostEntry>,
+    shells: Vec<LocalShellInfo>,
     input: Entity<InputState>,
     checked: HashSet<WorkspaceTarget>,
     rows: Vec<Row>,
@@ -68,18 +74,23 @@ pub(crate) struct WorkspaceAddPicker {
     scroll: ListState,
 }
 
-impl From<&Host> for PickerHost {
-    fn from(host: &Host) -> Self {
-        Self {
-            host: domain_host_to_ui(host),
-            group: host.group.clone(),
-        }
-    }
+fn picker_hosts(hosts: &[Host]) -> Vec<HostEntry> {
+    hosts.iter().enumerate().map(|(index, host)| {
+        let mut entry = domain_host_to_ui(host);
+        entry.vault_index = index;
+        entry
+    }).collect()
 }
 
 impl EventEmitter<WorkspaceAddEvent> for WorkspaceAddPicker {}
 
 impl WorkspaceAddPicker {
+    pub(crate) fn selected_shells(&self, targets: &[WorkspaceTarget]) -> Vec<LocalShellInfo> {
+        self.shells.iter().filter(|shell| {
+            targets.iter().any(|target| matches!(target, WorkspaceTarget::Shell(id) if id == &shell.id))
+        }).cloned().collect()
+    }
+
     pub(crate) fn workspace_name(&self, cx: &App) -> Option<String> {
         if !self.can_name {
             return None;
@@ -90,6 +101,7 @@ impl WorkspaceAddPicker {
 
     pub(crate) fn new(
         hosts: &[Host],
+        shells: Vec<LocalShellInfo>,
         title: Option<String>,
         can_name: bool,
         window: &mut Window,
@@ -111,7 +123,8 @@ impl WorkspaceAddPicker {
             title,
             can_name,
             name_input,
-            hosts: hosts.iter().map(PickerHost::from).collect(),
+            hosts: picker_hosts(hosts),
+            shells,
             input,
             checked: HashSet::new(),
             rows: Vec::new(),
@@ -125,10 +138,10 @@ impl WorkspaceAddPicker {
 
     pub(crate) fn refresh_hosts(&mut self, hosts: &[Host], cx: &mut Context<Self>) {
         let cursor = self.cursor;
-        self.hosts = hosts.iter().map(PickerHost::from).collect();
+        self.hosts = picker_hosts(hosts);
         let ids: HashSet<_> = hosts.iter().map(|host| host.id.as_str()).collect();
         self.checked.retain(|target| match target {
-            WorkspaceTarget::Local => true,
+            WorkspaceTarget::Local | WorkspaceTarget::Shell(_) => true,
             WorkspaceTarget::Host(id) => ids.contains(id.as_str()),
         });
         let query = self.input.read(cx).value();
@@ -143,53 +156,47 @@ impl WorkspaceAddPicker {
         self.rows.clear();
         self.item_rows.clear();
         self.rows.push(Row::Hint);
-        let term = query.trim().to_lowercase();
-        let search = VaultSearch::for_picker(query);
-        let push_item = |rows: &mut Vec<Row>, items: &mut Vec<usize>, host_index| {
+        let term = query.trim();
+        let push_item = |rows: &mut Vec<Row>, items: &mut Vec<usize>, item| {
             let cursor = items.len();
             items.push(rows.len());
-            rows.push(Row::Item { cursor, host_index });
+            rows.push(Row::Item { cursor, item });
         };
-        if "local terminal localhost".contains(&term) {
+        let shells = quick_switcher_shell_matches(term, &self.shells);
+        if !shells.is_empty() {
             self.rows.push(Row::Heading("Local Shells"));
-            push_item(&mut self.rows, &mut self.item_rows, None);
+            let indexes: std::collections::HashMap<_, _> = self.shells.iter().enumerate()
+                .map(|(index, shell)| (shell.id.as_str(), index)).collect();
+            for shell in shells {
+                push_item(&mut self.rows, &mut self.item_rows, Item::Shell(indexes[shell.id.as_str()]));
+            }
+        } else if self.shells.is_empty() && "local terminal localhost".contains(&term.to_lowercase()) {
+            self.rows.push(Row::Heading("Local Shells"));
+            push_item(&mut self.rows, &mut self.item_rows, Item::Local);
         }
-        let mut matches = self
-            .hosts
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                let h = &entry.host;
-                search.matches_fields(
-                    &h.label,
-                    &h.hostname,
-                    entry.group.as_deref(),
-                    &h.tags,
-                    &h.username,
-                    None,
-                )
-            })
-            .peekable();
-        if matches.peek().is_some() {
+        let matches = quick_switcher_host_matches(term, &self.hosts);
+        if !matches.is_empty() {
             self.rows.push(Row::Heading("Hosts"));
         }
-        for (index, _) in matches {
-            push_item(&mut self.rows, &mut self.item_rows, Some(index));
+        for host in matches {
+            push_item(&mut self.rows, &mut self.item_rows, Item::Host(host.vault_index));
         }
         self.scroll.reset(self.rows.len());
     }
 
-    fn target(&self, host: Option<usize>) -> WorkspaceTarget {
-        host.map_or(WorkspaceTarget::Local, |i| {
-            WorkspaceTarget::Host(self.hosts[i].host.id.clone())
-        })
+    fn target(&self, item: Item) -> WorkspaceTarget {
+        match item {
+            Item::Local => WorkspaceTarget::Local,
+            Item::Shell(i) => WorkspaceTarget::Shell(self.shells[i].id.clone()),
+            Item::Host(i) => WorkspaceTarget::Host(self.hosts[i].id.clone()),
+        }
     }
 
     fn toggle(&mut self, cursor: usize) {
-        if let Some(Row::Item { host_index, .. }) =
+        if let Some(Row::Item { item, .. }) =
             self.item_rows.get(cursor).map(|&row| self.rows[row])
         {
-            let target = self.target(host_index);
+            let target = self.target(item);
             if !self.checked.remove(&target) {
                 self.checked.insert(target);
             }
@@ -216,10 +223,11 @@ impl WorkspaceAddPicker {
             return;
         }
         let ordered = std::iter::once(WorkspaceTarget::Local)
+            .chain(self.shells.iter().map(|shell| WorkspaceTarget::Shell(shell.id.clone())))
             .chain(
                 self.hosts
                     .iter()
-                    .map(|entry| WorkspaceTarget::Host(entry.host.id.clone())),
+                    .map(|entry| WorkspaceTarget::Host(entry.id.clone())),
             )
             .filter(|t| self.checked.contains(t))
             .collect();
@@ -256,7 +264,7 @@ impl WorkspaceAddPicker {
             .px(px(16.))
             .flex()
             .text_color(t.muted_foreground);
-        let (cursor, host_index) = match row {
+        let (cursor, item) = match row {
             Row::Hint => {
                 let kbd = |s| {
                     div()
@@ -291,13 +299,12 @@ impl WorkspaceAddPicker {
                     .child(label)
                     .into_any_element();
             }
-            Row::Item { cursor, host_index } => (cursor, host_index),
+            Row::Item { cursor, item } => (cursor, item),
         };
-        let (id, label, hostname, icon, path) = match host_index {
-            Some(i) => {
-                let entry = &self.hosts[i];
-                let h = &entry.host;
-                let path = entry
+        let (id, label, hostname, icon, path) = match item {
+            Item::Host(i) => {
+                let h = &self.hosts[i];
+                let path = h
                     .group
                     .as_deref()
                     .filter(|g| !g.is_empty())
@@ -322,22 +329,32 @@ impl WorkspaceAddPicker {
                     Some(path),
                 )
             }
-            None => (
-                "workspace-add-local".to_owned(),
-                "Local Terminal".to_owned(),
-                None,
-                div()
-                    .flex_shrink_0()
-                    .size(px(24.))
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(Icon::new(IconName::Terminal).size(px(16.)))
-                    .into_any_element(),
-                None,
-            ),
+            local => {
+                let shell = match local {
+                    Item::Shell(i) => Some(&self.shells[i]),
+                    _ => None,
+                };
+                (
+                    if let Some(shell) = shell.filter(|shell| !shell.is_default) {
+                        format!("workspace-add-shell-{}", shell.id)
+                    } else {
+                        "workspace-add-local".to_owned()
+                    },
+                    shell.map_or_else(|| "Local Terminal".to_owned(), |shell| shell.name.clone()),
+                    shell.map(|shell| shell.path.clone()),
+                    div()
+                        .flex_shrink_0()
+                        .size(px(24.))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(Icon::new(IconName::Terminal).size(px(16.)))
+                        .into_any_element(),
+                    None,
+                )
+            }
         };
-        let checked = self.checked.contains(&self.target(host_index));
+        let checked = self.checked.contains(&self.target(item));
         let active = self.cursor == cursor;
         let alpha = match (active, checked) {
             (true, true) => 0.2,
@@ -705,7 +722,7 @@ mod tests {
                 cx,
                 |window, cx| {
                     cx.new(|cx| {
-                        WorkspaceAddPicker::new(&hosts, Some("Work".into()), false, window, cx)
+                        WorkspaceAddPicker::new(&hosts, Vec::new(), Some("Work".into()), false, window, cx)
                     })
                 },
             )
@@ -829,5 +846,28 @@ mod tests {
         events.borrow_mut().clear();
         ui.simulate_click(point(px(8.), px(8.)), Modifiers::default());
         assert_eq!(events.borrow().as_slice(), &[WorkspaceAddEvent::Close]);
+        events.borrow_mut().clear();
+        ui.update(|w, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.checked.clear();
+                picker.shells = vec![LocalShellInfo {
+                    id: "pwsh".into(),
+                    name: "PowerShell 7".into(),
+                    path: "C:/example/pwsh.exe".into(),
+                    args: vec!["-NoLogo".into()],
+                    is_default: false,
+                }];
+                picker.input.update(cx, |input, cx| input.set_value("pwsh", w, cx));
+                picker.filter("pwsh");
+                picker.toggle(0);
+                picker.commit(cx);
+            });
+        });
+        render(&mut ui);
+        assert!(ui.debug_bounds("workspace-add-shell-pwsh").is_some());
+        assert_eq!(
+            events.borrow().as_slice(),
+            &[WorkspaceAddEvent::Add(vec![WorkspaceTarget::Shell("pwsh".into())])]
+        );
     }
 }
