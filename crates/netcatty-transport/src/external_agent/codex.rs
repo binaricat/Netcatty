@@ -1,4 +1,4 @@
-use super::{process::Process, ExternalAgentKind, ExternalAgentTurn};
+use super::{process::Process, ExternalAgentKind, ExternalAgentTurn, ExternalSteerRequest};
 use crate::types::{AiPermissionMode, AiStreamChunk, CodexUserInputOption, CodexUserInputQuestion};
 use async_channel::Sender;
 use netcatty_domain::agent_activity::AgentUsage;
@@ -21,14 +21,9 @@ const CANCELLED: &str = "external agent cancelled";
 const LINE_LIMIT: usize = 64 * 1024 * 1024;
 const TURN_LIMIT: usize = 128 * 1024 * 1024;
 
-pub struct CodexSteerRequest {
-    pub text: String,
-    pub accepted: Sender<bool>,
-}
-
 struct PendingSteer {
     id: u64,
-    request: CodexSteerRequest,
+    request: ExternalSteerRequest,
 }
 
 pub struct CodexRequest<'a> {
@@ -118,7 +113,7 @@ pub async fn run_steerable_codex_turn(
     cancel: &CancellationToken,
     events: &Sender<AiStreamChunk>,
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
-    steering: mpsc::Receiver<CodexSteerRequest>,
+    steering: mpsc::Receiver<ExternalSteerRequest>,
 ) -> Result<ExternalAgentTurn, String> {
     run(request, cancel, Some(events), on_thread, Some(steering)).await
 }
@@ -128,7 +123,7 @@ async fn run(
     cancel: &CancellationToken,
     events: Option<&Sender<AiStreamChunk>>,
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
-    steering: Option<mpsc::Receiver<CodexSteerRequest>>,
+    steering: Option<mpsc::Receiver<ExternalSteerRequest>>,
 ) -> Result<ExternalAgentTurn, String> {
     if cancel.is_cancelled() || events.is_some_and(Sender::is_closed) {
         return Err(CANCELLED.into());
@@ -545,7 +540,7 @@ impl Client<'_> {
         cwd: &Path,
         request: &CodexRequest<'_>,
         on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
-        steering: Option<mpsc::Receiver<CodexSteerRequest>>,
+        steering: Option<mpsc::Receiver<ExternalSteerRequest>>,
     ) -> Result<(), String> {
         let cwd = cwd.to_str().ok_or("invalid Codex working directory")?;
         let (sandbox, approval_policy, sandbox_policy) =
@@ -635,7 +630,7 @@ impl Client<'_> {
 
     async fn run_active_turn(
         &mut self,
-        mut steering: Option<mpsc::Receiver<CodexSteerRequest>>,
+        mut steering: Option<mpsc::Receiver<ExternalSteerRequest>>,
     ) -> Result<(), String> {
         let mut next_id = 5;
         let mut pending: Option<PendingSteer> = None;
@@ -675,8 +670,9 @@ impl Client<'_> {
                     && frame["result"]["turnId"] == self.turn;
                 if accepted {
                     if let Some(tx) = self.events {
-                        tx.send(AiStreamChunk::CodexSteerAccepted {
+                        tx.send(AiStreamChunk::NativeSteerAccepted {
                             text: request.text,
+                            starts_reply: false,
                             delivery: request.accepted,
                         })
                         .await
@@ -715,7 +711,7 @@ impl Client<'_> {
     async fn send_steer(
         &mut self,
         id: u64,
-        request: CodexSteerRequest,
+        request: ExternalSteerRequest,
     ) -> Result<Option<PendingSteer>, String> {
         use crate::ai_model_privacy::external;
         let Ok(text) = external::protect_answer(json!(request.text)).await else {

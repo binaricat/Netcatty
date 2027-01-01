@@ -12,16 +12,21 @@ pub use opencode::{run_opencode_turn, OpenCodeRequest};
 mod process;
 pub use grok::{grok_runtime, run_grok_turn, GrokRequest};
 pub use acp::{CodebuddyOptions, run_configured_acp_turn, build_acp_mcp_servers, run_acp_turn, run_managed_acp_turn, AcpRequest};
-pub use claude::{ClaudeOptions, run_configured_claude_turn, build_claude_mcp_config_json, run_claude_turn, run_managed_claude_turn, ClaudeRequest};
+pub use claude::{ClaudeOptions, run_configured_claude_turn, build_claude_mcp_config_json, run_claude_turn, run_managed_claude_turn, run_steerable_claude_turn, ClaudeRequest};
 pub use codex::{
     build_codex_mcp_servers, probe_codex_app_server, probe_codex_models, run_codex_turn,
-    run_managed_codex_turn, run_steerable_codex_turn, CodexRequest, CodexSteerRequest,
+    run_managed_codex_turn, run_steerable_codex_turn, CodexRequest,
 };
 
 use crate::ai_managed_agents::ManagedAgentKey;
 use crate::types::{AiMessage, AiPermissionMode};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+
+pub struct ExternalSteerRequest {
+    pub text: String,
+    pub accepted: async_channel::Sender<bool>,
+}
 
 /// Maximum user turns scanned backward when building durable bridge provenance.
 pub const MAX_DURABLE_SCAN_TURNS: usize = 20;

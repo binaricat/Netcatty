@@ -26,24 +26,20 @@ fn running(ids: &[&str]) -> ChatReply {
 }
 
 #[::core::prelude::v1::test]
-fn acknowledged_codex_steer_keeps_the_active_reply_addressable() {
+fn acknowledged_native_steer_keeps_the_active_reply_addressable() {
     let mut reply = running(&[]);
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    reply.codex_steer_tx = Some(tx);
-    reply.codex_steer_pending = true;
     let (delivery, delivered) = async_channel::bounded(1);
+    reply.native_steer_tx = Some(tx);
+    reply.native_steer_pending = true;
     for chunk in [
         AiStreamChunk::TextDelta("before ".into()),
-        AiStreamChunk::CodexSteerAccepted {
-            text: "continue here".into(),
-            delivery,
-        },
+        AiStreamChunk::NativeSteerAccepted { text: "continue here".into(), starts_reply: false, delivery },
         AiStreamChunk::TextDelta("after".into()),
         AiStreamChunk::Done,
     ] {
         reply.apply(None, "step", chunk);
     }
-    assert_eq!(delivered.try_recv(), Ok(true));
     assert_eq!(reply.messages.len(), 2);
     let user = &reply.messages[0];
     assert_eq!(user.role, AiMessageRole::User);
@@ -52,19 +48,45 @@ fn acknowledged_codex_steer_keeps_the_active_reply_addressable() {
     assert_eq!(assistant.id, "step");
     assert_eq!(assistant.content, "before after");
     assert!(!assistant.streaming);
-    assert!(!reply.codex_steer_pending);
-    assert!(reply.codex_steer_tx.is_none());
+    assert!(!reply.native_steer_pending);
+    assert!(reply.native_steer_tx.is_none());
+    assert_eq!(delivered.try_recv(), Ok(true));
 }
 
 #[::core::prelude::v1::test]
-fn undeliverable_codex_steer_leaves_the_composer_unacknowledged() {
+fn native_follow_up_can_create_a_new_reply_under_the_original_stream() {
+    let mut reply = running(&[]);
+    let (delivery, delivered) = async_channel::bounded(1);
+    for chunk in [
+        AiStreamChunk::TextDelta("first answer".into()),
+        AiStreamChunk::NativeSteerAccepted { text: "queued instruction".into(), starts_reply: true, delivery },
+        AiStreamChunk::TextDelta("next answer".into()),
+        AiStreamChunk::Done,
+    ] {
+        reply.apply(None, "step", chunk);
+    }
+    assert_eq!(reply.messages.len(), 3);
+    assert_eq!(reply.messages[0].id, "step");
+    assert_eq!(reply.messages[0].content, "first answer");
+    assert_eq!(reply.messages[1].role, AiMessageRole::User);
+    assert_eq!(reply.messages[1].content, "queued instruction");
+    assert_eq!(reply.messages[2].content, "next answer");
+    assert!(reply.messages.iter().all(|message| !message.streaming));
+    assert!(reply.native_reply_target.is_none());
+    assert!(reply.cancel.is_none());
+    assert_eq!(delivered.try_recv(), Ok(true));
+}
+
+#[::core::prelude::v1::test]
+fn undeliverable_native_steer_leaves_the_composer_unacknowledged() {
     let mut reply = running(&[]);
     let (delivery, delivered) = async_channel::bounded(1);
     reply.apply(
         None,
         "unmounted-assistant",
-        AiStreamChunk::CodexSteerAccepted {
+        AiStreamChunk::NativeSteerAccepted {
             text: "continue here".into(),
+            starts_reply: false,
             delivery,
         },
     );

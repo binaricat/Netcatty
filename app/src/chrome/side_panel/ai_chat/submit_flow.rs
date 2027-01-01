@@ -300,9 +300,10 @@ pub(super) fn submit_prompt_or_command(
             rt.coordinator.lock().record_user_goal(&chat_id, &prompt);
             let cancel = CancellationToken::new();
             rt.reply.cancel = Some(cancel.clone());
-            let steering = (launch.kind == ExternalAgentKind::CodexAppServer).then(|| {
+            let steering = matches!(launch.kind, ExternalAgentKind::CodexAppServer | ExternalAgentKind::ClaudeCode).then(|| {
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
-                rt.reply.codex_steer_tx = Some(tx);
+                rt.reply.native_steer_tx = Some(tx);
+                rt.reply.native_steer_ready = launch.kind == ExternalAgentKind::CodexAppServer;
                 rx
             });
             let cli_cancel=cancel.child_token();
@@ -428,8 +429,9 @@ pub(super) fn submit_prompt_or_command(
                                 url, token,
                             )
                         });
-                        netcatty_transport::external_agent::run_configured_claude_turn(
-                            netcatty_transport::external_agent::ClaudeRequest {
+                        use netcatty_transport::external_agent::{run_steerable_claude_turn, ClaudeRequest};
+                        run_steerable_claude_turn(
+                            ClaudeRequest {
                                 command: &launch.command,
                                 cwd: &cwd,
                                 prompt: &prompt_owned,
@@ -442,8 +444,9 @@ pub(super) fn submit_prompt_or_command(
                             },
                             &claude_options,
                             &cancel,
-                            Some(&tx),
+                            &tx,
                             Some(&save_thread),
+                            steering.expect("Claude Code gets a native steering channel"),
                         )
                         .await
                     }
