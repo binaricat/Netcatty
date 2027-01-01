@@ -23,6 +23,8 @@ members = [
 ]
 
 [patch.crates-io]
+# LevelDB can return localized Windows errors outside UTF-8.
+leveldb = { path = "vendor/leveldb-0.8.6" }
 # Native rendering of sized HTML images and per-block code presentation in Notes.
 gpui-kit-markdown-editor = { path = "vendor/gpui-kit-markdown-editor-0.5.1" }
 # Avoid a second retain of the descriptor array on macOS. See vendor/core-text-21.0.0/README.md.

@@ -76,11 +76,7 @@ pub(super) struct SeedFixture(pub(super) PathBuf);
 
 impl SeedFixture {
     pub(super) fn new(values: &[(&str, &str)]) -> Self {
-        // LevelDB appends forward slashes, invalid with Windows verbatim paths.
-        let root = std::env::temp_dir();
-        #[cfg(not(windows))]
-        let root = root.canonicalize().unwrap();
-        let root = root.join(format!("netcatty-seed-{}", Uuid::new_v4()));
+        let root = db::fixture_temp_dir().join(format!("netcatty-seed-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let fixture = Self(root);
         db::install_fixture(&fixture.0, values);
