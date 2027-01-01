@@ -193,6 +193,43 @@ pub(crate) fn header(
 }
 
 impl SettingsWindowView {
+    // Transfers built from the provider card must still match the saved login.
+    // Capture its revision before network I/O, never from the completion callback.
+    pub(super) fn checked_webdav_transfer(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(String, SyncProviderCredentials)>, ()> {
+        let p = &mut self.state.sync_providers[index];
+        if p.id != "webdav" {
+            return Ok(None);
+        }
+        let checked = self.settings_runtime.as_ref()
+            .and_then(|settings| cloud_connections::list(settings).remove(&p.id))
+            .and_then(|connection| {
+                let slot = connection.credential_slot;
+                let saved = self.vault_runtime.as_ref()?
+                    .cloud_credentials::<SyncProviderCredentials>(&slot).ok()??;
+                let c = &p.creds;
+                (saved.webdav_url == c.webdav_url
+                    && saved.webdav_username == c.webdav_username
+                    && saved.webdav_auth == c.webdav_auth
+                    && saved.webdav_resource_id() == c.webdav_resource_id()
+                    && saved.webdav_allow_insecure == c.webdav_allow_insecure
+                    && saved.webdav_password == c.webdav_password
+                    && saved.webdav_token == c.webdav_token)
+                    .then_some((slot, saved))
+            });
+        if checked.is_none() {
+            let message = crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.connectionChanged").to_owned();
+            p.last_error = Some(message.clone());
+            self.state.sync_last_status = message;
+            cx.notify();
+            return Err(());
+        }
+        Ok(checked)
+    }
+
     pub(super) fn remember_provider(&mut self, index: usize, version: Option<u64>) {
         self.remember_checked_provider(index, version, None);
     }
@@ -562,11 +599,11 @@ impl SettingsWindowView {
                         let name = super::sync_feedback::name(&p.id, &p.name, labels);
                         view.state.sync_last_status = format!("{} · v{version}",
                             labels.format("cloudSync.sync.success", &[("provider", &name)]));
-                        if reviewing_restore {
+                        if reviewing_restore || p.id == "webdav" {
                             let id = p.id.clone();
                             let checked = (connection.credential_slot, p.creds.clone());
                             view.remember_checked_provider(idx, Some(version), Some(checked));
-                            if retry && view.state.sync_providers[idx].last_error.is_none() {
+                            if reviewing_restore && retry && view.state.sync_providers[idx].last_error.is_none() {
                                 if let Some(mut rt) = view.sync_runtime.try_lock().ok().filter(|rt|
                                     rt.security_generation() == generation && rt.gist_restore_pending) {
                                     rt.resolved_restore_slot = view.settings_runtime.as_ref()
