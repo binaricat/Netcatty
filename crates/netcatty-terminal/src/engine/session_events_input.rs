@@ -398,10 +398,16 @@ impl TerminalSessionEntity {
         true
     }
 
-    pub fn completion_host_key(&self)->String{
-        self.host_id.clone().filter(|id|!id.is_empty()).unwrap_or_else(||{
-            if self.protocol=="local"{"local-shell".into()}else if !self.address.is_empty(){format!("{}:{}",self.protocol,self.address)}else{self.session_id.clone()}
-        })
+    pub fn completion_host_key(&self) -> String {
+        use netcatty_domain::closed_tab_history::LOCAL_TERMINAL_HOST_ID;
+
+        // Session restore encodes an unsaved local tab with a placeholder host ID.
+        match self.host_id.as_deref().filter(|id| !id.is_empty()) {
+            None | Some(LOCAL_TERMINAL_HOST_ID) if self.protocol == "local" => "local-shell".into(),
+            Some(id) => id.into(),
+            None if !self.address.is_empty() => format!("{}:{}", self.protocol, self.address),
+            None => self.session_id.clone(),
+        }
     }
 
     pub(super) fn publish_history_command(&mut self, command:&str) {
