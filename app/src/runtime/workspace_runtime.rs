@@ -33,6 +33,15 @@ struct ManagedWorkspace {
     workspace_broadcast: Arc<BroadcastBus>,
 }
 
+impl ManagedWorkspace {
+    fn unregister_broadcast_member(&self, session_id: &str) {
+        self.workspace_broadcast.unregister(session_id);
+        if !self.workspace_broadcast.has_multiple_members() {
+            self.workspace_broadcast.set_scope(BroadcastScope::Off);
+        }
+    }
+}
+
 /// Coordinates per-tab live `SplitWorkspaceView` entities, live `TerminalView` panes,
 /// `TerminalSessionManager`, and workspace/global `BroadcastBus` routing.
 pub struct LiveWorkspaceController {
@@ -293,6 +302,8 @@ impl LiveWorkspaceController {
         if self.sessions.get_session(&new_session_id).is_some() {
             return None;
         }
+        // A newly created pane has not been selected as a broadcast recipient.
+        workspace.workspace_broadcast.set_scope(BroadcastScope::Off);
         let ws_view = workspace.view.clone();
         let reuse = split_direction.and_then(|_| {
             self.sessions.reusable_shell_connection(&ws_view.read(cx).focused_session_id, &spec)
@@ -331,7 +342,7 @@ impl LiveWorkspaceController {
         self.standalone_compose.unregister(session_id);
         self.global_broadcast.unregister(session_id);
         if let Some(ws) = self.workspaces.get(workspace_id) {
-            ws.workspace_broadcast.unregister(session_id);
+            ws.unregister_broadcast_member(session_id);
             let remaining = ws
                 .view
                 .update(cx, |view, cx| view.close_pane(session_id, cx));
@@ -432,15 +443,15 @@ impl LiveWorkspaceController {
         new_workspace_id: String,
         cx: &mut App,
     ) -> Option<bool> {
-        let old_ws_bus = self.workspaces.get(workspace_id)?.workspace_broadcast.clone();
-        let old_view = self.workspaces.get(workspace_id)?.view.clone();
+        let workspace = self.workspaces.get(workspace_id)?;
+        let old_view = workspace.view.clone();
 
         let (detached_view, remaining) = old_view.update(cx, |view, cx| {
             let pane = view.take_pane(session_id, cx)?;
             Some((pane, view.root.pane_count() > 0))
         })?;
 
-        old_ws_bus.unregister(session_id);
+        workspace.unregister_broadcast_member(session_id);
         let new_bus = BroadcastBus::new();
         let ws_id_clone = new_workspace_id.clone();
         let sid_owned = session_id.to_owned();
@@ -477,14 +488,14 @@ impl LiveWorkspaceController {
         if source_workspace_id == target_workspace_id {
             return None;
         }
-        let src_view = self.workspaces.get(source_workspace_id)?.view.clone();
-        let src_bus = self.workspaces.get(source_workspace_id)?.workspace_broadcast.clone();
+        let source = self.workspaces.get(source_workspace_id)?;
+        let src_view = source.view.clone();
         let dst_view = self.workspaces.get(target_workspace_id)?.view.clone();
         if dst_view.read(cx).drop_hint.is_none() {
             return None;
         }
         let pane = src_view.update(cx, |view, cx| view.take_pane(session_id, cx))?;
-        src_bus.unregister(session_id);
+        source.unregister_broadcast_member(session_id);
         let inserted = dst_view.update(cx, |view, cx| {
             view.commit_external_drop(session_id.to_owned(), pane, cx)
         });
@@ -493,6 +504,7 @@ impl LiveWorkspaceController {
         }
         if let Some(target) = self.workspaces.get_mut(target_workspace_id) {
             target.explicit_workspace = true;
+            target.workspace_broadcast.set_scope(BroadcastScope::Off);
         }
         let source_left_empty = src_view.read(cx).root.pane_count() == 0;
         if source_left_empty {
