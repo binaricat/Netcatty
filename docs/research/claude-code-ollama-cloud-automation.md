@@ -274,7 +274,7 @@ Also refresh `.github/ai/schemas/classification.schema.json` so it matches
 
 Helper script: add `prepareClaudeCliSettings()` next to
 `prepareAiCliSettings()`. Do not rename `ai-automation.cjs` in this
-phase (issue-format, markers, tests all import that path).
+phase (markers and tests import that path).
 
 ### Phase 2 — implement / follow-up (only after triage is stable)
 

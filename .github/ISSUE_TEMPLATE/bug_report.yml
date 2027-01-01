@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. Incomplete reports may be closed automatically.
+        Thanks for taking the time to report a bug.
         Please search [existing issues](https://github.com/binaricat/Netcatty/issues) first.
 
   - type: dropdown

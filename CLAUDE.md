@@ -63,7 +63,7 @@ UI calls `window.netcatty.*` (via `infrastructure/services/netcattyBridge.ts`) â
 
 ## Reporting Issues & PRs
 
-Issues that skip the format gate are auto-closed. When opening issues (including via `gh` / API):
+When opening issues (including via `gh` / API):
 
 - Title must start with `[Bug]`, `[Feature]`, or `[Other]` plus a short summary.
 - Body must use `.github/ISSUE_TEMPLATE/` (Bug Report or Feature Request) and fill required fields.
