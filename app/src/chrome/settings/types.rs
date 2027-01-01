@@ -245,6 +245,7 @@ pub struct ExternalAgentConfig {
     pub enabled: bool,
     pub detected_status: String,
     pub probe_request: u64,
+    pub(super) probe_running: bool,
     pub cli_version: String,
 }
 
@@ -285,6 +286,7 @@ impl ExternalAgentConfig {
                 "Not checked".into()
             },
             probe_request: 0,
+            probe_running: false,
             cli_version: row["cliVersion"]
                 .as_str()
                 .filter(|v| !v.starts_with("Detected") && !v.starts_with("Found") && !v.starts_with("Not "))
@@ -329,6 +331,7 @@ pub(super) fn managed_agent(id: &str, name: &str) -> ExternalAgentConfig {
         enabled: false,
         detected_status: "Not checked".to_owned(),
         probe_request: 0,
+        probe_running: false,
         cli_version: String::new(),
     }
 }
