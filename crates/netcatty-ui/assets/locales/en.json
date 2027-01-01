@@ -480,6 +480,8 @@
   "ai.codex.statusUnknown": "Status unknown",
   "ai.codex.steer.addInstruction": "Add instruction",
   "ai.codex.steer.busy": "Another instruction is already being sent to Codex.",
+  "ai.chat.steerFailed": "The agent could not accept the additional instruction. Your draft was kept.",
+  "ai.chat.steerInactive": "The turn has already ended. Your draft was kept.",
   "ai.codex.steer.failed": "Codex could not accept the additional instruction. Your draft was kept.",
   "ai.codex.steer.inactive": "The Codex turn has already ended. Your draft was kept.",
   "ai.codex.steer.notSteerableCompact": "This Codex compaction turn cannot accept additional instructions. Your draft was kept.",

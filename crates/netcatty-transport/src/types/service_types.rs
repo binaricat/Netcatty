@@ -870,9 +870,11 @@ pub enum AiStreamChunk {
         auto_resolution_ms: Option<u64>,
         respond: async_channel::Sender<HashMap<String, Vec<String>>>,
     },
-    /// Local display text acknowledged by Codex for the active native turn.
+    /// The ACP agent has advertised steering for the active turn.
+    NativeSteerReady(tokio::sync::mpsc::Sender<crate::external_agent::ExternalSteerRequest>),
+    /// Local display text acknowledged by the agent for the active native turn.
     /// The chat acknowledges delivery after applying it to the reply.
-    CodexSteerAccepted {
+    NativeSteerAccepted {
         text: String,
         delivery: async_channel::Sender<bool>,
     },

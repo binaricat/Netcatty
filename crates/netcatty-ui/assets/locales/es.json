@@ -480,6 +480,8 @@
   "ai.codex.statusUnknown": "Estado desconocido",
   "ai.codex.steer.addInstruction": "Agregar instrucción",
   "ai.codex.steer.busy": "Ya se está enviando otra instrucción a Codex.",
+  "ai.chat.steerFailed": "El agente no pudo aceptar la instrucción adicional. Tu borrador se conservó.",
+  "ai.chat.steerInactive": "El turno ya terminó. Tu borrador se conservó.",
   "ai.codex.steer.failed": "Codex no pudo aceptar la instrucción adicional. Tu borrador se conservó.",
   "ai.codex.steer.inactive": "El turno de Codex ya terminó. Tu borrador se conservó.",
   "ai.codex.steer.notSteerableCompact": "Este turno de compactación de Codex no puede aceptar instrucciones adicionales. Tu borrador se conservó.",

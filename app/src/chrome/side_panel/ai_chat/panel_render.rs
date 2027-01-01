@@ -575,7 +575,7 @@ pub(crate) fn render_terminal_chat(
                 return;
             }
             if rt.lock().is_streaming() && parse_system_slash_command(&raw).is_none() {
-                send_codex_steer(&rt, &key, &stamp, w, cx);
+                send_native_steer(&rt, &key, &stamp, w, cx);
                 return;
             }
             if parse_system_slash_command(&raw).is_none()&&!rt.lock().can_send(state.agent,labels){cx.refresh_windows();return;}
@@ -664,7 +664,7 @@ pub(crate) fn render_terminal_chat(
                 && !composer_text.trim().is_empty()
                 && {
                     let rt = rt_arc.lock();
-                    (is_catty && rt.reply.steer_tx.is_some()) || can_codex_steer(&rt)
+                    (is_catty && rt.reply.steer_tx.is_some()) || can_native_steer(&rt)
                 },
             disabled: !composer_enabled,
             on_attach: Some({
@@ -760,9 +760,9 @@ pub(crate) fn render_terminal_chat(
                             guard.reply.steer_warning = None;
                         } else {
                             let warn_key = if guard.is_streaming() {
-                                "ai.codex.steer.failed"
+                                "ai.chat.steerFailed"
                             } else {
-                                "ai.codex.steer.inactive"
+                                "ai.chat.steerInactive"
                             };
                             guard.reply.steer_warning = Some(labels.text(warn_key).into());
                         }
@@ -989,21 +989,24 @@ pub(crate) fn render_terminal_chat(
 // Message Row (`ChatMessageList.tsx`, `ThinkingBlock.tsx`, `ToolCallGroup.tsx`)
 // ---------------------------------------------------------------------------
 
-fn can_codex_steer(rt: &LiveAiPanelRuntime) -> bool {
-    rt.reply.codex_steer_tx.as_ref().is_some_and(|tx| !tx.is_closed())
-        && !rt.reply.codex_steer_pending
+fn can_native_steer(rt: &LiveAiPanelRuntime) -> bool {
+    rt.reply.native_steer_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+        && !rt.reply.native_steer_pending
+        && rt.reply.approvals.is_empty()
+        && rt.reply.pending_codex_inputs.is_empty()
+        && rt.reply.pending_elicitations.is_empty()
         && rt.draft_files.is_empty()
         && rt.selected_user_skills.is_empty()
 }
 
-fn send_codex_steer(
+fn send_native_steer(
     runtime: &Arc<Mutex<LiveAiPanelRuntime>>,
     key: &str,
     stamp: &draft_scope::Stamp,
     window: &mut Window,
     cx: &mut App,
 ) {
-    use netcatty_transport::external_agent::CodexSteerRequest;
+    use netcatty_transport::external_agent::ExternalSteerRequest;
 
     let handle = window.window_handle();
     let raw = UiInputRegistry::value(handle.window_id(), key, cx);
@@ -1014,19 +1017,19 @@ fn send_codex_steer(
     let (accepted_tx, accepted_rx) = async_channel::bounded(1);
     let tx = {
         let mut rt = runtime.lock();
-        if !rt.owns_draft(stamp) || !can_codex_steer(&rt) {
+        if !rt.owns_draft(stamp) || !can_native_steer(&rt) {
             return;
         }
-        let tx = rt.reply.codex_steer_tx.as_ref().unwrap().clone();
-        let request = CodexSteerRequest { text: text.to_owned(), accepted: accepted_tx };
+        let tx = rt.reply.native_steer_tx.as_ref().unwrap().clone();
+        let request = ExternalSteerRequest { text: text.to_owned(), accepted: accepted_tx };
         if tx.try_send(request).is_err() {
             rt.reply.steer_warning = Some(
-                netcatty_ui::i18n::Messages::current(cx).text("ai.codex.steer.failed").into(),
+                netcatty_ui::i18n::Messages::current(cx).text("ai.chat.steerFailed").into(),
             );
             cx.refresh_windows();
             return;
         }
-        rt.reply.codex_steer_pending = true;
+        rt.reply.native_steer_pending = true;
         rt.reply.steer_warning = None;
         tx
     };
@@ -1046,17 +1049,17 @@ fn send_codex_steer(
                 chat.as_ref().and_then(|chat| rt.background_replies.get_mut(chat))
             };
             let same_turn = reply.is_some_and(|reply| {
-                let matches = reply.codex_steer_tx.as_ref().is_some_and(|sender| sender.same_channel(&tx));
+                let matches = reply.native_steer_tx.as_ref().is_some_and(|sender| sender.same_channel(&tx));
                 if matches {
-                    reply.codex_steer_pending = false;
+                    reply.native_steer_pending = false;
                 }
                 matches
             });
             if current && !accepted && (same_turn || !rt.is_streaming()) {
                 let warning = if rt.is_streaming() {
-                    "ai.codex.steer.failed"
+                    "ai.chat.steerFailed"
                 } else {
-                    "ai.codex.steer.inactive"
+                    "ai.chat.steerInactive"
                 };
                 rt.reply.steer_warning = Some(netcatty_ui::i18n::Messages::current(cx).text(warning).into());
             }

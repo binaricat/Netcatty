@@ -480,6 +480,8 @@
   "ai.codex.statusUnknown": "Статус неизвестен",
   "ai.codex.steer.addInstruction": "Добавить инструкцию",
   "ai.codex.steer.busy": "Другая инструкция уже отправляется в Codex.",
+  "ai.chat.steerFailed": "Агент не принял дополнительную инструкцию. Черновик сохранён.",
+  "ai.chat.steerInactive": "Задача уже завершена. Черновик сохранён.",
   "ai.codex.steer.failed": "Codex не принял дополнительную инструкцию. Черновик сохранён.",
   "ai.codex.steer.inactive": "Задача Codex уже завершена. Черновик сохранён.",
   "ai.codex.steer.notSteerableCompact": "В этот сеанс сжатия Codex нельзя добавить инструкцию. Черновик сохранён.",

@@ -27,7 +27,7 @@ assert os.getenv("CURSOR_API_KEY") != "fixture-cursor"
     let cancel = CancellationToken::new();
     for kind in [ExternalAgentKind::Cursor, ExternalAgentKind::Acp] {
         assert!(
-            run_configured_acp_turn(kind, req(), Some(&options), &cancel, None, None, None)
+            run_configured_acp_turn(kind, req(), Some(&options), &cancel, None, None, None, false)
                 .await
                 .is_err()
         );
@@ -45,6 +45,7 @@ assert os.getenv("CURSOR_API_KEY") != "fixture-cursor"
         None,
         None,
         None,
+        false,
     )
     .await
     .unwrap();
