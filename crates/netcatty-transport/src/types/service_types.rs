@@ -870,6 +870,8 @@ pub enum AiStreamChunk {
         auto_resolution_ms: Option<u64>,
         respond: async_channel::Sender<HashMap<String, Vec<String>>>,
     },
+    /// Local display text acknowledged by Codex for the active native turn.
+    CodexSteerAccepted(String),
     CodebuddyElicitationCompleted(String),
     CodebuddyElicitationRequired {
         elicitation_id: String,

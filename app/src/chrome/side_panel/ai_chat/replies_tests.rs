@@ -26,6 +26,32 @@ fn running(ids: &[&str]) -> ChatReply {
 }
 
 #[::core::prelude::v1::test]
+fn acknowledged_codex_steer_keeps_the_active_reply_addressable() {
+    let mut reply = running(&[]);
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    reply.codex_steer_tx = Some(tx);
+    reply.codex_steer_pending = true;
+    for chunk in [
+        AiStreamChunk::TextDelta("before ".into()),
+        AiStreamChunk::CodexSteerAccepted("continue here".into()),
+        AiStreamChunk::TextDelta("after".into()),
+        AiStreamChunk::Done,
+    ] {
+        reply.apply(None, "step", chunk);
+    }
+    assert_eq!(reply.messages.len(), 2);
+    let user = &reply.messages[0];
+    assert_eq!(user.role, AiMessageRole::User);
+    assert_eq!(user.content, "continue here");
+    let assistant = &reply.messages[1];
+    assert_eq!(assistant.id, "step");
+    assert_eq!(assistant.content, "before after");
+    assert!(!assistant.streaming);
+    assert!(!reply.codex_steer_pending);
+    assert!(reply.codex_steer_tx.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn context_reading_compaction_status_clears_on_prepare_error_and_stop() {
     for end in [
         AiStreamChunk::CompactionStatus(None),

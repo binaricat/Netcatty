@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::time::timeout;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
 mod sdk;
@@ -19,6 +20,17 @@ pub use sdk::probe_codex_app_server;
 const CANCELLED: &str = "external agent cancelled";
 const LINE_LIMIT: usize = 64 * 1024 * 1024;
 const TURN_LIMIT: usize = 128 * 1024 * 1024;
+
+pub struct CodexSteerRequest {
+    pub text: String,
+    pub accepted: oneshot::Sender<bool>,
+}
+
+struct PendingSteer {
+    id: u64,
+    deadline: Instant,
+    request: CodexSteerRequest,
+}
 
 pub struct CodexRequest<'a> {
     pub command: &'a str,
@@ -70,7 +82,7 @@ pub async fn run_codex_turn(
     cancel: &CancellationToken,
     events: Option<&Sender<AiStreamChunk>>,
 ) -> Result<ExternalAgentTurn, String> {
-    let result = run(request, cancel, events, None).await;
+    let result = run(request, cancel, events, None, None).await;
     if let Some(tx) = events {
         let event = match &result {
             Ok(_) => AiStreamChunk::Done,
@@ -97,9 +109,19 @@ pub async fn run_managed_codex_turn(
 ) -> Result<ExternalAgentTurn, String> {
     match kind {
         ExternalAgentKind::CodexSdk => sdk::run(request, cancel, events, on_thread).await,
-        ExternalAgentKind::CodexAppServer => run(request, cancel, events, on_thread).await,
+        ExternalAgentKind::CodexAppServer => run(request, cancel, events, on_thread, None).await,
         _ => Err("not a Codex runtime".into()),
     }
+}
+
+pub async fn run_steerable_codex_turn(
+    request: CodexRequest<'_>,
+    cancel: &CancellationToken,
+    events: &Sender<AiStreamChunk>,
+    on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+    steering: mpsc::Receiver<CodexSteerRequest>,
+) -> Result<ExternalAgentTurn, String> {
+    run(request, cancel, Some(events), on_thread, Some(steering)).await
 }
 
 async fn run(
@@ -107,6 +129,7 @@ async fn run(
     cancel: &CancellationToken,
     events: Option<&Sender<AiStreamChunk>>,
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+    steering: Option<mpsc::Receiver<CodexSteerRequest>>,
 ) -> Result<ExternalAgentTurn, String> {
     if cancel.is_cancelled() || events.is_some_and(Sender::is_closed) {
         return Err(CANCELLED.into());
@@ -140,7 +163,7 @@ async fn run(
                 None => std::future::pending().await,
             }
         } => Err(CANCELLED.to_owned()),
-        result = client.prompt(&cwd, &request, on_thread) => result,
+        result = client.prompt(&cwd, &request, on_thread, steering) => result,
     };
     if result.as_ref().err().is_some_and(|e| e == CANCELLED)
         && (client.starting || !client.turn.is_empty())
@@ -318,7 +341,7 @@ impl Client<'_> {
             .map_err(|e| format!("Codex write failed: {e}"))
     }
 
-    async fn read(&mut self) -> Result<Value, String> {
+    async fn read_envelope(&mut self) -> Result<Value, String> {
         loop {
             let n = (&mut self.output)
                 .take((LINE_LIMIT + 1 - self.partial.len()) as u64)
@@ -346,133 +369,146 @@ impl Client<'_> {
             if !message.is_object() {
                 return Err("invalid Codex envelope".into());
             }
-            if let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id")) {
-                if method == "item/tool/requestUserInput" {
-                    // Client requests are handled before the notification filter below.
-                    // Never bind a foreign question to the current chat's privacy map.
-                    if self.thread.is_empty() || self.turn.is_empty() || !self.owns(&message) {
-                        self.write(reject(method, id)).await?;
-                        continue;
-                    }
-                    let questions = parse_user_input_questions(&message["params"]);
-                    if !questions.is_empty() {
-                        if let Some(tx) = self.events {
-                            use crate::ai_model_privacy::external;
-                            let secret_fields: Vec<_> = questions
-                                .iter()
-                                .filter(|q| {
-                                    q.is_secret
-                                        || (q.options.is_empty()
-                                            && (external::credential(&q.question)
-                                                || q.header
-                                                    .as_deref()
-                                                    .is_some_and(external::credential)))
-                                })
-                                .map(|q| q.id.clone())
-                                .collect();
-                            let auto_resolution_ms = message["params"]["autoResolutionMs"].as_u64();
-                            let interaction_id = match id {
-                                Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            };
-                            let (resp_tx, resp_rx) = async_channel::bounded(1);
-                            let _ = tx
-                                .send(AiStreamChunk::CodexUserInputRequired {
-                                    interaction_id,
-                                    questions,
-                                    auto_resolution_ms,
-                                    respond: resp_tx,
-                                })
-                                .await;
-                            let answers_map: HashMap<String, Vec<String>> = if let Some(ms) =
-                                auto_resolution_ms
-                            {
-                                tokio::select! {
-                                    biased;
-                                    _ = self.cancel.cancelled() => HashMap::new(),
-                                    res = resp_rx.recv() => res.unwrap_or_default(),
-                                    _ = tokio::time::sleep(Duration::from_millis(ms)) => HashMap::new(),
-                                }
-                            } else {
-                                tokio::select! {
-                                    biased;
-                                    _ = self.cancel.cancelled() => HashMap::new(),
-                                    res = resp_rx.recv() => res.unwrap_or_default(),
-                                }
-                            };
-                            let mut answers_obj = serde_json::Map::new();
-                            for (q_id, vals) in answers_map {
-                                answers_obj.insert(q_id, json!({ "answers": vals }));
-                            }
-                            let answers_obj = external::protect_fields(
-                                Value::Object(answers_obj),
-                                &secret_fields,
-                            )
-                            .await?;
-                            self.write(json!({ "id": id, "result": { "answers": answers_obj } }))
-                                .await?;
-                            continue;
-                        }
-                    }
-                }
-                if matches!(
-                    method,
-                    "item/commandExecution/requestApproval"
-                        | "item/fileChange/requestApproval"
-                        | "item/permissions/requestApproval"
-                ) {
-                    if let Some(tx) = self.events {
-                        let tool_name = match method {
-                            "item/commandExecution/requestApproval" => "codex.command",
-                            "item/fileChange/requestApproval" => "codex.file_change",
-                            "item/permissions/requestApproval" => "codex.permissions",
-                            _ => method,
-                        };
-                        let params = &message["params"];
-                        let tool_call_id = match id {
-                            Value::String(s) if !s.trim().is_empty() => {
-                                format!("codex-approval-{s}")
-                            }
-                            other => format!("codex-approval-{other}"),
-                        };
-                        let (resp_tx, resp_rx) = async_channel::bounded::<bool>(1);
-                        let _ = tx
-                            .send(AiStreamChunk::ToolApprovalRequired {
-                                tool_call_id,
-                                tool_name: tool_name.to_owned(),
-                                arguments_json: params.to_string(),
-                                respond: resp_tx,
-                            })
-                            .await;
-                        let approved = tokio::select! {
-                            biased;
-                            _ = self.cancel.cancelled() => false,
-                            res = resp_rx.recv() => res.unwrap_or(false),
-                        };
-                        let reply = if approved {
-                            let result = match method {
-                                "item/permissions/requestApproval" => json!({
-                                    "permissions": params
-                                        .get("permissions")
-                                        .cloned()
-                                        .unwrap_or_else(|| json!({})),
-                                    "scope": "turn"
-                                }),
-                                _ => json!({"decision": "accept"}),
-                            };
-                            json!({"id": id, "result": result})
-                        } else {
-                            reject(method, id)
-                        };
-                        self.write(reply).await?;
-                        continue;
-                    }
-                }
-                self.write(reject(method, id)).await?;
-                continue;
-            }
             return Ok(message);
         }
+    }
+
+    async fn read(&mut self) -> Result<Value, String> {
+        loop {
+            let message = self.read_envelope().await?;
+            if !self.handle_server_request(&message).await? {
+                return Ok(message);
+            }
+        }
+    }
+
+    async fn handle_server_request(&mut self, message: &Value) -> Result<bool, String> {
+        let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id")) else {
+            return Ok(false);
+        };
+        if method == "item/tool/requestUserInput" {
+            // Client requests are handled before the notification filter below.
+            // Never bind a foreign question to the current chat's privacy map.
+            if self.thread.is_empty() || self.turn.is_empty() || !self.owns(message) {
+                self.write(reject(method, id)).await?;
+                return Ok(true);
+            }
+            let questions = parse_user_input_questions(&message["params"]);
+            if !questions.is_empty() {
+                if let Some(tx) = self.events {
+                    use crate::ai_model_privacy::external;
+                    let secret_fields: Vec<_> = questions
+                        .iter()
+                        .filter(|q| {
+                            q.is_secret
+                                || (q.options.is_empty()
+                                    && (external::credential(&q.question)
+                                        || q.header
+                                            .as_deref()
+                                            .is_some_and(external::credential)))
+                        })
+                        .map(|q| q.id.clone())
+                        .collect();
+                    let auto_resolution_ms = message["params"]["autoResolutionMs"].as_u64();
+                    let interaction_id = match id {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let (resp_tx, resp_rx) = async_channel::bounded(1);
+                    let _ = tx
+                        .send(AiStreamChunk::CodexUserInputRequired {
+                            interaction_id,
+                            questions,
+                            auto_resolution_ms,
+                            respond: resp_tx,
+                        })
+                        .await;
+                    let answers_map: HashMap<String, Vec<String>> = if let Some(ms) =
+                        auto_resolution_ms
+                    {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => HashMap::new(),
+                            res = resp_rx.recv() => res.unwrap_or_default(),
+                            _ = tokio::time::sleep(Duration::from_millis(ms)) => HashMap::new(),
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => HashMap::new(),
+                            res = resp_rx.recv() => res.unwrap_or_default(),
+                        }
+                    };
+                    let mut answers_obj = serde_json::Map::new();
+                    for (q_id, vals) in answers_map {
+                        answers_obj.insert(q_id, json!({ "answers": vals }));
+                    }
+                    let answers_obj = external::protect_fields(
+                        Value::Object(answers_obj),
+                        &secret_fields,
+                    )
+                    .await?;
+                    self.write(json!({ "id": id, "result": { "answers": answers_obj } }))
+                        .await?;
+                    return Ok(true);
+                }
+            }
+        }
+        if matches!(
+            method,
+            "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+        ) {
+            if let Some(tx) = self.events {
+                let tool_name = match method {
+                    "item/commandExecution/requestApproval" => "codex.command",
+                    "item/fileChange/requestApproval" => "codex.file_change",
+                    "item/permissions/requestApproval" => "codex.permissions",
+                    _ => method,
+                };
+                let params = &message["params"];
+                let tool_call_id = match id {
+                    Value::String(s) if !s.trim().is_empty() => {
+                        format!("codex-approval-{s}")
+                    }
+                    other => format!("codex-approval-{other}"),
+                };
+                let (resp_tx, resp_rx) = async_channel::bounded::<bool>(1);
+                let _ = tx
+                    .send(AiStreamChunk::ToolApprovalRequired {
+                        tool_call_id,
+                        tool_name: tool_name.to_owned(),
+                        arguments_json: params.to_string(),
+                        respond: resp_tx,
+                    })
+                    .await;
+                let approved = tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => false,
+                    res = resp_rx.recv() => res.unwrap_or(false),
+                };
+                let reply = if approved {
+                    let result = match method {
+                        "item/permissions/requestApproval" => json!({
+                            "permissions": params
+                                .get("permissions")
+                                .cloned()
+                                .unwrap_or_else(|| json!({})),
+                            "scope": "turn"
+                        }),
+                        _ => json!({"decision": "accept"}),
+                    };
+                    json!({"id": id, "result": result})
+                } else {
+                    reject(method, id)
+                };
+                self.write(reply).await?;
+                return Ok(true);
+            }
+        }
+        self.write(reject(method, id)).await?;
+        Ok(true)
     }
 
     async fn response(&mut self, id: u64, method: &str) -> Result<Value, String> {
@@ -510,6 +546,7 @@ impl Client<'_> {
         cwd: &Path,
         request: &CodexRequest<'_>,
         on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+        steering: Option<mpsc::Receiver<CodexSteerRequest>>,
     ) -> Result<(), String> {
         let cwd = cwd.to_str().ok_or("invalid Codex working directory")?;
         let (sandbox, approval_policy, sandbox_policy) =
@@ -594,13 +631,62 @@ impl Client<'_> {
         let started = self.response(3, "turn/start").await;
         self.starting = false;
         self.turn = identifier(&started?["turn"])?;
+        self.run_active_turn(steering).await
+    }
+
+    async fn run_active_turn(
+        &mut self,
+        mut steering: Option<mpsc::Receiver<CodexSteerRequest>>,
+    ) -> Result<(), String> {
+        let mut next_id = 5;
+        let mut pending: Option<PendingSteer> = None;
         loop {
-            let frame = match self.queued.pop_front() {
-                Some(frame) => frame,
-                None => timeout(Duration::from_secs(120), self.read())
-                    .await
-                    .map_err(|_| "Codex turn timed out")??,
+            let frame = if let Some(frame) = self.queued.pop_front() {
+                frame
+            } else {
+                // Select only over JSON framing. A server request must finish dispatching
+                // once read so a concurrent steer cannot drop its pending approval or answer.
+                let steer_deadline = pending.as_ref().map(|request| request.deadline);
+                tokio::select! {
+                    biased;
+                    _ = async { tokio::time::sleep_until(steer_deadline.unwrap()).await }, if steer_deadline.is_some() => {
+                        pending = None;
+                        continue;
+                    }
+                    request = async { steering.as_mut().unwrap().recv().await }, if pending.is_none() && steering.is_some() => {
+                        if let Some(request) = request {
+                            pending = self.send_steer(next_id, request).await?;
+                            next_id += 1;
+                        } else {
+                            steering = None;
+                        }
+                        continue;
+                    }
+                    frame = timeout(Duration::from_secs(120), self.read_envelope()) => {
+                        frame.map_err(|_| "Codex turn timed out")??
+                    }
+                }
             };
+            if timeout(Duration::from_secs(120), self.handle_server_request(&frame))
+                .await
+                .map_err(|_| "Codex turn timed out")??
+            {
+                continue;
+            }
+            if pending.as_ref().is_some_and(|request| frame["id"] == request.id) {
+                let PendingSteer { request, .. } = pending.take().unwrap();
+                let accepted = frame.get("error").is_none()
+                    && frame["result"]["turnId"] == self.turn;
+                if accepted {
+                    if let Some(tx) = self.events {
+                        tx.send(AiStreamChunk::CodexSteerAccepted(request.text))
+                            .await
+                            .map_err(|_| CANCELLED)?;
+                    }
+                }
+                let _ = request.accepted.send(accepted);
+                continue;
+            }
             if !self.owns(&frame) {
                 continue;
             }
@@ -624,6 +710,27 @@ impl Client<'_> {
             }
             self.result.raw.push(frame);
         }
+    }
+
+    async fn send_steer(
+        &mut self,
+        id: u64,
+        request: CodexSteerRequest,
+    ) -> Result<Option<PendingSteer>, String> {
+        use crate::ai_model_privacy::external;
+        let Ok(text) = external::protect_answer(json!(request.text)).await else {
+            let _ = request.accepted.send(false);
+            return Ok(None);
+        };
+        self.write(json!({"id":id,"method":"turn/steer","params":{
+            "threadId":self.thread,"expectedTurnId":self.turn,
+            "input":[{"type":"text","text":text,"text_elements":[]}]
+        }})).await?;
+        Ok(Some(PendingSteer {
+            id,
+            deadline: Instant::now() + Duration::from_secs(30),
+            request,
+        }))
     }
 
     fn owns(&self, frame: &Value) -> bool {
