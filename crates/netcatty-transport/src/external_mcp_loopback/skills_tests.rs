@@ -163,7 +163,9 @@ async fn cli_environment_is_local_to_driver_and_cancel_revokes_endpoint() {
     cancel.cancel();
     task.await.unwrap().unwrap();
     assert!(!path.exists());
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    // Winsock takes just over two seconds to report a refused loopback connection.
+    let seconds = if cfg!(windows) { 5 } else { 2 };
+    tokio::time::timeout(std::time::Duration::from_secs(seconds), async {
         while tokio::net::TcpStream::connect(addr).await.is_ok() {
             tokio::task::yield_now().await;
         }
