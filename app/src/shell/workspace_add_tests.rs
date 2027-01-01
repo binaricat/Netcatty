@@ -486,6 +486,7 @@ fn appends_ordered_mixed_targets_to_a_single_workspace_with_real_connections() {
                     &workspace,
                     WorkspaceOperation::Append,
                     false,
+                    &[],
                     &["group-ssh".into()],
                 )
                 .unwrap();

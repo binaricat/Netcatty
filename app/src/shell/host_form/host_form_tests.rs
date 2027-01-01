@@ -662,6 +662,11 @@ mod device_tests {
         let reported=std::fs::read_to_string(working.join("shell-cwd")).unwrap();
         assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(),working.canonicalize().unwrap());
         assert_eq!(ui.debug_bounds("shell-icon-shells/bash.svg").unwrap().size,gpui_kit::size(px(16.),px(16.)));
+        ui.update(|_, cx| {
+            let shell = shell.read(cx);
+            let tab = shell.tabs.iter().find(|tab| tab.id == shell.active_tab_id).unwrap();
+            assert!(tab.title.to_ascii_lowercase().starts_with("bash"));
+        });
         test.quit();
     }
 
