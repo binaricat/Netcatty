@@ -735,10 +735,12 @@ pub(crate) fn render_terminal_chat(
             on_steer: Some({
                 let rt = rt_arc.clone();
                 let key = composer_key.clone();
-                let stamp = rt.lock().draft_stamp();
+                let submit = on_submit_composer.clone();
                 Box::new(move |_, window, cx| {
                     if !is_catty {
-                        send_codex_steer(&rt, &key, &stamp, window, cx);
+                        if rt.lock().is_streaming() {
+                            submit(window, cx);
+                        }
                         return;
                     }
                     let text = UiInputRegistry::value(window.window_handle().window_id(), &key, cx)
