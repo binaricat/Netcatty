@@ -17,9 +17,6 @@ This project follows the [Contributor Covenant Code of Conduct](./CODE_OF_CONDUC
 
 ## Reporting Issues
 
-Issues that do not follow the required format are closed automatically by the
-issue-format bot.
-
 - **Title prefix (required):** start with `[Bug]`, `[Feature]`, or `[Other]`,
   then a short summary of at least 4 characters.
   Example: `[Bug] SFTP upload fails on Windows`

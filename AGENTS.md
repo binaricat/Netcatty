@@ -176,7 +176,7 @@ smoke coverage. Packaged-resource changes must also pass `npm run pack:dir`.
 
 ## Reporting Issues & PRs
 
-Issues opened without the required format are **auto-closed** by the issue-format bot. Agents that file issues via `gh` or the API must still follow these rules:
+Follow these rules when filing issues via `gh` or the API:
 
 - **Title:** start with `[Bug]`, `[Feature]`, or `[Other]`, then a short summary (≥ 4 characters after the prefix). Example: `[Bug] SFTP upload fails on Windows`.
 - **Body:** use the templates under [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/) (Bug Report or Feature Request) and fill every required field. Blank issues are disabled.
