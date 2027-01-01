@@ -112,7 +112,7 @@ impl SettingsWindowView {
     }
 }
 
-fn guidance_button(view: &SettingsWindowView, cx: &mut Context<SettingsWindowView>) -> NcButton {
+pub(super) fn guidance_button(view: &SettingsWindowView, cx: &mut Context<SettingsWindowView>) -> NcButton {
     use super::external_mcp::{Dialog, guidance};
     let skills = view.state.ai_tool_integration_mode == "Built-in Only";
     let label = crate::chrome::i18n::Messages::current(cx).text(if skills {
@@ -533,7 +533,9 @@ pub(super) fn render_tools_subtab(
                                 this.persist_settings(&*cx);
                             },
                             cx,
-                        )).child(guidance_button(view, cx)),
+                        )).when(view.state.ai_tool_integration_mode == "Built-in Only", |row| {
+                            row.child(guidance_button(view, cx))
+                        }),
                     ).at_setting("ai-tool-access-mode", view, cx),
                 ],
             )),
@@ -666,8 +668,9 @@ pub(in crate::chrome::settings) fn copyable_code_block(
                     div()
                         .id(SharedString::from(format!("code-block-{id}")))
                         .w_full()
-                        .max_h(px(160.0))
-                        .overflow_y_scroll()
+                        .when(id != "tool-access-mcp-prompt", |block| {
+                            block.max_h(px(160.0)).overflow_y_scroll()
+                        })
                         .px(px(12.0))
                         .py(px(10.0))
                         .pr(px(if guide { 44. } else { 80. }))

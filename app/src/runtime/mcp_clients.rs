@@ -49,12 +49,12 @@ pub enum Status {
 }
 
 impl Setup {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         Path::new(&self.executable).is_absolute()
             && !self.executable.chars().any(char::is_control)
             && uuid::Uuid::parse_str(&self.profile).is_ok_and(|id| id.to_string() == self.profile)
     }
-    fn args(&self) -> [&str; 3] {
+    pub(crate) fn args(&self) -> [&str; 3] {
         ["--mcp-stdio", "--client-profile", &self.profile]
     }
 

@@ -1,46 +1,35 @@
 //! The prompt is meant to be pasted into another AI client. It must never
-//! include a bearer token, including on platforms without local discovery.
+//! include a bearer token.
 use super::*;
 use netcatty_transport::external_mcp_loopback::skills::SkillFiles;
 
 pub(in crate::chrome::settings) struct Prompt {
-    #[cfg(unix)]
     setup: crate::runtime::mcp_clients::Setup,
     failed: bool,
 }
 
 impl Prompt {
-    pub(in crate::chrome::settings) fn new(_view: &SettingsWindowView) -> Self {
+    pub(in crate::chrome::settings) fn new(view: &SettingsWindowView) -> Self {
         Self {
-            #[cfg(unix)]
-            setup: clients::setup(_view),
+            setup: clients::setup(view),
             failed: false,
         }
     }
 
     fn text(&self) -> (String, bool) {
         if shared().is_running() {
-            #[cfg(unix)]
-            if !self.setup.executable.is_empty()
-                && !self.setup.executable.chars().any(char::is_control)
-            {
+            if self.setup.valid() {
                 return (
                     format!(
-                        "Please register Netcatty's MCP server in your MCP client configuration:\n\
-                     - Server name: netcatty-external\n\
-                     - Transport: local stdio\n\
-                     - Command: {}\n\
-                     - Arguments (JSON): [\"--mcp-stdio\", \"--client-profile\", \"{}\"]\n\
-                     After registering, list the server's tools and call get_environment to verify the connection.\n\
-                     Keep the Netcatty desktop app running while you use these tools.",
-                        self.setup.executable, self.setup.profile,
+                        "Register netcatty-external as a local stdio MCP server in this client's user configuration. Adapt this JSON to the client's format. Preserve other servers and stop if the name conflicts. Do not request or print credentials.\n\n{}\n\nKeep Netcatty running. List the server's tools and call get_environment to verify the connection.",
+                        clients::snippet(&self.setup, crate::runtime::mcp_clients::Client::Other),
                     ),
                     true,
                 );
             }
             return ("Please help me configure Netcatty via local stdio MCP. Guide me through applying the client configuration from Settings → AI → External MCP locally. Do not request or print credentials. Then list the tools and call get_environment to verify the connection.".into(), false);
         }
-        ("Please connect Netcatty to this session via MCP. In the Netcatty desktop app, open Settings → AI → Tool Access, turn on External MCP, then copy the generated prompt from the Tool Access section and run it here. After that, list the netcatty-external MCP tools and call get_environment to verify the connection.".into(), false)
+        ("Ask me to turn on External MCP in Netcatty Settings → AI → Tools and copy the setup prompt under Local connection (stdio). Use that prompt to register netcatty-external, then call get_environment to verify the connection.".into(), false)
     }
 }
 
@@ -148,7 +137,7 @@ pub(super) fn render(
 ) -> AnyElement {
     let labels = netcatty_ui::i18n::Messages::current(cx);
     let tokens = view.tokens(cx);
-    let (text, _register) = prompt.text();
+    let (text, register) = prompt.text();
     div()
         .flex()
         .flex_col()
@@ -159,7 +148,7 @@ pub(super) fn render(
         .child(labels.text("ai.toolAccess.mcpPrompt.description"))
         .child(super::super::tools_section::copyable_code_block(
             "tool-access-mcp-prompt",
-            Some(labels.text("ai.toolAccess.mcpPrompt.title")),
+            None,
             text.clone(),
             view,
             cx,
@@ -171,8 +160,7 @@ pub(super) fn render(
                     cx.notify();
                     return None;
                 }
-                #[cfg(unix)]
-                if _register {
+                if register {
                     current.failed = !current.setup.profile.parse().ok().is_some_and(|id| {
                         view.settings_runtime.as_mut().is_some_and(|r| {
                             r.enable_client_profile(id, &TokioRuntime::handle(cx))
