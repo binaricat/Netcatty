@@ -257,7 +257,7 @@ impl TerminalSessionEntity {
                 if !ack.recv().await.unwrap_or(false) {
                     break;
                 }
-                let _ = this.update(cx, |session, _| {
+                let _ = this.update(cx, |session, cx| {
                     if session.status != SessionStatus::Connected || !Arc::ptr_eq(&source, &session.sink) {
                         return;
                     }
@@ -275,7 +275,8 @@ impl TerminalSessionEntity {
                     if source.input_version() == version {
                         if let Some(bus) = &session.broadcast {
                             bus.send_paced_to_targets(&mut targets, &session.session_id, &bytes,
-                                sensitive, session.compose.allow_broadcast_during_password, automated);
+                                sensitive, session.compose.allow_broadcast_during_password, automated,
+                                |peer| peer.update(cx, |dest, cx| dest.note_typed_input(&bytes, cx)));
                         }
                     }
                 });

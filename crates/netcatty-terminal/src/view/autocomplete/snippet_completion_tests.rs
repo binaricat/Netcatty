@@ -94,10 +94,19 @@ fn accept_broadcast(line: &'static str, label: &str, command: &str, stale: bool)
         app.run_until_parked();
         app.background_executor.advance_clock(Duration::from_millis(251));
         app.run_until_parked();
+        // After a paced submit the next prefix belongs to the new prompt.
+        app.update(|cx| {
+            receiver.update(cx, |s, cx| {
+                s.engine.feed_bytes(b"\r\nuser@host:~$ ");
+                s.send_input_local_only(Bytes::from_static(b"next"), cx);
+                s.engine.feed_bytes(b"next");
+                assert_eq!(s.engine.completion_line().unwrap().0, "next");
+            });
+        });
     }
     assert_eq!(late.written_utf8(), line);
     assert_eq!(private.written_utf8(), line);
-    assert_eq!(peer.written_utf8(), sink.written_utf8());
+    assert_eq!(peer.written_utf8(), sink.written_utf8() + if paced { "next" } else { "" });
     sink.written_utf8()
 }
 
