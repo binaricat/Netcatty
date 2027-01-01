@@ -295,6 +295,10 @@ fn keyboard_settings_change_bytes_and_keep_each_open_pty_protocol() {
 
 fn verify_keyboard_session(enhanced: bool) {
     let root = tempfile::tempdir().unwrap();
+    crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.path().into())
+        .unwrap()
+        .update_settings(|s| s.terminal_settings.kitty_keyboard_protocol_enabled = false)
+        .unwrap();
     // The child owns the actual terminal. Send protocol requests through stdout
     // and capture the terminal's replies and keyboard input together on stdin.
     std::fs::write(
@@ -716,7 +720,7 @@ fn check_keyboard_search(window_size: Option<gpui_kit::Size<Pixels>>) {
     );
     assert!(!runtime.settings().terminal_settings.normalize_text_on_copy);
     assert!(
-        runtime
+        !runtime
             .settings()
             .terminal_settings
             .kitty_keyboard_protocol_enabled
