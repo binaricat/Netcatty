@@ -52,18 +52,18 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
     let mut ui = VisualTestContext::from_window(handle, &app);
     ui.simulate_resize(gpui_kit::size(px(820.), px(590.)));
 
-    for (tab, topic, shown, query, hit, anchor) in [
+    for (tab, topic, shown, other, query, hit, anchor) in [
         ("settings-tab-appearance", "settings-topics-interface", "appearance-language",
-            "dark", "settings-search-hit-appearance-theme", "appearance-theme"),
-        ("settings-tab-file-associations", "settings-topics-browsing", "sftp-default-view-mode",
-            "download folder", "settings-search-hit-sftp-default-download-directory", "sftp-default-download-directory"),
+            "appearance-theme-mode-seg-dark", "dark", "settings-search-hit-appearance-theme", "appearance-theme"),
+        ("settings-tab-file-associations", "settings-topics-browsing", "sftp-view-mode",
+            "sftp-download-content", "download folder", "settings-search-hit-sftp-default-download-directory", "sftp-default-download-directory"),
         ("settings-tab-shortcuts", "settings-topics-terminal-bindings", "shortcut-pill-copy",
-            "keymap", "settings-search-hit-shortcuts-scheme", "shortcuts-scheme"),
+            "shortcuts-scheme", "keymap", "settings-search-hit-shortcuts-scheme", "shortcuts-scheme"),
     ] {
         super::ui_test_support::scroll_click(&mut ui, tab);
         click(&mut ui, topic);
-        wait(&mut ui, shown, |ui| {
-            ui.debug_bounds(shown).is_some() && ui.debug_bounds(anchor).is_none()
+        wait(&mut ui, topic, |ui| {
+            ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_none()
         });
         click(&mut ui, "settings-search-open");
         ui.simulate_input(query);
@@ -75,8 +75,8 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
             }) && ui.debug_bounds(shown).is_none()
         });
         click(&mut ui, "settings-topics-all");
-        wait(&mut ui, shown, |ui| {
-            ui.debug_bounds(shown).is_some() && ui.debug_bounds(anchor).is_some()
+        wait(&mut ui, tab, |ui| {
+            ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_some()
         });
     }
 
