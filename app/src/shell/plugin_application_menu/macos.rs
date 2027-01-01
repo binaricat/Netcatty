@@ -40,10 +40,18 @@ impl Drop for Installed {
 
 fn main_menu(app: &NSApplication, mtm: MainThreadMarker, cx: &App) -> Retained<NSMenu> {
     let main = app.mainMenu().unwrap_or_else(|| NSMenu::new(mtm));
-    if main.numberOfItems() == 0 {
+    let submenu = if main.numberOfItems() == 0 {
         // The first item always becomes the application menu on macOS.
         let root = NSMenuItem::new(mtm);
         let submenu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Netcatty"));
+        root.setSubmenu(Some(&submenu));
+        main.addItem(&root);
+        Some(submenu)
+    } else {
+        // AppKit can supply the application item with an empty submenu at launch.
+        main.itemAtIndex(0).and_then(|root| root.submenu())
+    };
+    if let Some(submenu) = submenu.filter(|menu| menu.numberOfItems() == 0) {
         let messages = netcatty_ui::i18n::Messages::current(cx);
         // Both selectors are NSApplication actions handled via the responder chain.
         unsafe {
@@ -61,8 +69,6 @@ fn main_menu(app: &NSApplication, mtm: MainThreadMarker, cx: &App) -> Retained<N
                 ns_string!("q"),
             );
         }
-        root.setSubmenu(Some(&submenu));
-        main.addItem(&root);
     }
     if app.mainMenu().is_none() {
         app.setMainMenu(Some(&main));
