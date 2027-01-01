@@ -123,6 +123,7 @@ fn chat_scope_filters_other_terminals_attachments_and_cancelled_calls() {
                     "first",
                     vec![file("first.md")],
                     mode,
+                    true,
                     cancel.clone(),
                     cx,
                 )
@@ -133,6 +134,7 @@ fn chat_scope_filters_other_terminals_attachments_and_cancelled_calls() {
                     "second",
                     vec![file("second.md")],
                     mode,
+                    true,
                     CancellationToken::new(),
                     cx,
                 )
@@ -144,6 +146,10 @@ fn chat_scope_filters_other_terminals_attachments_and_cancelled_calls() {
     assert_eq!(env["hostCount"], 2, "{env}");
     assert_eq!(env["hosts"][0]["sessionId"], "origin");
     assert_eq!(env["hosts"][1]["sessionId"], "owned");
+    call(&mut ui, &dispatcher, "vault_hosts_list", json!({})).unwrap();
+    assert!(call(&mut ui, &dispatcher, "session_close", json!({"sessionId":"unrelated"})).is_err());
+    assert!(call(&mut ui, &dispatcher, "terminal_execute_bulk",
+        json!({"sessionIds":["origin", "unrelated"], "command":"pwd"})).is_err());
     let screen = call(&mut ui, &dispatcher, "terminal_read_context", json!({"sessionId":"origin"})).unwrap();
     assert_eq!(screen["sessionId"], "origin");
     assert!(call(&mut ui, &other, "terminal_read_context", json!({"sessionId":"origin"})).is_err());
@@ -198,6 +204,7 @@ fn markdown_import_only_resolves_registered_index() {
         chat: "id".into(),
         origin: "work".into(),
         mode: AiPermissionMode::Confirm,
+        use_mcp: false,
         cancel: CancellationToken::new(),
         initial: Vec::new(),
         files: Arc::new(vec![file("a.txt"), file("b.MD")]),
@@ -243,6 +250,7 @@ fn withdrawn_approval(stop_chat: bool) {
                 "first",
                 vec![file("test.md")],
                 mode,
+                false,
                 cancel.clone(),
                 cx,
             )
@@ -317,6 +325,7 @@ fn bound_workspace_open_creates_only_an_owned_pane() {
                 chat: "one".into(),
                 files: Default::default(),
                 mode: AiPermissionMode::Auto,
+                use_mcp: false,
                 cancel: CancellationToken::new(),
             };
             let unavailable = scope

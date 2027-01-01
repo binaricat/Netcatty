@@ -302,9 +302,10 @@ pub(super) fn submit_prompt_or_command(
             rt.reply.cancel = Some(cancel.clone());
             let cli_cancel=cancel.child_token();
             // The sidebar owns its session scope even when the public HTTP server is running.
+            let use_mcp = !codebuddy && tool_integration_mode == "mcp";
             let dispatcher=read_tools.as_ref().map(|bridge|{
                 bridge.skills_dispatcher(terminal_scope,&chat_id,attachments::visible_files(&rt.reply.messages),
-                    perm,cli_cancel.clone(),cx).map(|handler|(chat_id.clone(),handler))
+                    perm,use_mcp,cli_cancel.clone(),cx).map(|handler|(chat_id.clone(),handler))
             }).transpose();
             drop(rt);
             cx.refresh_windows();
@@ -349,7 +350,7 @@ pub(super) fn submit_prompt_or_command(
                 let use_cli = !codebuddy && tool_integration_mode == "skills";
                 let result = external::guarded(privacy,skills::with_turn(dispatcher,use_cli,cancel.clone(),async {
                 // CodeBuddy installs its own ACP config from this same turn.
-                let live_mcp = if !codebuddy && tool_integration_mode == "mcp" { skills::turn_endpoint() } else { None };
+                let live_mcp = if use_mcp { skills::turn_endpoint() } else { None };
                 let save_thread = |id: &str| {
                     let _ = thread_tx.try_send(id.to_owned());
                 };

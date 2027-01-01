@@ -339,14 +339,15 @@ pub(super) fn install_external_mcp_dispatcher(
                     } else {
                         preview
                     };
-                    let target_label = if scope.is_some(){
-                        format!("Skills · {}",args["sessionId"].as_str().unwrap_or("Netcatty"))
-                    }else if matches!(
+                    let target_label = if matches!(
                         tool_name.as_str(),
                         "terminal_execute_bulk" | "terminal_start_bulk"
                     ) {
                         let n = args["sessionIds"].as_array().map(|a| a.len()).unwrap_or(0);
                         format!("Bulk fan-out ({n} targets, fresh approval required)")
+                    } else if let Some(binding) = &scope {
+                        let source = if binding.use_mcp { "MCP" } else { "Skills" };
+                        format!("{source} · {}",args["sessionId"].as_str().unwrap_or("Netcatty"))
                     } else {
                         String::new()
                     };
