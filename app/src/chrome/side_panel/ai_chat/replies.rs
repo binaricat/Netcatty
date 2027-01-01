@@ -1,5 +1,6 @@
 use super::*;
 
+use netcatty_transport::external_agent::CodexSteerRequest;
 use netcatty_transport::{
     CodexUserInputQuestion, ElicitationAction, ElicitationField,
 };
@@ -34,6 +35,8 @@ pub(super) struct ChatReply {
     pub(super) revision: u64,
     pub(super) cancel: Option<CancellationToken>,
     pub(super) steer_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub(super) codex_steer_tx: Option<tokio::sync::mpsc::Sender<CodexSteerRequest>>,
+    pub(super) codex_steer_pending: bool,
     pub(super) stop_jobs: Option<CancellationToken>,
     pub(super) poll_cards: crate::shell::ai_context::jobs::PollCards,
     // Grant decisions must use the arguments delivered with the approval request.
@@ -49,6 +52,11 @@ pub(super) struct ChatReply {
 }
 
 impl ChatReply {
+    fn clear_codex_steering(&mut self) {
+        self.codex_steer_tx = None;
+        self.codex_steer_pending = false;
+    }
+
     pub(super) fn stale_sftp(&self, call: &str, cx: &App) -> bool {
         let Some((_, args)) = self.approvals.get(call) else { return false };
         let Some(tool) = self.messages.iter().rev().flat_map(|m| &m.tool_calls)
@@ -59,6 +67,7 @@ impl ChatReply {
     }
 
     pub(super) fn stop(&mut self) {
+        self.clear_codex_steering();
         self.compaction_status = None;
         self.steer_warning = None;
         self.pending_approval_scroll_id = None;
@@ -139,6 +148,19 @@ impl ChatReply {
             }
             return;
         }
+        if let AiStreamChunk::CodexSteerAccepted { text, delivery } = chunk {
+            // Keep the active assistant segment addressable by the same turn.
+            self.messages.insert(
+                start,
+                LiveChatMessage::new(
+                    AiMessageRole::User,
+                    format!("ai-msg-{}", uuid::Uuid::new_v4()),
+                    text,
+                ),
+            );
+            let _ = delivery.try_send(true);
+            return;
+        }
         // Upsert an existing live activity in place across tool boundaries (`06b-056`).
         if let AiStreamChunk::Activity(ref activity) = chunk {
             for existing_msg in self.messages[start..].iter_mut().rev() {
@@ -184,6 +206,9 @@ impl ChatReply {
             next.tool_group_expanded = true;
             next.activities_expanded = true;
             self.messages.push(next);
+        }
+        if matches!(chunk, AiStreamChunk::Done | AiStreamChunk::Error(_)) {
+            self.clear_codex_steering();
         }
         let Some(msg) = self.messages[start..].iter_mut().rev().find(|m| {
             m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
@@ -510,7 +535,7 @@ impl ChatReply {
             }
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
-            AiStreamChunk::UserInputRejected => {}
+            AiStreamChunk::UserInputRejected | AiStreamChunk::CodexSteerAccepted { .. } => {}
             AiStreamChunk::OutputLimitReached => {
                 msg.output_limit_reached = true;
                 // Provider chunks may announce a proposed call before the

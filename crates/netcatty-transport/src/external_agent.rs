@@ -13,7 +13,10 @@ mod process;
 pub use grok::{grok_runtime, run_grok_turn, GrokRequest};
 pub use acp::{CodebuddyOptions, run_configured_acp_turn, build_acp_mcp_servers, run_acp_turn, run_managed_acp_turn, AcpRequest};
 pub use claude::{ClaudeOptions, run_configured_claude_turn, build_claude_mcp_config_json, run_claude_turn, run_managed_claude_turn, ClaudeRequest};
-pub use codex::{build_codex_mcp_servers, run_codex_turn, run_managed_codex_turn, probe_codex_app_server, probe_codex_models, CodexRequest};
+pub use codex::{
+    build_codex_mcp_servers, probe_codex_app_server, probe_codex_models, run_codex_turn,
+    run_managed_codex_turn, run_steerable_codex_turn, CodexRequest, CodexSteerRequest,
+};
 
 use crate::ai_managed_agents::ManagedAgentKey;
 use crate::types::{AiMessage, AiPermissionMode};
