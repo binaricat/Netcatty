@@ -37,10 +37,13 @@ pub(super) struct SeedFixture(pub(super) PathBuf);
 
 impl SeedFixture {
     pub(super) fn new(values: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("netcatty-seed-{}", Uuid::new_v4()));
+        let temp = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp = temp.canonicalize().unwrap();
+        // LevelDB appends slash-separated names to this path on Windows.
+        #[cfg(windows)]
+        let temp = std::path::absolute(temp).unwrap();
+        let root = temp.join(format!("netcatty-seed-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let fixture = Self(root);
         db::install_fixture(&fixture.0, values);
