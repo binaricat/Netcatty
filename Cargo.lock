@@ -6170,7 +6170,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-catty-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -6178,7 +6178,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-catty-read"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "netcatty-domain",
  "serde_json",
@@ -6186,7 +6186,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-chat-ui"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "gpui-kit",
  "markdown",
@@ -6198,7 +6198,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-domain"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -6254,11 +6254,11 @@ dependencies = [
 
 [[package]]
 name = "netcatty-editor-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 
 [[package]]
 name = "netcatty-forms"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "gpui-kit",
  "netcatty-ui",
@@ -6266,7 +6266,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-gpui"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6362,7 +6362,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-macos-recovery"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "core-foundation 0.10.1",
  "dirs 6.0.0",
@@ -6378,18 +6378,18 @@ dependencies = [
 
 [[package]]
 name = "netcatty-notes-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "markdown",
 ]
 
 [[package]]
 name = "netcatty-quick-connect"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 
 [[package]]
 name = "netcatty-rdp-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -6397,14 +6397,14 @@ dependencies = [
 
 [[package]]
 name = "netcatty-settings-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "netcatty-domain",
 ]
 
 [[package]]
 name = "netcatty-sftp-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "icu_collator",
  "icu_locale_core",
@@ -6417,7 +6417,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-sync-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "netcatty-domain",
  "serde",
@@ -6426,7 +6426,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-terminal"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6458,7 +6458,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-transport"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "aes 0.8.4",
  "aes 0.9.4",
@@ -6549,7 +6549,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-ui"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "arboard",
  "gpui-kit",
@@ -6563,7 +6563,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-upload-plan"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 dependencies = [
  "anyhow",
  "tokio",
@@ -6571,7 +6571,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-vault-core"
-version = "2.0.1-rc.5"
+version = "2.0.1-rc.6"
 
 [[package]]
 name = "new_debug_unreachable"
