@@ -48,7 +48,7 @@ pub(super) fn attach_terminal_tab_advanced_sections(
         ).into_any_element()
     };
     use crate::chrome::settings::Topic::*;
-    let topic = view.terminal_topic;
+    let topic = view.topic(SettingsTab::Terminal);
     root
         .when(topic.shows(Connection), |page| page
         // Side Panel, Local Shell & Connection

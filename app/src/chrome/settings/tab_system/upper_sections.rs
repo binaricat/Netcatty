@@ -81,7 +81,7 @@ pub(in crate::chrome::settings) fn render_system_tab(
     let app_lock_timeout_str = view.state.app_lock_timeout_minutes.to_string();
 
     use crate::chrome::settings::Topic::*;
-    let topic = view.system_topic;
+    let topic = view.topic(SettingsTab::System);
     let root = div()
         .w_full()
         .flex()

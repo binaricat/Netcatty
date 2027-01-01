@@ -29,7 +29,7 @@ pub(super) fn attach_system_tab_lower_sections(
         .filter(|(failed, _)| *failed == draft)
         .map(|(_, error)| error.clone());
     use crate::chrome::settings::Topic::*;
-    let topic = view.system_topic;
+    let topic = view.topic(SettingsTab::System);
     let root = root
         .when(topic.shows(Storage), |page| page
         .child(section_block(

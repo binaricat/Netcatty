@@ -6,6 +6,7 @@ pub(super) fn render_appearance_tab(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
+    let topic = view.topic(SettingsTab::Appearance);
     let input_owner = window.window_handle().window_id();
     let (
         tokens,
@@ -348,7 +349,7 @@ pub(super) fn render_appearance_tab(
         .flex_col()
         .gap(px(20.0))
         // Language & Interface Font (+ Custom UI Font-Family NcInput)
-        .child(section_block(
+        .children(topic.shows(Topic::Interface).then(|| section_block(
             &tokens,
             messages.text("settings.appearance.language"),
             setting_card(
@@ -377,9 +378,9 @@ pub(super) fn render_appearance_tab(
                     super::super::cjk_font::interface(view,&tokens,cx),
                 ],
             ),
-        ))
+        )))
         // Window Opacity (continuous interactive NcSlider 50..=100) + macOS Frosted glass
-        .child(section_block(
+        .children(topic.shows(Topic::Interface).then(|| section_block(
             &tokens,
             messages.text("settings.appearance.windowOpacity"),
             setting_card(&tokens, {
@@ -483,15 +484,15 @@ pub(super) fn render_appearance_tab(
                 ).at_setting("appearance-window-background-blur", view, cx));
                 rows
             }),
-        ))
+        )))
         // UI Theme
-        .child(section_block(
+        .children(topic.shows(Topic::Theme).then(|| section_block(
             &tokens,
             messages.text("settings.appearance.uiTheme"),
             setting_card(&tokens, ui_theme_rows),
-        ))
+        )))
         // App Icon
-        .child(section_block(
+        .children(topic.shows(Topic::Theme).then(|| section_block(
             &tokens,
             messages.text("settings.appearance.appIcon"),
             div().id("appearance-app-icon").debug_selector(||"appearance-app-icon".into()).flex().flex_col().gap(px(16.)).px(px(16.)).py(px(12.))
@@ -520,9 +521,9 @@ pub(super) fn render_appearance_tab(
                                     .bg(black().alpha(0.2)).child(Icon::new(IconName::Check).size(px(14.)).text_color(white())))))
                     })))
                 }))),
-        ).at_setting("appearance-app-icon", view, cx))
+        ).at_setting("appearance-app-icon", view, cx)))
         // Vault appearance
-        .child(section_block(
+        .children(topic.shows(Topic::Vault).then(|| section_block(
             &tokens,
             messages.text("settings.vault.title"),
             setting_card(
@@ -671,7 +672,7 @@ pub(super) fn render_appearance_tab(
                     ).at_setting("appearance-vault-notes-code-font-size", view, cx),
                 ],
             ),
-        ))
+        )))
 }
 
 // ============================================================================
