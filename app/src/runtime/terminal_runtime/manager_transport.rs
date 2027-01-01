@@ -471,8 +471,9 @@ impl TerminalSessionManager {
             }
 
             if let Some((command, session_override)) = startup {
-                let delay_ms = settings_profile.and_then(|path| crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(path).ok())
-                    .map_or(600, |r| r.settings().terminal_settings.startup_command_delay_ms);
+                let delay_ms = settings_profile.as_deref()
+                    .and_then(|path| crate::runtime::settings_runtime::SettingsRuntime::terminal_settings_at(path).ok())
+                    .map_or(600, |settings| settings.startup_command_delay_ms);
                 let ready = TerminalByteEvent::StartupReady { command, session_override, delay_ms };
                 if let Some(progress) = transport.login_startup() {
                     tokio_inner.spawn(forward_login_startup(

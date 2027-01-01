@@ -41,11 +41,10 @@ pub(super) fn launch(spec: &TerminalLaunchSpec, profile: Option<&Path>) -> Termi
     ) {
         return spec;
     }
-    let Some(settings) = profile.and_then(|p| SettingsRuntime::open_in_dir(p.to_owned()).ok())
+    let Some(terminal_settings) = profile.and_then(|p| SettingsRuntime::terminal_settings_at(p).ok())
     else {
         return spec;
     };
-    let terminal_settings = &settings.settings().terminal_settings;
     let verify_host_keys = terminal_settings.verify_host_keys;
     let term = terminal_type(&terminal_settings.terminal_emulation_type);
     match &mut spec {

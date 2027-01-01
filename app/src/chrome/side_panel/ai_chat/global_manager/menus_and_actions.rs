@@ -223,12 +223,8 @@ pub(super) const ACTIVE_MAP: &str = "netcatty_ai_active_session_map_v1";
 pub(super) type ActiveMap = HashMap<String, Option<String>>;
 
 pub(super) fn pointers(state: &AiChatPanelState, mutate: impl FnOnce(&mut ActiveMap)) {
-    if let Some(mut settings) = state
-        .settings_dir
-        .clone()
-        .and_then(|d| SettingsRuntime::open_in_dir(d).ok())
-    {
-        let _ = settings.update_local_ui(ACTIVE_MAP, mutate);
+    if let Some(root) = state.settings_dir.as_deref() {
+        let _ = SettingsRuntime::update_chat_pointers_at(root, mutate);
     }
 }
 /// Official member-loss maintenance runs even when Catty has never been opened

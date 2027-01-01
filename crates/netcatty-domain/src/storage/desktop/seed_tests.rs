@@ -3,6 +3,31 @@
 use super::*;
 
 #[test]
+fn closing_chat_scope_keeps_other_pointers_and_skips_redundant_writes() {
+    const POINTERS: &str = "netcatty_ai_active_session_map_v1";
+    const REVISION: &str = "netcatty_settings_revision_v1";
+    let fixture = SeedFixture::new(&[
+        (POINTERS, r#"{"terminal:closed":"chat-a","terminal:open":"chat-b","workspace:other":null}"#),
+        (REVISION, "7"),
+    ]);
+    let store = fixture.store();
+    let desktop = store.desktop.as_ref().unwrap();
+
+    for _ in 0..2 {
+        desktop.edit_chat_pointers(|pointers| {
+            pointers.remove("terminal:closed");
+        }).unwrap();
+    }
+
+    let raw = desktop.db.read(POINTERS).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), json!({
+        "terminal:open": "chat-b",
+        "workspace:other": null,
+    }));
+    assert_eq!(desktop.db.read(REVISION).unwrap().as_deref(), Some("8"));
+}
+
+#[test]
 fn connection_edits_preserve_other_windows_history_and_opaque_rows() {
     let hosts = r#"[{"id":"h","label":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh"}]"#;
     let logs = r#"[ {"id":"old","hostId":"h","hostLabel":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh","startTime":1,"localUsername":"u","localHostname":"local","saved":true,"terminalData":"inline","future":7}, {"opaque":1} ]"#;
