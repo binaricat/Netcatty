@@ -61,6 +61,22 @@ fn with_prompt(
     }
 }
 
+#[::core::prelude::v1::test]
+fn restored_local_tabs_reuse_the_original_completion_history() {
+    with_prompt(false, |ui, view, _| {
+        ui.update(|_, cx| {
+            let session = view.read(cx).session.clone();
+            session.update(cx, |s, _| {
+                let fresh = s.completion_host_key();
+                s.host_id = Some("local-terminal".into());
+                assert_eq!(s.completion_host_key(), fresh);
+                s.host_id = Some("saved-local".into());
+                assert_eq!(s.completion_host_key(), "saved-local");
+            });
+        });
+    });
+}
+
 fn echo_line(ui: &mut VisualTestContext, view: &Entity<TerminalView>, line: &str) {
     ui.update(|w, cx| {
         let engine = &view.read(cx).session.read(cx).engine;
