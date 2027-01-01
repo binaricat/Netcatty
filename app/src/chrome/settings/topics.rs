@@ -151,7 +151,8 @@ impl Topic {
                 },
             },
             SettingsTab::Shortcuts => match entry.section_key {
-                "settings.shortcuts.section.scheme" | "settings.shortcuts.section.custom" => General,
+                "settings.shortcuts.section.scheme" => General,
+                // The aggregate customization result opens the complete binding list.
                 _ => All,
             },
             _ => All,
@@ -210,6 +211,10 @@ mod tests {
                 continue;
             }
             let topic = Topic::for_entry(entry);
+            if entry.id == "shortcuts-section-custom" {
+                assert_eq!(topic, Topic::All, "custom shortcuts cover all binding categories");
+                continue;
+            }
             assert_ne!(topic, Topic::All, "missing topic for {}", entry.id);
             assert!(topics.contains(&topic));
             if let Some(id) = entry.fallback {

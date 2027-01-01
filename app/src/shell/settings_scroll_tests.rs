@@ -79,6 +79,17 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
             ui.debug_bounds(shown).is_some() && ui.debug_bounds(anchor).is_some()
         });
     }
+
+    click(&mut ui, "settings-topics-general");
+    click(&mut ui, "settings-search-open");
+    ui.simulate_input("Custom Shortcuts");
+    let custom = "settings-search-hit-shortcuts-section-custom";
+    wait(&mut ui, custom, |ui| ui.debug_bounds(custom).is_some());
+    click(&mut ui, custom);
+    wait(&mut ui, "all customizable binding categories", |ui| {
+        ui.debug_bounds("shortcut-pill-copy").is_some()
+            && ui.debug_bounds("shortcut-pill-sftp-copy").is_some()
+    });
 }
 
 #[::core::prelude::v1::test]

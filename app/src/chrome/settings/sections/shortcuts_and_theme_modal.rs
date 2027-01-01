@@ -215,7 +215,7 @@ pub(super) fn render_shortcuts_tab(
             ),
         )));
 
-    if scheme != HotkeyScheme::Disabled {
+    if scheme != HotkeyScheme::Disabled && topic != Topic::General {
         root = root.child(
             div()
                 .flex()
