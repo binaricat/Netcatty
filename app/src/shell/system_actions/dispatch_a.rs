@@ -6,6 +6,7 @@ impl NetcattyShell {
         self.side_panel_state.system.workspace_host = None;
         self.side_panel_state.system.overview_has_session = false;
         self.side_panel_state.system.local_session = false;
+        self.side_panel_state.system.ssh_session = false;
         self.side_panel_state.system.can_forward_ports = false;
         let Some(tab) = self.active_work_tab() else {
             self.side_panel_state.system.session_state = SystemSessionState::NoSession;
@@ -34,6 +35,9 @@ impl NetcattyShell {
             return;
         };
         self.side_panel_state.system.overview_has_session = true;
+        self.side_panel_state.system.ssh_session = matches!(
+            self.workspace_controller.sessions.session_launch_spec(&sid), Some(TerminalLaunchSpec::Ssh(_))
+        );
         let workspace = self.is_workspace_add_target(&self.active_tab_id, cx);
         let (status, proto, host_id, focused_distro) = {
             let s = session.read(cx);
@@ -318,6 +322,36 @@ impl NetcattyShell {
                 {
                     self.trigger_live_system_manager_refresh(cx);
                 }
+                true
+            }
+            SidePanelAction::SystemDockerAuthorize(attempt, input) => {
+                use crate::chrome::side_panel::system_manager::polling::SystemPollGlobal;
+                use netcatty_transport::system_manager::{DefaultSystemManagerService, SessionExecMeta};
+                let state = &self.side_panel_state.system;
+                if self.app_locked || self.system_attempt(cx) != Some(*attempt)
+                    || state.source_attempt != Some(*attempt) || state.active_tab != SystemManagerTab::Docker
+                    || state.docker_runtime.to_container_runtime() != Some(ContainerRuntime::Docker)
+                {
+                    return true;
+                }
+                let Some(sid) = self.workspace_controller.focused_session_id(&self.active_tab_id, cx) else { return true };
+                let sessions = &self.workspace_controller.sessions;
+                if !matches!(sessions.session_launch_spec(&sid), Some(TerminalLaunchSpec::Ssh(_))) {
+                    return true;
+                }
+                let Some(transport) = sessions.get_transport(&sid) else { return true };
+                let password = input.read(cx).value().to_string();
+                if password.is_empty() || password.contains(['\r', '\n']) {
+                    return true;
+                }
+                let reader = std::sync::Arc::new(DefaultSystemManagerService::new());
+                reader.register_session_with_meta(transport, SessionExecMeta {
+                    system_manager_sudo_password: Some(password),
+                    ..Default::default()
+                });
+                cx.default_global::<SystemPollGlobal>().docker_reads = Some((*attempt, reader));
+                self.force_refresh_active_system_tab(cx);
+                cx.notify();
                 true
             }
             SidePanelAction::SystemRefresh => {

@@ -4369,6 +4369,7 @@
   "systemManager.docker.kill": "Terminar",
   "systemManager.docker.logs": "Registros",
   "systemManager.docker.meta": "{{count}} contenedor(es)",
+  "systemManager.docker.sudo": "Introduce tu contraseña de sudo para consultar Docker. Solo se conserva en memoria para actualizar los datos de esta conexión SSH.",
   "systemManager.docker.pause": "Pausar",
   "systemManager.docker.prune": "Limpiar",
   "systemManager.docker.pruneAll": "Limpiar todo",

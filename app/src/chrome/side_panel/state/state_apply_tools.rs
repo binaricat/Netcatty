@@ -466,7 +466,7 @@ impl SidePanelState {
             SidePanelAction::SystemImageRaw(_) => self.system.image_raw = !self.system.image_raw,
             SidePanelAction::SystemTagImage(key) => self.system.image_tag_target = Some(key),
             SidePanelAction::SystemTagCancel => self.system.image_tag_target = None,
-            SidePanelAction::SystemTagSubmit(_) => {}
+            SidePanelAction::SystemTagSubmit(_) | SidePanelAction::SystemDockerAuthorize(..) => {}
             SidePanelAction::SystemRemoveDockerImage(id) => {
                 // Confirm removal before calling backend (`DockerImagesPanel.tsx:225-228`).
                 if let Some(img) = self.system.docker_images.iter().find(|img| img.id == id) {

@@ -581,8 +581,8 @@ pub(super) fn monitor_stat_gate() -> &'static crate::shared_stats::SharedStats<B
 pub struct DefaultSystemManagerService {
     pub(super) sessions: RwLock<HashMap<String, Arc<dyn TerminalTransport>>>,
     pub(super) session_meta: RwLock<HashMap<String, SessionExecMeta>>,
+    pub(super) docker_auth: tokio::sync::Mutex<()>,
     pub(super) exec_queues: RwLock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(super) tmux_env_cache: RwLock<HashMap<String, CachedTmuxEnv>>,
     pub(super) custom_exec: RwLock<Option<CustomExecFn>>,
 }
-
