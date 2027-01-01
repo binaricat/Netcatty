@@ -72,7 +72,7 @@ async fn codebuddy_loads_the_current_turn_server_even_on_resume() {
         let prompt = format!("question {mode}");
         let mut req = request(dir.path(), &prompt);
         req.session_id = (mode == "load-only").then_some("prior");
-        skills::with_cli(Some(("chat".into(), std::sync::Arc::new(Fixture))), cancel.clone(), async {
+        skills::with_turn(Some(("chat".into(), std::sync::Arc::new(Fixture))), false, cancel.clone(), async {
             let (url, token) = skills::turn_endpoint().unwrap();
             run_managed_acp_turn(ExternalAgentKind::CodeBuddy, req, &cancel, None, None, None).await?;
             let messages = trace(dir.path());

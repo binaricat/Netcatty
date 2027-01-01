@@ -27,6 +27,57 @@ fn call(
 }
 
 #[::core::prelude::v1::test]
+fn sidebar_codex_injects_mcp_without_public_http_unless_disabled() {
+    use gpui_kit::test::TestWindowExt;
+    use std::os::unix::fs::PermissionsExt;
+    use crate::chrome::side_panel::state::AiAgentKind;
+    for mode in ["mcp", "disabled"] {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("isolated-agent-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let agent = bin.join("codex");
+        std::fs::write(&agent, r#"#!/bin/sh
+[ "$1" = --version ] && { echo 'codex-cli 0.180.0'; exit; }
+[ "$1" = exec ] || exit 1
+cat >/dev/null
+case "$*" in
+  *mcp_servers.netcatty.url=*) test -n "$NETCATTY_MCP_TOKEN" && echo mcp ;;
+  *) test -z "$NETCATTY_MCP_TOKEN" && echo disabled ;;
+esac > "$0.result"
+echo '{"type":"thread.started","thread_id":"fixture"}'
+echo '{"type":"turn.completed"}'
+"#).unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = SettingsRuntime::open_in_dir(dir.path().into()).unwrap();
+        settings.update_settings(|s| {
+            s.ai.tool_integration_mode = mode.into();
+        }).unwrap();
+        settings.update_local_ui("netcatty_ai_external_agents_v1", |rows: &mut Value| {
+            *rows = json!([{
+                "id":"codex", "enabled":true, "sdkBackend":"codex", "command":agent
+            }]);
+        }).unwrap();
+        let (_app, shell, mut ui) = offline_window(dir.path());
+        assert!(!netcatty_transport::external_mcp_loopback::shared().is_running());
+        ui.update(|_, cx| shell.update(cx, |s, cx| {
+            s.tabs.push(WorkTabItem { id: "origin".into(), title: "origin".into(), kind: WorkTabKind::Local,
+                distro: None, host_id: None, address: None, status: crate::model::SessionStatus::Disconnected });
+            s.set_active_tab_id("origin".into());
+            s.side_panel_state.ai.agent = AiAgentKind::Codex;
+            s.side_panel_state.open_tool(SidePanelTool::AiCatty);
+            cx.notify();
+        }));
+        ui.update(|w, cx| w.render_frame(cx));
+        ui.update(|w, cx| shell.update(cx, |s, cx| {
+            s.handle_side_panel_action(SidePanelAction::AiSendPromptChip("pwd".into()), w, cx);
+        }));
+        let result = agent.with_extension("result");
+        wait(&mut ui, "Codex launch", |_| result.metadata().is_ok_and(|m| m.len() > 0));
+        assert_eq!(std::fs::read_to_string(result).unwrap().trim(), mode);
+    }
+}
+
+#[::core::prelude::v1::test]
 fn chat_scope_filters_other_terminals_attachments_and_cancelled_calls() {
     if crate::shell::ai_privacy_tests::ran_in_privacy_child() {
         return;
@@ -93,6 +144,9 @@ fn chat_scope_filters_other_terminals_attachments_and_cancelled_calls() {
     assert_eq!(env["hostCount"], 2, "{env}");
     assert_eq!(env["hosts"][0]["sessionId"], "origin");
     assert_eq!(env["hosts"][1]["sessionId"], "owned");
+    let screen = call(&mut ui, &dispatcher, "terminal_read_context", json!({"sessionId":"origin"})).unwrap();
+    assert_eq!(screen["sessionId"], "origin");
+    assert!(call(&mut ui, &other, "terminal_read_context", json!({"sessionId":"origin"})).is_err());
     assert!(
         call(
             &mut ui,

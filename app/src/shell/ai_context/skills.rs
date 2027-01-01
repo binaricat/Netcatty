@@ -125,7 +125,9 @@ impl ChatScope {
         if self.cancel.is_cancelled() {
             return Err("Turn stopped.".into());
         }
-        if !netcatty_transport::external_mcp_loopback::cli::is_command_tool(name) {
+        if name != "terminal_read_context"
+            && !netcatty_transport::external_mcp_loopback::cli::is_command_tool(name)
+        {
             return Err("Not a CLI command.".into());
         }
         let fields = args.as_object_mut().ok_or("Invalid tool arguments")?;

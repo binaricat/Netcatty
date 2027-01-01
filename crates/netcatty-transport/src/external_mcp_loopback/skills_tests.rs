@@ -121,12 +121,39 @@ impl ExternalMcpToolDispatcher for Fixture {
 }
 
 #[tokio::test]
+async fn mcp_turn_has_private_credentials_without_a_cli_or_public_listener() {
+    let run = |chat: &'static str| with_turn(
+        Some((chat.into(), Arc::new(Fixture))),
+        false,
+        CancellationToken::new(),
+        async {
+            let (url, token) = turn_endpoint().unwrap();
+            assert_ne!(Some(&url), super::super::shared().endpoint_url().as_ref());
+            let mut cmd = Command::new("agent");
+            configure_child(&mut cmd);
+            assert!(cmd.as_std().get_envs().all(|(_, value)| value.is_none()));
+            tokio::task::yield_now().await;
+            assert!(turn_endpoint() == Some((url.clone(), token.clone())));
+            Ok((url, token))
+        },
+    );
+    let (a, b) = tokio::try_join!(run("first"), run("second")).unwrap();
+    assert_ne!(a.0, b.0);
+    assert!(a.1 != b.1);
+    with_turn(None, false, CancellationToken::new(), async {
+        assert!(turn_endpoint().is_none());
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn cli_environment_is_local_to_driver_and_cancel_revokes_endpoint() {
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(with_cli(
+    let task = tokio::spawn(with_turn(
         Some(("chat-1".into(), Arc::new(Fixture))),
+        true,
         c.clone(),
         async move {
             let mut cmd = Command::new("mock-agent");
@@ -208,13 +235,14 @@ send(type='result',subtype='success',session_id='peer',is_error=False,result='CL
 "#).unwrap();
     std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cancel = CancellationToken::new();
-    let result = with_cli(
+    let result = with_turn(
         Some(("chat-fixture".into(), Arc::new(Fixture))),
+        true,
         cancel.clone(),
         async {
             // The test executable itself has no --tool-cli entry point.
             CURRENT
-                .with(|t| write_launcher(&t.bin.0.path().join(launcher()), &binary))
+                .with(|t| write_launcher(&t.bin.as_ref().unwrap().0.path().join(launcher()), &binary))
                 .unwrap();
             run_claude_turn(
                 ClaudeRequest {
