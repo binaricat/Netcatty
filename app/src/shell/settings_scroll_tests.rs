@@ -54,11 +54,11 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
 
     for (tab, topic, shown, query, hit, anchor) in [
         ("settings-tab-appearance", "settings-topics-interface", "appearance-language",
-            "UI Theme", "settings-search-hit-appearance-theme", "appearance-theme"),
+            "dark", "settings-search-hit-appearance-theme", "appearance-theme"),
         ("settings-tab-file-associations", "settings-topics-browsing", "sftp-default-view-mode",
-            "Download location", "settings-search-hit-sftp-default-download-directory", "sftp-default-download-directory"),
+            "download folder", "settings-search-hit-sftp-default-download-directory", "sftp-default-download-directory"),
         ("settings-tab-shortcuts", "settings-topics-terminal-bindings", "shortcut-pill-copy",
-            "Hotkey Scheme", "settings-search-hit-shortcuts-scheme", "shortcuts-scheme"),
+            "keymap", "settings-search-hit-shortcuts-scheme", "shortcuts-scheme"),
     ] {
         super::ui_test_support::scroll_click(&mut ui, tab);
         click(&mut ui, topic);
@@ -82,7 +82,7 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
 
     click(&mut ui, "settings-topics-general");
     click(&mut ui, "settings-search-open");
-    ui.simulate_input("Custom Shortcuts");
+    ui.simulate_input("bindings");
     let custom = "settings-search-hit-shortcuts-section-custom";
     wait(&mut ui, custom, |ui| ui.debug_bounds(custom).is_some());
     click(&mut ui, custom);
