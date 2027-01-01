@@ -186,7 +186,14 @@ pub(super) fn submit_prompt_or_command(
                 .collect();
             let bridged = netcatty_transport::external_agent::build_external_bridge_context(&prior_messages);
             let mut prefix_parts = Vec::new();
-            if tool_integration_mode=="skills" && read_tools.is_some(){
+            let codebuddy = launch.kind == ExternalAgentKind::CodeBuddy;
+            if codebuddy {
+                prefix_parts.push(if read_tools.is_some() {
+                    "This is the Netcatty terminal sidebar. For terminal questions, including the current directory, call Netcatty get_environment this turn. Use terminal_execute with the connected target's sessionId for shell commands. Ask which session if ambiguous. If tools are unavailable or permission is denied, stop and say so. Never substitute the agent's local workspace or another host."
+                } else {
+                    "Netcatty terminal tools are unavailable this turn. Tell the user if a request needs them. The agent's local workspace is not the user's terminal."
+                }.to_owned());
+            } else if tool_integration_mode=="skills" && read_tools.is_some(){
                 prefix_parts.push(netcatty_transport::external_mcp_loopback::skills::INSTRUCTIONS.to_string());
             }
             if let Some(skills_ctx) = user_skills_ctx.as_deref() {
@@ -294,7 +301,9 @@ pub(super) fn submit_prompt_or_command(
             let cancel = CancellationToken::new();
             rt.reply.cancel = Some(cancel.clone());
             let cli_cancel=cancel.child_token();
-            let cli=read_tools.as_ref().filter(|_|tool_integration_mode=="skills").map(|bridge|{
+            // CodeBuddy uses the per-turn dispatcher directly over ACP in both
+            // enabled modes. A shell hook cannot constrain its local Bash to the CLI.
+            let cli=read_tools.as_ref().filter(|_|codebuddy || tool_integration_mode=="skills").map(|bridge|{
                 bridge.skills_dispatcher(terminal_scope,&chat_id,attachments::visible_files(&rt.reply.messages),
                     perm,cli_cancel.clone(),cx).map(|handler|(chat_id.clone(),handler))
             }).transpose();
@@ -322,7 +331,7 @@ pub(super) fn submit_prompt_or_command(
                         std::env::temp_dir()
                     }
                 };
-                let use_mcp = tool_integration_mode == "mcp";
+                let use_mcp = !codebuddy && tool_integration_mode == "mcp";
                 let mcp_loopback = netcatty_transport::external_mcp_loopback::shared();
                 let live_mcp = (use_mcp && mcp_loopback.is_running())
                     .then(|| {

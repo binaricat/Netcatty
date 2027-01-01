@@ -141,12 +141,16 @@ async fn cli_environment_is_local_to_driver_and_cancel_revokes_endpoint() {
             assert!(path.exists());
             let addr = CURRENT.with(|t| t.server.address().unwrap());
             assert_ne!(super::super::shared().address(), Some(addr));
+            let (url, token) = turn_endpoint().unwrap();
+            assert_eq!(url, format!("http://{addr}/mcp"));
+            assert!(token == env["NETCATTY_MCP_BEARER_TOKEN"]);
             tx.send((addr, path)).unwrap();
             c.cancelled().await;
             Ok(())
         },
     ));
     let (addr, path) = rx.await.unwrap();
+    assert!(turn_endpoint().is_none());
     let mut other = Command::new("outside");
     configure_child(&mut other);
     assert!(

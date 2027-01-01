@@ -239,6 +239,14 @@ impl Drop for Turn {
     }
 }
 
+/// ACP clients without a shell hook use the same scoped server directly.
+pub(crate) fn turn_endpoint() -> Option<(String, String)> {
+    CURRENT
+        .try_with(|turn| Some((turn.server.endpoint_url()?, turn.server.bearer_token())))
+        .ok()
+        .flatten()
+}
+
 pub(crate) fn configure_child(cmd: &mut Command) {
     for key in [
         "NETCATTY_MCP_PORT",
