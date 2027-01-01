@@ -3,6 +3,44 @@
 use super::*;
 
 #[test]
+fn connection_edits_preserve_other_windows_history_and_opaque_rows() {
+    let hosts = r#"[{"id":"h","label":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh"}]"#;
+    let logs = r#"[ {"id":"old","hostId":"h","hostLabel":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh","startTime":1,"localUsername":"u","localHostname":"local","saved":true,"terminalData":"inline","future":7}, {"opaque":1} ]"#;
+    let fixture = SeedFixture::new(&[
+        ("netcatty_hosts_v1", hosts),
+        ("netcatty_connection_logs_v1", logs),
+        ("netcatty_shell_history_v1", "[ {} ]"),
+    ]);
+    let store = fixture.store();
+    let db = &store.desktop.as_ref().unwrap().db;
+    store.edit_hosts(|rows| rows[0].last_connected_at = Some(42)).unwrap();
+    assert_eq!(db.read("netcatty_connection_logs_v1").unwrap().as_deref(), Some(logs));
+    let marked = db.read("netcatty_hosts_v1").unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&marked).unwrap()[0]["lastConnectedAt"], 42);
+    store.edit_connection_logs(|rows| {
+        let mut added = rows[0].clone();
+        added.id = "new".into();
+        added.terminal_data = None;
+        rows.insert(0, added);
+        Ok(())
+    }).unwrap();
+    assert_eq!(db.read("netcatty_hosts_v1").unwrap(), Some(marked));
+    assert_eq!(db.read("netcatty_shell_history_v1").unwrap().as_deref(), Some("[ {} ]"));
+    let raw = db.read("netcatty_connection_logs_v1").unwrap().unwrap();
+    let rows: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(rows[0]["id"], "new");
+    assert_eq!(rows[1]["terminalData"], "inline");
+    assert_eq!(rows[1]["future"], 7);
+    assert_eq!(rows[2], json!({"opaque":1}));
+    store.edit_desktop_commands(false, |commands, _| {
+        commands.push(serde_json::from_value(json!({"id":"cmd","hostId":"h","hostLabel":"Lab",
+            "sessionId":"session","command":"pwd","timestamp":3})).unwrap());
+    }).unwrap();
+    assert_eq!(db.read("netcatty_connection_logs_v1").unwrap(), Some(raw));
+    assert_eq!(store.load_snapshot().unwrap().shell_history[0].command, "pwd");
+}
+
+#[test]
 fn installed_agent_uses_only_matching_local_probe() {
     let mut raw = json!({"id":"discovered_codex","sdkBackend":"codex","enabled":true,
         "commandSource":"manual","available":true,"cliVersion":"untrusted"});
@@ -13,7 +51,8 @@ fn installed_agent_uses_only_matching_local_probe() {
     let data = store.desktop.as_ref().unwrap();
     let read = || {
         let mut env = SettingsDiskEnvelope::default();
-        chat::seed(data.as_ref(), &mut env).unwrap();
+        let reader = SettingsReader { desktop: data, cursor: data.db.startup().unwrap() };
+        chat::seed(&reader, &mut env).unwrap();
         env.settings.ai.extras["externalAgents"][0].clone()
     };
     assert_eq!(read()["available"], false);
@@ -37,13 +76,11 @@ pub(super) struct SeedFixture(pub(super) PathBuf);
 
 impl SeedFixture {
     pub(super) fn new(values: &[(&str, &str)]) -> Self {
-        let temp = std::env::temp_dir();
+        // LevelDB appends forward slashes, invalid with Windows verbatim paths.
+        let root = std::env::temp_dir();
         #[cfg(not(windows))]
-        let temp = temp.canonicalize().unwrap();
-        // LevelDB appends slash-separated names to this path on Windows.
-        #[cfg(windows)]
-        let temp = std::path::absolute(temp).unwrap();
-        let root = temp.join(format!("netcatty-seed-{}", Uuid::new_v4()));
+        let root = root.canonicalize().unwrap();
+        let root = root.join(format!("netcatty-seed-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let fixture = Self(root);
         db::install_fixture(&fixture.0, values);
