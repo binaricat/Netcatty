@@ -80,15 +80,15 @@ impl<'a, K: Key> Snapshot<'a, K> {
 }
 
 impl<'a, K: Key + 'a> Iterable<'a, K> for Snapshot<'a, K> {
-    fn iter(&'a self, mut options: ReadOptions<'a, K>) -> Iterator<K> {
+    fn iter(&'a self, mut options: ReadOptions<'a, K>) -> Iterator<'a, K> {
         options.snapshot = Some(self);
         self.database.iter(options)
     }
-    fn keys_iter(&'a self, mut options: ReadOptions<'a, K>) -> KeyIterator<K> {
+    fn keys_iter(&'a self, mut options: ReadOptions<'a, K>) -> KeyIterator<'a, K> {
         options.snapshot = Some(self);
         self.database.keys_iter(options)
     }
-    fn value_iter(&'a self, mut options: ReadOptions<'a, K>) -> ValueIterator<K> {
+    fn value_iter(&'a self, mut options: ReadOptions<'a, K>) -> ValueIterator<'a, K> {
         options.snapshot = Some(self);
         self.database.value_iter(options)
     }

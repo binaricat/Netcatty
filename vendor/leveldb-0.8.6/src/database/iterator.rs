@@ -85,23 +85,23 @@ pub struct RevValueIterator<'a, K: Key + 'a> {
 /// A trait to allow access to the three main iteration styles of leveldb.
 pub trait Iterable<'a, K: Key + 'a> {
     /// Return an Iterator iterating over (Key,Value) pairs
-    fn iter(&'a self, options: ReadOptions<'a, K>) -> Iterator<K>;
+    fn iter(&'a self, options: ReadOptions<'a, K>) -> Iterator<'a, K>;
     /// Returns an Iterator iterating over Keys only.
-    fn keys_iter(&'a self, options: ReadOptions<'a, K>) -> KeyIterator<K>;
+    fn keys_iter(&'a self, options: ReadOptions<'a, K>) -> KeyIterator<'a, K>;
     /// Returns an Iterator iterating over Values only.
-    fn value_iter(&'a self, options: ReadOptions<'a, K>) -> ValueIterator<K>;
+    fn value_iter(&'a self, options: ReadOptions<'a, K>) -> ValueIterator<'a, K>;
 }
 
 impl<'a, K: Key + 'a> Iterable<'a, K> for Database<K> {
-    fn iter(&'a self, options: ReadOptions<'a, K>) -> Iterator<K> {
+    fn iter(&'a self, options: ReadOptions<'a, K>) -> Iterator<'a, K> {
         Iterator::new(self, options)
     }
 
-    fn keys_iter(&'a self, options: ReadOptions<'a, K>) -> KeyIterator<K> {
+    fn keys_iter(&'a self, options: ReadOptions<'a, K>) -> KeyIterator<'a, K> {
         KeyIterator::new(self, options)
     }
 
-    fn value_iter(&'a self, options: ReadOptions<'a, K>) -> ValueIterator<K> {
+    fn value_iter(&'a self, options: ReadOptions<'a, K>) -> ValueIterator<'a, K> {
         ValueIterator::new(self, options)
     }
 }
@@ -110,13 +110,10 @@ impl<'a, K: Key + 'a> Iterable<'a, K> for Database<K> {
 pub trait LevelDBIterator<'a, K: Key> {
     type RevIter: LevelDBIterator<'a, K>;
 
-    #[inline]
     fn raw_iterator(&self) -> *mut leveldb_iterator_t;
 
-    #[inline]
     fn start(&self) -> bool;
 
-    #[inline]
     fn started(&mut self);
 
     fn reverse(self) -> Self::RevIter;
