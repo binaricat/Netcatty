@@ -1,6 +1,6 @@
 use super::*;
 
-use netcatty_transport::external_agent::CodexSteerRequest;
+use netcatty_transport::external_agent::ExternalSteerRequest;
 use netcatty_transport::{
     CodexUserInputQuestion, ElicitationAction, ElicitationField,
 };
@@ -35,8 +35,10 @@ pub(super) struct ChatReply {
     pub(super) revision: u64,
     pub(super) cancel: Option<CancellationToken>,
     pub(super) steer_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-    pub(super) codex_steer_tx: Option<tokio::sync::mpsc::Sender<CodexSteerRequest>>,
-    pub(super) codex_steer_pending: bool,
+    pub(super) native_steer_tx: Option<tokio::sync::mpsc::Sender<ExternalSteerRequest>>,
+    pub(super) native_steer_pending: bool,
+    pub(super) native_steer_ready: bool,
+    pub(super) native_reply_target: Option<(String, String)>,
     pub(super) stop_jobs: Option<CancellationToken>,
     pub(super) poll_cards: crate::shell::ai_context::jobs::PollCards,
     // Grant decisions must use the arguments delivered with the approval request.
@@ -52,9 +54,11 @@ pub(super) struct ChatReply {
 }
 
 impl ChatReply {
-    fn clear_codex_steering(&mut self) {
-        self.codex_steer_tx = None;
-        self.codex_steer_pending = false;
+    fn clear_native_steering(&mut self) {
+        self.native_steer_tx = None;
+        self.native_steer_pending = false;
+        self.native_steer_ready = false;
+        self.native_reply_target = None;
     }
 
     pub(super) fn stale_sftp(&self, call: &str, cx: &App) -> bool {
@@ -67,7 +71,7 @@ impl ChatReply {
     }
 
     pub(super) fn stop(&mut self) {
-        self.clear_codex_steering();
+        self.clear_native_steering();
         self.compaction_status = None;
         self.steer_warning = None;
         self.pending_approval_scroll_id = None;
@@ -129,7 +133,10 @@ impl ChatReply {
         }
     }
     fn apply(&mut self, chat_session_id: Option<&str>, assistant_id: &str, chunk: AiStreamChunk) {
-        let Some(start) = self.messages.iter().rposition(|m| m.id == assistant_id) else {
+        let addressed = self.native_reply_target.as_ref()
+            .filter(|(initial, _)| initial == assistant_id)
+            .map_or(assistant_id, |(_, current)| current.as_str());
+        let Some(start) = self.messages.iter().rposition(|m| m.id == addressed) else {
             return;
         };
         if self.messages[start..]
@@ -148,16 +155,24 @@ impl ChatReply {
             }
             return;
         }
-        if let AiStreamChunk::CodexSteerAccepted { text, delivery } = chunk {
-            // Keep the active assistant segment addressable by the same turn.
-            self.messages.insert(
-                start,
-                LiveChatMessage::new(
-                    AiMessageRole::User,
-                    format!("ai-msg-{}", uuid::Uuid::new_v4()),
-                    text,
-                ),
+        if matches!(chunk, AiStreamChunk::NativeSteeringReady) {
+            self.native_steer_ready = true;
+            return;
+        }
+        if let AiStreamChunk::NativeSteerAccepted { text, starts_reply, delivery } = chunk {
+            let user = LiveChatMessage::new(
+                AiMessageRole::User,
+                format!("ai-msg-{}", uuid::Uuid::new_v4()),
+                text,
             );
+            if starts_reply {
+                if !self.start_queued_native_reply(start, assistant_id, user) {
+                    return;
+                }
+            } else {
+                // Keep the active assistant segment addressable by the same turn.
+                self.messages.insert(start, user);
+            }
             let _ = delivery.try_send(true);
             return;
         }
@@ -208,7 +223,7 @@ impl ChatReply {
             self.messages.push(next);
         }
         if matches!(chunk, AiStreamChunk::Done | AiStreamChunk::Error(_)) {
-            self.clear_codex_steering();
+            self.clear_native_steering();
         }
         let Some(msg) = self.messages[start..].iter_mut().rev().find(|m| {
             m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
@@ -535,7 +550,9 @@ impl ChatReply {
             }
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
-            AiStreamChunk::UserInputRejected | AiStreamChunk::CodexSteerAccepted { .. } => {}
+            AiStreamChunk::UserInputRejected
+            | AiStreamChunk::NativeSteeringReady
+            | AiStreamChunk::NativeSteerAccepted { .. } => {}
             AiStreamChunk::OutputLimitReached => {
                 msg.output_limit_reached = true;
                 // Provider chunks may announce a proposed call before the
@@ -550,12 +567,7 @@ impl ChatReply {
                 self.pending_elicitations.clear();
                 self.compaction_status = None;
                 self.steer_warning = None;
-                msg.token_usage = self.turn_usage.take();
-                msg.streaming = false;
-                msg.activities_expanded = false;
-                msg.status_text = None;
-                msg.finish_thinking();
-                msg.tool_group_expanded = false;
+                Self::finish_reply_segment(msg, self.turn_usage.take());
                 self.cancel = None;
             }
             AiStreamChunk::MessageError(err) | AiStreamChunk::Error(err) => {
@@ -593,6 +605,41 @@ impl ChatReply {
                 if terminal_error { self.cancel = None; }
             }
         }
+    }
+
+    fn finish_reply_segment(message: &mut LiveChatMessage, usage: Option<AiTokenUsage>) {
+        message.token_usage = usage;
+        message.streaming = false;
+        message.activities_expanded = false;
+        message.status_text = None;
+        message.finish_thinking();
+        message.tool_group_expanded = false;
+    }
+
+    fn start_queued_native_reply(
+        &mut self,
+        start: usize,
+        assistant_id: &str,
+        user: LiveChatMessage,
+    ) -> bool {
+        let Some(previous) = self.messages[start..].iter_mut().rev().find(|m| {
+            m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
+        }) else { return false };
+        Self::finish_reply_segment(previous, self.turn_usage.take());
+        let mut next = LiveChatMessage::new(
+            AiMessageRole::Assistant,
+            format!("ai-msg-{}", uuid::Uuid::new_v4()),
+            String::new(),
+        );
+        next.model.clone_from(&previous.model);
+        next.provider_id.clone_from(&previous.provider_id);
+        next.streaming = true;
+        next.tool_group_expanded = true;
+        next.activities_expanded = true;
+        self.native_reply_target = Some((assistant_id.to_owned(), next.id.clone()));
+        self.messages.push(user);
+        self.messages.push(next);
+        true
     }
 }
 
