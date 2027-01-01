@@ -40,6 +40,10 @@ pub(super) fn detected(
     }
 }
 
+pub(super) fn has_path(view: &SettingsWindowView, path: &str) -> bool {
+    view.codex_auth.path.as_deref() == Some(path)
+}
+
 fn client(view: &SettingsWindowView) -> Option<driver::Client> {
     let path = view.codex_auth.path.as_ref()?;
     let source = view
