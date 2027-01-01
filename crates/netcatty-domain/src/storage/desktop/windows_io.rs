@@ -3,6 +3,8 @@
 use super::*;
 mod credentials;
 pub(super) use credentials::{decrypt_field, encrypt_field, new_profile_key};
+#[cfg(test)]
+pub(super) use credentials::legacy_password_fixture;
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},

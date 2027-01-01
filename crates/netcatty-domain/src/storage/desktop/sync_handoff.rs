@@ -273,15 +273,30 @@ impl DesktopSync {
             return self.0.db.commit(&[(key, None)]);
         };
         let mut row = self.object(key)?;
+        let mut retained_credentials = BTreeMap::new();
         // A working server login does not prove this device can still open
         // the original local credential. Preserve unreadable ciphertext.
         if id == "webdav" {
             // A cached Mac key can still decrypt this session after Keychain loss.
             #[cfg(target_os = "macos")]
             self.0.fields.verify_key(false)?;
+            // Recording a successful sync does not require sealing an unchanged login.
+            let same_connection = expected.is_some()
+                && row["account"] == next["account"]
+                && row["resourceId"] == next["resourceId"]
+                && ["endpoint", "authType", "username"]
+                    .into_iter()
+                    .all(|field| row["config"][field] == next["config"][field]);
             for field in ["password", "token"] {
                 if let Some(old) = row["config"][field].as_str().filter(|s| s.starts_with("enc:")) {
-                    let _secret = Zeroizing::new(self.0.fields.open(old)?);
+                    let secret = Zeroizing::new(self.0.fields.open(old)?);
+                    if same_connection
+                        && !secret.is_empty()
+                        && !secret.starts_with("enc:")
+                        && next["config"][field].as_str() == Some(secret.as_str())
+                    {
+                        retained_credentials.insert(field, old.to_owned());
+                    }
                 }
             }
         }
@@ -300,7 +315,11 @@ impl DesktopSync {
             }
             for &field in fields {
                 if let Some(value) = next[kind][field].as_str().filter(|s| !s.is_empty()) {
-                    next[kind][field] = self.0.fields.seal(value)?.into();
+                    let sealed = match retained_credentials.remove(field) {
+                        Some(saved) => saved,
+                        None => self.0.fields.seal(value)?,
+                    };
+                    next[kind][field] = sealed.into();
                 } else {
                     next[kind].as_object_mut().unwrap().remove(field);
                 }
