@@ -20,6 +20,35 @@ fn windows_agent_shims_resolve_known_packages_without_running_shells() {
     assert!(paths::windows_candidates(&[dir], "codex", "").is_empty());
 }
 
+#[::core::prelude::v1::test]
+fn windows_opencode_shims_resolve_v2_and_keep_explicit_v1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let v1 = root.join("node_modules/opencode-ai/bin/opencode.exe");
+    let v2 = root.join("node_modules/@opencode/cli/bin/opencode.exe");
+    for exe in [&v1, &v2] {
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(exe, b"fixture").unwrap();
+        assert!(paths::matches_npm_entry(exe, "opencode"));
+    }
+
+    let v1_shim = root.join("opencode.ps1");
+    std::fs::write(&v1_shim, r#"& "$basedir/node_modules/opencode-ai/bin/opencode.exe" $args"#).unwrap();
+    let v2_shim = root.join("opencode.cmd");
+    std::fs::write(&v2_shim, r#""%dp0%\node_modules\@opencode\cli\bin\opencode.exe" %*"#).unwrap();
+    let alias = root.join("opencode2.cmd");
+    std::fs::copy(&v2_shim, &alias).unwrap();
+
+    assert_eq!(paths::windows_candidates(std::slice::from_ref(&root), "opencode", ""), vec![v2.clone()]);
+    assert_eq!(paths::windows_candidates(&[], "opencode", v1_shim.to_str().unwrap()), vec![v1]);
+    assert_eq!(paths::windows_candidates(&[], "opencode", v2_shim.to_str().unwrap()), vec![v2.clone()]);
+    assert_eq!(paths::windows_candidates(&[], "opencode", alias.to_str().unwrap()), vec![v2.clone()]);
+
+    std::fs::remove_file(v2_shim).unwrap();
+    std::fs::remove_file(v1_shim).unwrap();
+    assert_eq!(paths::windows_candidates(&[root], "opencode", ""), vec![v2]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn scan_publishes_a_fast_cli_before_a_slow_one_finishes() {
