@@ -245,6 +245,7 @@ impl NetcattyShell {
         cx.notify();
         Ok(created)
     }
+    #[cfg(test)]
     pub(super) fn create_workspace_targets(
         &mut self,
         local: bool,
