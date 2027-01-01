@@ -255,6 +255,22 @@ impl DesktopSync {
         Ok(login)
     }
 
+    // An active transfer already has the secret. Verify it without restoring
+    // credentials to the caller (in particular, never restore over HTTP).
+    pub fn active_webdav_slot(&self, active: &Value) -> Option<String> {
+        let raw = self.0.db.read(Keys::PROVIDER_WEBDAV).ok()??;
+        let row: Value = serde_json::from_str(&raw).ok()?;
+        if !webdav_was_connected(&row) || !same_webdav_connection(&row, active) {
+            return None;
+        }
+        let field = if row["config"]["authType"] == "token" { "token" } else { "password" };
+        let encoded = row["config"][field].as_str()?.strip_prefix("enc:v1:")?;
+        let secret = open_secret(&self.0, encoded)?;
+        (!secret.is_empty() && !secret.starts_with("enc:")
+            && active["config"][field].as_str() == Some(secret.as_str()))
+            .then(|| slot("webdav", &raw))
+    }
+
     pub fn save_connection(
         &self,
         id: &str,
@@ -277,15 +293,25 @@ impl DesktopSync {
             return self.0.db.commit(&[(key, None)]);
         };
         let mut row = self.object(key)?;
+        let mut retained_credentials = BTreeMap::new();
         // A working server login does not prove this device can still open
         // the original local credential. Preserve unreadable ciphertext.
         if id == "webdav" {
             // A cached Mac key can still decrypt this session after Keychain loss.
             #[cfg(target_os = "macos")]
             self.0.fields.verify_key(false)?;
+            // Recording a successful sync does not require sealing an unchanged login.
+            let same_connection = expected.is_some() && same_webdav_connection(&row, &next);
             for field in ["password", "token"] {
                 if let Some(old) = row["config"][field].as_str().filter(|s| s.starts_with("enc:")) {
-                    let _secret = Zeroizing::new(self.0.fields.open(old)?);
+                    let secret = Zeroizing::new(self.0.fields.open(old)?);
+                    if same_connection
+                        && !secret.is_empty()
+                        && !secret.starts_with("enc:")
+                        && next["config"][field].as_str() == Some(secret.as_str())
+                    {
+                        retained_credentials.insert(field, old.to_owned());
+                    }
                 }
             }
         }
@@ -304,7 +330,11 @@ impl DesktopSync {
             }
             for &field in fields {
                 if let Some(value) = next[kind][field].as_str().filter(|s| !s.is_empty()) {
-                    next[kind][field] = self.0.fields.seal(value)?.into();
+                    let sealed = match retained_credentials.remove(field) {
+                        Some(saved) => saved,
+                        None => self.0.fields.seal(value)?,
+                    };
+                    next[kind][field] = sealed.into();
                 } else {
                     next[kind].as_object_mut().unwrap().remove(field);
                 }
@@ -435,6 +465,20 @@ fn preferences(db: &Db) -> Value {
         result["syncStrategy"] = strategy.into();
     }
     result
+}
+
+fn same_webdav_connection(row: &Value, next: &Value) -> bool {
+    let old = &row["config"];
+    let new = &next["config"];
+    // Token connections may omit the empty username emitted by the form.
+    let unnamed = |v: &Value| v.is_null() || v == "";
+    row["account"] == next["account"]
+        && row["resourceId"] == next["resourceId"]
+        && (old["allowInsecure"] == true) == (new["allowInsecure"] == true)
+        && old["endpoint"] == new["endpoint"]
+        && old["authType"] == new["authType"]
+        && (old["username"] == new["username"]
+            || (old["authType"] == "token" && unnamed(&old["username"]) && unnamed(&new["username"])))
 }
 
 // Electron saves the row before resetting `syncing` to `connected`. Its
@@ -600,6 +644,11 @@ mod tests {
             json!({"endpoint":draft["endpoint"],"authType":"token","token":"enc:v1:YWJj"});
         row["account"]["name"] = json!("example.invalid:8443");
         assert_eq!(webdav_field(&row, &row["config"]).unwrap(), Some("YWJj"));
+        let mut active = row.clone();
+        active["config"]["username"] = "".into();
+        assert!(same_webdav_connection(&row, &active));
+        active["config"]["username"] = "alice".into();
+        assert!(!same_webdav_connection(&row, &active));
         row["config"]["token"] = json!("plaintext");
         assert!(webdav_field(&row, &row["config"]).unwrap().is_none());
     }

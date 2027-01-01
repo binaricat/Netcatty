@@ -673,6 +673,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.migration.initialized {self.single_replica_sync(provider_idx,config,netcatty_domain::sync::CloudSyncStrategy::PreferLocal,cx);return;}
+        let Ok(checked) = self.checked_webdav_transfer(provider_idx, cx) else { return };
         let Ok(generation) = self.sync_runtime.try_lock().map(|rt| rt.security_generation()) else { return };
         let Some((master_key, password)) = self.sync_credentials() else {
             self.state.sync_last_status =
@@ -813,7 +814,7 @@ impl SettingsWindowView {
                         }
                     }
                 }
-                if succeeded {view.remember_provider(provider_idx,synced_version);}
+                if succeeded {view.remember_checked_provider(provider_idx, synced_version, checked);}
                 drop(guard);
                 view.publish_sync_overview(cx);
                 cx.notify();
@@ -829,6 +830,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.migration.initialized {self.single_replica_sync(provider_idx,config,netcatty_domain::sync::CloudSyncStrategy::PreferCloud,cx);return;}
+        let Ok(checked) = self.checked_webdav_transfer(provider_idx, cx) else { return };
         let Ok(generation) = self.sync_runtime.try_lock().map(|rt| rt.security_generation()) else { return };
         let Some((master_key, master_password)) = self.sync_credentials() else {
             self.state.sync_last_status =
@@ -926,7 +928,7 @@ impl SettingsWindowView {
                         cx.set_global(sync_overview::VaultSyncApplied(vr.root_dir().into()));
                     }
                 }
-                if succeeded {view.remember_provider(provider_idx,synced_version);}
+                if succeeded {view.remember_checked_provider(provider_idx, synced_version, checked);}
                 view.publish_sync_overview(cx);
                 cx.notify();
             });

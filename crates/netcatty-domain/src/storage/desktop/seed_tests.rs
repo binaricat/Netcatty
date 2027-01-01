@@ -534,6 +534,67 @@ fn desktop_sync_rejects_cached_webdav_key_after_keychain_loss() {
 }
 
 #[test]
+#[cfg(windows)]
+fn desktop_sync_updates_webdav_metadata_without_resealing_a_working_password() {
+    use crate::models::SyncStorageKeys as Keys;
+    let password = "synthetic-webdav-password";
+    let sealed = windows_io::legacy_password_fixture(password);
+    let mut row = json!({
+        "provider": "webdav", "status": "connected", "resourceId": "/netcatty-vault.json",
+        "account": {"id": "example.invalid", "name": "alice@example.invalid"},
+        "config": {
+            "endpoint": "https://example.invalid/dav",
+            "authType": "basic",
+            "username": "alice",
+            "password": sealed
+        }
+    });
+    let fixture = SeedFixture::new(&[(Keys::PROVIDER_WEBDAV, &row.to_string())]);
+    fs::write(
+        fixture.0.join("Local State"),
+        br#"{"os_crypt":{"encrypted_key":"RFBBUEk="}}"#,
+    ).unwrap();
+    let store = fixture.store();
+    let sync = sync_handoff::DesktopSync(store.desktop.as_ref().unwrap().clone());
+    let slot = sync.connections()[0].1.clone();
+    assert_eq!(sync.login(&slot).unwrap().webdav_password.unwrap().as_str(), password);
+    assert!(sync.0.fields.seal(password).is_err());
+
+    row["config"]["password"] = password.into();
+    row["lastSyncVersion"] = 7.into();
+    assert_eq!(sync.active_webdav_slot(&row).as_ref(), Some(&slot));
+    sync.save_connection("webdav", Some(&slot), Some(row.clone())).unwrap();
+    let raw = sync.0.db.read(Keys::PROVIDER_WEBDAV).unwrap().unwrap();
+    let saved: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["lastSyncVersion"], 7);
+    assert_eq!(saved["config"]["password"], sealed);
+
+    let updated_slot = sync.connections()[0].1.clone();
+    for (field, value) in [
+        ("password", "changed-password"),
+        ("endpoint", "https://example.invalid/another-folder"),
+    ] {
+        let mut edited = row.clone();
+        edited["config"][field] = value.into();
+        assert!(sync.active_webdav_slot(&edited).is_none());
+        assert!(sync.save_connection("webdav", Some(&updated_slot), Some(edited)).is_err());
+        assert_eq!(sync.connections()[0].1, updated_slot);
+    }
+    assert_eq!(sync.login(&updated_slot).unwrap().webdav_password.unwrap().as_str(), password);
+
+    // An explicitly connected HTTP session can transfer, but cannot restore.
+    row["config"]["endpoint"] = "http://example.invalid/dav".into();
+    row["config"]["allowInsecure"] = true.into();
+    let mut http = row.clone();
+    http["config"]["password"] = sealed.into();
+    sync.0.db.commit(&[(Keys::PROVIDER_WEBDAV, Some(http.to_string()))]).unwrap();
+    let active = sync.active_webdav_slot(&row).unwrap();
+    assert!(sync.login(&active).is_err());
+    assert!(sync.save_connection("webdav", Some(&updated_slot), Some(row.clone())).is_err());
+    sync.save_connection("webdav", Some(&active), Some(row)).unwrap();
+}
+
+#[test]
 fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
     use crate::models::SyncStorageKeys as Keys;
     let fixture = SeedFixture::new(&[

@@ -182,6 +182,12 @@ impl SettingsWindowView {
             _ => None,
         };
         let mut checked = std::collections::BTreeMap::new();
+        if let Action::One(index, _, _) = &action {
+            let Ok(saved) = self.checked_webdav_transfer(*index, cx) else { return };
+            if let Some(login) = saved {
+                checked.insert("webdav".to_owned(), login);
+            }
+        }
         let prepared = (|| {
             let vault = self
                 .vault_runtime
