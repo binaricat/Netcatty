@@ -4369,6 +4369,7 @@
   "systemManager.docker.kill": "强杀",
   "systemManager.docker.logs": "日志",
   "systemManager.docker.meta": "{{count}} 个容器",
+  "systemManager.docker.sudo": "请输入 sudo 密码以读取 Docker 数据。密码仅保留在内存中，用于当前 SSH 连接的查询和刷新。",
   "systemManager.docker.pause": "暂停",
   "systemManager.docker.prune": "清理悬空",
   "systemManager.docker.pruneAll": "清理全部",

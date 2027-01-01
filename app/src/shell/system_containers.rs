@@ -226,6 +226,10 @@ impl NetcattyShell {
         use SidePanelAction::*;
         let state = &self.side_panel_state.system;
         let valid = match action {
+            SystemDockerAuthorize(..) => !state.list_refreshing && match state.docker_sub_tab {
+                DockerSubTab::Containers => state.docker_sudo_required,
+                DockerSubTab::Images => state.images_sudo_required,
+            },
             SystemSetDockerRuntime(_)
             | SystemSetDockerSubTab(_)
             | SystemSetDockerFilter(_)
@@ -436,6 +440,8 @@ impl SystemManagerPanelState {
         self.expanded_container_id = None;
         self.pending_container_action = None;
         self.docker_error = None;
+        self.docker_sudo_required = false;
+        self.images_sudo_required = false;
         self.images_error = None;
         self.kube_error = None;
         if matches!(
@@ -476,6 +482,7 @@ impl List {
     pub(super) fn apply(self, state: &mut SystemManagerPanelState) -> bool {
         match self {
             Self::Containers(result) => {
+                state.docker_sudo_required = result.error_code.as_deref() == Some("dockerSudoRequired");
                 state.docker_error = result.error.or(result.error_code);
                 let rows: Vec<_> = result
                     .data
@@ -515,6 +522,7 @@ impl List {
                 state.docker_containers = rows;
             }
             Self::Images(result) => {
+                state.images_sudo_required = result.error_code.as_deref() == Some("dockerSudoRequired");
                 state.images_error = result.error.or(result.error_code);
                 let rows: Vec<_> = result
                     .data
@@ -691,6 +699,9 @@ impl NetcattyShell {
         else {
             return;
         };
+        let ctrl = cx.default_global::<SystemPollGlobal>()
+            .docker_reader(key.attempt, self.side_panel_state.system.docker_runtime)
+            .unwrap_or_else(|| ctrl.system_manager_service());
         let runtime = TokioRuntime::handle(cx);
         let current = move |shell: &NetcattyShell, key: &SystemPollKey, cx: &App| {
             cx.try_global::<SystemPollGlobal>().is_some_and(|poll| {

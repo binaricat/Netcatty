@@ -5134,6 +5134,7 @@
   "systemManager.docker.tagRepoPrompt": "اسم المستودع",
   "systemManager.docker.tagNamePrompt": "اسم الوسم",
   "systemManager.docker.meta": "الحاويات: {{count}}",
+  "systemManager.docker.sudo": "أدخل كلمة مرور sudo لقراءة بيانات Docker. تُحفظ في الذاكرة فقط لتحديث البيانات في اتصال SSH الحالي.",
   "systemManager.docker.imagesMeta": "الصور: {{count}}",
   "systemManager.docker.start": "بدء",
   "systemManager.docker.stop": "إيقاف",

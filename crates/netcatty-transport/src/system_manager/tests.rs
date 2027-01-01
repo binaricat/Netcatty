@@ -253,6 +253,39 @@ async fn setup_osc7_tracking_propagates_stdout_and_nonzero_errors() {
 // -----------------------------------------------------------------------
 
 #[tokio::test]
+async fn docker_sudo_challenge_survives_home_warning_without_replaying_a_rejected_password() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let svc = DefaultSystemManagerService::with_custom_exec(Arc::new(move |_, cmd, _, opts| {
+        let stderr = if let Some(input) = opts.stdin {
+            assert_eq!(input, "wrong\n");
+            counter.fetch_add(1, Ordering::SeqCst);
+            "Could not chdir to home directory /home/lab: No such file or directory\nsudo: 1 incorrect password attempt (wrong)"
+        } else if cmd.contains("sudo -n") {
+            "Could not chdir to home directory /home/lab: No such file or directory\nsudo: a password is required\n"
+        } else {
+            "permission denied while trying to connect to /var/run/docker.sock"
+        };
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            BridgeExecResult::ok("", stderr, 1)
+        })
+    }));
+    svc.set_session_meta("lab", SessionExecMeta {
+        system_manager_sudo_password: Some("wrong".into()),
+        ..Default::default()
+    });
+    let (containers, images) = tokio::join!(
+        svc.list_containers_for_runtime("lab", ContainerRuntime::Docker),
+        svc.list_images_for_runtime("lab", ContainerRuntime::Docker),
+    );
+    let errors = [containers.error, images.error];
+    assert!(errors.iter().any(|error| error.as_deref() == Some("sudo: 1 incorrect password attempt (***)")));
+    assert!([containers.error_code, images.error_code].iter().any(|code| code.as_deref() == Some("dockerSudoRequired")));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn docker_ops_three_stage_sudo_fallback_and_podman_and_nerdctl() {
     let calls = Arc::new(RwLock::new(Vec::<(String, Option<String>)>::new()));
     let calls_c = calls.clone();
@@ -296,7 +329,7 @@ async fn docker_ops_three_stage_sudo_fallback_and_podman_and_nerdctl() {
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0].0, "docker ps -a --format '{{json .}}'");
     assert_eq!(recorded[0].1, None);
-    assert_eq!(recorded[1].0, "sudo docker ps -a --format '{{json .}}'");
+    assert_eq!(recorded[1].0, "env LC_ALL=C sudo -n docker ps -a --format '{{json .}}'");
     assert_eq!(recorded[1].1, None);
     assert_eq!(
         recorded[2].0,
@@ -995,7 +1028,11 @@ async fn live_transport_receives_stdin_for_docker_and_systemd_sudo_fallback() {
             if command.contains("docker ps") {
                 return Ok(ExecOutput {
                     stdout: String::new(),
-                    stderr: "permission denied while trying to connect to /var/run/docker.sock".into(),
+                    stderr: if command.contains("sudo -n") {
+                        "sudo: a password is required".into()
+                    } else {
+                        "permission denied while trying to connect to /var/run/docker.sock".into()
+                    },
                     exit_code: 1,
                 });
             }

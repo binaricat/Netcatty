@@ -521,6 +521,7 @@ pub struct SystemManagerPanelState {
     pub workspace_host: Option<SystemWorkspaceHost>,
     pub overview_has_session: bool,
     pub local_session: bool,
+    pub ssh_session: bool,
     pub host_os: Option<String>,
     pub detected_container_sources: Vec<DockerRuntimeKind>,
     pub kube_contexts: Vec<String>,
@@ -551,6 +552,8 @@ pub struct SystemManagerPanelState {
     pub stopping_ports: std::collections::HashSet<String>,
     pub starting_ports: std::collections::HashSet<String>,
     pub docker_error: Option<String>,
+    pub docker_sudo_required: bool,
+    pub images_sudo_required: bool,
     pub images_error: Option<String>,
     pub kube_error: Option<String>,
     pub ports_error: Option<String>,
@@ -628,6 +631,7 @@ impl Default for SystemManagerPanelState {
             workspace_host: None,
             overview_has_session: false,
             local_session: false,
+            ssh_session: false,
             host_os: None,
             detected_container_sources: Vec::new(),
             kube_contexts: Vec::new(),
@@ -658,6 +662,8 @@ impl Default for SystemManagerPanelState {
             stopping_ports: Default::default(),
             starting_ports: Default::default(),
             docker_error: None,
+            docker_sudo_required: false,
+            images_sudo_required: false,
             images_error: None,
             kube_error: None,
             ports_error: None,
@@ -670,4 +676,3 @@ impl Default for SystemManagerPanelState {
 // ---------------------------------------------------------------------------
 // Tool 8: Notes Quick Panel
 // ---------------------------------------------------------------------------
-

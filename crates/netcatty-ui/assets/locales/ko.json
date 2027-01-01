@@ -4369,6 +4369,7 @@
   "systemManager.docker.kill": "강제 종료",
   "systemManager.docker.logs": "로그",
   "systemManager.docker.meta": "컨테이너 {{count}}개",
+  "systemManager.docker.sudo": "Docker 데이터를 읽으려면 sudo 비밀번호를 입력하세요. 현재 SSH 연결에서 새로 고칠 때만 메모리에 보관합니다.",
   "systemManager.docker.pause": "일시 중지",
   "systemManager.docker.prune": "정리",
   "systemManager.docker.pruneAll": "모두 정리",

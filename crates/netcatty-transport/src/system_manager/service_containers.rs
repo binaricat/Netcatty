@@ -18,20 +18,40 @@ impl DefaultSystemManagerService {
         }
 
         if is_runtime_socket_permission_error(runtime, &result) {
-            let sudo_password = self
-                .get_session_meta(session_id)
-                .and_then(|m| m.sudo_password().map(ToString::to_string));
-
+            let probe = if runtime == ContainerRuntime::Docker {
+                format!("env LC_ALL=C sudo -n {cmd}")
+            } else {
+                format!("sudo {cmd}")
+            };
             let nopasswd = self
                 .exec_on_session(
                     session_id,
-                    &format!("sudo {cmd}"),
+                    &probe,
                     timeout_ms,
                     SessionExecOptions::default(),
                 )
                 .await;
             if nopasswd.is_successful_command() {
                 return nopasswd;
+            }
+            // The command queue serializes exec, not credential lookup. A second
+            // table must wait for a pending password attempt before reading it.
+            let _auth = if runtime == ContainerRuntime::Docker {
+                if !nopasswd.stderr.lines().any(|line| line.trim() == "sudo: a password is required") {
+                    return user_facing_runtime_failure(runtime, &nopasswd, "sudo docker failed");
+                }
+                Some(self.docker_auth.lock().await)
+            } else {
+                None
+            };
+            let sudo_password = self
+                .get_session_meta(session_id)
+                .and_then(|m| m.sudo_password().map(ToString::to_string));
+            if runtime == ContainerRuntime::Docker && sudo_password.is_none() {
+                return BridgeExecResult {
+                    error_code: Some("dockerSudoRequired".into()),
+                    ..BridgeExecResult::err("sudo: a password is required")
+                };
             }
             let mut last_sudo = nopasswd;
 
@@ -49,6 +69,16 @@ impl DefaultSystemManagerService {
                     .await;
                 if with_pw.is_successful_command() {
                     return with_pw;
+                }
+                if runtime == ContainerRuntime::Docker {
+                    // A failed password must never be replayed by background polling.
+                    if let Some(meta) = self.session_meta.write().get_mut(session_id) {
+                        meta.system_manager_sudo_password = None;
+                    }
+                    let message = with_pw.command_error("sudo docker failed");
+                    let reason = message.lines().filter(|line| !line.starts_with("Could not chdir to home directory "))
+                        .collect::<Vec<_>>().join("\n");
+                    return BridgeExecResult::err(reason.replace(&pw, "***"));
                 }
                 last_sudo = with_pw;
             }

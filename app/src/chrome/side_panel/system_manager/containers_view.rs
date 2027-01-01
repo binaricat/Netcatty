@@ -87,7 +87,43 @@ pub(super) fn render_docker_tab(
             );
         }
     }
+    let needs_sudo = match state.docker_sub_tab {
+        DockerSubTab::Containers => state.docker_sudo_required,
+        DockerSubTab::Images => state.images_sudo_required,
+    };
     let body = match state.docker_runtime {
+        DockerRuntimeKind::Docker if needs_sudo && state.ssh_session && state.source_attempt.is_some() => {
+            use gpui_kit::component::input::InputState;
+            use netcatty_ui::prelude::{NcButton, NcButtonSize, NcButtonVariant};
+            let attempt = state.source_attempt.unwrap();
+            let ui = to_ui_tokens(tokens);
+            let input = window.use_keyed_state(
+                SharedString::from(format!("docker-sudo-{attempt}")), cx,
+                |w, cx| InputState::new(w, cx).masked(true),
+            );
+            let cancel = input.clone();
+            let submit = dispatch.clone();
+            div().flex_1().flex().flex_col().justify_center().gap(px(10.)).px(px(24.))
+                .text_size(px(13.)).text_color(tokens.foreground)
+                .child(messages.text("systemManager.docker.sudo"))
+                .child(NcInput::new(&input, &ui).aria_label("sudo").height(px(34.)))
+                .child(div().flex().justify_end().gap(px(8.))
+                    .child(NcButton::new("docker-sudo-cancel", &ui)
+                        .size(NcButtonSize::Sm).variant(NcButtonVariant::Outline)
+                        .label(messages.text("common.cancel"))
+                        .on_click(move |_, w, cx| {
+                            cancel.update(cx, |field, cx| field.set_value("", w, cx));
+                            w.blur(cx);
+                        }))
+                    .child(NcButton::new("docker-sudo-submit", &ui)
+                        .size(NcButtonSize::Sm).disabled(state.list_refreshing)
+                        .label(messages.text("common.continue"))
+                        .on_click(move |_, w, cx| {
+                            submit(SidePanelAction::SystemDockerAuthorize(attempt, input.clone()), w, cx);
+                            input.update(cx, |field, cx| field.set_value("", w, cx));
+                        })))
+                .into_any_element()
+        }
         DockerRuntimeKind::Kubernetes => render_kubernetes_pods_body(
             tokens,
             state,
@@ -443,7 +479,7 @@ pub(super) fn render_docker_containers_body(
                 .border_color(tokens.border.alpha(0.3))
                 .child(filter_seg),
         )
-        .child(panel_meta_bar(
+        .when(state.docker_error.is_none(), |el| el.child(panel_meta_bar(
             tokens,
             messages.format(
                 "systemManager.docker.meta",
@@ -451,7 +487,7 @@ pub(super) fn render_docker_containers_body(
             ),
             "",
             MetaBottomPad::Six,
-        ))
+        )))
         .when_some(state.docker_error.clone(), |el, err| {
             el.child(system_error_with_retry(
                 tokens,
@@ -564,7 +600,7 @@ pub(super) fn render_docker_images_body(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(panel_meta_bar(
+        .when(state.images_error.is_none(), |el| el.child(panel_meta_bar(
             tokens,
             messages.format(
                 "systemManager.docker.imagesMeta",
@@ -572,7 +608,7 @@ pub(super) fn render_docker_images_body(
             ),
             "",
             MetaBottomPad::Six,
-        ))
+        )))
         .when_some(state.images_error.clone(), |el, err| {
             el.child(system_error_with_retry(
                 tokens,
@@ -716,4 +752,3 @@ pub(super) fn render_kubernetes_pods_body(
 // ---------------------------------------------------------------------------
 // 7. GPU Tab (`GpuManagerTab.tsx` + `GpuVendorBadge.tsx`)
 // ---------------------------------------------------------------------------
-

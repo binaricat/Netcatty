@@ -231,8 +231,11 @@ pub fn resolve_docker_stats_target(
     Some((attempt, state.docker_runtime, container.id.clone()))
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SystemPollGlobal {
+    // A dedicated read service pins the transport. Never lend Docker credentials to
+    // systemctl, mutations, or a later connection reusing the same terminal ID.
+    pub docker_reads: Option<(uuid::Uuid, std::sync::Arc<netcatty_transport::system_manager::DefaultSystemManagerService>)>,
     pub generation: u64,
     pub inspect_generation: u64,
     pub overview_prime: tokio_util::sync::CancellationToken,
@@ -249,6 +252,14 @@ pub struct SystemPollGlobal {
 impl Global for SystemPollGlobal {}
 
 impl SystemPollGlobal {
+    pub fn docker_reader(&self, attempt: uuid::Uuid, runtime: DockerRuntimeKind)
+        -> Option<std::sync::Arc<netcatty_transport::system_manager::DefaultSystemManagerService>>
+    {
+        self.docker_reads.as_ref()
+            .filter(|(id, _)| *id == attempt && runtime == DockerRuntimeKind::Docker)
+            .map(|(_, service)| service.clone())
+    }
+
     pub fn cancel_primary(&mut self) {
         self.overview_prime.cancel();
         if let Some(reload) = self.kube_reload.take() {
@@ -343,6 +354,9 @@ impl SystemPollGlobal {
     }
 
     pub fn clear_attempt(&mut self, attempt: uuid::Uuid) {
+        if self.docker_reads.as_ref().is_some_and(|(id, _)| *id == attempt) {
+            self.docker_reads = None;
+        }
         self.failures.retain(|(a, _), _| *a != attempt);
         if self.active.as_ref().is_some_and(|k| k.attempt == attempt) {
             self.cancel_primary();
@@ -362,6 +376,18 @@ mod tests {
     use super::*;
     use crate::chrome::side_panel::state::DockerContainerRow;
     use netcatty_transport::system_manager::ExtendedSystemCapabilities;
+
+    #[test]
+    fn docker_authorization_is_scoped_to_one_connection_and_engine() {
+        let mut poll = SystemPollGlobal::default();
+        let attempt = uuid::Uuid::new_v4();
+        poll.docker_reads = Some((attempt, Default::default()));
+        assert!(poll.docker_reader(attempt, DockerRuntimeKind::Docker).is_some());
+        assert!(poll.docker_reader(attempt, DockerRuntimeKind::Podman).is_none());
+        assert!(poll.docker_reader(uuid::Uuid::new_v4(), DockerRuntimeKind::Docker).is_none());
+        poll.clear_attempt(attempt);
+        assert!(poll.docker_reader(attempt, DockerRuntimeKind::Docker).is_none());
+    }
 
     #[test]
     fn full_refresh_supersedes_in_flight_list_polls_without_stopping_the_next_tick() {

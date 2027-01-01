@@ -4369,6 +4369,7 @@
   "systemManager.docker.kill": "Принудительно завершить",
   "systemManager.docker.logs": "Логи",
   "systemManager.docker.meta": "{{count}} конт.",
+  "systemManager.docker.sudo": "Введите пароль sudo для чтения данных Docker. Он хранится только в памяти для обновления данных в этом SSH-соединении.",
   "systemManager.docker.pause": "Пауза",
   "systemManager.docker.prune": "Очистить",
   "systemManager.docker.pruneAll": "Очистить всё",

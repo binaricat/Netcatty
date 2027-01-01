@@ -4369,6 +4369,7 @@
   "systemManager.docker.kill": "Kill",
   "systemManager.docker.logs": "Logs",
   "systemManager.docker.meta": "{{count}} container(s)",
+  "systemManager.docker.sudo": "Enter your sudo password to read Docker data on this SSH connection. It stays in memory for refreshes only.",
   "systemManager.docker.pause": "Pause",
   "systemManager.docker.prune": "Prune",
   "systemManager.docker.pruneAll": "Prune all",
