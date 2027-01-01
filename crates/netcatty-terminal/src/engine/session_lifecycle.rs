@@ -374,6 +374,10 @@ impl TerminalSessionEntity {
         self.connection_attempt = self.connection_attempt.wrapping_add(1);
         self.reset_attempt_feedback();
         sink.set_text_encoding(&self.encoding);
+        // The view may already match the retained grid and never send a resize
+        // after reconnecting. Seed the replacement transport with that grid.
+        let (cols, rows) = self.engine.dimensions();
+        sink.resize(cols as u16, rows as u16);
         self.sink = sink;
         if let Some(prompt) = self.zmodem_overwrite.take() {
             (prompt.respond)(ZmodemOverwriteAction::Cancel, false);
