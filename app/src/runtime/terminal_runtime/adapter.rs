@@ -18,7 +18,7 @@ pub struct LiveTerminalAdapter {
     pub(super) compose_source: Arc<compose_context::SessionContextSource>,
     pub(super) write_tx: async_channel::Sender<AdapterCommand>,
     pub(super) closed: Arc<AtomicBool>,
-    pub(super) last_dims: Mutex<(u16, u16)>,
+    resize_tx: tokio::sync::watch::Sender<(u16, u16)>,
     pub(super) serial_input: Option<SerialInput>,
     pub(super) telnet_local_echo: Option<Arc<AtomicBool>>,
     pub(super) input_write_policy: InputWritePolicy,
@@ -58,6 +58,7 @@ impl LiveTerminalAdapter {
         input_write_policy: InputWritePolicy,
     ) -> Arc<Self> {
         let (write_tx, write_rx) = async_channel::bounded::<AdapterCommand>(512);
+        let (resize_tx, mut resize_rx) = tokio::sync::watch::channel((80, 24));
         let transport: Arc<RwLock<Option<Arc<dyn TerminalTransport>>>> =
             Arc::new(RwLock::new(None));
         let ssh_connection: Arc<RwLock<Option<Arc<SshClientConnection>>>> =
@@ -74,7 +75,27 @@ impl LiveTerminalAdapter {
         let writer_version = Arc::clone(&input_version);
         let local_echo_ui = serial_input.as_ref().map(|input| input.ui.clone()).or(local_echo_ui);
         tokio.spawn(async move {
-            while let Ok(cmd) = write_rx.recv().await {
+            loop {
+                let cmd = tokio::select! {
+                    biased;
+                    changed = resize_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let (cols, rows) = *resize_rx.borrow_and_update();
+                        let current = transport_bg.read().clone();
+                        if !closed_bg.load(Ordering::Acquire) {
+                            if let Some(t) = current {
+                                let _ = t.resize(cols, rows).await;
+                            }
+                        }
+                        continue;
+                    }
+                    cmd = write_rx.recv() => {
+                        let Ok(cmd) = cmd else { break };
+                        cmd
+                    }
+                };
                 if closed_bg.load(Ordering::Acquire) {
                     break;
                 }
@@ -146,9 +167,6 @@ impl LiveTerminalAdapter {
                             && context_bg.can_write(revision) && t.write(log.encode_input(bytes)).await.is_ok();
                         let _ = result.try_send(wrote);
                     }
-                    AdapterCommand::Resize { cols, rows } => {
-                        let _ = t.resize(cols, rows).await;
-                    }
                 }
             }
         });
@@ -169,7 +187,7 @@ impl LiveTerminalAdapter {
             script_recording_paused: AtomicBool::new(false),
             write_tx,
             closed,
-            last_dims: Mutex::new((80, 24)),
+            resize_tx,
             session_id,
             on_input_bytes,
         })
@@ -319,11 +337,9 @@ impl LiveTerminalAdapter {
             }
             *current = Some(Arc::clone(&next));
         }
-        let (cols, rows) = *self.last_dims.lock();
-        let handle = self.tokio.clone();
-        handle.spawn(async move {
-            let _ = next.resize(cols, rows).await;
-        });
+        // Let the writer send the latest size to the new transport. A separate
+        // attach-time resize can finish after a newer layout resize.
+        self.resize_tx.send_modify(|_| {});
     }
 
     /// Record the underlying `SshClientConnection` so SFTP, Port Forwarding, and System Manager
@@ -591,13 +607,8 @@ impl TerminalByteSink for LiveTerminalAdapter {
     }
 
     fn resize(&self, cols: u16, rows: u16) {
-        *self.last_dims.lock() = (cols, rows);
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        let _ = self
-            .write_tx
-            .try_send(AdapterCommand::Resize { cols, rows });
+        // Retain the final layout even while the input queue is full.
+        self.resize_tx.send_replace((cols, rows));
     }
 
     fn close(&self) {
