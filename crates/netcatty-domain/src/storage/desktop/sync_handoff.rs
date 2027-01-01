@@ -468,12 +468,17 @@ fn preferences(db: &Db) -> Value {
 }
 
 fn same_webdav_connection(row: &Value, next: &Value) -> bool {
+    let old = &row["config"];
+    let new = &next["config"];
+    // Token connections may omit the empty username emitted by the form.
+    let unnamed = |v: &Value| v.is_null() || v == "";
     row["account"] == next["account"]
         && row["resourceId"] == next["resourceId"]
-        && (row["config"]["allowInsecure"] == true) == (next["config"]["allowInsecure"] == true)
-        && ["endpoint", "authType", "username"]
-            .into_iter()
-            .all(|field| row["config"][field] == next["config"][field])
+        && (old["allowInsecure"] == true) == (new["allowInsecure"] == true)
+        && old["endpoint"] == new["endpoint"]
+        && old["authType"] == new["authType"]
+        && (old["username"] == new["username"]
+            || (old["authType"] == "token" && unnamed(&old["username"]) && unnamed(&new["username"])))
 }
 
 // Electron saves the row before resetting `syncing` to `connected`. Its
@@ -639,6 +644,11 @@ mod tests {
             json!({"endpoint":draft["endpoint"],"authType":"token","token":"enc:v1:YWJj"});
         row["account"]["name"] = json!("example.invalid:8443");
         assert_eq!(webdav_field(&row, &row["config"]).unwrap(), Some("YWJj"));
+        let mut active = row.clone();
+        active["config"]["username"] = "".into();
+        assert!(same_webdav_connection(&row, &active));
+        active["config"]["username"] = "alice".into();
+        assert!(!same_webdav_connection(&row, &active));
         row["config"]["token"] = json!("plaintext");
         assert!(webdav_field(&row, &row["config"]).unwrap().is_none());
     }
