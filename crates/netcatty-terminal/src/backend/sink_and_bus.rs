@@ -475,11 +475,13 @@ impl BroadcastBus {
         }).collect()
     }
 
-    pub(crate) fn begin_paced_targets(&self, origin: &str, sensitive: bool, bypass: bool) -> Vec<PacedInputTarget> {
-        self.input_targets(origin, sensitive, bypass).into_iter().map(|(id, sink, _)| {
-            let version = sink.advance_input_version();
-            PacedInputTarget { id, sink, version }
-        }).collect()
+    pub(crate) fn begin_paced_targets(&self, origin: &str, sensitive: bool, bypass: bool, approved: Option<&[String]>) -> Vec<PacedInputTarget> {
+        self.input_targets(origin, sensitive, bypass).into_iter()
+            .filter(|(id, _, _)| approved.is_none_or(|ids| ids.contains(id)))
+            .map(|(id, sink, _)| {
+                let version = sink.advance_input_version();
+                PacedInputTarget { id, sink, version }
+            }).collect()
     }
 
     pub(crate) fn send_paced_to_targets(&self, targets: &mut Vec<PacedInputTarget>, origin: &str, bytes: &Bytes, sensitive: bool, bypass: bool, automated: bool) {

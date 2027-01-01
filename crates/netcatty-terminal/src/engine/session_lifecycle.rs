@@ -297,6 +297,7 @@ impl TerminalSessionEntity {
             on_osc7337: None,
             on_osc_notification: None,
             broadcast: None,
+            broadcast_suffix: None,
             compose_group: None,
             workspace_compose: false,
             external_mcp_owned: false,
@@ -389,6 +390,7 @@ impl TerminalSessionEntity {
         self.local_cwd_probe.skip_initial = false;
         self.compose.pending_shell_input = 0;
         self.pending_path_draft = None;
+        self.broadcast_suffix = None;
         self.compose.wait_for_output = None;
         if let Some(group) = &self.compose_group {
             self.register_broadcast_peer(group);
