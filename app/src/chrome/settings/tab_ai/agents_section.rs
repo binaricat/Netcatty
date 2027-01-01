@@ -41,9 +41,15 @@ pub(super) fn restore_agent_probe(
         return false;
     };
     let path = std::path::Path::new(&cached.command);
+    let manual_approval_stale = !agent.custom_path().is_empty()
+        && netcatty_domain::FileVaultStore::desktop_profile_attached(runtime.root_dir())
+        && agent.source.as_ref().is_none_or(|row| {
+            netcatty_domain::FileVaultStore::verified_desktop_agent_version(runtime.root_dir(), row).is_none()
+        });
     if cached.custom != agent.custom_path()
         || cached.command != agent.cli_path
         || (cli_status_found(&cached.status) && (!path.is_absolute() || !path.is_file()))
+        || manual_approval_stale
     {
         cx.global_mut::<SettingsAgentProbes>().0.remove(&cache_key);
         return false;
