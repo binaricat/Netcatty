@@ -430,9 +430,14 @@ impl NetcattyShell {
             }
             SidePanelAction::AiSendPromptChip(prompt) => {
                 let screen = self.workspace_controller.screen_snapshot_for_workspace(&self.active_tab_id, 80, cx);
-                let host = self.active_work_tab().map(|t| t.title.as_str()).unwrap_or_default();
-                crate::chrome::side_panel::ai_chat::submit_chat_prompt(self.input_owner,
-                    prompt, &self.side_panel_state.ai, host, screen.as_deref(), cx);
+                let host = self.active_work_tab().map(|t| t.title.clone()).unwrap_or_default();
+                let owner = self.input_owner;
+                let state = self.side_panel_state.ai.clone();
+                let prompt = prompt.clone();
+                // Binding a turn reads the shell. Release this update first, retaining the clicked tab.
+                cx.defer(move |cx| crate::chrome::side_panel::ai_chat::submit_chat_prompt(
+                    owner, &prompt, &state, &host, screen.as_deref(), cx,
+                ));
                 return;
             }
             _ => {}

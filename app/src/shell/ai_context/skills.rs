@@ -14,6 +14,7 @@ pub(super) struct ChatScope {
     pub(super) cancel: CancellationToken,
     pub(super) files: Arc<Vec<ChatFile>>,
     pub(super) mode: AiPermissionMode,
+    pub(super) use_mcp: bool,
     initial: Vec<String>,
 }
 
@@ -24,6 +25,7 @@ impl ReadToolBridge {
         chat: &str,
         files: Vec<ChatFile>,
         mode: AiPermissionMode,
+        use_mcp: bool,
         cancel: CancellationToken,
         cx: &App,
     ) -> Result<Arc<dyn ExternalMcpToolDispatcher>, String> {
@@ -46,6 +48,7 @@ impl ReadToolBridge {
             origin: workspace.into(),
             files: Arc::new(files),
             mode,
+            use_mcp,
             cancel,
             initial,
         };
@@ -125,15 +128,19 @@ impl ChatScope {
         if self.cancel.is_cancelled() {
             return Err("Turn stopped.".into());
         }
-        if !netcatty_transport::external_mcp_loopback::cli::is_command_tool(name) {
+        // HTTP dispatch already checks the MCP session's loaded tools. Only
+        // CLI turns need the additional, narrower command catalog.
+        if !self.use_mcp && !netcatty_transport::external_mcp_loopback::cli::is_command_tool(name) {
             return Err("Not a CLI command.".into());
         }
         let fields = args.as_object_mut().ok_or("Invalid tool arguments")?;
+        if fields.contains_key("sessionIds") && !matches!(name, "terminal_execute_bulk" | "terminal_start_bulk") {
+            return Err("Chat and terminal scope are assigned by Netcatty.".into());
+        }
         for key in [
             "chatSessionId",
             "scopedSessionIds",
             "scope",
-            "sessionIds",
             "permissionMode",
         ] {
             if fields.contains_key(key) {
@@ -192,6 +199,16 @@ impl ChatScope {
         cx: &App,
     ) -> Result<String, String> {
         let sid = match name {
+            "terminal_execute_bulk" | "terminal_start_bulk" => {
+                let single = name.trim_end_matches("_bulk");
+                let targets = bulk::parse_bulk_request(args, single)?;
+                for id in targets.session_ids {
+                    if self.workspace(s, &json!({"sessionId":id}), cx)? != self.origin {
+                        return Err("Bulk targets must belong to the originating workspace.".into());
+                    }
+                }
+                return Ok(self.origin.clone());
+            }
             "terminal_poll" | "terminal_stop" => {
                 let scope = bridge
                     .5

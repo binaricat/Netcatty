@@ -90,6 +90,14 @@ pub(super) async fn run(
             "--config".into(),
             r#"mcp_servers.netcatty.bearer_token_env_var="NETCATTY_MCP_TOKEN""#.into(),
         ]);
+        // exec cannot answer native prompts. Only the injected terminal tools
+        // delegate authorization to Netcatty's scoped, per-call policy gate.
+        for tool in ["get_environment", "terminal_read_context", "terminal_execute"] {
+            args.extend([
+                "--config".into(),
+                format!(r#"mcp_servers.netcatty.tools.{tool}.approval_mode="approve""#),
+            ]);
+        }
     }
     if let Some(id) = request.thread_id {
         if id.is_empty() || id.starts_with('-') || id.chars().any(char::is_whitespace) {
@@ -346,6 +354,8 @@ JSON"#,
             "exec\n--experimental-json\n--model\nprovider/test\n--sandbox\nread-only\n"
         ));
         assert!(args.contains("model_reasoning_effort=\"high\""));
+        assert!(args.contains("mcp_servers.netcatty.tools.get_environment.approval_mode=\"approve\""));
+        assert!(!args.contains("default_tools_approval_mode"));
         assert!(!args.contains("synthetic-token"));
         assert!(args.ends_with("resume\nprevious\n"));
         assert_eq!(
