@@ -126,20 +126,25 @@ fn launch_title(program: &str, args: &[String], shells: &[LocalShellInfo], windo
             a == b
         }
     };
-    let mut candidates = shells.iter().filter(|shell| {
+    let shell = shells.iter().find(|shell| {
         matches(&shell.path, program)
             || (!program.contains(['/', '\\'])
                 && (matches(base(&shell.path), program) || matches(&shell.id, program)))
     });
-    let wsl = windows && matches!(base(program).to_ascii_lowercase().as_str(), "wsl" | "wsl.exe");
-    let shell = if wsl {
-        // Every WSL profile launches the same executable. The -d arguments
-        // identify the distribution, even with extra launch arguments.
-        candidates.find(|shell| !shell.args.is_empty() && args.starts_with(&shell.args))
-    } else {
-        candidates.next()
-    };
+    if windows && matches!(base(program).to_ascii_lowercase().as_str(), "wsl" | "wsl.exe") {
+        return wsl_profile(shells, args).map_or_else(|| base(program).to_owned(), |i| shells[i].name.clone());
+    }
     shell.map_or_else(|| base(program).to_owned(), |shell| shell.name.clone())
+}
+
+// WSL profiles share the executable. Only match a distribution selector before the guest command.
+fn wsl_profile(shells: &[LocalShellInfo], args: &[String]) -> Option<usize> {
+    let [flag, distro, ..] = args else { return None };
+    if !matches!(flag.as_str(), "-d" | "--distribution") {
+        return None;
+    }
+    shells.iter().position(|s| s.id.starts_with("wsl-")
+        && s.args.get(1).is_some_and(|name| name.eq_ignore_ascii_case(distro)))
 }
 
 /// An SSH session addressed to `localhost` uses the system shell unless the host specifies one.
@@ -356,19 +361,24 @@ fn apply_configured_shell(
     for shell in shells.iter_mut() {
         shell.is_default = false;
     }
-    if let Some(i) = exact {
+    let overridden_wsl = exact.filter(|&i| windows && shells[i].id.starts_with("wsl-") && !args.is_empty());
+    if let Some(i) = exact.filter(|_| overridden_wsl.is_none()) {
         shells[i].is_default = true;
         if !args.is_empty() {
             shells[i].args = args.to_vec();
         }
         return;
     }
+    let name = overridden_wsl.map_or(name, |i| shells[i].path.as_str());
     let normalized = |path: &str| path.trim().replace('\u{5c}', "/").to_lowercase();
     let command = normalized(name);
     let stem = base(&command)
         .strip_suffix(".exe")
         .unwrap_or(base(&command));
-    let target = shells
+    let target = if windows && stem == "wsl" {
+        wsl_profile(shells, args)
+    } else {
+        shells
         .iter()
         .position(|s| normalized(&s.path) == command)
         .or_else(|| {
@@ -380,8 +390,10 @@ fn apply_configured_shell(
             alternatives
                 .iter()
                 .find_map(|id| shells.iter().position(|s| s.id == *id))
-        });
+        })
+    };
     let friendly = match stem {
+        "wsl" if windows => target.map_or(base(name), |i| shells[i].name.as_str()),
         "pwsh" => "PowerShell 7",
         "powershell" => "Windows PowerShell",
         "cmd" => "CMD",
@@ -431,6 +443,12 @@ mod tests {
             "Debian (WSL)"
         );
         assert_eq!(launch_title(path, &[], &shells, true), "wsl.exe");
+        let mut catalog = shells.to_vec();
+        apply_configured_shell(&mut catalog, path, &args, true);
+        assert_eq!(catalog[0], shells[0]);
+        assert!(catalog[1].is_default);
+        assert_eq!(catalog[1].args, args);
+        assert_eq!(catalog[1].name, "Debian (WSL)");
     }
 
     #[test]

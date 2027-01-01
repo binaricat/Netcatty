@@ -122,6 +122,7 @@ fn workspace_broadcast_move_and_detach_update_both_groups_without_rearming_globa
             Some(true)
         );
         assert_eq!(tabs.global_broadcast().scope(), BroadcastScope::Off);
+        assert_eq!(group.scope(), BroadcastScope::Off);
         assert!(!group.compose_target());
         tabs.set_broadcast_scope("one", BroadcastScope::Workspace, cx);
         assert!(group.compose_target());
@@ -183,9 +184,16 @@ fn replacing_workspace_panes_requires_rearming_broadcast() {
         assert_eq!(group.scope(), BroadcastScope::Workspace);
         assert!(tabs.close_pane("one", "sess-two", cx));
         assert_eq!(group.scope(), BroadcastScope::Off);
+        assert!(!group.compose_target());
+        // Compose All can be enabled independently on a single-pane workspace.
+        group.set_compose_target(true);
         move_into_workspace(&mut tabs, "replacement", cx);
         assert_eq!(group.scope(), BroadcastScope::Off);
         assert!(!group.compose_target());
+        tabs.sessions.get_session("sess-one").unwrap().update(cx, |s, cx| {
+            s.compose.draft = "local".into();
+            s.submit_compose(cx);
+        });
         assert_eq!(group.fan_out_bytes("sess-one", &"private".into()), 0);
         assert_eq!(replacement.written_utf8(), "");
     });

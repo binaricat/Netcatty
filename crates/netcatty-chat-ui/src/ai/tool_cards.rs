@@ -772,7 +772,8 @@ pub fn ai_tool_call_card_with_options(
         .flex()
         .flex_col()
         .when(is_pending, |card| {
-            card.focusable().tab_index(0).on_key_down(move |ev, window, cx| {
+            // Standalone cards must contribute the full action row to the transcript's scroll range.
+            card.flex_shrink_0().focusable().tab_index(0).on_key_down(move |ev, window, cx| {
                 if ev.keystroke.key == "enter" {
                     if let Some(cb) = &key_approve {
                         cx.stop_propagation();

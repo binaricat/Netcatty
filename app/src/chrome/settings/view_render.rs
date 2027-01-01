@@ -89,6 +89,7 @@ impl Render for SettingsWindowView {
                 tab_ai::schedule_agent_probes(self, cx);
             }
         } else {
+            self.ai_agent_probe_seen = 0;
             self.agent_dialog = None;
             self.cursor_form = None;
         }

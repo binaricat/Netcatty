@@ -23,7 +23,7 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum WorkspaceTarget {
     Local,
-    Shell(String),
+    Shell(usize),
     Host(String),
 }
 
@@ -86,9 +86,10 @@ impl EventEmitter<WorkspaceAddEvent> for WorkspaceAddPicker {}
 
 impl WorkspaceAddPicker {
     pub(crate) fn selected_shells(&self, targets: &[WorkspaceTarget]) -> Vec<LocalShellInfo> {
-        self.shells.iter().filter(|shell| {
-            targets.iter().any(|target| matches!(target, WorkspaceTarget::Shell(id) if id == &shell.id))
-        }).cloned().collect()
+        targets.iter().filter_map(|target| match target {
+            WorkspaceTarget::Shell(i) => Some(self.shells[*i].clone()),
+            _ => None,
+        }).collect()
     }
 
     pub(crate) fn workspace_name(&self, cx: &App) -> Option<String> {
@@ -165,10 +166,8 @@ impl WorkspaceAddPicker {
         let shells = quick_switcher_shell_matches(term, &self.shells);
         if !shells.is_empty() {
             self.rows.push(Row::Heading("Local Shells"));
-            let indexes: std::collections::HashMap<_, _> = self.shells.iter().enumerate()
-                .map(|(index, shell)| (shell.id.as_str(), index)).collect();
-            for shell in shells {
-                push_item(&mut self.rows, &mut self.item_rows, Item::Shell(indexes[shell.id.as_str()]));
+            for index in shells {
+                push_item(&mut self.rows, &mut self.item_rows, Item::Shell(index));
             }
         } else if self.shells.is_empty() && "local terminal localhost".contains(&term.to_lowercase()) {
             self.rows.push(Row::Heading("Local Shells"));
@@ -187,7 +186,7 @@ impl WorkspaceAddPicker {
     fn target(&self, item: Item) -> WorkspaceTarget {
         match item {
             Item::Local => WorkspaceTarget::Local,
-            Item::Shell(i) => WorkspaceTarget::Shell(self.shells[i].id.clone()),
+            Item::Shell(i) => WorkspaceTarget::Shell(i),
             Item::Host(i) => WorkspaceTarget::Host(self.hosts[i].id.clone()),
         }
     }
@@ -223,7 +222,7 @@ impl WorkspaceAddPicker {
             return;
         }
         let ordered = std::iter::once(WorkspaceTarget::Local)
-            .chain(self.shells.iter().map(|shell| WorkspaceTarget::Shell(shell.id.clone())))
+            .chain((0..self.shells.len()).map(WorkspaceTarget::Shell))
             .chain(
                 self.hosts
                     .iter()
@@ -335,10 +334,9 @@ impl WorkspaceAddPicker {
                     _ => None,
                 };
                 (
-                    if let Some(shell) = shell.filter(|shell| !shell.is_default) {
-                        format!("workspace-add-shell-{}", shell.id)
-                    } else {
-                        "workspace-add-local".to_owned()
+                    match local {
+                        Item::Shell(i) if !self.shells[i].is_default => format!("workspace-add-shell-{i}"),
+                        _ => "workspace-add-local".to_owned(),
                     },
                     shell.map_or_else(|| "Local Terminal".to_owned(), |shell| shell.name.clone()),
                     shell.map(|shell| shell.path.clone()),
@@ -864,10 +862,10 @@ mod tests {
             });
         });
         render(&mut ui);
-        assert!(ui.debug_bounds("workspace-add-shell-pwsh").is_some());
+        assert!(ui.debug_bounds("workspace-add-shell-0").is_some());
         assert_eq!(
             events.borrow().as_slice(),
-            &[WorkspaceAddEvent::Add(vec![WorkspaceTarget::Shell("pwsh".into())])]
+            &[WorkspaceAddEvent::Add(vec![WorkspaceTarget::Shell(0)])]
         );
     }
 }

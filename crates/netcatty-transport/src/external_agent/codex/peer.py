@@ -114,6 +114,26 @@ def run():
         return
     if mode == "retry":
         notify("error", error={"message": "fixture issue"}, willRetry=True)
+    if mode == "steer":
+        last_id = begin["id"]
+        for text in ("rejected correction", "accepted correction"):
+            steer = receive()
+            assert steer["method"] == "turn/steer"
+            assert steer["id"] > last_id
+            assert steer["params"] == {
+                "threadId": thread, "expectedTurnId": turn,
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+            }
+            last_id = steer["id"]
+            if text == "rejected correction":
+                send(id=last_id, error={"code": -32602, "message": "unavailable"})
+            else:
+                send(id="approval-before-steer", method="item/commandExecution/requestApproval",
+                     params={"threadId": thread, "turnId": turn})
+                send(id=999, result={"turnId": turn})
+                send(id=last_id, result={"turnId": turn})
+                approval = receive()
+                assert approval == {"id": "approval-before-steer", "result": {"decision": "decline"}}
     if mode == "requests":
         for index, method in enumerate(("item/commandExecution/requestApproval",
                 "item/fileChange/requestApproval", "item/permissions/requestApproval",

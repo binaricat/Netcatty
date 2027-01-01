@@ -244,7 +244,7 @@ pub fn quick_switcher_catalog(
         items.extend(quick_connect);
     }
     if !shell_rows.is_empty() {
-        items.extend(shell_rows.into_iter().map(|shell| QuickSwitcherItem::Shell(shell.clone())));
+        items.extend(shell_rows.into_iter().map(|i| QuickSwitcherItem::Shell(shells[i].clone())));
     } else if trimmed.is_empty() {
         items.push(QuickSwitcherItem::OpenLocal);
     }
@@ -300,14 +300,15 @@ pub(crate) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]
     matches.into_iter().map(|(_, host)| host).collect()
 }
 
-pub(crate) fn quick_switcher_shell_matches<'a>(
+pub(crate) fn quick_switcher_shell_matches(
     term: &str,
-    shells: &'a [netcatty_transport::LocalShellInfo],
-) -> Vec<&'a netcatty_transport::LocalShellInfo> {
-    let mut matches: Vec<_> = shells.iter()
-        .filter(|shell| matches_search_query(term, &[&shell.name, &shell.id, &shell.path]))
+    shells: &[netcatty_transport::LocalShellInfo],
+) -> Vec<usize> {
+    let mut matches: Vec<_> = shells.iter().enumerate()
+        .filter(|(_, shell)| matches_search_query(term, &[&shell.name, &shell.id, &shell.path]))
+        .map(|(i, _)| i)
         .collect();
-    matches.sort_by_key(|shell| !shell.is_default);
+    matches.sort_by_key(|&i| !shells[i].is_default);
     matches
 }
 
@@ -671,4 +672,3 @@ pub fn render_quick_switcher<V: 'static>(
         on_backdrop(v, OverlayAction::CloseAll, w, cx);
     })).children(menu)).with_priority(Z_DIALOG)
 }
-

@@ -300,6 +300,11 @@ pub(super) fn submit_prompt_or_command(
             rt.coordinator.lock().record_user_goal(&chat_id, &prompt);
             let cancel = CancellationToken::new();
             rt.reply.cancel = Some(cancel.clone());
+            let steering = (launch.kind == ExternalAgentKind::CodexAppServer).then(|| {
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                rt.reply.codex_steer_tx = Some(tx);
+                rx
+            });
             let cli_cancel=cancel.child_token();
             // The sidebar owns its session scope even when the public HTTP server is running.
             let use_mcp = !codebuddy && tool_integration_mode == "mcp";
@@ -376,24 +381,27 @@ pub(super) fn submit_prompt_or_command(
                         let mcp_servers = live_mcp.as_ref().map(|(url, token)| {
                             netcatty_transport::external_agent::build_codex_mcp_servers(url, token)
                         });
-                        netcatty_transport::external_agent::run_managed_codex_turn(
-                            launch.kind,
-                            netcatty_transport::external_agent::CodexRequest {
-                                command: &launch.command,
-                                cwd: &cwd,
-                                prompt: &prompt_owned,
-                                allow_native_questions: launch.allow_native_questions,
-                                permission_mode: perm,
-                                model: model_opt.as_deref(),
-                                thread_id: thread_id.as_deref(),
-                                system_context: bridge_prefix.as_deref(),
-                                mcp_servers,
-                            },
-                            &cancel,
-                            Some(&tx),
-                            Some(&save_thread),
-                        )
-                        .await
+                        use netcatty_transport::external_agent::{
+                            run_managed_codex_turn, run_steerable_codex_turn, CodexRequest,
+                        };
+                        let request = CodexRequest {
+                            command: &launch.command,
+                            cwd: &cwd,
+                            prompt: &prompt_owned,
+                            allow_native_questions: launch.allow_native_questions,
+                            permission_mode: perm,
+                            model: model_opt.as_deref(),
+                            thread_id: thread_id.as_deref(),
+                            system_context: bridge_prefix.as_deref(),
+                            mcp_servers,
+                        };
+                        if let Some(steering) = steering {
+                            run_steerable_codex_turn(request, &cancel, &tx, Some(&save_thread), steering)
+                                .await
+                        } else {
+                            run_managed_codex_turn(launch.kind, request, &cancel, Some(&tx), Some(&save_thread))
+                                .await
+                        }
                     }
                     netcatty_transport::external_agent::ExternalAgentKind::GrokStreaming => {
                         let full_prompt = match bridge_prefix.as_deref() {

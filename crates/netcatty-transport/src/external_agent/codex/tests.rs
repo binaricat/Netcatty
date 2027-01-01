@@ -126,6 +126,76 @@ async fn app_server_owns_thread_and_turn_and_deduplicates_item_snapshots() {
 }
 
 #[tokio::test]
+async fn app_server_steers_the_active_turn_and_keeps_streaming_after_a_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("peer");
+    fs::write(&path, include_str!("peer.py")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(cwd.join("mode"), "steer").unwrap();
+    let cancel = CancellationToken::new();
+    let (events, display) = async_channel::bounded(32);
+    let (steer, steering) = mpsc::channel(1);
+    let request = CodexRequest {
+        command: path.to_str().unwrap(),
+        cwd,
+        prompt: "question steer",
+        allow_native_questions: false,
+        permission_mode: AiPermissionMode::Confirm,
+        model: None,
+        thread_id: None,
+        system_context: None,
+        mcp_servers: None,
+    };
+    let (result, (), (accepted, streamed_after_steer)) = timeout(Duration::from_secs(9), async {
+        tokio::join!(
+            async {
+                let result = run_steerable_codex_turn(request, &cancel, &events, None, steering).await;
+                events.close();
+                result
+            },
+            async {
+                for (text, expected) in [("rejected correction", false), ("accepted correction", true)] {
+                    let (accepted, response) = async_channel::bounded(1);
+                    assert!(
+                        steer
+                            .send(CodexSteerRequest { text: text.into(), accepted })
+                            .await
+                            .is_ok()
+                    );
+                    assert_eq!(response.recv().await.unwrap(), expected);
+                }
+            },
+            async {
+                let mut accepted = 0;
+                let mut streamed_after_steer = false;
+                let mut approval_seen = false;
+                while let Ok(event) = display.recv().await {
+                    match event {
+                        AiStreamChunk::ToolApprovalRequired { respond, .. } => {
+                            approval_seen = true;
+                            respond.send(false).await.unwrap();
+                        }
+                        AiStreamChunk::CodexSteerAccepted { text, delivery } => {
+                            assert!(approval_seen);
+                            assert_eq!(text, "accepted correction");
+                            delivery.send(true).await.unwrap();
+                            accepted += 1;
+                        }
+                        AiStreamChunk::TextDelta(_) if accepted != 0 => streamed_after_steer = true,
+                        _ => {}
+                    }
+                }
+                (accepted, streamed_after_steer)
+            }
+        )
+    }).await.unwrap();
+    assert_eq!(result.unwrap().text, "猫 steer!");
+    assert_eq!(accepted, 1);
+    assert!(streamed_after_steer);
+}
+
+#[tokio::test]
 async fn app_server_rejects_every_unapproved_request() {
     let (result, wire, _) = exercise("requests").await;
     assert!(result.is_ok());
