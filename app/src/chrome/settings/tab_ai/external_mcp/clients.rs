@@ -321,8 +321,8 @@ fn probe(view: &mut SettingsWindowView, action: Action, cx: &mut Context<Setting
     cx.notify();
 }
 
-fn snippet(setup: &Setup, client: Client) -> String {
-    let args = ["--mcp-stdio", "--client-profile", &setup.profile];
+pub(super) fn snippet(setup: &Setup, client: Client) -> String {
+    let args = setup.args();
     if matches!(client, Client::Codex | Client::Grok) {
         format!(
             "[mcp_servers.netcatty-external]\ncommand = {}\nargs = {}",

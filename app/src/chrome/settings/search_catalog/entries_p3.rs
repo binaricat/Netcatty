@@ -556,7 +556,7 @@ pub(super) const ENTRY_162: SettingsSearchEntry = SettingsSearchEntry {
     label_key: "ai.externalMcp.clientConfiguration",
     section_key: "ai.externalMcp.title",
     description_key: "ai.externalMcp.clientConfiguration.description",
-    keywords: &[],
+    keywords: &["stdio"],
     platforms: ALL_PLATFORMS,
 };
 

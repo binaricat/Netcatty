@@ -306,6 +306,29 @@ pub(super) fn section(
                 ),
         )
         .child(setting_card(&tokens, rows))
+        .child(
+            div().w_full().flex().items_center().justify_between().min_h(px(32.)).mb(px(-8.))
+                .child(section_header(&tokens, labels.text("ai.externalMcp.stdio.title")))
+                .when(view.state.ai_tool_integration_mode != "Built-in Only", |row| {
+                    row.child(super::tools_section::guidance_button(view, cx))
+                }),
+        )
+        .child(setting_card(
+            &tokens,
+            vec![setting_row(
+                &tokens,
+                labels.text("ai.externalMcp.clientConfiguration"),
+                Some(labels.text("ai.externalMcp.clientConfiguration.description")),
+                div()
+                    .debug_selector(|| "ai-configure-clients-btn".into())
+                    .child(
+                        view.tool_opener("ai-configure-clients", labels.text("ai.toolSettings.configureClients"), &view.mcp_focus.clients, cx, |view, w, cx| {
+                                clients::open(view, w, cx);
+                                cx.notify();
+                            }),
+                    ),
+            ).at_setting("ai-external-mcp-client-configuration", view, cx)],
+        ))
         .child(header(
             labels.text("ai.externalMcp.http.title"),
             labels.text(if shared().http_address().is_some() {
@@ -340,22 +363,6 @@ pub(super) fn section(
                 view.tool_opener("ai-configure-http", labels.text("ai.toolSettings.configureHttp"), &view.mcp_focus.http, cx, open_http),
             ).at_setting("ai-external-mcp-http", view, cx)],
         )))
-        .child(setting_card(
-            &tokens,
-            vec![setting_row(
-                &tokens,
-                labels.text("ai.externalMcp.clientConfiguration"),
-                Some(labels.text("ai.externalMcp.clientConfiguration.description")),
-                div()
-                    .debug_selector(|| "ai-configure-clients-btn".into())
-                    .child(
-                        view.tool_opener("ai-configure-clients", labels.text("ai.toolSettings.configureClients"), &view.mcp_focus.clients, cx, |view, w, cx| {
-                                clients::open(view, w, cx);
-                                cx.notify();
-                            }),
-                    ),
-            ).at_setting("ai-external-mcp-client-configuration", view, cx)],
-        ))
         .into_any_element()
 }
 

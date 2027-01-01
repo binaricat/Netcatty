@@ -208,7 +208,7 @@ esac
     };
     let prompt_copy = "code-block-tool-access-mcp-prompt-copy";
     let disabled = copy_guide(&mut ui, "prompt", prompt_copy);
-    assert!(disabled.contains("External MCP") && !disabled.contains("- Command:"));
+    assert!(disabled.contains("External MCP") && !disabled.contains("--mcp-stdio"));
     let guide = copy_guide(&mut ui, "skills", "code-block-cli-skill-file-copy");
     let guide = std::path::Path::new(&guide);
     assert!(guide.starts_with(root.path()) && guide.is_file());
@@ -829,6 +829,31 @@ fn mcp_clipboard_rejection_survives_poll_and_reopen_until_retry() {
     ui.update(|_, cx| {
         assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("http://"));
     });
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "Uses the process-wide loopback server. Run in a separate test process."]
+fn isolated_mcp_prompt_registers_the_copied_stdio_profile_without_http() {
+    use super::ui_test_support::scroll_click;
+    use netcatty_transport::external_mcp_loopback::shared;
+    let root = tempfile::tempdir().unwrap();
+    let (_app, _view, mut ui) = short_tool_window(root.path());
+    let open = || SettingsRuntime::open_in_dir(root.path().to_owned()).unwrap();
+    let runtime = ui.update(|_, cx| TokioRuntime::handle(cx));
+    assert!(open().toggle_external_mcp(&runtime).unwrap());
+    scroll_click(&mut ui, "ai-mcp-guidance");
+    assert!(open().client_profile().is_none());
+    key(&mut ui, "enter");
+    let text = ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(!text.contains(&shared().bearer_token()));
+    assert!(text.contains("get_environment"));
+    let config: serde_json::Value = serde_json::from_str(&text[text.find('{').unwrap()..=text.rfind('}').unwrap()]).unwrap();
+    let entry = &config["mcpServers"]["netcatty-external"];
+    assert_eq!(entry["command"], std::env::current_exe().unwrap().to_str().unwrap());
+    let profile = open().client_profile().unwrap().to_string();
+    assert_eq!(entry["args"], serde_json::json!(["--mcp-stdio", "--client-profile", profile]));
+    assert!(shared().http_address().is_none());
+    assert!(!open().toggle_external_mcp(&runtime).unwrap());
 }
 
 #[::core::prelude::v1::test]
