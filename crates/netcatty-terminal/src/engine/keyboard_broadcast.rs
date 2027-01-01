@@ -4,6 +4,16 @@ use crate::backend::KeyboardPeer;
 use crate::input::{kitty, win32, EncodedKeyAction, KeyEncodingMode, TextInputKind};
 use gpui_kit::{Keystroke, WeakEntity};
 
+// Equal prompt text alone does not prove that this pane received the prefix.
+// Track consecutive shared edits without retaining any typed text.
+pub(super) struct BroadcastSuffix {
+    source: WeakEntity<TerminalSessionEntity>,
+    attempt: u64,
+    source_version: u64,
+    version: u64,
+    chars: usize,
+}
+
 #[derive(Clone, Copy)]
 enum Release {
     Kitty,
@@ -41,6 +51,37 @@ impl TerminalSessionEntity {
 
     fn keyboard_sensitive(&self) -> bool {
         self.active_prompt.is_some() || self.engine.sensitive_input.load(Ordering::Acquire)
+    }
+
+    pub(super) fn broadcast_chars(&self, source: &Self, version: u64) -> usize {
+        self.broadcast_suffix.as_ref().filter(|suffix| {
+            suffix.source == source.weak_self && suffix.attempt == source.connection_attempt
+                && suffix.source_version == version
+                && suffix.version == self.sink.input_version()
+        }).map_or(0, |suffix| suffix.chars)
+    }
+
+    fn receive_key(&mut self, source: &Self, previous: u64, action: &EncodedKeyAction,
+        sensitive: bool, cx: &mut Context<Self>) {
+        let chars = self.broadcast_chars(source, previous);
+        self.keyboard_write(action, sensitive, true, cx);
+        self.broadcast_suffix = None;
+        if sensitive { return; }
+        let data = match action {
+            EncodedKeyAction::SendBytes(data) | EncodedKeyAction::Win32 { logical: data, .. } => data,
+            _ => return,
+        };
+        let Ok(text) = std::str::from_utf8(data) else { return };
+        let chars = match text {
+            "\x08" | "\x7f" => chars.saturating_sub(1),
+            _ if text.chars().any(char::is_control) => return,
+            _ => chars + text.chars().count(),
+        };
+        self.broadcast_suffix = Some(BroadcastSuffix {
+            source: source.weak_self.clone(), attempt: source.connection_attempt,
+            source_version: source.sink.input_version(),
+            version: self.sink.input_version(), chars,
+        });
     }
 
     fn keyboard_write(
@@ -140,6 +181,7 @@ impl TerminalSessionEntity {
         ) {
             self.clear_typed_selection_if_needed(cx);
         }
+        let previous = self.sink.input_version();
         self.keyboard_write(&action, sensitive, false, cx);
         let kitty_stroke = kitty_release_stroke(stroke, &action);
         let mut received = KeyRecipients::default();
@@ -208,7 +250,7 @@ impl TerminalSessionEntity {
                             return None;
                         }
                         let mark = sensitive || dest.keyboard_sensitive();
-                        dest.keyboard_write(&input, mark, true, cx);
+                        dest.receive_key(self, previous, &input, mark, cx);
                         if let EncodedKeyAction::Win32 { epoch, .. } = &input {
                             return Some(Release::Win32(*epoch));
                         }
@@ -259,6 +301,7 @@ impl TerminalSessionEntity {
         self.clear_typed_selection_if_needed(cx);
         let source_sensitive = self.keyboard_sensitive();
         let data = self.encoded_composition(text);
+        let previous = self.sink.input_version();
         self.keyboard_write_bytes(
             data.clone(),
             source_sensitive,
@@ -286,10 +329,10 @@ impl TerminalSessionEntity {
                             let private = dest.keyboard_sensitive();
                             if dest.status == SessionStatus::Connected && (!private || bypass) {
                                 let data = dest.encoded_composition(text);
-                                dest.keyboard_write(
+                                dest.receive_key(
+                                    self, previous,
                                     &EncodedKeyAction::SendBytes(data),
                                     source_sensitive || private,
-                                    true,
                                     cx,
                                 );
                             }

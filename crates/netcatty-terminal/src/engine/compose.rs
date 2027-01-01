@@ -536,6 +536,63 @@ impl TerminalSessionEntity {
         payload
     }
 
+    fn erase_snippet_prefix(&mut self, line: &str, label: &str, shared: Option<usize>, cx: &mut Context<Self>) -> bool {
+        if !self.accepts_script_input() || self.is_awaiting_user_input
+            || !self.can_replace_completion_line() || !self.sink.completion_shell_active()
+            || !self.engine.completion_line().is_some_and(|(echo, _, _)| echo == line)
+        {
+            return false;
+        }
+        let prompt = self.engine.aligned_prompt(line, true, self.cwd.as_deref()).prompt;
+        if !prompt.is_at_prompt { return false; }
+        let erase = crate::autocomplete::snippets::erase_sequence(
+            line, label, &prompt.prompt_text, self.completion_os,
+        );
+        if let Some(chars) = shared {
+            // Never record a peer's rewrite as locally typed script input.
+            let required = erase.as_ref().map_or_else(|| line.chars().count(), String::len);
+            if required > chars { return false; }
+            let bytes = erase.unwrap_or_else(|| crate::autocomplete_prompt::compute_live_preview_write(
+                line, "", self.completion_os, &prompt.prompt_text,
+            ));
+            self.note_typed_input(bytes.as_bytes(), cx);
+            self.sink.send_broadcast_input(Bytes::from(bytes), self.snippet_input_is_sensitive());
+        } else if let Some(bytes) = erase {
+            self.send_input_local_only(Bytes::from(bytes), cx);
+        } else {
+            return self.replace_completion_line(line, "", cx);
+        }
+        true
+    }
+
+    pub(crate) fn send_completed_snippet(
+        &mut self, line: &str, label: &str, command: &str,
+        options: crate::compose_snippets::RunOptions, cx: &mut Context<Self>,
+    ) {
+        let version = self.sink.input_version();
+        if !self.erase_snippet_prefix(line, label, None, cx) { return; }
+        let payload = self.snippet_payload(command, options.no_auto_run, options.line_delay);
+        let mut approved = Vec::new();
+        if let Some(bus) = &self.broadcast {
+            for target in bus.keyboard_peers(&self.session_id) {
+                let crate::backend::KeyboardPeer::Session(weak) = target else { continue };
+                let Some(peer) = weak.upgrade() else { continue };
+                peer.update(cx, |dest, cx| {
+                    let shared = dest.broadcast_chars(self, version);
+                    if shared == 0 || crate::broadcast_policy::is_terminal_sensitive_input_active(&dest.session_id)
+                        || !dest.erase_snippet_prefix(line, label, Some(shared), cx) { return; }
+                    dest.broadcast_suffix = None;
+                    if payload.line_delay_ms.is_some() {
+                        approved.push(dest.session_id.clone());
+                    } else {
+                        dest.send_library_command(command, options.clone(), false, cx);
+                    }
+                });
+            }
+        }
+        self.send_snippet_payload(payload, options.no_auto_run, !approved.is_empty(), Some(&approved), cx);
+    }
+
     pub(crate) fn send_library_command(
         &mut self,
         command: &str,
@@ -547,15 +604,22 @@ impl TerminalSessionEntity {
             return;
         }
         let payload = self.snippet_payload(command, options.no_auto_run, options.line_delay);
+        self.send_snippet_payload(payload, options.no_auto_run, broadcast, None, cx);
+    }
+
+    fn send_snippet_payload(
+        &mut self, payload: crate::broadcast_policy::PreparedCommandPayload,
+        editable: bool, broadcast: bool, approved: Option<&[String]>, cx: &mut Context<Self>,
+    ) {
         if payload.line_delay_ms.is_some() {
             // The final Enter is separate from any trailing newline in
             // the original snippet. Preserve empty lines, just like the
             // Electron terminal bridge splitting the submitted payload.
             let chunks = payload.data.split_terminator(['\n', '\r'])
                 .map(|line| Bytes::from(format!("{line}\r"))).collect();
-            self.send_paced_lines(chunks, PacedLines::Snippet { broadcast }, cx);
+            self.send_paced_lines(chunks, PacedLines::Snippet { broadcast }, approved, cx);
         } else {
-            self.write_quick_snippet(Bytes::from(payload.data), broadcast, options.no_auto_run, cx);
+            self.write_quick_snippet(Bytes::from(payload.data), broadcast, editable, cx);
         }
     }
 

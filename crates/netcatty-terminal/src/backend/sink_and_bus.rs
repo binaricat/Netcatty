@@ -261,6 +261,7 @@ pub(crate) struct PacedInputTarget {
     pub(super) id: String,
     pub(super) sink: Arc<dyn TerminalByteSink>,
     pub(super) version: u64,
+    completion_peer: Option<gpui_kit::WeakEntity<crate::engine::TerminalSessionEntity>>,
 }
 
 /// Input broadcast fan-out across terminal sinks (workspace or global broadcast).
@@ -475,14 +476,19 @@ impl BroadcastBus {
         }).collect()
     }
 
-    pub(crate) fn begin_paced_targets(&self, origin: &str, sensitive: bool, bypass: bool) -> Vec<PacedInputTarget> {
-        self.input_targets(origin, sensitive, bypass).into_iter().map(|(id, sink, _)| {
-            let version = sink.advance_input_version();
-            PacedInputTarget { id, sink, version }
-        }).collect()
+    pub(crate) fn begin_paced_targets(&self, origin: &str, sensitive: bool, bypass: bool, approved: Option<&[String]>) -> Vec<PacedInputTarget> {
+        self.input_targets(origin, sensitive, bypass).into_iter()
+            .filter(|(id, _, _)| approved.is_none_or(|ids| ids.contains(id)))
+            .map(|(id, sink, _)| {
+                let version = sink.advance_input_version();
+                let completion_peer = approved.and_then(|_| self.keyboard.read().get(&id).cloned());
+                PacedInputTarget { id, sink, version, completion_peer }
+            }).collect()
     }
 
-    pub(crate) fn send_paced_to_targets(&self, targets: &mut Vec<PacedInputTarget>, origin: &str, bytes: &Bytes, sensitive: bool, bypass: bool, automated: bool) {
+    pub(crate) fn send_paced_to_targets(&self, targets: &mut Vec<PacedInputTarget>, origin: &str, bytes: &Bytes, sensitive: bool, bypass: bool, automated: bool,
+        mut on_completion_line: impl FnMut(gpui_kit::Entity<crate::engine::TerminalSessionEntity>),
+    ) {
         if targets.is_empty() || self.scope() == BroadcastScope::Off || !Self::allows_user_input(sensitive, bypass) { return; }
         let eligible = self.resolved_peer_ids(origin, false);
         let mut writes = Vec::new();
@@ -498,12 +504,15 @@ impl BroadcastBus {
                 if eligible.contains(&target.id) {
                     let Some(current) = sinks.get(&target.id) else { return false };
                     if !Arc::ptr_eq(current, &target.sink) { return false; }
-                    writes.push((Arc::clone(current), sensitive || private));
+                    writes.push((Arc::clone(current), sensitive || private, target.completion_peer.clone()));
                 }
                 true
             });
         }
-        for (sink, private) in writes {
+        for (sink, private, peer) in writes {
+            if let Some(peer) = peer.filter(|_| !private).and_then(|weak| weak.upgrade()) {
+                on_completion_line(peer);
+            }
             if automated {
                 sink.write_paced_automated_line(bytes.clone(), private);
             } else {

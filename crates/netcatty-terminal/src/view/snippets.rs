@@ -14,9 +14,10 @@ use netcatty_ui::overlay::window_dialog_overlay;
 use netcatty_ui::tokens::{MONO_FONT_FAMILY, RADIUS_LG, RADIUS_MD};
 use std::time::Duration;
 
-enum SnippetAction {
+pub(super) enum SnippetAction {
     Insert,
     Shortcut,
+    Completion { line: String, label: String, attempt: u64, version: u64 },
     Focused { attempt: u64, sensitive: bool },
     Workspace(Vec<Entity<TerminalSessionEntity>>),
 }
@@ -177,7 +178,7 @@ impl TerminalView {
         self.prepare_snippet(snippet, SnippetAction::Workspace(recipients), window, cx);
     }
 
-    fn prepare_snippet(&mut self, snippet: ComposeSnippet, action: SnippetAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prepare_snippet(&mut self, snippet: ComposeSnippet, action: SnippetAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = snippet.id.as_str();
         let lib = cx.try_global::<Library>();
         // Keep execution flags tied to the same revision as the visible
@@ -285,6 +286,11 @@ impl TerminalView {
             SnippetAction::Shortcut => self.session.update(cx, |s, cx| {
                 s.send_library_command(&command, options, true, cx);
             }),
+            SnippetAction::Completion { line, label, attempt, version } => self.session.update(cx, |s, cx| {
+                if s.connection_attempt == attempt && s.sink.input_version() == version {
+                    s.send_completed_snippet(&line, &label, &command, options, cx);
+                }
+            }),
             SnippetAction::Insert => {
                 if self.session.read(cx).compose.staged_branch.is_some() {
                     return;
@@ -319,6 +325,10 @@ impl TerminalView {
                 let s = self.session.read(cx);
                 sensitive || attempt != s.connection_attempt || !s.accepts_script_input()
             }
+            SnippetAction::Completion { attempt, version, .. } => {
+                let s = self.session.read(cx);
+                attempt != s.connection_attempt || version != s.sink.input_version() || !s.accepts_script_input()
+            }
             _ => false,
         };
         if !private && cx.has_global::<Library>() {
@@ -335,7 +345,7 @@ impl TerminalView {
         let Some(form) = self.snippet_form.take() else { return };
         if form.blur_on_cancel {
             window.blur(cx);
-        } else if matches!(form.action, SnippetAction::Focused { .. } | SnippetAction::Workspace(_)) {
+        } else if matches!(form.action, SnippetAction::Focused { .. } | SnippetAction::Workspace(_) | SnippetAction::Completion { .. }) {
             self.focus_handle.focus(window,cx);
         } else {
             self.ensure_compose_input(window, cx).read(cx).focus_handle(cx).focus(window,cx);

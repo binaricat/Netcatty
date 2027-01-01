@@ -197,10 +197,10 @@ impl TerminalSessionEntity {
             self.engine.scroll_to_bottom();
         }
         let lines = cleaned.split_terminator('\n').map(|line| Bytes::from(format!("{line}\r"))).collect();
-        self.send_paced_lines(lines, PacedLines::Paste { sensitive }, cx);
+        self.send_paced_lines(lines, PacedLines::Paste { sensitive }, None, cx);
     }
 
-    pub(super) fn send_paced_lines(&mut self, lines: Vec<Bytes>, kind: PacedLines, cx: &mut Context<Self>) {
+    pub(super) fn send_paced_lines(&mut self, lines: Vec<Bytes>, kind: PacedLines, approved: Option<&[String]>, cx: &mut Context<Self>) {
         let automated = matches!(kind, PacedLines::Snippet { .. });
         let (sensitive, broadcast) = match kind {
             PacedLines::Paste { sensitive } => (sensitive, true),
@@ -219,7 +219,7 @@ impl TerminalSessionEntity {
         let source = Arc::clone(&self.sink);
         let version = source.advance_input_version();
         let mut targets = self.broadcast.as_ref().filter(|_| broadcast).map(|bus| {
-            bus.begin_paced_targets(&self.session_id, sensitive, self.compose.allow_broadcast_during_password)
+            bus.begin_paced_targets(&self.session_id, sensitive, self.compose.allow_broadcast_during_password, approved)
         }).unwrap_or_default();
         cx.spawn(async move |this,cx| {
             for (index, bytes) in lines.into_iter().enumerate() {
@@ -257,7 +257,7 @@ impl TerminalSessionEntity {
                 if !ack.recv().await.unwrap_or(false) {
                     break;
                 }
-                let _ = this.update(cx, |session, _| {
+                let _ = this.update(cx, |session, cx| {
                     if session.status != SessionStatus::Connected || !Arc::ptr_eq(&source, &session.sink) {
                         return;
                     }
@@ -275,7 +275,8 @@ impl TerminalSessionEntity {
                     if source.input_version() == version {
                         if let Some(bus) = &session.broadcast {
                             bus.send_paced_to_targets(&mut targets, &session.session_id, &bytes,
-                                sensitive, session.compose.allow_broadcast_during_password, automated);
+                                sensitive, session.compose.allow_broadcast_during_password, automated,
+                                |peer| peer.update(cx, |dest, cx| dest.note_typed_input(&bytes, cx)));
                         }
                     }
                 });
@@ -380,7 +381,7 @@ impl TerminalSessionEntity {
                 .split_terminator(['\n', '\r'])
                 .map(|line| Bytes::from(format!("{line}\r")))
                 .collect();
-            self.send_paced_lines(chunks, PacedLines::Snippet { broadcast }, cx);
+            self.send_paced_lines(chunks, PacedLines::Snippet { broadcast }, None, cx);
             let eligible = !sensitive;
             if eligible && at_shell_prompt && self.compose.accepts_history_receipt(id) {
                 self.publish_history_command(&draft);
@@ -627,4 +628,3 @@ pub fn resolve_auth_prompt_dismiss(prompt: &mut Option<TerminalPrompt>) {
         TerminalPrompt::MultilinePasteConfirm { .. } => {}
     }
 }
-

@@ -5,45 +5,48 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::TestAppContext;
 
 fn accepted(line: &'static str, label: &str) -> String {
-    accept_with_refresh(line, label, false)
+    accept_broadcast(line, label, "sample-value", false)
 }
 
-fn accept_with_refresh(line: &'static str, label: &str, stale: bool) -> String {
+fn accept_broadcast(line: &'static str, label: &str, command: &str, stale: bool) -> String {
+    let paced = command.contains('\n');
     let mut app = TestAppContext::single();
     let sink = RecordingByteSink::new();
+    let peer = RecordingByteSink::new();
+    let late = RecordingByteSink::new();
+    let private = RecordingByteSink::new();
+    let bus = crate::BroadcastBus::new();
+    bus.set_scope(crate::BroadcastScope::Global);
     let snippet = ComposeSnippet {
         id: "demo".into(),
         label: label.into(),
-        command: "sample-value".into(),
+        command: command.into(),
         package: None,
     };
-    let session = app.update(|cx| {
+    let [session, receiver, newcomer, protected] = app.update(|cx| {
         gpui_kit::init(cx);
         let mut library = Library::default();
         library.snippets.push(snippet.clone());
         library.options.insert(
             "demo".into(),
             RunOptions {
-                no_auto_run: true,
+                no_auto_run: !paced,
+                line_delay: paced,
                 ..Default::default()
             },
         );
         cx.set_global(library);
-        let session = cx.new(|cx| {
-            TerminalSessionEntity::new(
-                "a",
-                "a",
-                "local",
-                "local",
-                sink.clone(),
-                None,
-                None,
-                TerminalConfig::default(),
-                cx,
-            )
-        });
-        session.update(cx, |s, cx| s.set_status(SessionStatus::Connected, cx));
-        session
+        [("source", &sink), ("receiver", &peer), ("late", &late), ("protected", &private)]
+            .map(|(id, output)| cx.new(|cx| {
+                let mut s = TerminalSessionEntity::new(
+                    id, id, "local", "local", output.clone(), None, None, TerminalConfig::default(), cx,
+                );
+                s.set_status(SessionStatus::Connected, cx);
+                s.completion_os = "linux";
+                s.engine.feed_bytes(b"user@host:~$ ");
+                if id != "late" { s.attach_broadcast(bus.clone()); }
+                s
+            }))
     });
     let (view, ui) =
         app.add_window_view(|_, cx| TerminalView::new(session.clone(), Default::default(), cx));
@@ -53,10 +56,17 @@ fn accept_with_refresh(line: &'static str, label: &str, stale: bool) -> String {
         w.render_frame(cx);
         view.update(cx, |v, cx| {
             v.session.update(cx, |s, cx| {
-                s.completion_os = "linux";
-                s.engine.feed_bytes(b"user@host:~$ ");
+                s.send_composition_text(line, cx);
+                s.engine.feed_bytes(line.as_bytes());
+            });
+            receiver.read(cx).engine.feed_bytes(line.as_bytes());
+            protected.read(cx).engine.feed_bytes(line.as_bytes());
+            protected.read(cx).engine.set_explicit_sensitive_input(true);
+            // An identical draft typed independently must not be erased or submitted.
+            newcomer.update(cx, |s, cx| {
                 s.send_input_local_only(Bytes::from_static(line.as_bytes()), cx);
                 s.engine.feed_bytes(line.as_bytes());
+                s.attach_broadcast(bus.clone());
             });
             assert_eq!(v.session.read(cx).engine.completion_line().unwrap().0, line);
             assert!(v.session.read(cx).can_replace_completion_line());
@@ -80,6 +90,23 @@ fn accept_with_refresh(line: &'static str, label: &str, stale: bool) -> String {
             assert!(!v.is_completion_popup_open());
         });
     });
+    if paced {
+        app.run_until_parked();
+        app.background_executor.advance_clock(Duration::from_millis(251));
+        app.run_until_parked();
+        // After a paced submit the next prefix belongs to the new prompt.
+        app.update(|cx| {
+            receiver.update(cx, |s, cx| {
+                s.engine.feed_bytes(b"\r\nuser@host:~$ ");
+                s.send_input_local_only(Bytes::from_static(b"next"), cx);
+                s.engine.feed_bytes(b"next");
+                assert_eq!(s.engine.completion_line().unwrap().0, "next");
+            });
+        });
+    }
+    assert_eq!(late.written_utf8(), line);
+    assert_eq!(private.written_utf8(), line);
+    assert_eq!(peer.written_utf8(), sink.written_utf8() + if paced { "next" } else { "" });
     sink.written_utf8()
 }
 
@@ -110,7 +137,15 @@ fn snippet_completion_matches_multi_word_and_pinyin_labels() {
 #[::core::prelude::v1::test]
 fn snippet_completion_stale_row_preserves_draft_and_consumes_confirm() {
     assert_eq!(
-        accept_with_refresh("git pull use", "user name", true),
+        accept_broadcast("git pull use", "user name", "sample-value", true),
         "git pull use"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn snippet_completion_paces_only_to_verified_recipients() {
+    assert_eq!(
+        accept_broadcast("demo", "demo script", "echo one\necho two", false),
+        "demo\x15echo one\recho two\r"
     );
 }

@@ -38,7 +38,7 @@ pub(super) fn matches(snippet: &ComposeSnippet, needle: &str, argument: bool) ->
     })
 }
 
-/// None requests the shell's whole-line kill, including for automation scripts.
+/// None requests the shell's whole-line kill.
 /// Search from the left so "echo Check si" removes "Check si", not just "si".
 fn erase_suffix<'a>(line: &'a str, label: &str, prompt: &str) -> Option<&'a str> {
     let label = label.to_lowercase();
@@ -63,11 +63,7 @@ pub(crate) fn erase_sequence(
     label: &str,
     prompt: &str,
     os: &str,
-    script: bool,
 ) -> Option<String> {
-    if script {
-        return None;
-    }
     let suffix = erase_suffix(line, label, prompt)?;
     let erase = if crate::autocomplete_prompt::is_windows_shell_line_input(os, prompt) {
         "\x08"
@@ -93,17 +89,16 @@ mod tests {
                 ("echo 'a b'", "other", "$ ", 5),
             ] {
                 assert_eq!(
-                    erase_sequence(line, label, prompt, os, false),
+                    erase_sequence(line, label, prompt, os),
                     Some(erase.repeat(n))
                 );
-                assert_eq!(erase_sequence(line, label, prompt, os, true), None);
             }
             for line in ["", "Check si", "check size", "other"] {
-                assert_eq!(erase_sequence(line, "Check size", "$ ", os, false), None);
+                assert_eq!(erase_sequence(line, "Check size", "$ ", os), None);
             }
         }
         assert_eq!(
-            erase_sequence("git pull ex", "example", "C:\\Users\\me>", "linux", false),
+            erase_sequence("git pull ex", "example", "C:\\Users\\me>", "linux"),
             Some("\x08\x08".into())
         );
     }
