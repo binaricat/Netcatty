@@ -293,6 +293,9 @@ impl LiveWorkspaceController {
         if self.sessions.get_session(&new_session_id).is_some() {
             return None;
         }
+        // A newly created pane has not been selected as a broadcast recipient.
+        workspace.workspace_broadcast.set_scope(BroadcastScope::Off);
+        workspace.workspace_broadcast.set_compose_target(false);
         let ws_view = workspace.view.clone();
         let reuse = split_direction.and_then(|_| {
             self.sessions.reusable_shell_connection(&ws_view.read(cx).focused_session_id, &spec)
@@ -332,6 +335,10 @@ impl LiveWorkspaceController {
         self.global_broadcast.unregister(session_id);
         if let Some(ws) = self.workspaces.get(workspace_id) {
             ws.workspace_broadcast.unregister(session_id);
+            if !ws.workspace_broadcast.has_multiple_members() {
+                ws.workspace_broadcast.set_scope(BroadcastScope::Off);
+                ws.workspace_broadcast.set_compose_target(false);
+            }
             let remaining = ws
                 .view
                 .update(cx, |view, cx| view.close_pane(session_id, cx));
@@ -441,6 +448,10 @@ impl LiveWorkspaceController {
         })?;
 
         old_ws_bus.unregister(session_id);
+        if !old_ws_bus.has_multiple_members() {
+            old_ws_bus.set_scope(BroadcastScope::Off);
+            old_ws_bus.set_compose_target(false);
+        }
         let new_bus = BroadcastBus::new();
         let ws_id_clone = new_workspace_id.clone();
         let sid_owned = session_id.to_owned();
@@ -493,11 +504,17 @@ impl LiveWorkspaceController {
         }
         if let Some(target) = self.workspaces.get_mut(target_workspace_id) {
             target.explicit_workspace = true;
+            target.workspace_broadcast.set_scope(BroadcastScope::Off);
+            target.workspace_broadcast.set_compose_target(false);
         }
         let source_left_empty = src_view.read(cx).root.pane_count() == 0;
         if source_left_empty {
             self.workspaces.remove(source_workspace_id);
         } else {
+            if !src_bus.has_multiple_members() {
+                src_bus.set_scope(BroadcastScope::Off);
+                src_bus.set_compose_target(false);
+            }
             self.refresh_broadcast_members(source_workspace_id, cx);
         }
         self.refresh_broadcast_members(target_workspace_id, cx);

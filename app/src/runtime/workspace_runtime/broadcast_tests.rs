@@ -122,6 +122,8 @@ fn workspace_broadcast_move_and_detach_update_both_groups_without_rearming_globa
             Some(true)
         );
         assert_eq!(tabs.global_broadcast().scope(), BroadcastScope::Off);
+        assert!(!group.compose_target());
+        tabs.set_broadcast_scope("one", BroadcastScope::Workspace, cx);
         assert!(group.compose_target());
         let live = tabs.sessions.get_session("sess-one").unwrap();
         live.update(cx, |s, cx| {
@@ -138,6 +140,7 @@ fn workspace_broadcast_move_and_detach_update_both_groups_without_rearming_globa
         assert!(tabs.is_explicit_workspace("one"));
         assert_eq!(tabs.global_broadcast().scope(), BroadcastScope::Off);
         assert!(!tabs.standalone_compose.compose_target());
+        assert_eq!(group.scope(), BroadcastScope::Off);
         assert_eq!(group.fan_out_bytes("sess-two", &"removed".into()), 0);
         assert!(tabs.toggle_broadcast("other", cx));
         assert_eq!(
@@ -147,6 +150,44 @@ fn workspace_broadcast_move_and_detach_update_both_groups_without_rearming_globa
         );
         assert_eq!(first.written_utf8(), "paired\r");
         assert_eq!(second.written_utf8(), "paired\rstandalone");
+    });
+}
+
+#[test]
+fn replacing_workspace_panes_requires_rearming_broadcast() {
+    use netcatty_terminal::{SplitDropHint, SplitDropPosition};
+    let test = TestAppContext::single();
+    test.update(|cx| {
+        gpui_kit::init(cx);
+        TokioRuntime::init(cx);
+        let mut tabs = LiveWorkspaceController::default();
+        restore(&mut tabs, "one", false, cx);
+        restore(&mut tabs, "two", false, cx);
+        let replacement = restore(&mut tabs, "replacement", false, cx);
+        tabs.promote_to_workspace("one", cx);
+        let move_into_workspace = |tabs: &mut LiveWorkspaceController, source: &str, cx: &mut App| {
+            tabs.get_workspace("one").unwrap().update(cx, |view, _| {
+                view.drop_hint = Some(SplitDropHint {
+                    target_session_id: "sess-one".into(),
+                    position: SplitDropPosition::Right,
+                });
+            });
+            assert_eq!(
+                tabs.move_pane_to_workspace(source, &format!("sess-{source}"), "one", cx),
+                Some(true)
+            );
+        };
+        move_into_workspace(&mut tabs, "two", cx);
+        tabs.set_broadcast_scope("one", BroadcastScope::Workspace, cx);
+        let group = tabs.workspaces["one"].workspace_broadcast.clone();
+        assert_eq!(group.scope(), BroadcastScope::Workspace);
+        assert!(tabs.close_pane("one", "sess-two", cx));
+        assert_eq!(group.scope(), BroadcastScope::Off);
+        move_into_workspace(&mut tabs, "replacement", cx);
+        assert_eq!(group.scope(), BroadcastScope::Off);
+        assert!(!group.compose_target());
+        assert_eq!(group.fan_out_bytes("sess-one", &"private".into()), 0);
+        assert_eq!(replacement.written_utf8(), "");
     });
 }
 
