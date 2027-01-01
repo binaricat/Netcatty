@@ -1226,6 +1226,33 @@ async fn three_domain_sharded_sync_splits_vault_config_and_incremental_ai_blobs_
         .any(|m| m["id"] == "m-chat-2-40"));
 }
 
+#[tokio::test]
+async fn sharded_sibling_upload_requires_the_primary_publication_fence() {
+    let root = tempdir().unwrap();
+    let mut runtime = SyncRuntime::new(root.path().join("checkpoints"));
+    let key = runtime.unlock_master_key("shard fence fixture").unwrap();
+    runtime.sharded_domains_enabled = true;
+    let state = Arc::new(SyncMutex::new(InMemoryMultiObjectState::default()));
+    let provider = InMemoryMultiObjectProvider {
+        state: state.clone(),
+    };
+    let outgoing = serde_json::to_value(chat_fixture(2)).unwrap();
+    let publishing = runtime.publication_guard().unwrap();
+
+    let result = runtime
+        .prepare_wire_document_for_provider(&provider, &outgoing, None, &key)
+        .await;
+    assert!(matches!(result, Err(DomainError::SyncBlocked(_))));
+    assert!(state.lock().put_log.is_empty());
+
+    drop(publishing);
+    runtime
+        .prepare_wire_document_for_provider(&provider, &outgoing, None, &key)
+        .await
+        .unwrap();
+    assert!(!state.lock().put_log.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_multi_object_provider_falls_back_gracefully_to_inline_single_file() {
     let dir = tempdir().unwrap();

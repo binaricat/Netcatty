@@ -500,7 +500,11 @@ impl SyncRuntime {
                             extra_orphans.entry(object_key).or_insert(now_ms);
                         }
                     }
-                    self.domain_cache.lock().swept_providers.insert(id.to_owned());
+                    let mut cache = self.domain_cache.lock();
+                    cache
+                        .unpublished_uploads
+                        .insert(id.to_owned(), extra_orphans.clone());
+                    cache.swept_providers.insert(id.to_owned());
                 }
                 Err(TransportError::Cancelled) => return Err(DomainError::SyncStopped),
                 Err(_) => {
@@ -517,6 +521,18 @@ impl SyncRuntime {
         )?;
 
         let allow_inline_fallback = remote_state.is_none();
+
+        // Acquire the same revision fence as the primary upload after the
+        // cancellable listing. A concurrent restore or key rotation may have
+        // invalidated this runtime's key while that listing was in flight.
+        let _publication = if !plan.blobs_to_upload.is_empty()
+            || plan.manifest_to_upload.is_some()
+            || plan.config_to_upload.is_some()
+        {
+            Some(self.publication_guard()?)
+        } else {
+            None
+        };
 
         // 1. Upload only new/changed immutable AI session blobs first (bounded concurrency).
         if !plan.blobs_to_upload.is_empty() {

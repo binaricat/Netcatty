@@ -306,9 +306,11 @@ impl SyncRuntime {
                 });
             }
             self.persist_replica_if_changed(&records, key, store_changed)?;
-            for (provider, gc_candidates) in pending_gc {
-                self.run_best_effort_gc(provider.as_ref(), &gc_candidates)
-                    .await;
+            if stop::next_unit().is_ok() {
+                for (provider, gc_candidates) in pending_gc {
+                    self.run_best_effort_gc(provider.as_ref(), &gc_candidates)
+                        .await;
+                }
             }
             for (id, version) in changed {
                 self.record_history(&id, SyncHistoryAction::Merge, version, None, None);
