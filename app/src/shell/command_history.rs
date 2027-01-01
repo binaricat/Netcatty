@@ -9,6 +9,7 @@ use netcatty_domain::{
     DomainError, FileVaultStore,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 type Record = Arc<dyn Fn(&str, &str, Option<&str>, &str) + Send + Sync>;
 #[derive(Default)]
@@ -16,9 +17,8 @@ pub(super) struct CommandHistory {
     pub(super) completions:
         std::rc::Rc<std::cell::RefCell<Vec<netcatty_domain::completion_history::Entry>>>,
     generation: Arc<AtomicU64>,
-    requests: Option<async_channel::Sender<HistoryRequest>>,
-    pending: Option<async_channel::Receiver<HistoryRequest>>,
-    writer: Option<DesktopHistoryWriter>,
+    isolated_requests: Option<async_channel::Sender<HistoryEdit>>,
+    desktop: Option<(DesktopHistoryQueue, DesktopHistoryInput)>,
     // A session can be retargeted. The outer session bucket lets teardown
     // drop all hosts at once. Unsaved sessions still get a private None slot.
     pub(super) remote: HashMap<String, HashMap<Option<String>, RemoteRows>>,
@@ -41,19 +41,55 @@ enum HistoryEdit {
     Delete(String),
 }
 
-struct DesktopHistoryWriter {
-    jobs: async_channel::Sender<DesktopHistoryJob>,
-    task: tokio::task::JoinHandle<()>,
+#[derive(Default)]
+struct DesktopHistoryProfiles(HashMap<PathBuf, DesktopHistoryQueue>);
+
+impl Global for DesktopHistoryProfiles {}
+
+#[derive(Clone)]
+struct DesktopHistoryQueue {
+    requests: async_channel::Sender<DesktopHistorySubmission>,
+    pending: async_channel::Receiver<DesktopHistorySubmission>,
+    jobs: async_channel::Sender<DesktopHistoryWork>,
+    owners: Rc<RefCell<Vec<WeakEntity<NetcattyShell>>>>,
+}
+
+#[derive(Clone)]
+struct DesktopHistoryInput {
+    owner: WeakEntity<NetcattyShell>,
+    requests: Arc<Mutex<Option<async_channel::Sender<DesktopHistorySubmission>>>>,
+}
+
+impl DesktopHistoryInput {
+    fn submit(&self, request: HistoryRequest) -> bool {
+        self.requests.lock().as_ref().is_some_and(|tx| {
+            tx.try_send(DesktopHistorySubmission { owner: self.owner.clone(), request }).is_ok()
+        })
+    }
+
+    fn close(&self) {
+        self.requests.lock().take();
+    }
+}
+
+struct DesktopHistorySubmission {
+    owner: WeakEntity<NetcattyShell>,
+    request: HistoryRequest,
+}
+
+enum DesktopHistoryWork {
+    Save(DesktopHistoryJob),
+    Flush(std::sync::mpsc::Sender<()>),
 }
 
 struct DesktopHistoryJob {
-    store: FileVaultStore,
+    origin: EntityId,
     request: HistoryRequest,
     completion_os: Option<String>,
 }
 
 struct DesktopHistoryResult {
-    root: std::path::PathBuf,
+    origin: EntityId,
     cleared: bool,
     deleted: bool,
     importing: bool,
@@ -61,9 +97,8 @@ struct DesktopHistoryResult {
 }
 
 impl DesktopHistoryJob {
-    fn persist(self) -> DesktopHistoryResult {
-        let Self { store, request, completion_os } = self;
-        let root = store.root_dir().to_owned();
+    fn persist(self, store: &FileVaultStore) -> DesktopHistoryResult {
+        let Self { origin, request, completion_os } = self;
         let cleared = matches!(request, HistoryRequest::Edit(HistoryEdit::Clear));
         let deleted = matches!(request, HistoryRequest::Edit(HistoryEdit::Delete(_)));
         let importing = matches!(request, HistoryRequest::Seed { .. });
@@ -73,8 +108,102 @@ impl DesktopHistoryJob {
             }),
             HistoryRequest::Seed { host, commands } => store.seed_desktop_completions(host, commands),
         };
-        DesktopHistoryResult { root, cleared, deleted, importing, snapshot }
+        DesktopHistoryResult { origin, cleared, deleted, importing, snapshot }
     }
+}
+
+impl DesktopHistoryQueue {
+    fn for_profile(store: FileVaultStore, cx: &mut App) -> Self {
+        let root = store.root_dir().to_owned();
+        if let Some(queue) = cx.try_global::<DesktopHistoryProfiles>()
+            .and_then(|profiles| profiles.0.get(&root))
+        {
+            return queue.clone();
+        }
+
+        let (requests, pending) = async_channel::unbounded();
+        let (jobs, queued) = async_channel::unbounded();
+        let (results, persisted) = async_channel::unbounded();
+        let queue = Self { requests, pending, jobs, owners: Rc::default() };
+
+        // Share both stages so a window cannot overtake submissions from a peer.
+        // The storage worker can finish writes without the UI dispatcher during shutdown.
+        TokioRuntime::handle(cx).spawn(async move {
+            while let Ok(work) = queued.recv().await {
+                match work {
+                    DesktopHistoryWork::Save(job) => {
+                        let result = tokio::task::block_in_place(|| job.persist(&store));
+                        let _ = results.try_send(result);
+                    }
+                    DesktopHistoryWork::Flush(done) => { let _ = done.send(()); }
+                }
+            }
+        });
+
+        let pending = queue.pending.clone();
+        let jobs = queue.jobs.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(submission) = pending.recv().await {
+                let _ = cx.update(|app| {
+                    Self::forward(&jobs, submission, app, |owner, host| {
+                        owner.read_with(app, |shell, _| shell.history_host_os(host)).ok().flatten()
+                    });
+                });
+            }
+        }).detach();
+
+        let owners = queue.owners.clone();
+        let result_root = root.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(result) = persisted.recv().await {
+                let targets = owners.borrow().clone();
+                for owner in targets {
+                    let _ = owner.update(cx, |shell, cx| shell.apply_history_result(&result_root, &result, cx));
+                }
+            }
+        }).detach();
+
+        if !cx.has_global::<DesktopHistoryProfiles>() {
+            cx.set_global(DesktopHistoryProfiles::default());
+        }
+        cx.global_mut::<DesktopHistoryProfiles>().0.insert(root, queue.clone());
+        queue
+    }
+
+    fn register(&self, owner: WeakEntity<NetcattyShell>) -> DesktopHistoryInput {
+        let mut owners = self.owners.borrow_mut();
+        owners.retain(|other| other.is_upgradable() && *other != owner);
+        owners.push(owner.clone());
+        DesktopHistoryInput {
+            owner,
+            requests: Arc::new(Mutex::new(Some(self.requests.clone()))),
+        }
+    }
+
+    fn forward(
+        jobs: &async_channel::Sender<DesktopHistoryWork>,
+        submission: DesktopHistorySubmission,
+        cx: &App,
+        host_os: impl FnOnce(&WeakEntity<NetcattyShell>, &str) -> Option<String>,
+    ) {
+        let completion_os = match &submission.request {
+            HistoryRequest::Edit(HistoryEdit::Record(_, entry)) if record_completions(cx) => {
+                Some(host_os(&submission.owner, &entry.host_id)
+                    .unwrap_or_else(|| std::env::consts::OS.to_owned()))
+            }
+            _ => None,
+        };
+        let _ = jobs.try_send(DesktopHistoryWork::Save(DesktopHistoryJob {
+            origin: submission.owner.entity_id(),
+            request: submission.request,
+            completion_os,
+        }));
+    }
+}
+
+fn record_completions(cx: &App) -> bool {
+    cx.try_global::<netcatty_terminal::autocomplete::Preferences>()
+        .is_none_or(|prefs| prefs.enabled)
 }
 
 impl HistoryEdit {
@@ -169,29 +298,31 @@ impl CommandHistory {
         self.inactive_panels.retain(|tab_id, _| valid_tab_ids.contains(tab_id));
     }
 
-    pub(super) fn install(cx: &mut Context<NetcattyShell>) -> (Self, Record) {
-        let (tx, rx) = async_channel::unbounded();
-        let (jobs, queued) = async_channel::unbounded::<DesktopHistoryJob>();
-        let (results, persisted) = async_channel::unbounded();
-        let task = TokioRuntime::handle(cx).spawn(async move {
-            // Persistence cannot depend on the shell being alive to receive an update.
-            while let Ok(job) = queued.recv().await {
-                let result = tokio::task::block_in_place(|| job.persist());
-                if queued.is_closed() {
-                    if let Err(error) = result.snapshot {
-                        eprintln!("Could not save command history during close: {error}");
-                    }
-                } else {
-                    let _ = results.try_send(result);
-                }
-            }
+    pub(super) fn install(
+        vault: Option<&VaultRuntime>,
+        cx: &mut Context<NetcattyShell>,
+    ) -> (Self, Record) {
+        let desktop = vault.and_then(VaultRuntime::desktop_command_history_store).map(|store| {
+            let queue = DesktopHistoryQueue::for_profile(store, cx);
+            let input = queue.register(cx.weak_entity());
+            (queue, input)
         });
+        let (tx, rx) = async_channel::unbounded();
+        let desktop_input = desktop.as_ref().map(|(_, input)| input.clone());
+        if desktop_input.is_none() {
+            cx.spawn(async move |this, cx| {
+                while let Ok(edit) = rx.recv().await {
+                    if this.update(cx, |shell, cx| shell.handle_isolated_history_edit(edit, cx)).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
         // Isolated window harnesses supply a fixture directory explicitly.
         let state = Self {
             seed_home: if cfg!(test) { None } else { dirs::home_dir() },
-            requests: Some(tx.clone()),
-            pending: Some(rx.clone()),
-            writer: Some(DesktopHistoryWriter { jobs, task }),
+            isolated_requests: desktop.is_none().then(|| tx.clone()),
+            desktop,
             ..Default::default()
         };
         let gen = state.generation.clone();
@@ -208,26 +339,13 @@ impl CommandHistory {
                 timestamp: chrono::Utc::now().timestamp_millis(),
                 extras: Default::default(),
             };
-            let _ = tx.try_send(HistoryRequest::Edit(HistoryEdit::Record(
-                gen.load(Ordering::Acquire), entry,
-            )));
+            let edit = HistoryEdit::Record(gen.load(Ordering::Acquire), entry);
+            if let Some(input) = &desktop_input {
+                input.submit(HistoryRequest::Edit(edit));
+            } else {
+                let _ = tx.try_send(edit);
+            }
         });
-        cx.spawn(async move |this, cx| {
-            while let Ok(request) = rx.recv().await {
-                if this.update(cx, |shell, cx| shell.handle_history_request(request, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            while let Ok(result) = persisted.recv().await {
-                if this.update(cx, |shell, cx| shell.apply_history_result(result, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         (state, record)
     }
     pub(super) fn project(rows: &[ShellHistoryEntry], panel: &mut HistoryPanelState) {
@@ -243,40 +361,21 @@ impl CommandHistory {
     }
 }
 impl NetcattyShell {
-    fn history_completion_os(&self, request: &HistoryRequest, cx: &App) -> Option<String> {
-        let HistoryRequest::Edit(HistoryEdit::Record(_, entry)) = request else {
-            return None;
-        };
-        if cx.try_global::<netcatty_terminal::autocomplete::Preferences>()
-            .is_some_and(|prefs| !prefs.enabled)
-        {
-            return None;
-        }
-        Some(self.vault_runtime.as_ref()
-            .and_then(|vault| vault.find_domain_host(&entry.host_id))
-            .map_or_else(|| std::env::consts::OS.to_owned(), |host| host.os.clone()))
+    fn history_host_os(&self, host: &str) -> Option<String> {
+        self.vault_runtime.as_ref()?.find_domain_host(host).map(|host| host.os.clone())
     }
 
-    fn queue_desktop_history(&self, store: FileVaultStore, request: HistoryRequest, cx: &App) {
-        if let Some(writer) = &self.command_history.writer {
-            let completion_os = self.history_completion_os(&request, cx);
-            let _ = writer.jobs.try_send(DesktopHistoryJob { store, request, completion_os });
-        }
-    }
-
-    fn handle_history_request(&mut self, request: HistoryRequest, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault_runtime.as_ref() else { return };
-        if let Some(store) = vault.desktop_command_history_store() {
-            self.queue_desktop_history(store, request, cx);
-            return;
-        }
-        let completion_os = self.history_completion_os(&request, cx);
-        let HistoryRequest::Edit(edit) = request else { return };
-        if let HistoryEdit::Record(generation, _) = &edit {
-            if self.command_history.generation.load(Ordering::Acquire) != *generation {
-                return;
+    fn handle_isolated_history_edit(&mut self, edit: HistoryEdit, cx: &mut Context<Self>) {
+        let completion_os = match &edit {
+            HistoryEdit::Record(generation, entry) => {
+                if self.command_history.generation.load(Ordering::Acquire) != *generation {
+                    return;
+                }
+                record_completions(cx).then(|| self.history_host_os(&entry.host_id)
+                    .unwrap_or_else(|| std::env::consts::OS.to_owned()))
             }
-        }
+            _ => None,
+        };
         let cleared = matches!(edit, HistoryEdit::Clear);
         let deleted = matches!(edit, HistoryEdit::Delete(_));
         if self.change_global_history(cx, cleared, |rows, frequencies| {
@@ -286,17 +385,23 @@ impl NetcattyShell {
         }
     }
 
-    fn apply_history_result(&mut self, result: DesktopHistoryResult, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault_runtime.as_mut().filter(|vault| vault.root_dir() == result.root) else {
+    fn apply_history_result(
+        &mut self,
+        root: &Path,
+        result: &DesktopHistoryResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault_runtime.as_mut().filter(|vault| vault.root_dir() == root) else {
             return;
         };
-        match result.snapshot {
+        let is_origin = cx.entity_id() == result.origin;
+        match &result.snapshot {
             Ok(latest) => {
-                vault.apply_desktop_command_history(&latest);
+                vault.apply_desktop_command_history(latest);
                 self.project_global_history(cx);
-                self.finish_history_selection(result.cleared, result.deleted);
+                self.finish_history_selection(result.cleared, result.deleted && is_origin);
             }
-            Err(error) => {
+            Err(error) if is_origin => {
                 let title = if result.importing {
                     "Could not import shell history"
                 } else {
@@ -304,23 +409,32 @@ impl NetcattyShell {
                 };
                 toast_error(error.to_string(), Some(title.into()));
             }
+            Err(_) => {}
         }
     }
 
     pub(super) fn finish_command_history(&mut self, cx: &App) {
-        let Some(pending) = self.command_history.pending.take() else {
+        if let Some(tx) = self.command_history.isolated_requests.take() {
+            tx.close();
+        }
+        let Some((queue, input)) = self.command_history.desktop.take() else {
             return;
         };
-        pending.close();
-        if let Some(store) = self.vault_runtime.as_ref().and_then(VaultRuntime::desktop_command_history_store) {
-            while let Ok(request) = pending.try_recv() {
-                self.queue_desktop_history(store.clone(), request, cx);
-            }
+        input.close();
+        queue.owners.borrow_mut().retain(|owner| *owner != input.owner);
+
+        // Forward all earlier submissions before the barrier so closing one
+        // window does not stop or reorder the shared writer.
+        for _ in 0..queue.pending.len() {
+            let Ok(submission) = queue.pending.try_recv() else { break };
+            DesktopHistoryQueue::forward(&queue.jobs, submission, cx, |_, host| {
+                self.history_host_os(host)
+            });
         }
-        if let Some(writer) = self.command_history.writer.take() {
-            writer.jobs.close();
+        let (done, flushed) = std::sync::mpsc::channel();
+        if queue.jobs.try_send(DesktopHistoryWork::Flush(done)).is_ok() {
             // GPUI's quit timeout is shorter than a history write on some profiles.
-            if let Err(error) = futures::executor::block_on(writer.task) {
+            if let Err(error) = flushed.recv() {
                 eprintln!("Command history writer failed during close: {error}");
             }
         }
@@ -349,13 +463,9 @@ impl NetcattyShell {
                 if rows.is_empty() {
                     return;
                 }
-                if let Some(v) = s.vault_runtime.as_mut() {
-                    if v.shares_desktop() {
-                        if let Some(tx) = &s.command_history.requests {
-                            let _ = tx.try_send(HistoryRequest::Seed { host, commands: rows });
-                            return;
-                        }
-                    }
+                if let Some((_, input)) = &s.command_history.desktop {
+                    input.submit(HistoryRequest::Seed { host, commands: rows });
+                } else if let Some(v) = s.vault_runtime.as_mut() {
                     match v.seed_completion_history(host, rows) {
                         Ok(()) => {
                             s.command_history
@@ -423,14 +533,18 @@ impl NetcattyShell {
 
     fn submit_history_edit(&mut self, request: HistoryEdit, cx: &mut Context<Self>) {
         let cleared = matches!(request, HistoryEdit::Clear);
-        if let Some(tx) = self.command_history.requests.as_ref().filter(|_| {
-            self.vault_runtime.as_ref().is_some_and(|vault| vault.shares_desktop())
-        })
-        {
-            if tx.try_send(HistoryRequest::Edit(request)).is_ok() && cleared {
+        if let Some((queue, input)) = &self.command_history.desktop {
+            if input.submit(HistoryRequest::Edit(request)) && cleared {
                 // Only receipts from before the clear belong to the deleted history.
+                let peers = queue.owners.borrow().clone();
                 self.workspace_controller.sessions.clear_compose_histories(cx);
                 self.side_panel_state.history.confirm_clear = false;
+                let origin = cx.entity_id();
+                for owner in peers.into_iter().filter(|owner| owner.entity_id() != origin) {
+                    let _ = owner.update(cx, |shell, cx| {
+                        shell.workspace_controller.sessions.clear_compose_histories(cx);
+                    });
+                }
             }
             return;
         }
