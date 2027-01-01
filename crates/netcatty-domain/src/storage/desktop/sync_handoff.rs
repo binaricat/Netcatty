@@ -255,6 +255,22 @@ impl DesktopSync {
         Ok(login)
     }
 
+    // An active transfer already has the secret. Verify it without restoring
+    // credentials to the caller (in particular, never restore over HTTP).
+    pub fn active_webdav_slot(&self, active: &Value) -> Option<String> {
+        let raw = self.0.db.read(Keys::PROVIDER_WEBDAV).ok()??;
+        let row: Value = serde_json::from_str(&raw).ok()?;
+        if !webdav_was_connected(&row) || !same_webdav_connection(&row, active) {
+            return None;
+        }
+        let field = if row["config"]["authType"] == "token" { "token" } else { "password" };
+        let encoded = row["config"][field].as_str()?.strip_prefix("enc:v1:")?;
+        let secret = open_secret(&self.0, encoded)?;
+        (!secret.is_empty() && !secret.starts_with("enc:")
+            && active["config"][field].as_str() == Some(secret.as_str()))
+            .then(|| slot("webdav", &raw))
+    }
+
     pub fn save_connection(
         &self,
         id: &str,
@@ -285,12 +301,7 @@ impl DesktopSync {
             #[cfg(target_os = "macos")]
             self.0.fields.verify_key(false)?;
             // Recording a successful sync does not require sealing an unchanged login.
-            let same_connection = expected.is_some()
-                && row["account"] == next["account"]
-                && row["resourceId"] == next["resourceId"]
-                && ["endpoint", "authType", "username"]
-                    .into_iter()
-                    .all(|field| row["config"][field] == next["config"][field]);
+            let same_connection = expected.is_some() && same_webdav_connection(&row, &next);
             for field in ["password", "token"] {
                 if let Some(old) = row["config"][field].as_str().filter(|s| s.starts_with("enc:")) {
                     let secret = Zeroizing::new(self.0.fields.open(old)?);
@@ -454,6 +465,15 @@ fn preferences(db: &Db) -> Value {
         result["syncStrategy"] = strategy.into();
     }
     result
+}
+
+fn same_webdav_connection(row: &Value, next: &Value) -> bool {
+    row["account"] == next["account"]
+        && row["resourceId"] == next["resourceId"]
+        && (row["config"]["allowInsecure"] == true) == (next["config"]["allowInsecure"] == true)
+        && ["endpoint", "authType", "username"]
+            .into_iter()
+            .all(|field| row["config"][field] == next["config"][field])
 }
 
 // Electron saves the row before resetting `syncing` to `connected`. Its

@@ -562,6 +562,7 @@ fn desktop_sync_updates_webdav_metadata_without_resealing_a_working_password() {
 
     row["config"]["password"] = password.into();
     row["lastSyncVersion"] = 7.into();
+    assert_eq!(sync.active_webdav_slot(&row).as_ref(), Some(&slot));
     sync.save_connection("webdav", Some(&slot), Some(row.clone())).unwrap();
     let raw = sync.0.db.read(Keys::PROVIDER_WEBDAV).unwrap().unwrap();
     let saved: Value = serde_json::from_str(&raw).unwrap();
@@ -575,10 +576,22 @@ fn desktop_sync_updates_webdav_metadata_without_resealing_a_working_password() {
     ] {
         let mut edited = row.clone();
         edited["config"][field] = value.into();
+        assert!(sync.active_webdav_slot(&edited).is_none());
         assert!(sync.save_connection("webdav", Some(&updated_slot), Some(edited)).is_err());
         assert_eq!(sync.connections()[0].1, updated_slot);
     }
     assert_eq!(sync.login(&updated_slot).unwrap().webdav_password.unwrap().as_str(), password);
+
+    // An explicitly connected HTTP session can transfer, but cannot restore.
+    row["config"]["endpoint"] = "http://example.invalid/dav".into();
+    row["config"]["allowInsecure"] = true.into();
+    let mut http = row.clone();
+    http["config"]["password"] = sealed.into();
+    sync.0.db.commit(&[(Keys::PROVIDER_WEBDAV, Some(http.to_string()))]).unwrap();
+    let active = sync.active_webdav_slot(&row).unwrap();
+    assert!(sync.login(&active).is_err());
+    assert!(sync.save_connection("webdav", Some(&updated_slot), Some(row.clone())).is_err());
+    sync.save_connection("webdav", Some(&active), Some(row)).unwrap();
 }
 
 #[test]

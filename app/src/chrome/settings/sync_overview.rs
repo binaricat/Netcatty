@@ -204,22 +204,9 @@ impl SettingsWindowView {
         if p.id != "webdav" {
             return Ok(None);
         }
-        let checked = self.settings_runtime.as_ref()
-            .and_then(|settings| cloud_connections::list(settings).remove(&p.id))
-            .and_then(|connection| {
-                let slot = connection.credential_slot;
-                let saved = self.vault_runtime.as_ref()?
-                    .cloud_credentials::<SyncProviderCredentials>(&slot).ok()??;
-                let c = &p.creds;
-                (saved.webdav_url == c.webdav_url
-                    && saved.webdav_username == c.webdav_username
-                    && saved.webdav_auth == c.webdav_auth
-                    && saved.webdav_resource_id() == c.webdav_resource_id()
-                    && saved.webdav_allow_insecure == c.webdav_allow_insecure
-                    && saved.webdav_password == c.webdav_password
-                    && saved.webdav_token == c.webdav_token)
-                    .then_some((slot, saved))
-            });
+        let checked = self.settings_runtime.as_ref().zip(self.vault_runtime.as_ref())
+            .and_then(|(settings, vault)| cloud_connections::active_webdav_slot(settings, vault, &p.creds))
+            .map(|slot| (slot, p.creds.clone()));
         if checked.is_none() {
             let message = crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.connectionChanged").to_owned();
             p.last_error = Some(message.clone());
