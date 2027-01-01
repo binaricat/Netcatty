@@ -49,18 +49,19 @@ pub(super) fn restore_agent_probe(
         cx.global_mut::<SettingsAgentProbes>().0.remove(&cache_key);
         return false;
     }
+    let fresh = cached.checked_at.elapsed() < cached.ttl;
     let found = cli_status_found(&cached.status);
     agent.detected_status = cached.status;
     if key == "codex" {
         view.state.cli_codex.found = found;
         view.state.cli_codex.app_server_available = cached.codex_app_server.unwrap_or(false);
-        if cached.codex_app_server.is_some() && !super::codex_auth::has_path(view, &cached.command) {
+        if fresh && cached.codex_app_server.is_some() && !super::codex_auth::has_path(view, &cached.command) {
             super::codex_auth::detected(view, cached.command, cx);
         }
     } else if let Some(login) = cached.cursor_login {
         super::cursor::restore_probe(view, found.then_some(cached.command), login);
     }
-    cached.checked_at.elapsed() < cached.ttl
+    fresh
 }
 
 fn cache_agent_probe(
