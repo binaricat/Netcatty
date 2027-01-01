@@ -298,8 +298,32 @@ impl Db {
 }
 
 #[cfg(test)]
+pub(super) fn fixture_temp_dir() -> std::path::PathBuf {
+    // LevelDB appends forward slashes, invalid with Windows verbatim paths.
+    let root = std::env::temp_dir();
+    #[cfg(not(windows))]
+    let root = root.canonicalize().unwrap();
+    root
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_profile_returns_storage_error_and_reopens_after_release() {
+        let root = fixture_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        install_fixture(&root, &[("hosts", "original")]);
+        let db = Db::open(&root).unwrap();
+        assert!(matches!(Db::open(&root), Err(DomainError::Storage(_))));
+        drop(db);
+        {
+            let db = Db::open(&root).unwrap();
+            assert_eq!(db.startup().unwrap().read("hosts").unwrap().as_deref(), Some("original"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -404,7 +428,7 @@ mod tests {
     #[test]
     fn startup_skips_large_neighbors_and_rejects_corrupt_blocks() {
         use leveldb::compaction::Compaction;
-        let root = std::env::temp_dir().canonicalize().unwrap().join(uuid::Uuid::new_v4().to_string());
+        let root = fixture_temp_dir().join(uuid::Uuid::new_v4().to_string());
         let path = root.join("Local Storage/leveldb");
         fs::create_dir_all(&path).unwrap();
         let mut options = Options::new();
