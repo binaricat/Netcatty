@@ -40,6 +40,10 @@ impl DesktopSync {
     pub const WEBDAV_HTTP_RESTORE: &'static str =
         "Saved WebDAV login cannot be restored over non-loopback HTTP.";
 
+    pub fn webdav_http_blocks_restore(url: &url::Url) -> bool {
+        url.scheme() == "http" && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+    }
+
     pub fn at(root: &Path) -> Option<Self> {
         active(root).map(Self)
     }
@@ -499,8 +503,7 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Result<Option<&'a str>, Do
     let token = cfg["authType"] == "token";
     let Ok(url) = url::Url::parse(endpoint) else { return Ok(None) };
     let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
-    let loopback = url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
-    if url.scheme() == "http" && !loopback {
+    if DesktopSync::webdav_http_blocks_restore(&url) {
         return Err(DomainError::SyncBlocked(DesktopSync::WEBDAV_HTTP_RESTORE.into()));
     }
     if !webdav_was_connected(row)
@@ -512,7 +515,7 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Result<Option<&'a str>, Do
             } else {
                 format!("{user}@{host}")
             })
-        || !(url.scheme() == "https" || loopback)
+        || !matches!(url.scheme(), "https" | "http")
         || endpoint.contains('\\')
         || endpoint.trim() != endpoint
         || (!token && user.is_empty())
