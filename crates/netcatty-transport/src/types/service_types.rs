@@ -871,7 +871,11 @@ pub enum AiStreamChunk {
         respond: async_channel::Sender<HashMap<String, Vec<String>>>,
     },
     /// Local display text acknowledged by Codex for the active native turn.
-    CodexSteerAccepted(String),
+    /// The chat acknowledges delivery after applying it to the reply.
+    CodexSteerAccepted {
+        text: String,
+        delivery: async_channel::Sender<bool>,
+    },
     CodebuddyElicitationCompleted(String),
     CodebuddyElicitationRequired {
         elicitation_id: String,

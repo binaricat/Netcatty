@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::{timeout, Instant};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 mod sdk;
@@ -23,12 +23,11 @@ const TURN_LIMIT: usize = 128 * 1024 * 1024;
 
 pub struct CodexSteerRequest {
     pub text: String,
-    pub accepted: oneshot::Sender<bool>,
+    pub accepted: Sender<bool>,
 }
 
 struct PendingSteer {
     id: u64,
-    deadline: Instant,
     request: CodexSteerRequest,
 }
 
@@ -646,13 +645,8 @@ impl Client<'_> {
             } else {
                 // Select only over JSON framing. A server request must finish dispatching
                 // once read so a concurrent steer cannot drop its pending approval or answer.
-                let steer_deadline = pending.as_ref().map(|request| request.deadline);
                 tokio::select! {
                     biased;
-                    _ = async { tokio::time::sleep_until(steer_deadline.unwrap()).await }, if steer_deadline.is_some() => {
-                        pending = None;
-                        continue;
-                    }
                     request = async { steering.as_mut().unwrap().recv().await }, if pending.is_none() && steering.is_some() => {
                         if let Some(request) = request {
                             pending = self.send_steer(next_id, request).await?;
@@ -673,18 +667,24 @@ impl Client<'_> {
             {
                 continue;
             }
+            // Keep the request until its response or the end of the active turn.
+            // A native approval can block reads while the steer response is buffered.
             if pending.as_ref().is_some_and(|request| frame["id"] == request.id) {
                 let PendingSteer { request, .. } = pending.take().unwrap();
                 let accepted = frame.get("error").is_none()
                     && frame["result"]["turnId"] == self.turn;
                 if accepted {
                     if let Some(tx) = self.events {
-                        tx.send(AiStreamChunk::CodexSteerAccepted(request.text))
-                            .await
-                            .map_err(|_| CANCELLED)?;
+                        tx.send(AiStreamChunk::CodexSteerAccepted {
+                            text: request.text,
+                            delivery: request.accepted,
+                        })
+                        .await
+                        .map_err(|_| CANCELLED)?;
                     }
+                } else {
+                    let _ = request.accepted.try_send(false);
                 }
-                let _ = request.accepted.send(accepted);
                 continue;
             }
             if !self.owns(&frame) {
@@ -719,18 +719,14 @@ impl Client<'_> {
     ) -> Result<Option<PendingSteer>, String> {
         use crate::ai_model_privacy::external;
         let Ok(text) = external::protect_answer(json!(request.text)).await else {
-            let _ = request.accepted.send(false);
+            let _ = request.accepted.try_send(false);
             return Ok(None);
         };
         self.write(json!({"id":id,"method":"turn/steer","params":{
             "threadId":self.thread,"expectedTurnId":self.turn,
             "input":[{"type":"text","text":text,"text_elements":[]}]
         }})).await?;
-        Ok(Some(PendingSteer {
-            id,
-            deadline: Instant::now() + Duration::from_secs(30),
-            request,
-        }))
+        Ok(Some(PendingSteer { id, request }))
     }
 
     fn owns(&self, frame: &Value) -> bool {

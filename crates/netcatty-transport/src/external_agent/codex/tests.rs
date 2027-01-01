@@ -147,36 +147,50 @@ async fn app_server_steers_the_active_turn_and_keeps_streaming_after_a_rejection
         system_context: None,
         mcp_servers: None,
     };
-    let (result, ()) = timeout(Duration::from_secs(9), async {
+    let (result, (), (accepted, streamed_after_steer)) = timeout(Duration::from_secs(9), async {
         tokio::join!(
-            run_steerable_codex_turn(request, &cancel, &events, None, steering),
+            async {
+                let result = run_steerable_codex_turn(request, &cancel, &events, None, steering).await;
+                events.close();
+                result
+            },
             async {
                 for (text, expected) in [("rejected correction", false), ("accepted correction", true)] {
-                    let (accepted, response) = oneshot::channel();
-                    steer
-                        .send(CodexSteerRequest { text: text.into(), accepted })
-                        .await
-                        .ok()
-                        .unwrap();
-                    assert_eq!(response.await.unwrap(), expected);
+                    let (accepted, response) = async_channel::bounded(1);
+                    assert!(
+                        steer
+                            .send(CodexSteerRequest { text: text.into(), accepted })
+                            .await
+                            .is_ok()
+                    );
+                    assert_eq!(response.recv().await.unwrap(), expected);
                 }
+            },
+            async {
+                let mut accepted = 0;
+                let mut streamed_after_steer = false;
+                let mut approval_seen = false;
+                while let Ok(event) = display.recv().await {
+                    match event {
+                        AiStreamChunk::ToolApprovalRequired { respond, .. } => {
+                            approval_seen = true;
+                            respond.send(false).await.unwrap();
+                        }
+                        AiStreamChunk::CodexSteerAccepted { text, delivery } => {
+                            assert!(approval_seen);
+                            assert_eq!(text, "accepted correction");
+                            delivery.send(true).await.unwrap();
+                            accepted += 1;
+                        }
+                        AiStreamChunk::TextDelta(_) if accepted != 0 => streamed_after_steer = true,
+                        _ => {}
+                    }
+                }
+                (accepted, streamed_after_steer)
             }
         )
     }).await.unwrap();
-    let result = result.unwrap();
-    assert_eq!(result.text, "猫 steer!");
-    let mut accepted = 0;
-    let mut streamed_after_steer = false;
-    while let Ok(event) = display.try_recv() {
-        match event {
-            AiStreamChunk::CodexSteerAccepted(text) => {
-                assert_eq!(text, "accepted correction");
-                accepted += 1;
-            }
-            AiStreamChunk::TextDelta(_) if accepted != 0 => streamed_after_steer = true,
-            _ => {}
-        }
-    }
+    assert_eq!(result.unwrap().text, "猫 steer!");
     assert_eq!(accepted, 1);
     assert!(streamed_after_steer);
 }

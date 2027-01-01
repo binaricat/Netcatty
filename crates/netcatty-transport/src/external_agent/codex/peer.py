@@ -128,8 +128,12 @@ def run():
             if text == "rejected correction":
                 send(id=last_id, error={"code": -32602, "message": "unavailable"})
             else:
+                send(id="approval-before-steer", method="item/commandExecution/requestApproval",
+                     params={"threadId": thread, "turnId": turn})
                 send(id=999, result={"turnId": turn})
                 send(id=last_id, result={"turnId": turn})
+                approval = receive()
+                assert approval == {"id": "approval-before-steer", "result": {"decision": "decline"}}
     if mode == "requests":
         for index, method in enumerate(("item/commandExecution/requestApproval",
                 "item/fileChange/requestApproval", "item/permissions/requestApproval",

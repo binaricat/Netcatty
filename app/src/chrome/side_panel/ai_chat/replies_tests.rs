@@ -31,14 +31,19 @@ fn acknowledged_codex_steer_keeps_the_active_reply_addressable() {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     reply.codex_steer_tx = Some(tx);
     reply.codex_steer_pending = true;
+    let (delivery, delivered) = async_channel::bounded(1);
     for chunk in [
         AiStreamChunk::TextDelta("before ".into()),
-        AiStreamChunk::CodexSteerAccepted("continue here".into()),
+        AiStreamChunk::CodexSteerAccepted {
+            text: "continue here".into(),
+            delivery,
+        },
         AiStreamChunk::TextDelta("after".into()),
         AiStreamChunk::Done,
     ] {
         reply.apply(None, "step", chunk);
     }
+    assert_eq!(delivered.try_recv(), Ok(true));
     assert_eq!(reply.messages.len(), 2);
     let user = &reply.messages[0];
     assert_eq!(user.role, AiMessageRole::User);
@@ -49,6 +54,22 @@ fn acknowledged_codex_steer_keeps_the_active_reply_addressable() {
     assert!(!assistant.streaming);
     assert!(!reply.codex_steer_pending);
     assert!(reply.codex_steer_tx.is_none());
+}
+
+#[::core::prelude::v1::test]
+fn undeliverable_codex_steer_leaves_the_composer_unacknowledged() {
+    let mut reply = running(&[]);
+    let (delivery, delivered) = async_channel::bounded(1);
+    reply.apply(
+        None,
+        "unmounted-assistant",
+        AiStreamChunk::CodexSteerAccepted {
+            text: "continue here".into(),
+            delivery,
+        },
+    );
+    assert_eq!(delivered.try_recv(), Err(async_channel::TryRecvError::Closed));
+    assert_eq!(reply.messages.len(), 1);
 }
 
 #[::core::prelude::v1::test]

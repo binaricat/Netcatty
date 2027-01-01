@@ -148,7 +148,7 @@ impl ChatReply {
             }
             return;
         }
-        if let AiStreamChunk::CodexSteerAccepted(text) = chunk {
+        if let AiStreamChunk::CodexSteerAccepted { text, delivery } = chunk {
             // Keep the active assistant segment addressable by the same turn.
             self.messages.insert(
                 start,
@@ -158,6 +158,7 @@ impl ChatReply {
                     text,
                 ),
             );
+            let _ = delivery.try_send(true);
             return;
         }
         // Upsert an existing live activity in place across tool boundaries (`06b-056`).
@@ -534,7 +535,7 @@ impl ChatReply {
             }
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
-            AiStreamChunk::UserInputRejected | AiStreamChunk::CodexSteerAccepted(_) => {}
+            AiStreamChunk::UserInputRejected | AiStreamChunk::CodexSteerAccepted { .. } => {}
             AiStreamChunk::OutputLimitReached => {
                 msg.output_limit_reached = true;
                 // Provider chunks may announce a proposed call before the

@@ -1009,7 +1009,7 @@ fn send_codex_steer(
     if text.is_empty() {
         return;
     }
-    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+    let (accepted_tx, accepted_rx) = async_channel::bounded(1);
     let tx = {
         let mut rt = runtime.lock();
         if !rt.owns_draft(stamp) || !can_codex_steer(&rt) {
@@ -1032,7 +1032,7 @@ fn send_codex_steer(
     let key = key.to_owned();
     let stamp = stamp.clone();
     cx.spawn(async move |cx| {
-        let accepted = accepted_rx.await.unwrap_or(false);
+        let accepted = accepted_rx.recv().await.unwrap_or(false);
         let _ = handle.update(cx, |_, window, cx| {
             let mut rt = runtime.lock();
             let current = rt.owns_draft(&stamp);
