@@ -114,7 +114,7 @@ pub use codebuddy::CodebuddyOptions;
 
 pub async fn run_configured_acp_turn(
     kind: ExternalAgentKind,
-    request: AcpRequest<'_>,
+    mut request: AcpRequest<'_>,
     codebuddy: Option<&CodebuddyOptions>,
     cancel: &CancellationToken,
     events: Option<&Sender<AiStreamChunk>>,
@@ -136,7 +136,25 @@ pub async fn run_configured_acp_turn(
         (_, Some(_)) => return Err("CodeBuddy profile supplied for another agent".into()),
         (_, None) => (request.command, extra.as_slice()),
     };
-    let mut child = Process::spawn_with_env(command, request.args, &cwd, extra)?;
+    let mut child = if kind == ExternalAgentKind::CodeBuddy {
+        // ACP only asks for approval on some commands. Restrict the tools at
+        // launch, including when no terminal bridge is available.
+        let mut args = request.args.to_vec();
+        let tools = if request.allow_native_questions {
+            "WaitForMcpServers,AskUserQuestion"
+        } else {
+            "WaitForMcpServers"
+        };
+        args.extend(["--strict-mcp-config", "--tools", tools]);
+        let mut env = extra.to_vec();
+        env.push(("CODEBUDDY_DEFER_TOOL_LOADING".into(), "false".into()));
+        request.mcp_servers = crate::external_mcp_loopback::skills::turn_endpoint()
+            .map(|(url, token)| build_acp_mcp_servers(&url, &token))
+            .unwrap_or_default();
+        Process::spawn_with_env(command, &args, &cwd, &env)?
+    } else {
+        Process::spawn_with_env(command, request.args, &cwd, extra)?
+    };
     let mut rpc = Client {
         input: child.0.stdin.take().ok_or("ACP stdin unavailable")?,
         output: BufReader::new(child.0.stdout.take().ok_or("ACP stdout unavailable")?),
