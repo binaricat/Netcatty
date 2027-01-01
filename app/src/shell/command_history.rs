@@ -25,12 +25,17 @@ pub(super) struct CommandHistory {
 }
 
 enum HistoryRequest {
+    Edit(HistoryEdit),
+    Seed { host: String, commands: Vec<String> },
+}
+
+enum HistoryEdit {
     Record(u64, ShellHistoryEntry),
     Clear,
     Delete(String),
 }
 
-impl HistoryRequest {
+impl HistoryEdit {
     fn edit(
         self,
         rows: &mut Vec<ShellHistoryEntry>,
@@ -144,17 +149,19 @@ impl CommandHistory {
                 timestamp: chrono::Utc::now().timestamp_millis(),
                 extras: Default::default(),
             };
-            let _ = tx.try_send(HistoryRequest::Record(gen.load(Ordering::Acquire), entry));
+            let _ = tx.try_send(HistoryRequest::Edit(HistoryEdit::Record(
+                gen.load(Ordering::Acquire), entry,
+            )));
         });
         cx.spawn(async move |this, cx| {
-            // Serialize edits so a clear or delete cannot race a queued submission.
+            // Serialize edits and imports so they publish in the order they commit.
             while let Ok(request) = rx.recv().await {
-                let cleared = matches!(request, HistoryRequest::Clear);
-                let deleted = matches!(request, HistoryRequest::Delete(_));
+                let cleared = matches!(request, HistoryRequest::Edit(HistoryEdit::Clear));
+                let deleted = matches!(request, HistoryRequest::Edit(HistoryEdit::Delete(_)));
                 let prepared = this.update(cx, |shell, cx| {
                     let vault = shell.vault_runtime.as_ref()?;
                     let mut completion_os = None;
-                    if let HistoryRequest::Record(generation, entry) = &request {
+                    if let HistoryRequest::Edit(HistoryEdit::Record(generation, entry)) = &request {
                         if !vault.shares_desktop()
                             && shell.command_history.generation.load(Ordering::Acquire) != *generation
                         {
@@ -169,26 +176,39 @@ impl CommandHistory {
                                 .map_or_else(|| std::env::consts::OS.to_owned(), |host| host.os.clone()));
                         }
                     }
-                    let edit = move |rows: &mut Vec<ShellHistoryEntry>, frequencies: &mut Vec<Entry>| {
-                        request.edit(rows, frequencies, completion_os.as_deref());
-                    };
                     if let Some(store) = vault.desktop_command_history_store() {
-                        return Some((vault.root_dir().to_owned(), store, edit));
+                        return Some((vault.root_dir().to_owned(), store, request, completion_os));
                     }
-                    if shell.change_global_history(cx, cleared, edit) {
-                        shell.finish_history_edit(cleared, deleted, cx);
+                    if let HistoryRequest::Edit(edit) = request {
+                        if shell.change_global_history(cx, cleared, |rows, frequencies| {
+                            edit.edit(rows, frequencies, completion_os.as_deref());
+                        }) {
+                            shell.finish_history_edit(cleared, deleted, cx);
+                        }
                     }
                     None
                 });
                 let Ok(prepared) = prepared else {
                     break;
                 };
-                let Some((root, store, edit)) = prepared else {
+                let Some((root, store, request, completion_os)) = prepared else {
                     continue;
                 };
+                let importing = matches!(request, HistoryRequest::Seed { .. });
                 let result = cx
                     .background_executor()
-                    .spawn(async move { store.edit_desktop_commands(cleared, edit) })
+                    .spawn(async move {
+                        match request {
+                            HistoryRequest::Edit(edit) => {
+                                store.edit_desktop_commands(cleared, |rows, frequencies| {
+                                    edit.edit(rows, frequencies, completion_os.as_deref());
+                                })
+                            }
+                            HistoryRequest::Seed { host, commands } => {
+                                store.seed_desktop_completions(host, commands)
+                            }
+                        }
+                    })
                     .await;
                 if this
                     .update(cx, |shell, cx| {
@@ -202,7 +222,12 @@ impl CommandHistory {
                                 shell.finish_history_edit(cleared, deleted, cx);
                             }
                             Err(error) => {
-                                toast_error(error.to_string(), Some("Could not save command history".into()));
+                                let title = if importing {
+                                    "Could not import shell history"
+                                } else {
+                                    "Could not save command history"
+                                };
+                                toast_error(error.to_string(), Some(title.into()));
                             }
                         }
                     })
@@ -248,7 +273,16 @@ impl NetcattyShell {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.command_history.seeding.remove(&host);
+                if rows.is_empty() {
+                    return;
+                }
                 if let Some(v) = s.vault_runtime.as_mut() {
+                    if v.shares_desktop() {
+                        if let Some(tx) = &s.command_history.requests {
+                            let _ = tx.try_send(HistoryRequest::Seed { host, commands: rows });
+                            return;
+                        }
+                    }
                     match v.seed_completion_history(host, rows) {
                         Ok(()) => {
                             s.command_history
@@ -314,16 +348,16 @@ impl NetcattyShell {
         cx.notify();
     }
 
-    fn submit_history_edit(&mut self, request: HistoryRequest, cx: &mut Context<Self>) {
+    fn submit_history_edit(&mut self, request: HistoryEdit, cx: &mut Context<Self>) {
         if let Some(tx) = self.command_history.requests.as_ref().filter(|_| {
             self.vault_runtime.as_ref().is_some_and(|vault| vault.shares_desktop())
         })
         {
-            let _ = tx.try_send(request);
+            let _ = tx.try_send(HistoryRequest::Edit(request));
             return;
         }
-        let cleared = matches!(request, HistoryRequest::Clear);
-        let deleted = matches!(request, HistoryRequest::Delete(_));
+        let cleared = matches!(request, HistoryEdit::Clear);
+        let deleted = matches!(request, HistoryEdit::Delete(_));
         if self.change_global_history(cx, cleared, |rows, frequencies| {
             request.edit(rows, frequencies, None);
         }) {
@@ -611,13 +645,13 @@ impl NetcattyShell {
                 {
                     return true;
                 }
-                self.submit_history_edit(HistoryRequest::Clear, cx);
+                self.submit_history_edit(HistoryEdit::Clear, cx);
             }
             A::HistoryDelete(id) => {
                 if self.side_panel_state.history.scope == HistoryScope::Global
                     && self.side_panel_state.history.global_entries.iter().any(|row| &row.id == id)
                 {
-                    self.submit_history_edit(HistoryRequest::Delete(id.clone()), cx);
+                    self.submit_history_edit(HistoryEdit::Delete(id.clone()), cx);
                 }
             }
             A::HistoryRunEntry(id) | A::HistoryInsertEntry(id) | A::HistorySaveSnippet(id) => {

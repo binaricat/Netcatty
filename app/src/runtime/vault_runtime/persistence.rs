@@ -646,6 +646,11 @@ impl VaultRuntime {
 
     pub fn seed_completion_history(&mut self,host:String,commands:Vec<String>)->Result<(),DomainError>{
         if commands.is_empty() || self.snapshot.completion_history_cleared || self.snapshot.completion_seeded_hosts.contains(&host){return Ok(())}
+        if self.store.shares_desktop() {
+            let latest = self.store.seed_desktop_completions(host, commands)?;
+            self.apply_desktop_command_history(&latest);
+            return Ok(());
+        }
         let before=self.snapshot.completion_history.clone();let now=chrono::Utc::now().timestamp_millis();
         for command in commands.into_iter().rev(){netcatty_domain::completion_history::record(&mut self.snapshot.completion_history,&command,&host,std::env::consts::OS,now)}
         self.snapshot.completion_seeded_hosts.push(host);
@@ -678,6 +683,7 @@ impl VaultRuntime {
         for snapshot in [&mut self.snapshot, self.last_saved.get_mut()] {
             snapshot.shell_history.clone_from(&latest.shell_history);
             snapshot.completion_history.clone_from(&latest.completion_history);
+            snapshot.completion_seeded_hosts.clone_from(&latest.completion_seeded_hosts);
             snapshot.completion_history_cleared = latest.completion_history_cleared;
         }
     }

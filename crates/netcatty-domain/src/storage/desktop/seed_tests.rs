@@ -3,6 +3,53 @@
 use super::*;
 
 #[test]
+fn narrow_preference_reads_recover_fields_without_marking_the_vault_incomplete() {
+    let fixture = SeedFixture::new(&[
+        ("netcatty_term_settings_v1", r#"{"cursorBlink":"invalid","startupCommandDelayMs":25}"#),
+        ("netcatty_restore_previous_session_v1", "invalid"),
+    ]);
+    let store = fixture.store();
+    let data = store.desktop.as_ref().unwrap();
+
+    assert_eq!(data.terminal_settings().unwrap().startup_command_delay_ms, 25);
+    assert!(!data.restore_previous_session().unwrap());
+    assert!(!data.incomplete.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!data.incomplete_outside_hosts.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn completion_seed_respects_persisted_clear_and_keeps_new_commands() {
+    let fixture = SeedFixture::new(&[]);
+    let clearing_window = fixture.store();
+    let importing_window = clearing_window.clone();
+    let initial = importing_window
+        .seed_desktop_completions("local-shell".into(), vec!["echo imported".into()])
+        .unwrap();
+    assert_eq!(initial.completion_history.len(), 1);
+    let repeated = importing_window
+        .seed_desktop_completions("local-shell".into(), vec!["echo imported".into()])
+        .unwrap();
+    assert_eq!(repeated.completion_history[0].frequency, 1);
+
+    clearing_window.edit_desktop_commands(true, |rows, frequencies| {
+        rows.clear();
+        frequencies.clear();
+    }).unwrap();
+    clearing_window.edit_desktop_commands(false, |_, frequencies| {
+        crate::completion_history::record(frequencies, "echo current", "local-shell", "linux", 1);
+    }).unwrap();
+    let after = importing_window
+        .seed_desktop_completions("another-host".into(), vec!["echo stale".into()])
+        .unwrap();
+    assert!(after.completion_history_cleared);
+    assert_eq!(after.completion_history.len(), 1);
+    assert_eq!(after.completion_history[0].command, "echo current");
+    assert!(!after.completion_seeded_hosts.iter().any(|id| id == "another-host"));
+    let persisted = clearing_window.load_snapshot().unwrap();
+    assert_eq!(persisted.completion_history, after.completion_history);
+}
+
+#[test]
 fn closing_chat_scope_keeps_other_pointers_and_skips_redundant_writes() {
     const POINTERS: &str = "netcatty_ai_active_session_map_v1";
     const REVISION: &str = "netcatty_settings_revision_v1";

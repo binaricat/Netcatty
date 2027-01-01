@@ -35,6 +35,19 @@ impl dyn Reader + '_ {
     }
 }
 
+// A recoverable preference field does not mean a vault record is missing.
+pub(super) struct Preferences<'a>(pub(super) &'a dyn Reader);
+
+impl Reader for Preferences<'_> {
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        self.0.read(key)
+    }
+
+    fn recovering(&self) -> bool {
+        self.0.recovering()
+    }
+}
+
 impl Reader for Db {
     fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
         Db::read(self, key)
@@ -197,6 +210,12 @@ impl Desktop {
         Ok(())
     }
 
+    fn command_history_snapshot(&self) -> Result<VaultSnapshot, DomainError> {
+        let mut doc = json!({});
+        self.read_commands(&mut doc)?;
+        serde_json::from_value(doc).map_err(|_| invalid())
+    }
+
     pub(super) fn stage_history(
         &self,
         doc: &mut Value,
@@ -235,9 +254,7 @@ impl FileVaultStore {
     ) -> Result<VaultSnapshot, DomainError> {
         let data = self.desktop.as_ref().ok_or_else(invalid)?;
         let _lock = self.write_lock()?;
-        let mut doc = json!({});
-        data.read_commands(&mut doc)?;
-        let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
+        let mut snapshot = data.command_history_snapshot()?;
         snapshot.completion_history_cleared |= cleared;
         update(&mut snapshot.shell_history, &mut snapshot.completion_history);
         let mut commands = json!({
@@ -248,6 +265,41 @@ impl FileVaultStore {
         let mut updates = Vec::new();
         data.stage_history(&mut commands, &mut updates, &mut Vec::new())?;
         data.db.commit(&updates)?;
+        Ok(snapshot)
+    }
+
+    /// Import local shell history only once, while serializing with a history clear.
+    pub fn seed_desktop_completions(
+        &self,
+        host: String,
+        commands: Vec<String>,
+    ) -> Result<VaultSnapshot, DomainError> {
+        let data = self.desktop.as_ref().ok_or_else(invalid)?;
+        let _lock = self.write_lock()?;
+        let mut snapshot = data.command_history_snapshot()?;
+        if commands.is_empty() || snapshot.completion_history_cleared
+            || completions::was_seeded(data.as_ref(), &host)?
+        {
+            return Ok(snapshot);
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        for command in commands.iter().rev() {
+            crate::completion_history::record(
+                &mut snapshot.completion_history, command, &host, std::env::consts::OS, now,
+            );
+        }
+        let mut doc = json!({
+            "completionHistory": snapshot.completion_history,
+            "completionSeededHosts": [&host],
+        });
+        let mut updates = Vec::new();
+        let mut seeded = Vec::new();
+        completions::stage(data, &mut doc, &mut updates, &mut seeded)?;
+        let mut updates: Vec<(&str, _)> = updates;
+        updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
+        data.db.commit(&updates)?;
+        snapshot.completion_seeded_hosts.push(host);
         Ok(snapshot)
     }
 
@@ -313,15 +365,6 @@ impl FileVaultStore {
         initial: &mut SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         chat::seed(db, initial)?;
-        // Device preferences have their own defaults. A discarded layout or
-        // appearance option does not mean a vault record is missing.
-        struct Preferences<'a>(&'a dyn Reader);
-        impl Reader for Preferences<'_> {
-            fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
-                self.0.read(key)
-            }
-            fn recovering(&self) -> bool { self.0.recovering() }
-        }
         let db = &Preferences(db);
         preferences::seed_local_ui(db, initial)?;
         display::seed(db, initial)?;

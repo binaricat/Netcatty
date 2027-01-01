@@ -196,24 +196,14 @@ impl FileVaultStore {
 
     pub fn desktop_restore_previous_session(root: &Path) -> Option<Result<bool, DomainError>> {
         let data = active(root)?;
-        Some(
-            seed::Reader::read(data.as_ref(), "netcatty_restore_previous_session_v1").map(|raw| {
-                raw.is_none_or(|value| {
-                    value.parse::<bool>().unwrap_or_else(|_| {
-                        seed::Reader::malformed(data.as_ref());
-                        false
-                    })
-                })
-            }),
-        )
+        Some(data.restore_previous_session())
     }
 
     pub fn desktop_terminal_settings(
         root: &Path,
     ) -> Option<Result<crate::models::TerminalSettings, DomainError>> {
         let data = active(root)?;
-        let mut settings = crate::models::AppSettings::default();
-        Some(terminal::seed(data.as_ref(), &mut settings).map(|()| settings.terminal_settings))
+        Some(data.terminal_settings())
     }
 
     /// The caller holds the same settings lock as a full preferences save.
@@ -246,6 +236,18 @@ impl FileVaultStore {
 }
 
 impl Desktop {
+    pub(super) fn restore_previous_session(&self) -> Result<bool, DomainError> {
+        let reader = seed::Preferences(self);
+        seed::Reader::read(&reader, "netcatty_restore_previous_session_v1")
+            .map(|raw| raw.is_none_or(|value| value == "true"))
+    }
+
+    pub(super) fn terminal_settings(&self) -> Result<crate::models::TerminalSettings, DomainError> {
+        let mut settings = crate::models::AppSettings::default();
+        terminal::seed(&seed::Preferences(self), &mut settings)?;
+        Ok(settings.terminal_settings)
+    }
+
     pub(super) fn edit_chat_pointers(
         &self,
         edit: impl FnOnce(&mut HashMap<String, Option<String>>),
