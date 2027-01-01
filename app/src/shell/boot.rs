@@ -181,6 +181,7 @@ impl NetcattyShell {
             }
         }));
         subscriptions.push(cx.on_app_quit(|shell, cx| {
+            shell.finish_command_history(cx);
             shell.flush_sidebar_note_draft(cx);
             if shell.window_role == ShellWindowRole::Primary {
                 global_hotkey::cleanup(cx);
@@ -211,6 +212,7 @@ impl NetcattyShell {
         }));
         let owner = cx.entity_id();
         subscriptions.push(cx.on_release(move |shell, cx| {
+            shell.finish_command_history(cx);
             shell.finish_desktop_logs_on_close();
             for id in shell.desktop_targets.keys() {
                 shell.release_desktop_session(id, cx);

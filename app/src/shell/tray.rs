@@ -328,6 +328,7 @@ pub(crate) fn should_close_main(w: &mut Window, cx: &mut App) -> bool {
 fn finish_shell_close(owner: &Entity<NetcattyShell>, cx: &mut App) {
     // Persist the primary snapshot before releasing exactly this shell's sessions.
     let editor_win = owner.update(cx, |s, cx| {
+        s.finish_command_history(cx);
         s.flush_sidebar_note_draft(cx);
         s.persist_session_tabs(cx);
         s.is_quitting = true;
