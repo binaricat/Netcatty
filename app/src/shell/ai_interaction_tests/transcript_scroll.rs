@@ -171,6 +171,41 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
         ((offset + limit).abs() < px(2.)).then_some(())
     });
     click(&mut ui, "sp-ai-tc-161-0-reject");
+    assert!(!decision.try_recv().unwrap());
+
+    // Standalone Codex approvals are direct scroll children, outside the message rows.
+    click(&mut ui, "ai-input-body");
+    let focus = ui.update(|w, cx| w.focused(cx).unwrap());
+    let decision = ui.update(|w, cx| {
+        let state = shell.read(cx).side_panel_state.ai.clone();
+        crate::chrome::side_panel::ai_chat::pending_terminal_review(
+            &state, w, cx, "codex-approval-scroll", "codex.command",
+            &json!({"command":"printf QA", "cwd":"/work", "reason":"Review this change",
+                    "details": vec!["long invocation"; 40]}),
+        )
+    });
+    // The collapsed first frame can show the buttons before the details push them out.
+    await_window(&mut ui, |ui| ui.debug_bounds("sp-ai-codex-standalone-0-reject"));
+    ui.cx.background_executor.advance_clock(Duration::from_millis(500));
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let viewport = ui.debug_bounds("ai-messages-scroll")?;
+        for button in [
+            "sp-ai-codex-standalone-0-reject",
+            "sp-ai-codex-standalone-0-approve-once",
+            "sp-ai-codex-standalone-0-always-allow",
+        ] {
+            let action = ui.debug_bounds(button)?;
+            if action.top() < viewport.top() || action.bottom() > viewport.bottom() {
+                return None;
+            }
+        }
+        Some(())
+    });
+    assert!(ui.update(|w, _| focus.is_focused(w)));
+    assert!(decision.is_empty());
+    click(&mut ui, "sp-ai-codex-standalone-0-reject");
+    assert!(!decision.try_recv().unwrap());
     app.quit();
 }
 

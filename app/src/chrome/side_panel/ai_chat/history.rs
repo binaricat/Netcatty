@@ -774,11 +774,33 @@ impl LiveAiPanelRuntime {
                         .filter_map(LiveChatSession::from_shared)
                         .map(|mut fresh| {
                             fresh.deferred = deferred.contains(&fresh.id);
-                            if let Some(cached) = previous.remove(&fresh.id).filter(|old| {
+                            if let Some(mut cached) = previous.remove(&fresh.id).filter(|old| {
                                 (old.deferred == fresh.deferred && old.stored == fresh.stored) || self.background_replies.contains_key(&fresh.id)
                                     || (self.active_session_id.as_ref() == Some(&fresh.id)
                                         && self.reply.cancel.is_some())
                             }) {
+                                // A rename during streaming changes the save baseline, not the live reply.
+                                // Leave any concurrent body edits for the normal conflict check.
+                                if let (Some(old), Some(row), Some(source)) = (
+                                    cached.stored.as_deref(), fresh.stored.as_deref(), cached.source.as_mut(),
+                                ) {
+                                    if row["titleSource"] != "manual" || old == row {
+                                        return cached;
+                                    }
+                                    let copy_title = |target: &mut Value| {
+                                        for field in ["title", "titleSource", "titleUpdatedAt", "userTitleUpdatedAt", "updatedAt"] {
+                                            target[field] = row[field].clone();
+                                        }
+                                    };
+                                    let mut renamed = old.clone();
+                                    copy_title(&mut renamed);
+                                    if renamed == *row {
+                                        copy_title(Arc::make_mut(source));
+                                        cached.title = fresh.title;
+                                        cached.updated_at = fresh.updated_at;
+                                        cached.stored = fresh.stored;
+                                    }
+                                }
                                 return cached;
                             }
                             if let Some(source) = fresh.source.take() {
@@ -1119,8 +1141,18 @@ mod retention_tests {
         session.messages.insert(1, LiveChatMessage::new(
             AiMessageRole::User, "steer".into(), "change direction".into(),
         ));
-        session.save(&store, &scope, None, &Default::default()).unwrap();
+        let mut panel = LiveAiPanelRuntime {
+            active_session_id: Some(session.id.clone()),
+            history_store: Some(ChatSessionStore::new(dir.path().into())),
+            sessions: vec![session].into(),
+            ..Default::default()
+        };
+        panel.reply.cancel = Some(Default::default());
+        store.rename("fixture", "During reply").unwrap();
+        panel.hydrate();
+        Arc::make_mut(&mut panel.sessions)[0].save(&store, &scope, None, &Default::default()).unwrap();
         let [saved]: [Value; 1] = store.read().unwrap().try_into().unwrap();
+        assert_eq!(saved["title"], "During reply");
         assert_eq!(saved["messages"][1], base["messages"][1]);
         let reopened = LiveChatSession::from_record(saved).unwrap().open_messages();
         let order: Vec<_> = reopened.iter().map(|message| message.id.as_str()).collect();

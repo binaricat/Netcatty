@@ -182,16 +182,19 @@ fn shell_row(row: &Value) -> bool {
 }
 
 impl Desktop {
-    pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
+    pub(super) fn read_history(&self, doc: &mut Value) -> Result<(), DomainError> {
         doc["connectionLogs"] = self.read_replay_logs()?;
-        let mut found = doc["connectionLogs"].as_array().is_some_and(|rows| !rows.is_empty());
+        self.read_commands(doc)
+    }
+
+    fn read_commands(&self, doc: &mut Value) -> Result<(), DomainError> {
         let mut rows = (self as &dyn Reader).json::<Vec<Value>>(SHELL)?.unwrap_or_default();
         let count = rows.len();
         rows.retain(shell_row);
         if rows.len() != count { self.malformed(); }
-        found |= !rows.is_empty();
         doc["shellHistory"] = Value::Array(rows);
-        Ok(completions::seed(self, doc)? || found)
+        completions::seed(self, doc)?;
+        Ok(())
     }
 
     pub(super) fn stage_history(
@@ -223,6 +226,31 @@ impl Desktop {
     }
 }
 impl FileVaultStore {
+    /// Record a command against the current history, without round-tripping
+    /// connection logs or writing a stale window's vault back to the profile.
+    pub fn edit_desktop_commands(
+        &self,
+        cleared: bool,
+        update: impl FnOnce(&mut Vec<crate::models::ShellHistoryEntry>, &mut Vec<crate::completion_history::Entry>),
+    ) -> Result<VaultSnapshot, DomainError> {
+        let data = self.desktop.as_ref().ok_or_else(invalid)?;
+        let _lock = self.write_lock()?;
+        let mut doc = json!({});
+        data.read_commands(&mut doc)?;
+        let mut snapshot: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
+        snapshot.completion_history_cleared |= cleared;
+        update(&mut snapshot.shell_history, &mut snapshot.completion_history);
+        let mut commands = json!({
+            "shellHistory": snapshot.shell_history,
+            "completionHistory": snapshot.completion_history,
+            "completionHistoryCleared": snapshot.completion_history_cleared,
+        });
+        let mut updates = Vec::new();
+        data.stage_history(&mut commands, &mut updates, &mut Vec::new())?;
+        data.db.commit(&updates)?;
+        Ok(snapshot)
+    }
+
     /// Read a count only. Never prune backups as a side effect of opening the profile.
     pub fn desktop_backup_retention(&self) -> Result<Option<usize>, DomainError> {
         Self::read_retention(self.desktop.as_ref().ok_or_else(invalid)?.db.as_ref())

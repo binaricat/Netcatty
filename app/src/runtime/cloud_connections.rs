@@ -47,6 +47,21 @@ pub fn remember<T: Serialize>(
     save_connection(settings,vault,id,credentials,state,None)
 }
 
+pub(crate) fn active_webdav_slot(
+    settings: &SettingsRuntime,
+    vault: &VaultRuntime,
+    credentials: &SyncProviderCredentials,
+) -> Option<String> {
+    let canonical = |c: &SyncProviderCredentials| desktop::row("webdav", c, &Connection::default(), true).ok();
+    let row = canonical(credentials)?;
+    if let Some(sync) = netcatty_domain::storage::DesktopSync::at(settings.root_dir()) {
+        return sync.active_webdav_slot(&row);
+    }
+    let slot = list(settings).remove("webdav")?.credential_slot;
+    let saved = vault.cloud_credentials::<SyncProviderCredentials>(&slot).ok()??;
+    (canonical(&saved)? == row).then_some(slot)
+}
+
 pub(crate) fn save_connection<T: Serialize>(
     settings: &mut SettingsRuntime, vault: &VaultRuntime, id: &str,
     credentials: &T, mut state: Connection, expected_slot: Option<&str>,

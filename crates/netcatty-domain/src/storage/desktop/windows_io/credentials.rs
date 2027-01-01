@@ -122,6 +122,11 @@ pub(crate) fn decrypt_field(local_state: &[u8], blob: &[u8]) -> Result<String, (
 }
 
 #[cfg(test)]
+pub(crate) fn legacy_password_fixture(text: &str) -> String {
+    format!("enc:v1:{}", STANDARD.encode(&*dpapi(text.as_bytes(), true).unwrap()))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

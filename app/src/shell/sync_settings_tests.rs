@@ -1677,6 +1677,10 @@ fn exercise_webdav_auth(digest: bool) {
     wait_until_missing(&mut settings, "sync-provider-dialog-webdav");
     scroll_click(&mut settings, "sync-provider-connect-webdav");
     wait_for_control(&mut settings, "sync-provider-dialog-webdav");
+    settings.update(|w, cx| UiInputRegistry::set_value("settings.sync.webdav.url", "http://192.0.2.10/dav", w, cx));
+    wait_for_control(&mut settings, "sync-webdav-http-notice");
+    settings.update(|w, cx| UiInputRegistry::set_value("settings.sync.webdav.url", "https://192.0.2.10/dav", w, cx));
+    wait_until_missing(&mut settings, "sync-webdav-http-notice");
     // Closing must discard unsaved credentials and the selected auth scheme.
     settings.update(|w, cx| UiInputRegistry::set_value("settings.sync.webdav.username", "discard", w, cx));
     click(&mut settings, "sync-webdav-auth");

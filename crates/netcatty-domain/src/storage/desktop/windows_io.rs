@@ -3,6 +3,8 @@
 use super::*;
 mod credentials;
 pub(super) use credentials::{decrypt_field, encrypt_field, new_profile_key};
+#[cfg(test)]
+pub(super) use credentials::legacy_password_fixture;
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},
@@ -42,10 +44,15 @@ fn checked_file(path: &Path, share: u32, wait: bool) -> Result<File, ()> {
 }
 
 pub(super) fn append_log(path: &Path) -> Result<File, ()> {
-    access_file(path, 0, false, true)
+    use std::io::{Seek, SeekFrom};
+    // Append-only handles cannot truncate a rejected batch. This handle
+    // excludes other writers, so EOF stays stable until the write.
+    let mut file = access_file(path, 0, false, true)?;
+    file.seek(SeekFrom::End(0)).map_err(|_| ())?;
+    Ok(file)
 }
 
-fn access_file(path: &Path, share: u32, wait: bool, append: bool) -> Result<File, ()> {
+fn access_file(path: &Path, share: u32, wait: bool, write: bool) -> Result<File, ()> {
     if !path.is_absolute() {
         return Err(());
     }
@@ -56,7 +63,7 @@ fn access_file(path: &Path, share: u32, wait: bool, append: bool) -> Result<File
         for dir in path.ancestors().skip(1) {
             check_directory(dir)?;
         }
-        match File::options().read(true).append(append).share_mode(share)
+        match File::options().read(true).write(write).share_mode(share)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
             Ok(file) => break file,
             Err(error) if wait && error.raw_os_error() == Some(32) && start.elapsed().as_secs() < 120 => {

@@ -225,12 +225,7 @@ pub fn quick_switcher_catalog(
         }
     }
 
-    let mut shell_rows: Vec<netcatty_transport::LocalShellInfo> = shells
-        .iter()
-        .filter(|shell| matches_search_query(trimmed, &[shell.name.as_str(), shell.id.as_str(), shell.path.as_str()]))
-        .cloned()
-        .collect();
-    shell_rows.sort_by_key(|shell| !shell.is_default);
+    let shell_rows = quick_switcher_shell_matches(trimmed, shells);
 
     let has_tabs_section = !builtin_tabs.is_empty() || !workspace_rows.is_empty() || !tab_rows.is_empty();
     let quick_connect_leads = host_rows.is_empty() && !has_tabs_section;
@@ -249,7 +244,7 @@ pub fn quick_switcher_catalog(
         items.extend(quick_connect);
     }
     if !shell_rows.is_empty() {
-        items.extend(shell_rows.into_iter().map(QuickSwitcherItem::Shell));
+        items.extend(shell_rows.into_iter().map(|i| QuickSwitcherItem::Shell(shells[i].clone())));
     } else if trimmed.is_empty() {
         items.push(QuickSwitcherItem::OpenLocal);
     }
@@ -263,7 +258,7 @@ pub fn quick_switcher_catalog(
 
 /// Electron `filterQuickSwitcherHosts`: an empty term keeps the vault order; otherwise hosts
 /// matching `getHostSearchMatch` rank by score, then by label.
-pub(super) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]) -> Vec<&'a HostEntry> {
+pub(crate) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]) -> Vec<&'a HostEntry> {
     if term.is_empty() {
         // The UI stores hosts by group, while the overlay receives the
         // original vault array in Electron.
@@ -271,6 +266,7 @@ pub(super) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]
         ordered.sort_by_key(|host| host.vault_index);
         return ordered;
     }
+    let picker_search = netcatty_domain::vault_search::VaultSearch::for_picker(term);
     let mut matches: Vec<(i64, &HostEntry)> = hosts
         .iter()
         .filter_map(|host| {
@@ -280,7 +276,19 @@ pub(super) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]
                 hostname: &host.hostname,
                 tags: &host.tags,
             };
-            netcatty_domain::host_search::host_search_match(term, &fields).map(|m| (m.score, host))
+            netcatty_domain::host_search::host_search_match(term, &fields)
+                .map(|m| (m.score, host))
+                .or_else(|| {
+                    // Retain workspace searches that match a user's login name.
+                    picker_search.matches_fields(
+                        fields.label,
+                        fields.hostname,
+                        host.group.as_deref(),
+                        fields.tags,
+                        &host.username,
+                        None,
+                    ).then_some((0, host))
+                })
         })
         .collect();
     matches.sort_by(|(left_score, left), (right_score, right)| {
@@ -290,6 +298,18 @@ pub(super) fn quick_switcher_host_matches<'a>(term: &str, hosts: &'a [HostEntry]
             .then_with(|| left.vault_index.cmp(&right.vault_index))
     });
     matches.into_iter().map(|(_, host)| host).collect()
+}
+
+pub(crate) fn quick_switcher_shell_matches(
+    term: &str,
+    shells: &[netcatty_transport::LocalShellInfo],
+) -> Vec<usize> {
+    let mut matches: Vec<_> = shells.iter().enumerate()
+        .filter(|(_, shell)| matches_search_query(term, &[&shell.name, &shell.id, &shell.path]))
+        .map(|(i, _)| i)
+        .collect();
+    matches.sort_by_key(|&i| !shells[i].is_default);
+    matches
 }
 
 /// Map a pointer X coordinate along a slider track to a clamped window opacity in `0.50..=1.00`.
@@ -652,4 +672,3 @@ pub fn render_quick_switcher<V: 'static>(
         on_backdrop(v, OverlayAction::CloseAll, w, cx);
     })).children(menu)).with_priority(Z_DIALOG)
 }
-

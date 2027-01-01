@@ -193,6 +193,30 @@ pub(crate) fn header(
 }
 
 impl SettingsWindowView {
+    // Transfers built from the provider card must still match the saved login.
+    // Capture its revision before network I/O, never from the completion callback.
+    pub(super) fn checked_webdav_transfer(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(String, SyncProviderCredentials)>, ()> {
+        let p = &mut self.state.sync_providers[index];
+        if p.id != "webdav" {
+            return Ok(None);
+        }
+        let checked = self.settings_runtime.as_ref().zip(self.vault_runtime.as_ref())
+            .and_then(|(settings, vault)| cloud_connections::active_webdav_slot(settings, vault, &p.creds))
+            .map(|slot| (slot, p.creds.clone()));
+        if checked.is_none() {
+            let message = crate::chrome::i18n::Messages::current(cx).text("cloudSync.task.connectionChanged").to_owned();
+            p.last_error = Some(message.clone());
+            self.state.sync_last_status = message;
+            cx.notify();
+            return Err(());
+        }
+        Ok(checked)
+    }
+
     pub(super) fn remember_provider(&mut self, index: usize, version: Option<u64>) {
         self.remember_checked_provider(index, version, None);
     }
@@ -562,11 +586,11 @@ impl SettingsWindowView {
                         let name = super::sync_feedback::name(&p.id, &p.name, labels);
                         view.state.sync_last_status = format!("{} · v{version}",
                             labels.format("cloudSync.sync.success", &[("provider", &name)]));
-                        if reviewing_restore {
+                        if reviewing_restore || p.id == "webdav" {
                             let id = p.id.clone();
                             let checked = (connection.credential_slot, p.creds.clone());
                             view.remember_checked_provider(idx, Some(version), Some(checked));
-                            if retry && view.state.sync_providers[idx].last_error.is_none() {
+                            if reviewing_restore && retry && view.state.sync_providers[idx].last_error.is_none() {
                                 if let Some(mut rt) = view.sync_runtime.try_lock().ok().filter(|rt|
                                     rt.security_generation() == generation && rt.gist_restore_pending) {
                                     rt.resolved_restore_slot = view.settings_runtime.as_ref()
