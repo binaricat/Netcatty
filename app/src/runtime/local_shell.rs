@@ -114,20 +114,32 @@ pub(crate) fn configure(
 pub(crate) fn configured_title(config: &LocalPtyConfig) -> Option<String> {
     let requested = config.launch_target.as_ref()?.program.as_deref()?;
     let program = config.program.as_deref().unwrap_or(requested);
+    let shells = discover_local_shells();
+    Some(launch_title(program, &config.args, &shells, cfg!(windows)))
+}
+
+fn launch_title(program: &str, args: &[String], shells: &[LocalShellInfo], windows: bool) -> String {
     let matches = |a: &str, b: &str| {
-        if cfg!(windows) {
+        if windows {
             a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
         } else {
             a == b
         }
     };
-    let shells = discover_local_shells();
-    let shell = shells.iter().find(|shell| {
+    let mut candidates = shells.iter().filter(|shell| {
         matches(&shell.path, program)
             || (!program.contains(['/', '\\'])
                 && (matches(base(&shell.path), program) || matches(&shell.id, program)))
     });
-    Some(shell.map_or_else(|| base(program).to_owned(), |shell| shell.name.clone()))
+    let wsl = windows && matches!(base(program).to_ascii_lowercase().as_str(), "wsl" | "wsl.exe");
+    let shell = if wsl {
+        // Every WSL profile launches the same executable. The -d arguments
+        // identify the distribution, even with extra launch arguments.
+        candidates.find(|shell| !shell.args.is_empty() && args.starts_with(&shell.args))
+    } else {
+        candidates.next()
+    };
+    shell.map_or_else(|| base(program).to_owned(), |shell| shell.name.clone())
 }
 
 /// An SSH session addressed to `localhost` uses the system shell unless the host specifies one.
@@ -402,6 +414,25 @@ fn apply_configured_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_title_uses_the_wsl_distribution_in_the_launch_arguments() {
+        let path = r"C:\Windows\System32\wsl.exe";
+        let shells = ["Ubuntu", "Debian"].map(|distro| LocalShellInfo {
+            id: format!("wsl-{}", distro.to_ascii_lowercase()),
+            path: path.into(),
+            name: format!("{distro} (WSL)"),
+            args: vec!["-d".into(), distro.into()],
+            is_default: false,
+        });
+        let args = ["-d", "Debian", "--exec", "bash"].map(str::to_owned);
+        assert_eq!(
+            launch_title("C:/WINDOWS/System32/wsl.exe", &args, &shells, true),
+            "Debian (WSL)"
+        );
+        assert_eq!(launch_title(path, &[], &shells, true), "wsl.exe");
+    }
+
     #[test]
     fn custom_programs_keep_path_arguments_and_default_in_a_mixed_catalog() {
         let shell = |id: &str, path: &str| LocalShellInfo {
