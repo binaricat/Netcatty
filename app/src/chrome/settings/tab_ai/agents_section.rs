@@ -13,8 +13,7 @@ struct CachedAgentProbe {
     status: String,
     codex_app_server: Option<bool>,
     cursor_login: Option<bool>,
-    checked_at: Instant,
-    ttl: Duration,
+    expires_at: Instant,
 }
 
 #[derive(Default)]
@@ -49,13 +48,13 @@ pub(super) fn restore_agent_probe(
         cx.global_mut::<SettingsAgentProbes>().0.remove(&cache_key);
         return false;
     }
-    let fresh = cached.checked_at.elapsed() < cached.ttl;
+    let fresh = cx.background_executor().now() < cached.expires_at;
     let found = cli_status_found(&cached.status);
     agent.detected_status = cached.status;
     if key == "codex" {
         view.state.cli_codex.found = found;
         view.state.cli_codex.app_server_available = cached.codex_app_server.unwrap_or(false);
-        if fresh && cached.codex_app_server.is_some() && !super::codex_auth::has_path(view, &cached.command) {
+        if fresh && cached.codex_app_server.is_some() {
             super::codex_auth::detected(view, cached.command, cx);
         }
     } else if let Some(login) = cached.cursor_login {
@@ -88,8 +87,7 @@ fn cache_agent_probe(
         } else {
             None
         },
-        checked_at: Instant::now(),
-        ttl,
+        expires_at: cx.background_executor().now() + ttl,
     };
     if !cx.has_global::<SettingsAgentProbes>() {
         cx.set_global(SettingsAgentProbes::default());

@@ -227,6 +227,70 @@ fn managed_agent_settings_reuses_probes_and_checks_one_agent_on_request() {
 }
 
 #[::core::prelude::v1::test]
+fn codex_login_survives_automatic_agent_reprobe() {
+    use super::ui_test_support::wait;
+    use netcatty_domain::cli_runtime::CodexLogin;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let version = bin.join("version");
+    std::fs::write(&version, "fixture 1.2.3\n").unwrap();
+    write_cli(
+        &bin.join("codex"),
+        r#"case "$*" in
+--version) /bin/cat "${0%/*}/version" ;;
+"app-server --help") echo "Run the app server" ;;
+"login status") echo "Not logged in" ;;
+login)
+    echo "https://auth.openai.com/device"
+    : > "$HOME/login-started"
+    while [ ! -f "$HOME/finish-login" ]; do /bin/sleep 0.05; done
+    : > "$HOME/login-finished" ;;
+*) exit 2 ;;
+esac"#,
+    );
+
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codex");
+    wait(&mut ui, "Codex authentication status did not load", |ui| {
+        view.read_with(ui, |view, _| !view.state.cli_codex.loading)
+    });
+    scroll_click(&mut ui, "codex-auth-connect");
+    wait(&mut ui, "mock login did not start", |ui| {
+        bin.join("login-started").is_file()
+            && view.read_with(ui, |view, _| view.state.cli_codex.login == CodexLogin::Running)
+    });
+
+    ui.simulate_keystrokes("escape");
+    scroll_click(&mut ui, "settings-ai-subtabs-providers");
+    ui.cx.background_executor.advance_clock(Duration::from_secs(301));
+    std::fs::write(&version, "fixture 2.3.4\n").unwrap();
+    scroll_click(&mut ui, "settings-ai-subtabs-agents");
+    wait(&mut ui, "Codex was not reprobed after cache expiry", |ui| {
+        view.read_with(ui, |view, _| {
+            view.state.ai_external_agents.iter().any(|agent| {
+                (agent.id == "codex" || agent.id == "discovered_codex")
+                    && agent.cli_version == "fixture 2.3.4"
+            })
+        })
+    });
+    assert_eq!(
+        view.read_with(&ui, |view, _| view.state.cli_codex.login),
+        CodexLogin::Running
+    );
+    open_agent(&mut ui, "ai-agent-row-codex");
+    assert!(ui.debug_bounds("codex-auth-open").is_some());
+
+    std::fs::write(bin.join("finish-login"), "").unwrap();
+    wait(&mut ui, "mock login did not complete", |ui| {
+        bin.join("login-finished").is_file()
+            && view.read_with(ui, |view, _| view.state.cli_codex.login == CodexLogin::Idle)
+    });
+}
+
+#[::core::prelude::v1::test]
 fn managed_agent_settings_manual_failure_preserves_saved_command_and_reset_rediscovers() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("isolated-agent-bin");

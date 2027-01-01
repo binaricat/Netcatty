@@ -33,6 +33,10 @@ pub(super) fn detected(
     path: String,
     cx: &mut Context<SettingsWindowView>,
 ) {
+    // Rechecking the same executable must keep its in-flight authentication tasks.
+    if has_path(view, &path) {
+        return;
+    }
     reset(view);
     if std::path::Path::new(&path).is_absolute() {
         view.codex_auth.path = Some(path);
