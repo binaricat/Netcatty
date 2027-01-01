@@ -140,8 +140,7 @@ pub(super) struct Desktop {
 }
 impl seed::Reader for Desktop {
     fn verified_version(&self, row: &Value) -> Option<String> {
-        let probes = self.agent_probes.lock().ok()?;
-        probes.get(row["id"].as_str()?)?.version_for(row)
+        self.verified_agent_version(row)
     }
 
     fn malformed(&self) {

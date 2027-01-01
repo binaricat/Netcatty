@@ -2,6 +2,10 @@
 //! commands and network listeners are not enabled by importing chat history.
 use super::{seed::Reader, DomainError, Value};
 use crate::models::SettingsDiskEnvelope;
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 pub(super) const MCP_MODE: &str = "netcatty_ai_external_mcp_mode_v1";
 pub(super) const CLIENT_PROFILE: &str = "external_mcp_stdio_profile";
@@ -17,32 +21,114 @@ pub(super) const RESELECT: [(&str, &str); 2] = [
 
 /// Only a successful probe on this attached profile can authorize a launch.
 /// No serialized "available" flag, arguments or environment grant that authority.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct AgentProbe {
     command: String,
     source: String,
     version: String,
+    approved_files: Option<Vec<AgentFile>>,
+}
+
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+struct AgentFile {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+
+fn agent_files(command: &str) -> Option<Vec<AgentFile>> {
+    let path = Path::new(command);
+    let launch = crate::cli_runtime::paths::agent_program(path).ok()?;
+    [Some(path), (launch.executable != path).then_some(launch.executable.as_path())]
+        .into_iter()
+        .flatten()
+        .map(|path| {
+            let path = path.canonicalize().ok()?;
+            let metadata = path.metadata().ok()?;
+            metadata.is_file().then_some(AgentFile {
+                path,
+                size: metadata.len(),
+                modified: metadata.modified().ok()?,
+            })
+        })
+        .collect()
 }
 
 impl AgentProbe {
-    pub(super) fn version_for(&self, row: &Value) -> Option<String> {
-        (row["available"] == true && row["command"] == self.command && row["commandSource"] == self.source)
+    fn from_check(row: &Value) -> Option<Self> {
+        let command = row["command"].as_str()?;
+        (row["available"] == true && Path::new(command).is_absolute()).then_some(Self {
+            command: command.to_owned(),
+            source: row["commandSource"].as_str()?.to_owned(),
+            version: row["cliVersion"].as_str()?.to_owned(),
+            approved_files: None,
+        })
+    }
+
+    fn version_for(&self, row: &Value) -> Option<String> {
+        (row["available"] == true
+            && row["command"] == self.command
+            && row["commandSource"] == self.source
+            && self.approved_files.as_ref().is_none_or(|files| {
+                agent_files(&self.command).as_ref() == Some(files)
+            }))
             .then(|| self.version.clone())
     }
+}
+
+fn approval_slot(id: &str) -> String {
+    format!("manual-agent-approval/{id}")
 }
 
 impl super::Desktop {
     pub(super) fn record_agent_probe(&self, row: &Value) {
         let Some(id) = row["id"].as_str() else { return };
         let Ok(mut probes) = self.agent_probes.lock() else { return };
-        probes.remove(id);
-        let (Some(path), Some(source), Some(version)) = (
-            row["command"].as_str(), row["commandSource"].as_str(), row["cliVersion"].as_str()
-        ) else { return };
-        if row["available"] == true && std::path::Path::new(path).is_absolute() {
-            probes.insert(id.into(), AgentProbe {
-                command: path.into(), source: source.into(), version: version.into(),
-            });
+        let previous = probes.remove(id);
+        if let Some(mut probe) = AgentProbe::from_check(row) {
+            if let Some(previous) = previous.filter(|previous| {
+                previous.command == probe.command && previous.source == probe.source
+            }) {
+                probe.approved_files = previous.approved_files;
+            }
+            probes.insert(id.into(), probe);
         }
+    }
+
+    pub(super) fn verified_agent_version(&self, row: &Value) -> Option<String> {
+        let id = row["id"].as_str()?;
+        let mut probes = self.agent_probes.lock().ok()?;
+        if let Some(probe) = probes.get(id).filter(|probe| {
+            row["command"] == probe.command && row["commandSource"] == probe.source
+        }) {
+            return probe.version_for(row);
+        }
+        if manual_path(row).is_none() || row["available"] != true {
+            return None;
+        }
+        let raw = self.other.get_secret(&approval_slot(id)).ok()??;
+        let probe: AgentProbe = serde_json::from_str(&raw).ok()?;
+        probe.approved_files.as_ref()?;
+        let version = probe.version_for(row)?;
+        probes.insert(id.to_owned(), probe);
+        Some(version)
+    }
+
+    pub(super) fn remember_manual_agent_check(&self, row: &Value) -> Result<(), DomainError> {
+        let Some(id) = row["id"].as_str() else { return Ok(()) };
+        let mut probes = self.agent_probes.lock().map_err(|_| super::invalid())?;
+        let slot = approval_slot(id);
+        let Some(command) = manual_path(row) else {
+            return self.other.delete_secret(&slot);
+        };
+        let mut probe = AgentProbe::from_check(row).ok_or_else(super::invalid)?;
+        probe.approved_files = Some(agent_files(command).ok_or_else(|| {
+            DomainError::Validation("The selected Agent executable could not be verified.".into())
+        })?);
+        let stored = serde_json::to_string(&probe).map_err(|_| super::invalid())?;
+        let saved = self.other.set_secret(&slot, &stored);
+        probes.insert(id.into(), probe);
+        saved
     }
 }
 
@@ -52,6 +138,18 @@ impl super::FileVaultStore {
         if let Some(data) = super::active(root) {
             data.record_agent_probe(row);
         }
+    }
+
+    /// Record a successful explicit path check on this device, or revoke it on reset.
+    pub fn remember_manual_agent_check(root: &Path, row: &Value) -> Result<(), DomainError> {
+        match super::active(root) {
+            Some(data) => data.remember_manual_agent_check(row),
+            None => Ok(()),
+        }
+    }
+
+    pub fn verified_desktop_agent_version(root: &Path, row: &Value) -> Option<String> {
+        super::active(root)?.verified_agent_version(row)
     }
 }
 
@@ -111,8 +209,8 @@ fn managed_agent(row: &Value) -> Option<Value> {
     Some(result)
 }
 
-// These paths are local input drafts only. Never insert them as executable
-// commands or supply them to discovery, even when Electron marked them enabled.
+// A manual path starts as an input draft. A check on this device can authorize
+// it even if the path originated in a shared desktop record.
 fn manual_path(row: &Value) -> Option<&str> {
     if row["commandSource"] != "manual" || row["sdkBackend"] == "cursor" {
         return None;

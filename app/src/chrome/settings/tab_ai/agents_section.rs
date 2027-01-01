@@ -195,16 +195,27 @@ pub(super) fn probe_agent_command(
             }
             cx.notify();
             let typed = custom.clone();
+            let manual_desktop = view.settings_runtime.as_ref()
+                .filter(|sr| delay_ms > 0 && !typed.is_empty()
+                    && netcatty_domain::FileVaultStore::desktop_profile_attached(sr.root_dir()))
+                .map(|sr| (sr.root_dir().to_path_buf(), agent.source.clone()));
             if key == "codex" {
                 view.state.cli_codex.app_server_checking = true;
             }
             Some(TokioRuntime::spawn(cx, async move {
                 if key == "cursor" {
                     let (result,login)=paths.cursor_status().await;
-                    return (result,login,false,None,false);
+                    return Some((result,login,false,None,false));
                 }
-                let Ok((result,installed)) = paths.inspect(&key, &typed).await else {
-                    return (None, false, true, None, true);
+                let (result, installed) = if let Some((root, row)) = manual_desktop {
+                    let row = row.as_ref().filter(|row| row["command"] == typed)?;
+                    let version = netcatty_domain::FileVaultStore::verified_desktop_agent_version(&root, row)?;
+                    (Some((typed, version)), true)
+                } else {
+                    let Ok(result) = paths.inspect(&key, &typed).await else {
+                        return Some((None, false, true, None, true));
+                    };
+                    result
                 };
                 let login=if let Some((path,_))=&result {
                     agent_discovery::signed_in(&key,path).await
@@ -214,11 +225,10 @@ pub(super) fn probe_agent_command(
                         netcatty_transport::external_agent::probe_codex_app_server(path).await,
                     _ => false,
                 };
-                (result, supported,installed,login,false)
+                Some((result, supported,installed,login,false))
             }))
         }) else { return };
-        let (result, supported, installed, login, timed_out) =
-            task.await.unwrap_or((None, false, true, None, true));
+        let result = task.await.unwrap_or(Some((None, false, true, None, true)));
         let _ = this.update(cx, |view, cx| {
             let Some(agent) = view.state.ai_external_agents.iter_mut().find(|a| a.id == id) else { return };
             if agent.probe_request != request {
@@ -226,6 +236,16 @@ pub(super) fn probe_agent_command(
             }
             agent.probe_running = false;
             let key = agent.managed_key().to_owned();
+            let Some((result, supported, installed, login, timed_out)) = result else {
+                agent.detected_status = "Check required".into();
+                if key == "codex" {
+                    view.state.cli_codex.found = false;
+                    view.state.cli_codex.app_server_checking = false;
+                    view.state.cli_codex.app_server_available = false;
+                }
+                cx.notify();
+                return;
+            };
             // A timeout or a miss in the search paths doesn't remove a known local executable.
             if result.is_none() && delay_ms > 0 && (timed_out || !installed)
                 && cli_status_found(&agent.detected_status)
@@ -305,29 +325,36 @@ pub(super) fn probe_agent_command(
                 "enabled":result.is_some(), "sdkBackend":key,
             }));
             apply(&mut row);
-            if let Some(sr) = view.settings_runtime.as_mut().filter(|_| Some(&row) != agent.source.as_ref()) {
-                let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
-                    if delay_ms == 0 {
-                        if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
-                    } else if drafts.get(&key).is_some() {
+            if let Some(sr) = view.settings_runtime.as_mut() {
+                if Some(&row) != agent.source.as_ref() {
+                    let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
+                        if delay_ms == 0 {
+                            if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
+                        } else if drafts.get(&key).is_some() {
+                            return;
+                        }
+                        let rows = env.settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
+                        if let Some(rows) = rows.as_array_mut() {
+                            if let Some(current) = rows.iter_mut().find(|item| item["id"] == row["id"]) {
+                                apply(current);
+                                row = current.clone();
+                            } else {
+                                rows.push(row.clone());
+                            }
+                        }
+                    });
+                    if let Err(error) = result {
+                        crate::chrome::overlays::toast_error(error.to_string(), None);
                         return;
                     }
-                    let rows = env.settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
-                    if let Some(rows) = rows.as_array_mut() {
-                        if let Some(current) = rows.iter_mut().find(|item| item["id"] == row["id"]) {
-                            apply(current);
-                            row = current.clone();
-                        } else {
-                            rows.push(row.clone());
-                        }
-                    }
-                });
-                if let Err(error) = result {
-                    crate::chrome::overlays::toast_error(error.to_string(), None);
-                    return;
+                    netcatty_domain::FileVaultStore::record_agent_probe(sr.root_dir(), &row);
+                    cx.refresh_windows();
                 }
-                netcatty_domain::FileVaultStore::record_agent_probe(sr.root_dir(), &row);
-                cx.refresh_windows();
+                if delay_ms == 0 {
+                    if let Err(error) = netcatty_domain::FileVaultStore::remember_manual_agent_check(sr.root_dir(), &row) {
+                        crate::chrome::overlays::toast_error(error.to_string(), None);
+                    }
+                }
             }
             if let Some(name)=row["name"].as_str(){agent.name=name.to_owned();}
             agent.enabled = row["enabled"].as_bool().unwrap_or(false);
