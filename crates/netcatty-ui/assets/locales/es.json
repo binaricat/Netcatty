@@ -262,6 +262,7 @@
   "ai.chat.permConfirm": "Confirmar",
   "ai.chat.permConfirmDesc": "Preguntar antes de escribir",
   "ai.chat.permObserver": "Observador",
+  "ai.chat.observerDeniedCancelled": "El modo Observador denegó una solicitud para usar una herramienta. El agente externo canceló este turno.",
   "ai.chat.permObserverDesc": "Solo lectura",
   "ai.chat.permissionDescription": "El agente de IA quiere ejecutar una llamada a una herramienta que requiere tu aprobación.",
   "ai.chat.permissionRequired": "Permiso requerido",

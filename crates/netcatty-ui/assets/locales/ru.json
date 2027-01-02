@@ -262,6 +262,7 @@
   "ai.chat.permConfirm": "Подтверждение",
   "ai.chat.permConfirmDesc": "Спрашивать перед записью",
   "ai.chat.permObserver": "Наблюдатель",
+  "ai.chat.observerDeniedCancelled": "В режиме наблюдателя отклонён запрос на использование инструмента. Внешний агент отменил этот ход.",
   "ai.chat.permObserverDesc": "Только чтение",
   "ai.chat.permissionDescription": "Агент ИИ хочет вызвать инструмент, для которого требуется ваше разрешение.",
   "ai.chat.permissionRequired": "Требуется разрешение",

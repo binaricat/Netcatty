@@ -4574,6 +4574,7 @@
   "ai.chat.detectedOnMachine": "مكتشفة على هذا الجهاز",
   "ai.chat.rescan": "إعادة الفحص",
   "ai.chat.permObserver": "مراقب",
+  "ai.chat.observerDeniedCancelled": "رفض وضع المراقب طلب إذن لاستخدام أداة. ألغى الوكيل الخارجي هذه الجولة.",
   "ai.chat.permConfirm": "تأكيد",
   "ai.chat.permAuto": "تلقائي",
   "ai.chat.permObserverDesc": "قراءة فقط",

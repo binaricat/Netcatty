@@ -165,6 +165,7 @@ pub async fn run_configured_acp_turn(
         events,
         cancel,
         permission_mode: request.permission_mode,
+        observer_denied: false,
         questions: questions::Support::new(kind, request.allow_native_questions, events.is_some()),
         session: None,
         text_message_id: None,
@@ -186,7 +187,10 @@ pub async fn run_configured_acp_turn(
         } => Err(CANCELLED.to_owned()),
         result = rpc.prompt(&cwd, &request, kind, on_thread, fallback_history, allow_steering) => result,
     };
-    let cancelled = result.as_ref().err().map(String::as_str) == Some(CANCELLED);
+    let cancelled = matches!(
+        result.as_ref().err().map(String::as_str),
+        Some(CANCELLED | super::OBSERVER_DENIED_CANCELLED)
+    );
     if cancelled && (cancel.is_cancelled() || events.is_some_and(Sender::is_closed)) {
         if let Some(session) = rpc.session.take() {
             let message =
@@ -207,6 +211,7 @@ struct Client<'a> {
     events: Option<&'a Sender<AiStreamChunk>>,
     cancel: &'a CancellationToken,
     permission_mode: AiPermissionMode,
+    observer_denied: bool,
     questions: questions::Support,
     session: Option<String>,
     text_message_id: Option<String>,
@@ -339,6 +344,9 @@ impl Client<'_> {
             .ok_or("ACP session/prompt rejected")?;
         match result["stopReason"].as_str() {
             Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => {}
+            Some("cancelled") if self.observer_denied => {
+                return Err(super::OBSERVER_DENIED_CANCELLED.into());
+            }
             Some("cancelled") => return Err(CANCELLED.into()),
             _ => return Err("invalid ACP prompt stop reason".into()),
         }
@@ -555,7 +563,10 @@ impl Client<'_> {
                         let approved = current
                             && match self.permission_mode {
                                 AiPermissionMode::Auto => true,
-                                AiPermissionMode::Observer => false,
+                                AiPermissionMode::Observer => {
+                                    self.observer_denied |= completed_prompt.is_none();
+                                    false
+                                }
                                 AiPermissionMode::Confirm => {
                                     if let Some(tx) = self.events {
                                         let tool_call = &req_params["toolCall"];
