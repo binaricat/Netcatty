@@ -291,6 +291,7 @@ pub(super) const RZ: &[u8] = b"**\x18B01";
 pub(super) struct DragDropCommandEcho<'a> {
     command: &'a [u8],
     pending_lf: bool,
+    last_displayed: Option<u8>,
 }
 
 impl<'a> DragDropCommandEcho<'a> {
@@ -298,6 +299,7 @@ impl<'a> DragDropCommandEcho<'a> {
         Self {
             command,
             pending_lf: false,
+            last_displayed: None,
         }
     }
 
@@ -340,7 +342,8 @@ impl<'a> DragDropCommandEcho<'a> {
             if bytes.get(pos) == Some(&b'\n') {
                 pos += 1;
             }
-            bytes.drain(start..pos);
+            // Hide the command, not the line break separating the two prompts.
+            bytes.splice(start..pos, *b"\r\n");
             self.command = &[];
             break;
         }
@@ -352,13 +355,22 @@ pub(super) fn handshake(
     pending: &mut Vec<u8>,
     chunk: Chunk,
     marker: &[u8],
-    echo: Option<&mut DragDropCommandEcho<'_>>,
+    mut echo: Option<&mut DragDropCommandEcho<'_>>,
 ) -> Handshake {
     pending.extend_from_slice(&chunk.data);
     if let Some(start) = pending.windows(RZ.len()).position(|b| b == RZ) {
         let wire = pending.split_off(start);
         if let Some(echo) = echo {
             echo.strip(pending);
+            // rz can start its first frame immediately after unterminated text.
+            // Finish only a matched drop's display line, never the wire bytes.
+            if echo.unmatched_command().is_none() {
+                match pending.last().copied().or(echo.last_displayed) {
+                    Some(b'\n') | None => {}
+                    Some(b'\r') => pending.push(b'\n'),
+                    Some(_) => pending.extend_from_slice(b"\r\n"),
+                }
+            }
         }
         let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
         return Handshake::Ready(wire);
@@ -376,7 +388,7 @@ pub(super) fn handshake(
             return Handshake::Missing;
         }
     }
-    let partial_echo = echo.map_or(0, |echo| echo.strip(pending));
+    let partial_echo = echo.as_deref_mut().map_or(0, |echo| echo.strip(pending));
     let keep = (1..=pending
         .len()
         .min(marker.len().max(RZ.len()).saturating_sub(1)))
@@ -388,6 +400,9 @@ pub(super) fn handshake(
         })
         .unwrap_or(0);
     let tail = pending.split_off(pending.len() - keep.max(partial_echo));
+    if let (Some(echo), Some(&last)) = (echo, pending.last()) {
+        echo.last_displayed = Some(last);
+    }
     let _ = chunk
         .display
         .send(Bytes::from(std::mem::replace(pending, tail)));
