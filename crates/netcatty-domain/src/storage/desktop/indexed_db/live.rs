@@ -10,6 +10,11 @@ pub(in super::super) const REPLAYS: (&str, &str) =
     ("netcatty_connection_log_terminal_data", "entries");
 pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 
+// A full snapshot can hold two maximal session trees. Keep a separate
+// node bound even for tiny wire values (e.g. dense arrays of booleans).
+const MAX_RECORD_NODES: usize = 500_000;
+const MAX_HISTORY_NODES: usize = 2 * MAX_RECORD_NODES;
+
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
@@ -102,10 +107,12 @@ impl Transaction {
             } else {
                 MAX_TOTAL
             },
-            nodes: 500_000,
+            nodes: MAX_RECORD_NODES,
         };
         let mut records = Vec::new();
-        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
+        let full_history = self.name == CHATS && only.is_none() && listing.is_none();
+        let mut history_nodes = MAX_HISTORY_NODES;
+        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, MAX_HISTORY_NODES);
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
@@ -125,7 +132,9 @@ impl Transaction {
             if listing.is_some() || (account && only.is_some()) {
                 decoder.source.external = MAX_CHAT;
                 decoder.limit = MAX_CHAT;
-                decoder.nodes = 500_000;
+                decoder.nodes = MAX_RECORD_NODES;
+            } else if full_history {
+                decoder.nodes = history_nodes.min(MAX_RECORD_NODES);
             }
             let max = if self.name == CHATS {
                 MAX_CHAT
@@ -138,6 +147,9 @@ impl Transaction {
             // never include them in the editable set or infer their deletion.
             let (bytes, nodes, external) = (decoder.limit, decoder.nodes, decoder.source.external);
             let decoded = decoder.decode(key, value, max);
+            if full_history {
+                history_nodes -= nodes - decoder.nodes;
+            }
             if account {
                 let size = (bytes - decoder.limit).max(external - decoder.source.external);
                 self.chat_cost
@@ -219,9 +231,8 @@ impl Transaction {
         let generator = vec![0, db, 0, 0, 5];
         let mut files = chat_blobs::Files::default();
         // An existing Chromium store may already exceed the full-export limit.
-        // Keep individual replacements and deletions available without letting
-        // an insertion or an edit turn a readable export into an unreadable one.
-        let replacing = changes.keys().all(|id| self.chat_cost.contains_key(id));
+        // Allow new chats as well as replacements in an already oversized
+        // store, but never let a scoped edit break a readable export.
         let mut bytes = 0usize;
         let mut count = 0usize;
         let mut replaced_bytes = 0usize;
@@ -235,14 +246,18 @@ impl Transaction {
             }
         }
         let available = |limit: usize, used, replaced| {
-            if replacing && used > limit {
+            if used > limit {
                 limit
             } else {
                 limit.saturating_sub(used - replaced)
             }
         };
         let mut remaining = available(MAX_CHATS, bytes, replaced_bytes);
-        let mut nodes = available(500_000, count, replaced_count);
+        let mut nodes = if self.name == CHATS {
+            available(MAX_HISTORY_NODES, count, replaced_count)
+        } else {
+            MAX_RECORD_NODES
+        };
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -266,7 +281,10 @@ impl Transaction {
                 version += 1;
                 let mut bytes = Vec::new();
                 put_int(&mut bytes, version as usize);
-                let wire = encode::encode(&row, &mut nodes)?;
+                let budget = nodes.min(MAX_RECORD_NODES);
+                let mut left = budget;
+                let wire = encode::encode(&row, &mut left)?;
+                nodes -= budget - left;
                 remaining = remaining.checked_sub(wire.len()).ok_or(())?;
                 drop(row);
                 if self.name == CHATS && wire.len() >= 64 * 1024 {

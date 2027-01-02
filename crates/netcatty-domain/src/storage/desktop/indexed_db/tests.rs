@@ -725,6 +725,25 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     store.commit_restored(backup).unwrap();
     drop(store);
     assert_eq!(reopen().read_chats().unwrap(), [chat]);
+
+    // Small sessions stay in the panel listing in full. Together they can
+    // exceed one record's node budget even when no message is large.
+    let store = reopen();
+    let messages: Vec<_> = (0..200).map(|i| {
+        json!({"id":i.to_string(),"role":"user","content":"hi","timestamp":i})
+    }).collect();
+    store.edit_chats_if_changed(|s| {
+        s.payload.ai_sessions = Some((0..600).map(|i| {
+            let mut row = old_chat(&format!("small-{i}"), i);
+            row["messages"] = Value::Array(messages.clone());
+            row
+        }).collect());
+        Ok(true)
+    }).unwrap();
+    assert_eq!(store.read_chats().unwrap().len(), 600);
+    let listing = store.chat_history(None).unwrap();
+    assert!(listing.unavailable.is_empty());
+    assert_eq!(listing.rows.len(), 600);
 }
 
 #[test]
@@ -803,26 +822,48 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         row["extra"] = Value::Array(vec![Value::Bool(false); 249_993]);
         row
     };
-    // Individually valid records must not make a full read impossible.
     store.edit_chat("x", None, |s| {
         s.payload.ai_sessions = Some(vec![wide("x")]);
         Ok(())
     }).unwrap();
-    assert!(store.edit_chat("y", None, |s| {
+    // Crossing the old shared 500k limit must leave the entire backup readable.
+    store.edit_chat("y", Some(1000), |s| {
         s.payload.ai_sessions = Some(vec![wide("y")]);
         Ok(())
-    }).is_err());
+    }).unwrap();
+    let snapshot = store.load_snapshot_with_chats().unwrap();
+    let exported = snapshot.payload.ai_sessions.unwrap();
+    assert_eq!(exported.len(), 4);
+    assert!(exported.contains(&wide("x")) && exported.contains(&wide("y")));
+    drop(exported);
+    store.edit_chat("z", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("z")]);
+        Ok(())
+    }).unwrap();
+    // Neither a bulk edit nor a scoped insert may break a readable snapshot.
     assert!(store.edit_chats_if_changed(|s| {
-        s.payload.ai_sessions = Some(vec![wide("x"), wide("y")]);
+        s.payload.ai_sessions.as_mut().unwrap().push(wide("w"));
         Ok(true)
     }).is_err());
-    assert_eq!(store.read_chats().unwrap().len(), 3);
+    assert!(store.edit_chat("w", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![wide("w")]);
+        Ok(())
+    }).is_err());
+    assert_eq!(store.read_chats().unwrap().len(), 5);
 
-    // Simulate another Chromium writer, which has no aggregate node limit.
+    // Chromium can write a history larger than our bounded snapshot.
     live::Transaction::open(root, live::CHATS, true).unwrap()
-        .commit(BTreeMap::from([("y".to_owned(), Some(wide("y")))])).unwrap();
+        .commit(BTreeMap::from([("w".to_owned(), Some(wide("w")))])).unwrap();
     assert!(store.read_chats().is_err());
-    assert_eq!(store.chat_history(None).unwrap().rows.len(), 4);
+    // Starting and continuing a chat still works when the existing history
+    // already exceeds the aggregate node limit.
+    let new = old_chat("new", 10);
+    store.edit_chat("new", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![new.clone()]);
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chat("new").unwrap(), Some(new));
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 7);
     store.edit_chat("small", None, |s| {
         s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
         Ok(())
@@ -832,7 +873,7 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         s.payload.ai_sessions.as_mut().unwrap().clear();
         Ok(())
     }).unwrap();
-    assert_eq!(store.read_chats().unwrap().len(), 3);
+    assert_eq!(store.read_chats().unwrap().len(), 6);
 }
 
 #[test]
