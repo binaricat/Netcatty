@@ -108,7 +108,14 @@ def run():
     if mode == "wrong-id":
         send(id=99, result={"stopReason": "end_turn"})
         return
-    if mode == "cancelled":
+    if mode in ("denied", "foreign", "cancel"):
+        send(id="permission", method="session/request_permission", params={
+            "sessionId": "another-session" if mode == "foreign" else sid,
+            "toolCall": {"toolCallId": "demo"},
+            "options": [{"kind": "reject_once", "optionId": "no"}],
+        })
+        assert receive()["result"]["outcome"] == {"outcome": "selected", "optionId": "no"}
+    if mode in ("cancelled", "denied", "foreign"):
         send(id=prompt["id"], result={"stopReason": "cancelled"})
         return
     if mode in ("cancel", "stubborn", "closed"):

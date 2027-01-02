@@ -552,7 +552,12 @@ pub(super) fn render_message_row(
 
     // 7. Error info banner (`ChatMessageList.tsx:886-898`)
     if let Some(error) = &msg.error {
-        stack = stack.child(ai_error_banner(error.message.clone(), error.retryable.then(|| labels.text("ai.chat.retryHint").into()), ui));
+        let message = if error.message == netcatty_transport::external_agent::OBSERVER_DENIED_CANCELLED {
+            labels.text("ai.chat.observerDeniedCancelled").to_string()
+        } else {
+            error.message.clone()
+        };
+        stack = stack.child(ai_error_banner(message, error.retryable.then(|| labels.text("ai.chat.retryHint").into()), ui));
     }
 
     if can_fork {

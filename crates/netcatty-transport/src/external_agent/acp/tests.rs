@@ -225,8 +225,15 @@ async fn cancellation_before_spawn_and_dropped_consumer_do_not_leave_a_child() {
 }
 
 #[tokio::test]
+async fn observer_denial_is_reported_when_the_agent_cancels_the_prompt() {
+    let (result, _, events) = collect("denied").await;
+    assert!(result.unwrap_err().contains("Observer"));
+    assert_eq!(events.last(), Some(&json!(["error"])));
+}
+
+#[tokio::test]
 async fn cancellation_notifies_only_live_sessions_and_reaps_the_group() {
-    for mode in ["cancel", "hung-init", "stubborn", "cancelled"] {
+    for mode in ["cancel", "hung-init", "stubborn", "cancelled", "foreign"] {
         let (result, wire, events) = collect(mode).await;
         assert_eq!(result.unwrap_err(), CANCELLED);
         assert!(!events.contains(&json!(["done"])));

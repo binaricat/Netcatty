@@ -262,6 +262,7 @@
   "ai.chat.permConfirm": "확인",
   "ai.chat.permConfirmDesc": "쓰기 전에 확인",
   "ai.chat.permObserver": "관찰자",
+  "ai.chat.observerDeniedCancelled": "관찰자 모드에서 도구 사용 요청을 거부했습니다. 외부 에이전트가 이번 턴을 취소했습니다.",
   "ai.chat.permObserverDesc": "읽기 전용",
   "ai.chat.permissionDescription": "AI 에이전트가 승인이 필요한 도구 호출을 실행하려고 합니다.",
   "ai.chat.permissionRequired": "권한 필요",

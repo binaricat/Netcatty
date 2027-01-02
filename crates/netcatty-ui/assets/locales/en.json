@@ -262,6 +262,7 @@
   "ai.chat.permConfirm": "Confirm",
   "ai.chat.permConfirmDesc": "Ask before writes",
   "ai.chat.permObserver": "Observer",
+  "ai.chat.observerDeniedCancelled": "Observer mode denied a tool request. The external agent cancelled this turn.",
   "ai.chat.permObserverDesc": "Read only",
   "ai.chat.permissionDescription": "The AI agent wants to execute a tool call that requires your approval.",
   "ai.chat.permissionRequired": "Permission Required",

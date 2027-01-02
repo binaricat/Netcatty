@@ -262,6 +262,7 @@
   "ai.chat.permConfirm": "確認",
   "ai.chat.permConfirmDesc": "寫入前確認",
   "ai.chat.permObserver": "觀察",
+  "ai.chat.observerDeniedCancelled": "觀察模式拒絕了一次工具權限請求。外部 Agent 已取消本輪對話。",
   "ai.chat.permObserverDesc": "只讀",
   "ai.chat.permissionDescription": "AI Agent 希望執行一個需要你核准的工具呼叫。",
   "ai.chat.permissionRequired": "需要權限",

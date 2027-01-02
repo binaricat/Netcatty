@@ -23,6 +23,9 @@ use crate::types::{AiMessage, AiPermissionMode};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+pub const OBSERVER_DENIED_CANCELLED: &str =
+    "Observer mode denied a tool request. The external agent cancelled this turn.";
+
 pub struct ExternalSteerRequest {
     pub text: String,
     pub accepted: async_channel::Sender<bool>,
