@@ -103,9 +103,9 @@ fn compose_layout_and_repeated_menu_clicks_in_wide_and_narrow_hosts() {
         for (id, expected) in [
             ("terminal-compose-bar", [0., 0., width, 120.]),
             ("compose-resize-handle", [0., 1., width, 6.]),
-            ("compose-send-target", [12., 43., 14., 16.]),
+            ("compose-send-target", [12., 48.75, 14., 24.]),
             ("compose-command-input", [32., 43., width - 74., 69.]),
-            ("compose-close", [width - 36., 43., 24., 24.]),
+            ("compose-close", [width - 36., 48.75, 24., 24.]),
             ("compose-manage-snippets", [width - 32., 10., 24., 24.]),
         ] {
             compare(rect(&mut ui, id), expected);
