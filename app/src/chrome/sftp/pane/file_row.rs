@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_ui::controls::text_with_overflow_tooltip;
 
 mod icons;
 
@@ -317,11 +318,9 @@ pub(super) fn render_file_row<V: 'static>(
                         .text_size(px(font))
                         .when(list && highlighted, |el| el.font_weight(FontWeight::MEDIUM))
                         .when(list_symlink, |el| el.italic().pr(px(4.)))
-                        .when(list, |el| el.cursor_default().tooltip(netcatty_ui::controls::nc_tooltip_builder(
-                            entry.name.clone(), to_ui_tokens(tokens),
-                        )))
+                        .when(list, |el| el.cursor_default())
                         .text_color(fg)
-                        .child(entry.name.clone()),
+                        .child(text_with_overflow_tooltip("file-name", entry.name.clone())),
                 );
             if is_tree && side == SftpPaneSide::Sidebar {
                 // Shrink the indentation inside the track once it would leave

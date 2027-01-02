@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_ui::controls::text_with_overflow_tooltip;
 
 /// Official `VaultHostCard` for both `Grid` (`68px` `.soft-card`) and `List` (`56px` row),
 /// translated 1:1 from `components/vault/VaultHostCard.tsx:228-304` and
@@ -191,7 +192,10 @@ pub(super) fn render_vault_host_card<V: 'static>(
                                 .line_height(px(20.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
-                                .child(host.label.clone()),
+                                .child(text_with_overflow_tooltip(
+                                    "host-label",
+                                    host.label.clone(),
+                                )),
                         )
                         .when(!is_grid, |row| row.child(render_edit_btn(true)))
                         .when(meta.managed, |row| {
@@ -225,7 +229,10 @@ pub(super) fn render_vault_host_card<V: 'static>(
                         .line_height(px(16.0))
                         .text_color(muted)
                         .when(rtl, |el| el.text_right())
-                        .child(host.vault_card_subtitle()),
+                        .child(text_with_overflow_tooltip(
+                            "host-subtitle",
+                            host.vault_card_subtitle(),
+                        )),
                 ),
         )
         // Grid mode right-end hover edit button (`VaultHostCard.tsx:302`)
