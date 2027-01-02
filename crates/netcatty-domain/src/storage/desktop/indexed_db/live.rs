@@ -13,7 +13,7 @@ pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
-    chat_cost: BTreeMap<String, (usize, usize)>,
+    bulk_chat_cost: BTreeMap<String, (usize, usize)>,
     log: level::Journal,
     table: Option<(u8, u8)>,
     name: (&'static str, &'static str),
@@ -59,7 +59,7 @@ impl Transaction {
         Ok(Self {
             source,
             rows,
-            chat_cost: BTreeMap::new(),
+            bulk_chat_cost: BTreeMap::new(),
             log,
             table,
             name,
@@ -106,6 +106,8 @@ impl Transaction {
         };
         let mut records = Vec::new();
         let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
+        let whole_history_edit =
+            self.writable && self.name == CHATS && only.is_none() && listing.is_none();
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
@@ -115,14 +117,12 @@ impl Transaction {
             if excluded.contains(&id) {
                 continue;
             }
-            let selected = listing.is_some() || only.is_none_or(|wanted| wanted == id);
-            let account = self.writable && self.name == CHATS;
-            if !selected && !account {
+            if listing.is_none() && only.is_some_and(|wanted| wanted != id) {
                 continue;
             }
-            // Listings and scoped edits discard bodies between records. They
-            // do not require the complete export to fit in memory.
-            if listing.is_some() || (account && only.is_some()) {
+            // A listing decodes one body at a time and accounts for the
+            // retained preview separately.
+            if listing.is_some() {
                 decoder.source.external = MAX_CHAT;
                 decoder.limit = MAX_CHAT;
                 decoder.nodes = 500_000;
@@ -133,18 +133,14 @@ impl Transaction {
                 MAX_VALUE
             };
             let field = if self.name == BLOBS { "key" } else { "id" };
-            // The wrapper length cannot tell us the Snappy expansion, reference
-            // cost or node count. Measure untouched records one at a time and
-            // never include them in the editable set or infer their deletion.
+            // Whole-history edits must account for unchanged rows that the
+            // caller will omit from the commit.
             let (bytes, nodes, external) = (decoder.limit, decoder.nodes, decoder.source.external);
             let decoded = decoder.decode(key, value, max);
-            if account {
+            if whole_history_edit {
                 let size = (bytes - decoder.limit).max(external - decoder.source.external);
-                self.chat_cost
+                self.bulk_chat_cost
                     .insert(id.clone(), (size, nodes - decoder.nodes));
-            }
-            if !selected {
-                continue;
             }
             match decoded {
                 Ok(mut row) if row[field].as_str() == Some(&id) => {
@@ -218,31 +214,15 @@ impl Transaction {
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         let generator = vec![0, db, 0, 0, 5];
         let mut files = chat_blobs::Files::default();
-        // An existing Chromium store may already exceed the full-export limit.
-        // Keep individual replacements and deletions available without letting
-        // an insertion or an edit turn a readable export into an unreadable one.
-        let replacing = changes.keys().all(|id| self.chat_cost.contains_key(id));
-        let mut bytes = 0usize;
-        let mut count = 0usize;
-        let mut replaced_bytes = 0usize;
-        let mut replaced_count = 0usize;
-        for (id, (size, n)) in self.chat_cost {
-            bytes = bytes.saturating_add(size);
-            count = count.saturating_add(n);
-            if changes.contains_key(&id) {
-                replaced_bytes += size;
-                replaced_count += n;
+        // Scoped edits are bounded by the individual record limits in encode.
+        // Only whole-history edits charge the unchanged rows against a budget.
+        let (mut remaining, mut nodes) = (MAX_CHATS, 500_000usize);
+        for (id, (size, count)) in self.bulk_chat_cost {
+            if !changes.contains_key(&id) {
+                remaining = remaining.checked_sub(size).ok_or(())?;
+                nodes = nodes.checked_sub(count).ok_or(())?;
             }
         }
-        let available = |limit: usize, used, replaced| {
-            if replacing && used > limit {
-                limit
-            } else {
-                limit.saturating_sub(used - replaced)
-            }
-        };
-        let mut remaining = available(MAX_CHATS, bytes, replaced_bytes);
-        let mut nodes = available(500_000, count, replaced_count);
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();

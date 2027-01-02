@@ -803,26 +803,31 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         row["extra"] = Value::Array(vec![Value::Bool(false); 249_993]);
         row
     };
-    // Individually valid records must not make a full read impossible.
     store.edit_chat("x", None, |s| {
         s.payload.ai_sessions = Some(vec![wide("x")]);
         Ok(())
     }).unwrap();
-    assert!(store.edit_chat("y", None, |s| {
-        s.payload.ai_sessions = Some(vec![wide("y")]);
-        Ok(())
-    }).is_err());
+    // A bulk edit still has to fit the whole-history read budget.
     assert!(store.edit_chats_if_changed(|s| {
-        s.payload.ai_sessions = Some(vec![wide("x"), wide("y")]);
+        s.payload.ai_sessions.as_mut().unwrap().push(wide("y"));
         Ok(true)
     }).is_err());
     assert_eq!(store.read_chats().unwrap().len(), 3);
 
-    // Simulate another Chromium writer, which has no aggregate node limit.
-    live::Transaction::open(root, live::CHATS, true).unwrap()
-        .commit(BTreeMap::from([("y".to_owned(), Some(wide("y")))])).unwrap();
+    store.edit_chat("y", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![wide("y")]);
+        Ok(())
+    }).unwrap();
     assert!(store.read_chats().is_err());
-    assert_eq!(store.chat_history(None).unwrap().rows.len(), 4);
+    // Starting and continuing a chat still works when the existing history
+    // already exceeds the aggregate node limit.
+    let new = old_chat("new", 10);
+    store.edit_chat("new", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![new.clone()]);
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.read_chat("new").unwrap(), Some(new));
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 5);
     store.edit_chat("small", None, |s| {
         s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
         Ok(())
@@ -832,7 +837,7 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         s.payload.ai_sessions.as_mut().unwrap().clear();
         Ok(())
     }).unwrap();
-    assert_eq!(store.read_chats().unwrap().len(), 3);
+    assert_eq!(store.read_chats().unwrap().len(), 4);
 }
 
 #[test]
