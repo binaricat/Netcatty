@@ -352,6 +352,7 @@ impl NetcattyShell {
                     self.aside_icon_picker.source_manual = m;
                     self.aside_icon_picker.use_custom_type = false;
                     self.aside_icon_picker.dropdown_tab_type = false;
+                    self.aside_icon_picker.choice_edited = true;
                     if m && (self.aside_distro.is_empty() || self.aside_distro=="unknown") {self.aside_distro="linux".into();}
                 }
                 HostIconPickerAction::SetDropdownTabType(is_type) => {
@@ -359,11 +360,13 @@ impl NetcattyShell {
                 }
                 HostIconPickerAction::SelectBrand(brand) => {
                     self.aside_icon_picker.source_manual = true;
+                    self.aside_icon_picker.choice_edited = true;
                     self.aside_distro = brand;
                     self.aside_icon_picker.use_custom_type = false;
                 }
                 HostIconPickerAction::SelectType(icon_id) => {
                     self.aside_icon_picker.source_manual = true;
+                    self.aside_icon_picker.choice_edited = true;
                     self.aside_icon_picker.icon_id = icon_id;
                     self.aside_icon_picker.use_custom_type = true;
                 }

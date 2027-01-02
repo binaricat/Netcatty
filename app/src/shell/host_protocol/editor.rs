@@ -309,6 +309,7 @@ impl NetcattyShell {
                 && self.aside_protocol == HostProtocol::Rdp
                 && self.aside_distro == "windows"
                 && self.aside_icon_picker.source_manual
+                && !self.aside_icon_picker.choice_edited
             {
                 self.aside_distro = "linux".into();
                 self.aside_icon_picker.source_manual = false;

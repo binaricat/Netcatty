@@ -255,6 +255,7 @@ pub struct HostIconPickerState {
     pub color_id: &'static str,
     pub custom_hex: String,
     pub dropdown_tab_type: bool,
+    pub choice_edited: bool,
 }
 
 impl Default for HostIconPickerState {
@@ -267,6 +268,7 @@ impl Default for HostIconPickerState {
             color_id: "blue",
             custom_hex: String::new(),
             dropdown_tab_type: false,
+            choice_edited: false,
         }
     }
 }

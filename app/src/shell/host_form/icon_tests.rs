@@ -349,6 +349,30 @@ fn new_rdp_host_persists_windows_icon_and_preview_badge() {
         });
         w.render_frame(cx);
     });
+
+    ui.update(|w, cx| {
+        netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Rdp, w, cx));
+        w.render_frame(cx);
+    });
+    scroll_click(&mut ui, "host-icon-manual-trigger");
+    click(&mut ui, "host-icon-tab-type");
+    click(&mut ui, "host-icon-type-database");
+    assert!(ui.debug_bounds("host-appearance-Database-0891b2").is_some());
+    scroll_click(&mut ui, "host-aside-protocol-bar-ssh");
+    ui.update(|w, cx| {
+        shell.update(cx, |s, _| {
+            assert_eq!(s.aside_protocol, HostProtocol::Ssh);
+            assert!(s.aside_icon_picker.source_manual);
+            assert!(s.aside_icon_picker.use_custom_type);
+            assert_eq!(
+                s.aside_icon_picker.icon_id,
+                netcatty_domain::models::HostIconId::Database
+            );
+        });
+        w.render_frame(cx);
+    });
+    assert!(ui.debug_bounds("host-appearance-Database-0891b2").is_some());
     app.quit();
 }
 
