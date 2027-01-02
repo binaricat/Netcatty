@@ -62,6 +62,66 @@ mod wave2_ui_tests {
         click_point_with_mods(ui, center, Modifiers::none());
     }
 
+    #[::core::prelude::v1::test]
+    fn stats_card_follows_each_chip_and_stays_open_across_the_gap() {
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|w, cx| {
+                session.update(cx, |s, cx| {
+                    s.stats = Some(crate::backend::ServerStats {
+                        gpu_percent: Some(20.),
+                        fd_used: Some(42),
+                        fd_max: Some(1024),
+                        latency_ms: Some(12),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            });
+            let hover = |ui: &mut VisualTestContext, p| {
+                ui.simulate_mouse_move(p, None, Modifiers::none());
+                ui.run_until_parked();
+                ui.cx.background_executor.advance_clock(Duration::from_millis(250));
+                ui.run_until_parked();
+                ui.update(|w, cx| w.render_frame(cx));
+            };
+            for name in [
+                "terminal-stats-memory-preview",
+                "terminal-stats-cpu-preview",
+                "terminal-stats-gpu-preview",
+                "terminal-stats-disk-preview",
+                "terminal-stats-network-preview",
+            ] {
+                let chip = ui.debug_bounds(name).unwrap();
+                hover(ui, chip.center());
+                let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+                assert_eq!(card.left(), chip.left(), "{name}");
+                assert_eq!(card.top(), chip.bottom() + px(8.));
+                assert!(card.size.width > chip.size.width, "{name}: {card:?}");
+                hover(ui, point(chip.center().x, card.top() - px(4.)));
+                hover(ui, card.center());
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_some());
+            }
+            hover(ui, point(px(5.), px(300.)));
+            assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+
+            let gpu = ui.debug_bounds("terminal-stats-gpu-preview").unwrap();
+            hover(ui, gpu.center());
+            let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+            hover(ui, card.center());
+            for usage in [None, Some(25.)] {
+                ui.update(|w, cx| {
+                    session.update(cx, |s, cx| {
+                        s.stats.as_mut().unwrap().gpu_percent = usage;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                });
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+            }
+        });
+    }
+
     fn cell_center(
         ui: &mut VisualTestContext,
         view: &Entity<TerminalView>,
