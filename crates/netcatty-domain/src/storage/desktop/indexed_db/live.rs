@@ -10,10 +10,15 @@ pub(in super::super) const REPLAYS: (&str, &str) =
     ("netcatty_connection_log_terminal_data", "entries");
 pub(super) const BLOBS: (&str, &str) = ("netcatty_sync_blobs", "blobs");
 
+// A full snapshot can hold two maximal session trees. Keep a separate
+// node bound even for tiny wire values (e.g. dense arrays of booleans).
+const MAX_RECORD_NODES: usize = 500_000;
+const MAX_HISTORY_NODES: usize = 2 * MAX_RECORD_NODES;
+
 pub(in super::super) struct Transaction {
     source: Source,
     rows: Rows,
-    bulk_chat_cost: BTreeMap<String, (usize, usize)>,
+    chat_cost: BTreeMap<String, (usize, usize)>,
     log: level::Journal,
     table: Option<(u8, u8)>,
     name: (&'static str, &'static str),
@@ -59,7 +64,7 @@ impl Transaction {
         Ok(Self {
             source,
             rows,
-            bulk_chat_cost: BTreeMap::new(),
+            chat_cost: BTreeMap::new(),
             log,
             table,
             name,
@@ -102,12 +107,12 @@ impl Transaction {
             } else {
                 MAX_TOTAL
             },
-            nodes: 500_000,
+            nodes: MAX_RECORD_NODES,
         };
         let mut records = Vec::new();
+        let full_history = self.name == CHATS && only.is_none() && listing.is_none();
+        let mut history_nodes = MAX_HISTORY_NODES;
         let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
-        let whole_history_edit =
-            self.writable && self.name == CHATS && only.is_none() && listing.is_none();
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
@@ -117,15 +122,19 @@ impl Transaction {
             if excluded.contains(&id) {
                 continue;
             }
-            if listing.is_none() && only.is_some_and(|wanted| wanted != id) {
+            let selected = listing.is_some() || only.is_none_or(|wanted| wanted == id);
+            let account = self.writable && self.name == CHATS;
+            if !selected && !account {
                 continue;
             }
-            // A listing decodes one body at a time and accounts for the
-            // retained preview separately.
-            if listing.is_some() {
+            // Listings and scoped edits discard bodies between records. They
+            // do not require the complete export to fit in memory.
+            if listing.is_some() || (account && only.is_some()) {
                 decoder.source.external = MAX_CHAT;
                 decoder.limit = MAX_CHAT;
-                decoder.nodes = 500_000;
+                decoder.nodes = MAX_RECORD_NODES;
+            } else if full_history {
+                decoder.nodes = history_nodes.min(MAX_RECORD_NODES);
             }
             let max = if self.name == CHATS {
                 MAX_CHAT
@@ -133,14 +142,21 @@ impl Transaction {
                 MAX_VALUE
             };
             let field = if self.name == BLOBS { "key" } else { "id" };
-            // Whole-history edits must account for unchanged rows that the
-            // caller will omit from the commit.
+            // The wrapper length cannot tell us the Snappy expansion, reference
+            // cost or node count. Measure untouched records one at a time and
+            // never include them in the editable set or infer their deletion.
             let (bytes, nodes, external) = (decoder.limit, decoder.nodes, decoder.source.external);
             let decoded = decoder.decode(key, value, max);
-            if whole_history_edit {
+            if full_history {
+                history_nodes -= nodes - decoder.nodes;
+            }
+            if account {
                 let size = (bytes - decoder.limit).max(external - decoder.source.external);
-                self.bulk_chat_cost
+                self.chat_cost
                     .insert(id.clone(), (size, nodes - decoder.nodes));
+            }
+            if !selected {
+                continue;
             }
             match decoded {
                 Ok(mut row) if row[field].as_str() == Some(&id) => {
@@ -214,15 +230,34 @@ impl Transaction {
         let mut version = last_version(&self.rows, &version_key, self.table.is_none())?;
         let generator = vec![0, db, 0, 0, 5];
         let mut files = chat_blobs::Files::default();
-        // Scoped edits are bounded by the individual record limits in encode.
-        // Only whole-history edits charge the unchanged rows against a budget.
-        let (mut remaining, mut nodes) = (MAX_CHATS, 500_000usize);
-        for (id, (size, count)) in self.bulk_chat_cost {
-            if !changes.contains_key(&id) {
-                remaining = remaining.checked_sub(size).ok_or(())?;
-                nodes = nodes.checked_sub(count).ok_or(())?;
+        // An existing Chromium store may already exceed the full-export limit.
+        // Allow new chats as well as replacements in an already oversized
+        // store, but never let a scoped edit break a readable export.
+        let mut bytes = 0usize;
+        let mut count = 0usize;
+        let mut replaced_bytes = 0usize;
+        let mut replaced_count = 0usize;
+        for (id, (size, n)) in self.chat_cost {
+            bytes = bytes.saturating_add(size);
+            count = count.saturating_add(n);
+            if changes.contains_key(&id) {
+                replaced_bytes += size;
+                replaced_count += n;
             }
         }
+        let available = |limit: usize, used, replaced| {
+            if used > limit {
+                limit
+            } else {
+                limit.saturating_sub(used - replaced)
+            }
+        };
+        let mut remaining = available(MAX_CHATS, bytes, replaced_bytes);
+        let mut nodes = if self.name == CHATS {
+            available(MAX_HISTORY_NODES, count, replaced_count)
+        } else {
+            MAX_RECORD_NODES
+        };
         for (id, value) in changes {
             let mut key = vec![0, db, table, 1, 1];
             let len = id.encode_utf16().count();
@@ -246,7 +281,10 @@ impl Transaction {
                 version += 1;
                 let mut bytes = Vec::new();
                 put_int(&mut bytes, version as usize);
-                let wire = encode::encode(&row, &mut nodes)?;
+                let budget = nodes.min(MAX_RECORD_NODES);
+                let mut left = budget;
+                let wire = encode::encode(&row, &mut left)?;
+                nodes -= budget - left;
                 remaining = remaining.checked_sub(wire.len()).ok_or(())?;
                 drop(row);
                 if self.name == CHATS && wire.len() >= 64 * 1024 {

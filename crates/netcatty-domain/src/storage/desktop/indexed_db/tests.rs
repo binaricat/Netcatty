@@ -807,17 +807,34 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         s.payload.ai_sessions = Some(vec![wide("x")]);
         Ok(())
     }).unwrap();
-    // A bulk edit still has to fit the whole-history read budget.
-    assert!(store.edit_chats_if_changed(|s| {
-        s.payload.ai_sessions.as_mut().unwrap().push(wide("y"));
-        Ok(true)
-    }).is_err());
-    assert_eq!(store.read_chats().unwrap().len(), 3);
-
+    // Crossing the old shared 500k limit must leave the entire backup readable.
     store.edit_chat("y", Some(1000), |s| {
         s.payload.ai_sessions = Some(vec![wide("y")]);
         Ok(())
     }).unwrap();
+    let snapshot = store.load_snapshot_with_chats().unwrap();
+    let exported = snapshot.payload.ai_sessions.unwrap();
+    assert_eq!(exported.len(), 4);
+    assert!(exported.contains(&wide("x")) && exported.contains(&wide("y")));
+    drop(exported);
+    store.edit_chat("z", None, |s| {
+        s.payload.ai_sessions = Some(vec![wide("z")]);
+        Ok(())
+    }).unwrap();
+    // Neither a bulk edit nor a scoped insert may break a readable snapshot.
+    assert!(store.edit_chats_if_changed(|s| {
+        s.payload.ai_sessions.as_mut().unwrap().push(wide("w"));
+        Ok(true)
+    }).is_err());
+    assert!(store.edit_chat("w", Some(1000), |s| {
+        s.payload.ai_sessions = Some(vec![wide("w")]);
+        Ok(())
+    }).is_err());
+    assert_eq!(store.read_chats().unwrap().len(), 5);
+
+    // Chromium can write a history larger than our bounded snapshot.
+    live::Transaction::open(root, live::CHATS, true).unwrap()
+        .commit(BTreeMap::from([("w".to_owned(), Some(wide("w")))])).unwrap();
     assert!(store.read_chats().is_err());
     // Starting and continuing a chat still works when the existing history
     // already exceeds the aggregate node limit.
@@ -827,7 +844,7 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         Ok(())
     }).unwrap();
     assert_eq!(store.read_chat("new").unwrap(), Some(new));
-    assert_eq!(store.chat_history(None).unwrap().rows.len(), 5);
+    assert_eq!(store.chat_history(None).unwrap().rows.len(), 7);
     store.edit_chat("small", None, |s| {
         s.payload.ai_sessions.as_mut().unwrap()[0]["title"] = "renamed".into();
         Ok(())
@@ -837,7 +854,7 @@ fn external_chats_survive_replacement_rollback_and_unrelated_edits() {
         s.payload.ai_sessions.as_mut().unwrap().clear();
         Ok(())
     }).unwrap();
-    assert_eq!(store.read_chats().unwrap().len(), 4);
+    assert_eq!(store.read_chats().unwrap().len(), 6);
 }
 
 #[test]
