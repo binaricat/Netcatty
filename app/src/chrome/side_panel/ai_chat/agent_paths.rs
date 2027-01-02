@@ -27,66 +27,89 @@ pub(super) fn bundled(root: &Path, key: &str) -> Vec<PathBuf> {
 #[cfg(windows)]
 pub(super) use windows_candidates as candidates;
 
-fn npm_entry(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "opencode" => "opencode-ai/bin/opencode.exe",
-        "codex" => "@openai/codex/bin/codex.js",
-        "copilot" => "@github/copilot/npm-loader.js",
-        "codebuddy" => "@tencent-ai/codebuddy-code/bin/codebuddy",
-        "mimo" => "@mimo-ai/cli/mimo.js",
-        "claude" => "@anthropic-ai/claude-code/cli.js",
-        _ => return None,
-    })
+const OPENCODE_NPM: &[&str] = &["@opencode/cli/bin/opencode.exe", "opencode-ai/bin/opencode.exe"];
+
+fn npm_entries(key: &str) -> &'static [&'static str] {
+    match key {
+        "opencode" => OPENCODE_NPM,
+        "codex" => &["@openai/codex/bin/codex.js"],
+        "copilot" => &["@github/copilot/npm-loader.js"],
+        "codebuddy" => &["@tencent-ai/codebuddy-code/bin/codebuddy"],
+        "mimo" => &["@mimo-ai/cli/mimo.js"],
+        "claude" => &["@anthropic-ai/claude-code/cli.js"],
+        _ => &[],
+    }
 }
 
 pub(crate) fn matches_npm_entry(path: &Path, key: &str) -> bool {
-    cfg!(any(windows, test)) && path.is_absolute() && npm_entry(key)
-        .is_some_and(|entry| path.ends_with(Path::new("node_modules").join(entry)))
+    cfg!(any(windows, test)) && path.is_absolute() && npm_entries(key).iter()
+        .any(|entry| path.ends_with(Path::new("node_modules").join(entry)))
 }
 
-// npm publishes a pair of shell shims. Use the installed package entry point
-// directly instead of interpreting the shim or passing agent arguments to cmd.
+// Resolve only known package entry points. The shim is never run.
+#[cfg(any(windows, test))]
+fn npm_candidates(shim: &Path, key: &str) -> Vec<PathBuf> {
+    use std::io::Read;
+
+    let dir = shim.parent().unwrap();
+    let modules = if dir.ends_with("node_modules/.bin") {
+        dir.parent().unwrap().to_path_buf()
+    } else {
+        dir.join("node_modules")
+    };
+    let mut entries = npm_entries(key);
+    if key == "opencode" {
+        if shim.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("opencode2")) {
+            entries = &OPENCODE_NPM[..1];
+        } else if let Ok(file) = std::fs::File::open(shim) {
+            // Both versions can be installed under one npm prefix. Honor the
+            // shim's known package reference before considering other installs.
+            let mut bytes = Vec::new();
+            if file.take(4096).read_to_end(&mut bytes).is_ok() {
+                let normalized = String::from_utf8_lossy(&bytes).replace('\\', "/").to_ascii_lowercase();
+                if let Some(index) = entries.iter().position(|entry| normalized.contains(*entry)) {
+                    entries = &entries[index..=index];
+                }
+            }
+        }
+    }
+    entries.iter().map(|entry| modules.join(entry)).filter(|path| path.is_file()).collect()
+}
+
 #[cfg(any(windows, test))]
 pub(super) fn windows_candidates(dirs: &[PathBuf], key: &str, custom: &str) -> Vec<PathBuf> {
     let binary = if key == "cursor" { "cursor-agent" } else { key };
-    let mut paths = Vec::new();
-    let manual = Path::new(custom);
-    let manual_dir;
-    let roots = if custom.is_empty() {
-        dirs
-    } else {
+    let names = std::iter::once(binary).chain((key == "opencode").then_some("opencode2"));
+    if !custom.is_empty() {
+        let manual = Path::new(custom);
         if !manual.is_absolute() || !manual.is_file() {
-            return paths;
+            return Vec::new();
         }
         let ext = manual.extension().and_then(|x| x.to_str()).unwrap_or_default();
         if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("ps1") {
             return vec![manual.into()];
         }
-        if !manual.file_stem().is_some_and(|name| name.eq_ignore_ascii_case(binary)) {
-            return paths;
+        if names.clone().any(|name| manual.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name))) {
+            return npm_candidates(manual, key);
         }
-        manual_dir = manual.parent().unwrap().to_path_buf();
-        std::slice::from_ref(&manual_dir)
-    };
-    for dir in roots {
-        if custom.is_empty() {
-            let exe = dir.join(format!("{binary}.exe"));
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for dir in dirs {
+        for name in names.clone() {
+            let exe = dir.join(format!("{name}.exe"));
             if exe.is_file() {
                 paths.push(exe);
             }
-            if !["cmd", "ps1"].iter().any(|ext| dir.join(format!("{binary}.{ext}")).is_file()) {
-                continue;
+            if let Some(shim) = ["cmd", "ps1"].iter().map(|ext| dir.join(format!("{name}.{ext}")))
+                .find(|path| path.is_file())
+            {
+                for target in npm_candidates(&shim, key) {
+                    if !paths.contains(&target) {
+                        paths.push(target);
+                    }
+                }
             }
-        }
-        let modules = if dir.ends_with("node_modules/.bin") {
-            dir.parent().unwrap().to_path_buf()
-        } else {
-            dir.join("node_modules")
-        };
-        let Some(entry) = npm_entry(key) else { continue };
-        let target = modules.join(entry);
-        if target.is_file() {
-            paths.push(target);
         }
     }
     paths
