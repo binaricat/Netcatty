@@ -122,6 +122,78 @@ mod wave2_ui_tests {
         });
     }
 
+    #[::core::prelude::v1::test]
+    fn narrow_topbar_only_shows_whole_stats_between_host_and_tools() {
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|_, cx| {
+                session.update(cx, |s, cx| {
+                    s.protocol = "ssh".into();
+                    s.address = "long-hostname-".repeat(8);
+                    s.label = s.address.clone();
+                    s.stats = Some(crate::backend::ServerStats {
+                        cpu_cores: Some(128),
+                        gpu_percent: Some(100.),
+                        gpu_mem_used_mb: Some(12000.),
+                        gpu_mem_total_mb: Some(24000.),
+                        mem_total_bytes: 128 << 30,
+                        fd_used: Some(12345),
+                        fd_max: Some(65536),
+                        latency_ms: Some(123),
+                        net_rx_bytes_per_sec: 12345678,
+                        net_tx_bytes_per_sec: 45678901,
+                        ..Default::default()
+                    });
+                    cx.notify();
+                })
+            });
+            let resize = |ui: &mut VisualTestContext, width| {
+                ui.simulate_resize(gpui_kit::size(px(width), px(640.)));
+                ui.run_until_parked();
+                ui.update(|w, cx| w.render_frame(cx));
+            };
+            let ids = [
+                "terminal-stats-cpu-preview",
+                "terminal-stats-gpu-preview",
+                "terminal-stats-memory-preview",
+                "terminal-stats-fd-preview",
+                "terminal-stats-disk-preview",
+                "terminal-stats-network-preview",
+            ];
+            resize(ui, 1500.);
+            let natural = ids.map(|id| ui.debug_bounds(id).unwrap().size.width);
+            let network = ui.debug_bounds("terminal-stats-network-preview").unwrap();
+            ui.simulate_mouse_move(network.center(), None, Modifiers::none());
+            ui.run_until_parked();
+            ui.cx
+                .background_executor
+                .advance_clock(Duration::from_millis(250));
+            ui.run_until_parked();
+            ui.update(|w, cx| w.render_frame(cx));
+            let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+            ui.simulate_mouse_move(card.center(), None, Modifiers::none());
+            ui.run_until_parked();
+            for width in [810., 1500.] {
+                resize(ui, width);
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+                let strip = ui.debug_bounds("terminal-server-stats-preview").unwrap();
+                let tools = ui.debug_bounds("terminal-toolbar-overflow").unwrap();
+                assert!(tools.right() <= px(width) && strip.right() <= tools.left());
+                let mut end = ui.debug_bounds("terminal-host-controls-preview").unwrap().right();
+                let mut count = 0;
+                for (id, expected) in ids.into_iter().zip(natural) {
+                    if let Some(chip) = ui.debug_bounds(id) {
+                        assert_eq!(chip.size.width, expected, "{id} at {width}");
+                        assert!(chip.left() > end && chip.right() <= strip.right(), "{id}");
+                        end = chip.right();
+                        count += 1;
+                    }
+                }
+                assert!(count > 0);
+                assert_eq!(count == ids.len(), width == 1500.);
+            }
+        });
+    }
+
     fn cell_center(
         ui: &mut VisualTestContext,
         view: &Entity<TerminalView>,

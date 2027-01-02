@@ -167,27 +167,26 @@ pub fn render_server_stats_strip<F>(
 where
     F: Fn(TerminalChromeAction, &mut Window, &mut App) + Clone + 'static,
 {
-    let mut strip = div()
+    use gpui_kit::{canvas, point, size, AvailableSpace};
+
+    let strip = div()
         .id(SharedString::from(format!("terminal-server-stats-{session_id}")))
         .debug_selector({
             let sid = session_id.to_owned();
             move || format!("terminal-server-stats-{sid}")
         })
-        .flex()
-        .items_center()
-        .gap(px(8.0))
+        .flex_1()
+        .h_full()
         .ml(px(4.0))
         .text_size(px(10.0))
         .text_color(colors.muted_fg)
         .opacity(0.80)
         .overflow_hidden()
-        .min_w_0()
-        .flex_shrink(1.0);
+        .min_w_0();
 
-    let bind_chip = |id: String,
-                     sel: String,
-                     card: ServerStatsHoverCard,
-                     on_act: F| {
+    let mut chips = Vec::with_capacity(6);
+    let bind_chip = |id: String, sel: String, card: ServerStatsHoverCard, content: Div| {
+        let on_act = on_action.clone();
         let on_click = on_act.clone();
         let on_hover = move |inside: &bool, window: &mut Window, cx: &mut App| {
             if *inside {
@@ -200,18 +199,20 @@ where
                 on_act(TerminalChromeAction::HoverServerStats(None), window, cx);
             }
         };
-        div()
+        let chip = content
             .id(SharedString::from(id))
             .debug_selector(move || sel.clone())
             .h(px(TERMINAL_TOPBAR_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(if card == ServerStatsHoverCard::Network {
+                4.
+            } else {
+                2.
+            }))
             .opacity(0.80)
             .hover(|s| s.opacity(1.0))
             .cursor_pointer()
-            .min_w_0()
-            .flex_shrink(1.0)
             .when(active == Some(card), |chip| {
                 let body = render_server_stats_hover_card(card, stats, messages, colors);
                 let dismiss = on_click.clone();
@@ -225,18 +226,19 @@ where
                         dismiss(TerminalChromeAction::HoverServerStats(None), w, cx);
                     })
                     .child(body);
-                let anchor = div()
-                    .absolute()
-                    .left_0()
-                    .top(relative(1.))
-                    .child(gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(popup));
+                let anchor = div().absolute().left_0().top(relative(1.)).child(
+                    gpui_kit::anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(popup),
+                );
                 chip.child(deferred(anchor).with_priority(15))
             })
             .on_hover(on_hover)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_click(TerminalChromeAction::HoverServerStats(Some(card)), window, cx);
-            })
+            });
+        (Some(card), chip.into_any_element())
     };
 
     // 1. CPU chip
@@ -244,16 +246,14 @@ where
         Some(cores) if cores > 0 => format!("{} ({cores}C)", stats.cpu_label()),
         _ => stats.cpu_label(),
     };
-    strip = strip.child(
-        bind_chip(
-            format!("stats-cpu-{session_id}"),
-            format!("terminal-stats-cpu-{session_id}"),
-            ServerStatsHoverCard::Cpu,
-            on_action.clone(),
-        )
-        .child(Icon::new(IconName::Cpu).size(px(10.0)).flex_shrink_0())
-        .child(SharedString::from(cpu_label)),
-    );
+    chips.push(bind_chip(
+        format!("stats-cpu-{session_id}"),
+        format!("terminal-stats-cpu-{session_id}"),
+        ServerStatsHoverCard::Cpu,
+        div()
+            .child(Icon::new(IconName::Cpu).size(px(10.0)))
+            .child(SharedString::from(cpu_label)),
+    ));
 
     // 2. GPU chip (only when gpu_percent.is_some())
     if let Some(gpu_pct) = stats.gpu_percent {
@@ -261,95 +261,99 @@ where
             Some(memory) => format!("{gpu_pct:.0}% ({memory})"),
             None => format!("{gpu_pct:.0}%"),
         };
-        strip = strip.child(
-            bind_chip(
-                format!("stats-gpu-{session_id}"),
-                format!("terminal-stats-gpu-{session_id}"),
-                ServerStatsHoverCard::Gpu,
-                on_action.clone(),
-            )
-            .child(Icon::new(IconName::CircuitBoard).size(px(10.0)).flex_shrink_0())
-            .child(SharedString::from(gpu_label)),
-        );
+        chips.push(bind_chip(
+            format!("stats-gpu-{session_id}"),
+            format!("terminal-stats-gpu-{session_id}"),
+            ServerStatsHoverCard::Gpu,
+            div()
+                .child(Icon::new(IconName::CircuitBoard).size(px(10.0)))
+                .child(SharedString::from(gpu_label)),
+        ));
     }
 
     // 3. Memory chip
     let mem_label = if stats.mem_total_bytes > 0 {
-        format!("{}/{}G", tenths(stats.mem_used_gib()), tenths(stats.mem_total_gib()))
+        format!(
+            "{}/{}G",
+            tenths(stats.mem_used_gib()),
+            tenths(stats.mem_total_gib())
+        )
     } else {
         "--".to_owned()
     };
-    strip = strip.child(
-        bind_chip(
-            format!("stats-mem-{session_id}"),
-            format!("terminal-stats-memory-{session_id}"),
-            ServerStatsHoverCard::Memory,
-            on_action.clone(),
-        )
-        .child(Icon::new(IconName::MemoryStick).size(px(10.0)).flex_shrink_0())
-        .child(SharedString::from(mem_label)),
-    );
+    chips.push(bind_chip(
+        format!("stats-mem-{session_id}"),
+        format!("terminal-stats-memory-{session_id}"),
+        ServerStatsHoverCard::Memory,
+        div()
+            .child(Icon::new(IconName::MemoryStick).size(px(10.0)))
+            .child(SharedString::from(mem_label)),
+    ));
 
     if let (Some(used), Some(max)) = (stats.fd_used, stats.fd_max.filter(|&n| n > 0)) {
         let title = format!("FD: {used}/{max} ({:.2}%)", used as f64 * 100.0 / max as f64);
-        strip = strip.child(
+        chips.push((
+            None,
             div()
                 .id(SharedString::from(format!("stats-fd-{session_id}")))
-                .child(SharedString::from(format!("FD {}/{}", fd_count(used), fd_count(max))))
-                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx)),
-        );
+                .debug_selector({
+                    let sid = session_id.to_owned();
+                    move || format!("terminal-stats-fd-{sid}")
+                })
+                .child(SharedString::from(format!(
+                    "FD {}/{}",
+                    fd_count(used),
+                    fd_count(max)
+                )))
+                .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(title.clone()).build(w, cx))
+                .into_any_element(),
+        ));
     }
 
     // 4. Disk chip (colored red-400 >= 90%, amber-400 >= 80%)
     let (disk_label, disk_pct) = disk_summary(stats);
-    let mut disk_chip = bind_chip(
-        format!("stats-disk-{session_id}"),
-        format!("terminal-stats-disk-{session_id}"),
-        ServerStatsHoverCard::Disk,
-        on_action.clone(),
-    )
-    .child(Icon::new(IconName::HardDrive).size(px(10.0)).flex_shrink_0())
-    .child(SharedString::from(disk_label));
+    let mut disk_chip = div()
+        .child(Icon::new(IconName::HardDrive).size(px(10.0)))
+        .child(SharedString::from(disk_label));
     if disk_pct >= 90.0 {
         disk_chip = disk_chip.text_color(ServerStatsTone::Red.text_color());
     } else if disk_pct >= 80.0 {
         disk_chip = disk_chip.text_color(ServerStatsTone::Amber.text_color());
     }
-    strip = strip.child(disk_chip);
+    chips.push(bind_chip(
+        format!("stats-disk-{session_id}"),
+        format!("terminal-stats-disk-{session_id}"),
+        ServerStatsHoverCard::Disk,
+        disk_chip,
+    ));
 
     // 5. Network & Latency chip
     if !stats.net_interfaces.is_empty() || stats.latency_ms.is_some() {
-        let mut net_chip = bind_chip(
-            format!("stats-net-{session_id}"),
-            format!("terminal-stats-network-{session_id}"),
-            ServerStatsHoverCard::Network,
-            on_action,
-        )
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .child(
-                    Icon::new(IconName::ArrowDownToLine)
-                        .size(px(9.0))
-                        .text_color(rgb(0x34d399)),
-                )
-                .child(SharedString::from(format_bytes_rate(stats.net_rx_bytes_per_sec))),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .child(
-                    Icon::new(IconName::ArrowUpFromLine)
-                        .size(px(9.0))
-                        .text_color(rgb(0x38bdf8)),
-                )
-                .child(SharedString::from(format_bytes_rate(stats.net_tx_bytes_per_sec))),
-        );
+        let mut net_chip = div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        Icon::new(IconName::ArrowDownToLine)
+                            .size(px(9.0))
+                            .text_color(rgb(0x34d399)),
+                    )
+                    .child(SharedString::from(format_bytes_rate(stats.net_rx_bytes_per_sec))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        Icon::new(IconName::ArrowUpFromLine)
+                            .size(px(9.0))
+                            .text_color(rgb(0x38bdf8)),
+                    )
+                    .child(SharedString::from(format_bytes_rate(stats.net_tx_bytes_per_sec))),
+            );
         if let Some(ms) = stats.latency_ms {
             let latency = format!("{ms}ms");
             net_chip = net_chip.child(
@@ -365,10 +369,47 @@ where
                     .child(SharedString::from(latency)),
             );
         }
-        strip = strip.child(net_chip);
+        chips.push(bind_chip(
+            format!("stats-net-{session_id}"),
+            format!("terminal-stats-network-{session_id}"),
+            ServerStatsHoverCard::Network,
+            net_chip,
+        ));
     }
 
-    strip.into_any_element()
+    // Measure after flex has reserved the host controls and toolbar. Only fitted chips
+    // get hitboxes or deferred cards; a shorter later chip can still use the space.
+    let row = canvas(
+        move |bounds, window, cx| {
+            let mut x = bounds.left();
+            chips.retain_mut(|(card, chip)| {
+                let extent = chip.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                if x + extent.width > bounds.right() {
+                    if let Some(hidden) = active.filter(|active| Some(*active) == *card) {
+                        let dismiss = on_action.clone();
+                        window.defer(cx, move |w, cx| {
+                            dismiss(TerminalChromeAction::StatsChipHidden(hidden), w, cx)
+                        });
+                    }
+                    return false;
+                }
+                chip.prepaint_at(point(x, bounds.center().y - extent.height * 0.5), window, cx);
+                x += extent.width + px(8.);
+                true
+            });
+            chips
+        },
+        |_, chips, window, cx| {
+            for (_, mut chip) in chips {
+                chip.paint(window, cx);
+            }
+        },
+    );
+    strip.child(row.size_full()).into_any_element()
 }
 
 /// Renders the active Server Stats HoverCard popover (`sideOffset 8px`, `p-3`).

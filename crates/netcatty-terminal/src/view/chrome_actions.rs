@@ -511,6 +511,12 @@ impl TerminalView {
                 });
                 cx.notify();
             }
+            TerminalChromeAction::StatsChipHidden(card) => {
+                if self.active_stats_hover == Some(card) {
+                    self.active_stats_hover = None;
+                    self.stats_hover_task = None;
+                }
+            }
             TerminalChromeAction::HoverServerStats(target) => {
                 self.stats_hover_task = None;
                 match target {
