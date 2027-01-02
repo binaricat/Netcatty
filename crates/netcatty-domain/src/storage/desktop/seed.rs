@@ -5,8 +5,8 @@ use super::*;
 // completed all storage I/O and validated the LevelDB before reading keys.
 pub(super) trait Reader {
     // Detached imports and snapshots never authorize a command.
-    fn verified_version(&self, _row: &Value) -> Option<String> {
-        None
+    fn verified_version(&self, _row: &Value) -> Result<Option<String>, DomainError> {
+        Ok(None)
     }
 
     fn read(&self, key: &str) -> Result<Option<String>, DomainError>;

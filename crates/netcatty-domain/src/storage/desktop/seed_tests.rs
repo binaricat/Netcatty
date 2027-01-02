@@ -107,12 +107,15 @@ fn explicitly_checked_manual_agent_survives_reopen_on_its_device() {
     }
     {
         let desktop = open(device.clone());
-        assert_eq!(desktop.verified_agent_version(&row), None);
+        assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
         desktop.remember_manual_agent_check(&row).unwrap();
     }
     {
         let desktop = open(Arc::new(MemorySecretStore::default()));
-        assert_eq!(desktop.verified_agent_version(&row), None);
+        assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
+        desktop.other.set_secret("manual-agent-approval/discovered_claude", "{").unwrap();
+        assert!(matches!(chat::seed(desktop.as_ref(), &mut SettingsDiskEnvelope::default()),
+            Err(DomainError::SecretStore(_))));
     }
     let desktop = open(device.clone());
     let preferences = read(&desktop);
@@ -120,20 +123,44 @@ fn explicitly_checked_manual_agent_survives_reopen_on_its_device() {
     assert!(crate::models::settings::AiSettings::agent_available(restored));
     assert_eq!(restored["cliVersion"], "1.2.3");
     assert!(preferences.local_ui.get("electronAgentPathDrafts").is_none());
-    assert_eq!(desktop.verified_agent_version(&row), Some("1.2.3".into()));
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), Some("1.2.3".into()));
     let mut changed_path = row.clone();
     changed_path["command"] = json!(fixture.0.join("other.exe"));
-    assert_eq!(desktop.verified_agent_version(&changed_path), None);
+    assert_eq!(desktop.verified_agent_version(&changed_path).unwrap(), None);
 
     fs::write(&executable, b"replacement agent binary").unwrap();
-    assert_eq!(desktop.verified_agent_version(&row), None);
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
     desktop.remember_manual_agent_check(&row).unwrap();
     let mut reset = row.clone();
     reset["commandSource"] = json!("auto");
     desktop.record_agent_probe(&reset);
     desktop.remember_manual_agent_check(&reset).unwrap();
     drop(desktop);
-    assert_eq!(open(device).verified_agent_version(&row), None);
+    assert_eq!(open(device).verified_agent_version(&row).unwrap(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn manual_codex_check_tracks_the_native_launcher_behind_the_script() {
+    let fixture = SeedFixture::new(&[]);
+    let package = fixture.0.join("node_modules/@openai/codex");
+    let script = package.join("bin/codex.js");
+    let target = if cfg!(target_arch = "aarch64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" };
+    let launcher = package.join("vendor").join(target).join("bin/codex.exe");
+    for path in [&script, &launcher] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"checked").unwrap();
+    }
+    let row = json!({
+        "id":"discovered_codex", "sdkBackend":"codex", "command":script,
+        "commandSource":"manual", "available":true, "enabled":true, "cliVersion":"1.2.3"
+    });
+    let store = fixture.store();
+    let desktop = store.desktop.as_ref().unwrap();
+    desktop.remember_manual_agent_check(&row).unwrap();
+    assert_eq!(desktop.verified_agent_version(&row).unwrap().as_deref(), Some("1.2.3"));
+    fs::write(launcher, b"replaced launcher").unwrap();
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
 }
 
 pub(super) struct SeedFixture(pub(super) PathBuf);

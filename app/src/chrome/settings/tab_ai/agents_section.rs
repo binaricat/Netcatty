@@ -332,7 +332,8 @@ pub(super) fn probe_agent_command(
             }));
             apply(&mut row);
             if let Some(sr) = view.settings_runtime.as_mut() {
-                if Some(&row) != agent.source.as_ref() {
+                // Rechecking a replaced binary can renew approval without changing its version.
+                if Some(&row) != agent.source.as_ref() || (manual && delay_ms == 0) {
                     let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
                         if delay_ms == 0 {
                             if let Some(map) = drafts.as_object_mut() { map.remove(&key); }

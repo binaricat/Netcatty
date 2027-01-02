@@ -95,23 +95,26 @@ impl super::Desktop {
         }
     }
 
-    pub(super) fn verified_agent_version(&self, row: &Value) -> Option<String> {
-        let id = row["id"].as_str()?;
-        let mut probes = self.agent_probes.lock().ok()?;
+    pub(super) fn verified_agent_version(&self, row: &Value) -> Result<Option<String>, DomainError> {
+        let Some(id) = row["id"].as_str() else { return Ok(None) };
+        let mut probes = self.agent_probes.lock().map_err(|_| super::invalid())?;
         if let Some(probe) = probes.get(id).filter(|probe| {
             row["command"] == probe.command && row["commandSource"] == probe.source
         }) {
-            return probe.version_for(row);
+            return Ok(probe.version_for(row));
         }
         if manual_path(row).is_none() || row["available"] != true {
-            return None;
+            return Ok(None);
         }
-        let raw = self.other.get_secret(&approval_slot(id)).ok()??;
-        let probe: AgentProbe = serde_json::from_str(&raw).ok()?;
-        probe.approved_files.as_ref()?;
-        let version = probe.version_for(row)?;
-        probes.insert(id.to_owned(), probe);
-        Some(version)
+        let Some(raw) = self.other.get_secret(&approval_slot(id))? else { return Ok(None) };
+        let probe: AgentProbe = serde_json::from_str::<AgentProbe>(&raw).ok()
+            .filter(|probe| probe.approved_files.is_some())
+            .ok_or_else(|| DomainError::SecretStore("Invalid saved Agent approval.".into()))?;
+        let version = probe.version_for(row);
+        if version.is_some() {
+            probes.insert(id.to_owned(), probe);
+        }
+        Ok(version)
     }
 
     pub(super) fn remember_manual_agent_check(&self, row: &Value) -> Result<(), DomainError> {
@@ -149,7 +152,10 @@ impl super::FileVaultStore {
     }
 
     pub fn verified_desktop_agent_version(root: &Path, row: &Value) -> Option<String> {
-        super::active(root)?.verified_agent_version(row)
+        // Settings loading handles protected storage. Launch only from a loaded or checked probe.
+        let data = super::active(root)?;
+        let probes = data.agent_probes.lock().ok()?;
+        probes.get(row["id"].as_str()?)?.version_for(row)
     }
 }
 
@@ -243,7 +249,7 @@ pub(super) fn seed(db: &dyn Reader, initial: &mut SettingsDiskEnvelope) -> Resul
         for row in &rows {
             let Some(mut agent) = managed_agent(row) else { continue };
             if !seen.insert(agent["id"].clone()) { continue; }
-            if let Some(version) = db.verified_version(row) {
+            if let Some(version) = db.verified_version(row)? {
                 agent["command"] = row["command"].clone();
                 agent["available"] = true.into();
                 agent["cliVersion"] = version.into();
