@@ -63,6 +63,18 @@ impl SshClientConnection {
         events_tx: async_channel::Sender<TransportEvent>,
         allow_target_login_retry: bool,
     ) -> Result<(Self, Option<SshConnectConfig>), TransportError> {
+        // Only the first socket is local. An inherited VPN on several hops
+        // is fine when they all use that same tunnel.
+        let route = config.jump_chain.first().and_then(|h| h.proxy.as_ref()).or(config.proxy.as_ref());
+        for selected in config.jump_chain.iter().skip(1).chain(std::iter::once(config))
+            .filter_map(|h| h.proxy.as_ref())
+        {
+            if selected.kind == ProxyKind::OpenVpn && Some(selected) != route {
+                return Err(TransportError::Unsupported(
+                    "Conflicting SSH routes. Select the same OpenVPN profile on the first jump host.".into()
+                ));
+            }
+        }
         let initial_trust = host_key_store.records_for_reuse();
         let prepared =
             credential_reentry::prepare(config, &events_tx, allow_target_login_retry).await?;
@@ -74,6 +86,7 @@ impl SshClientConnection {
         for (index, hop) in config.jump_chain.iter().enumerate() {
             let number = index as u32 + 1;
             let proxy = hop.proxy.as_ref().filter(|p| match p.kind {
+                ProxyKind::OpenVpn => true,
                 ProxyKind::Command => p.command.as_deref().is_some_and(|s| !s.trim().is_empty()),
                 ProxyKind::Http | ProxyKind::Socks5 => !p.host.is_empty() && p.port != 0,
             }).or(config.proxy.as_ref());

@@ -368,13 +368,17 @@ impl TelnetTransport {
     ) -> Result<Self, TransportError> {
         let addr = format!("{}:{}", config.hostname, config.port);
         let timeout = Duration::from_secs(config.connect_timeout_secs.max(1));
-        let stream = tokio::time::timeout(timeout, TcpStream::connect(&addr))
-            .await
-            .map_err(|_| TransportError::Timeout(format!("Telnet connect timed out to {addr}")))?
-            .map_err(|e| TransportError::Connect(format!("Telnet connect failed to {addr}: {e}")))?;
-
-        let _ = stream.set_nodelay(true);
-        let (mut reader, mut writer) = stream.into_split();
+        let stream: crate::ssh::BoxedStream = if let Some(vpn) = config.openvpn.as_ref() {
+            Box::new(crate::openvpn::connect(vpn, &config.hostname, config.port, timeout).await?)
+        } else {
+            let stream = tokio::time::timeout(timeout, TcpStream::connect(&addr))
+                .await
+                .map_err(|_| TransportError::Timeout(format!("Telnet connect timed out to {addr}")))?
+                .map_err(|e| TransportError::Connect(format!("Telnet connect failed to {addr}: {e}")))?;
+            let _ = stream.set_nodelay(true);
+            Box::new(stream)
+        };
+        let (mut reader, mut writer) = tokio::io::split(stream);
 
         let (events_tx, events_rx) = async_channel::bounded(512);
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<TelnetCmd>(256);

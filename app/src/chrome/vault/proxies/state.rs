@@ -7,17 +7,19 @@ pub(crate) const PROXIES_FORM_PREFIX: &str = "vault.proxies.form.";
 pub enum ProxyKind {
     Http,
     Socks5,
+    OpenVpn,
     ProxyCommand,
 }
 
 impl ProxyKind {
     #[allow(dead_code)]
-    pub const ALL: &[Self] = &[Self::Http, Self::Socks5, Self::ProxyCommand];
+    pub const ALL: &[Self] = &[Self::Http, Self::Socks5, Self::OpenVpn, Self::ProxyCommand];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Http => "HTTP",
             Self::Socks5 => "SOCKS5",
+            Self::OpenVpn => "OpenVPN",
             Self::ProxyCommand => "ProxyCommand",
         }
     }
@@ -26,6 +28,7 @@ impl ProxyKind {
         match self {
             Self::Http => "http",
             Self::Socks5 => "socks5",
+            Self::OpenVpn => "openvpn",
             Self::ProxyCommand => "command",
         }
     }
@@ -33,6 +36,7 @@ impl ProxyKind {
     pub(super) fn from_seg_id(id: &str) -> Self {
         match id {
             "socks5" => Self::Socks5,
+            "openvpn" => Self::OpenVpn,
             "command" => Self::ProxyCommand,
             _ => Self::Http,
         }
@@ -42,6 +46,7 @@ impl ProxyKind {
         match self {
             Self::Http => "8080",
             Self::Socks5 => "1080",
+            Self::OpenVpn => "",
             Self::ProxyCommand => "",
         }
     }
@@ -50,6 +55,7 @@ impl ProxyKind {
         match self {
             Self::Http => IconName::Globe,
             Self::Socks5 => IconName::Route,
+            Self::OpenVpn => IconName::Route,
             Self::ProxyCommand => IconName::SquareTerminal,
         }
     }
@@ -59,6 +65,7 @@ impl ProxyKind {
         let (light_bg, dark_bg) = match self {
             Self::Http => (0x0d9488, 0x2dd4bf),
             Self::Socks5 => (0x0284c7, 0x38bdf8),
+            Self::OpenVpn => (0xc2410c, 0xfb923c),
             Self::ProxyCommand => (0x7c3aed, 0xa78bfa),
         };
         if dark {
@@ -83,7 +90,7 @@ impl ProxyProfileItem {
     pub(super) fn matches_query(&self, query: &str) -> bool {
         // The UI stores host and port together, but only the host is searchable.
         let address = match self.kind {
-            ProxyKind::ProxyCommand => &*self.endpoint,
+            ProxyKind::ProxyCommand | ProxyKind::OpenVpn => &*self.endpoint,
             _ => self.endpoint.rsplit_once(':').map_or(&*self.endpoint, |(host, _)| host),
         };
         query.is_empty()
@@ -118,6 +125,7 @@ pub struct ProxyIdentityOption {
 pub enum ProxyValidationError {
     Required,
     InvalidPort,
+    InvalidVpnFile,
     MissingIdentity,
     IncompleteIdentity,
     UnreadableIdentity,
@@ -127,6 +135,7 @@ impl ProxyValidationError {
     pub(crate) fn localized(self, messages: crate::chrome::i18n::Messages) -> &'static str {
         messages.text(match self {
             Self::Required => "proxyProfiles.error.required",
+            Self::InvalidVpnFile => "proxyProfiles.openvpn.file",
             Self::InvalidPort => "proxyProfiles.error.port",
             Self::MissingIdentity => "hostDetails.proxyPanel.missingIdentity",
             Self::IncompleteIdentity => "hostDetails.proxyPanel.incompleteIdentity",
@@ -205,7 +214,25 @@ pub fn validate_proxy_draft(
     if name.trim().is_empty() {
         return Err(ProxyValidationError::Required);
     }
+    if kind != ProxyKind::ProxyCommand {
+        if has_missing_proxy_identity(identity_id, identities) {
+            return Err(ProxyValidationError::MissingIdentity);
+        }
+        if has_incomplete_proxy_identity(identity_id, identities) {
+            return Err(ProxyValidationError::IncompleteIdentity);
+        }
+        if has_unreadable_proxy_credential(identity_id, Some(manual_username), Some(manual_password), identities) {
+            return Err(ProxyValidationError::UnreadableIdentity);
+        }
+    }
     match kind {
+        ProxyKind::OpenVpn => {
+            let path = std::path::Path::new(host.trim());
+            if !path.is_absolute() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ovpn")) {
+                return Err(ProxyValidationError::InvalidVpnFile);
+            }
+            Ok(host.trim().to_owned())
+        }
         ProxyKind::ProxyCommand => {
             let cmd = command.trim();
             if cmd.is_empty() {
@@ -230,20 +257,6 @@ pub fn validate_proxy_draft(
             let parsed = number as i64;
             if number != parsed as f64 || !is_valid_proxy_port(parsed) {
                 return Err(ProxyValidationError::InvalidPort);
-            }
-            if has_missing_proxy_identity(identity_id, identities) {
-                return Err(ProxyValidationError::MissingIdentity);
-            }
-            if has_incomplete_proxy_identity(identity_id, identities) {
-                return Err(ProxyValidationError::IncompleteIdentity);
-            }
-            if has_unreadable_proxy_credential(
-                identity_id,
-                Some(manual_username),
-                Some(manual_password),
-                identities,
-            ) {
-                return Err(ProxyValidationError::UnreadableIdentity);
             }
             Ok(format!("{h}:{parsed}"))
         }
@@ -275,6 +288,7 @@ pub struct ProxyContextMenu {
 /// MUST hide raw ProxyCommand contents/secrets in profile summaries!
 pub fn format_proxy_card_summary(item: &ProxyProfileItem) -> String {
     match item.kind {
+        ProxyKind::OpenVpn => "OpenVPN".to_string(),
         ProxyKind::ProxyCommand => "ProxyCommand".to_string(),
         ProxyKind::Http | ProxyKind::Socks5 => {
             format!("{} - {}", item.endpoint, item.kind.label())

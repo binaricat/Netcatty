@@ -34,7 +34,7 @@ pub(crate) fn port(row: &mut Value, key: &str) {
 pub(crate) fn proxy(row: &mut Value) {
     if !row.is_object() { return; }
     port(row, "port");
-    if row["type"].as_str().is_some_and(|s| !matches!(s, "http" | "socks5" | "command"))
+    if row["type"].as_str().is_some_and(|s| !matches!(s, "http" | "socks5" | "command" | "openvpn"))
         && row.get(KIND).is_none() && (row["command"].is_null() || row["command"] == "")
     {
         row[KIND] = row["type"].clone();

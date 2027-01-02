@@ -220,6 +220,7 @@ pub enum HostIconColorMode {
 pub enum ProxyType {
     Http,
     Socks5,
+    OpenVpn,
     Command,
 }
 

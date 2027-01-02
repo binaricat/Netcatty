@@ -12,7 +12,26 @@ fn secret_key(profile: &ProxyProfile) -> Option<String> {
     Some(format!("proxy:{}:password:{version}", profile.id))
 }
 
+// Only a locally selected path may be opened. The portable host field
+// contains an opaque revision, never an absolute path or inline key material.
+fn vpn_key(profile: &ProxyProfile) -> Option<String> {
+    if profile.config.kind != ProxyType::OpenVpn { return None; }
+    let version = Uuid::parse_str(&profile.config.host).ok()?;
+    Some(format!("proxy:{}:ovpn:{version}", profile.id))
+}
+
+fn profile_keys(profile: &ProxyProfile) -> impl Iterator<Item = String> {
+    [secret_key(profile), vpn_key(profile)].into_iter().flatten()
+}
+
 impl VaultRuntime {
+    pub(crate) fn openvpn_path(&self, profile: &ProxyProfile) -> Result<Option<String>, DomainError> {
+        match vpn_key(profile) {
+            Some(key) => self.load_secret(&key),
+            None => Ok(None),
+        }
+    }
+
     pub fn proxy_profile_password(
         &self,
         profile: &ProxyProfile,
@@ -268,11 +287,14 @@ impl VaultRuntime {
                 id: profile.id.clone(),
                 name: profile.label.clone(),
                 kind: match cfg.kind {
+                    ProxyType::OpenVpn => ProxyKind::OpenVpn,
                     ProxyType::Command => ProxyKind::ProxyCommand,
                     ProxyType::Http => ProxyKind::Http,
                     ProxyType::Socks5 => ProxyKind::Socks5,
                 },
-                endpoint: if cfg.kind == ProxyType::Command {
+                endpoint: if cfg.kind == ProxyType::OpenVpn {
+                    self.openvpn_path(profile).ok().flatten().unwrap_or_default()
+                } else if cfg.kind == ProxyType::Command {
                     cfg.command.clone().unwrap_or_default()
                 } else {
                     format!("{}:{}", cfg.host, cfg.port)
@@ -297,6 +319,30 @@ impl VaultRuntime {
             .iter()
             .find(|p| p.id == item.id);
         let (kind, host, port, command) = match item.kind {
+            ProxyKind::OpenVpn => {
+                let previous = old.filter(|o| o.config.kind == ProxyType::OpenVpn);
+                let current = previous.map(|o| self.openvpn_path(o)).transpose()?.flatten();
+                let version = if let Some(o) = previous.filter(|_| {
+                    item.endpoint.is_empty() || current.as_ref() == Some(&item.endpoint)
+                }) {
+                    o.config.host.clone()
+                } else {
+                    if item.endpoint.is_empty() {
+                        return Err(DomainError::Storage("Select a local .ovpn file".into()));
+                    }
+                    // Binding a synced profile on a second device must not
+                    // invalidate the first device's reference. Changes to an
+                    // existing binding use a new slot for transactional rollback.
+                    let version = previous.filter(|_| current.is_none())
+                        .and_then(|o| Uuid::parse_str(&o.config.host).ok())
+                        .unwrap_or_else(Uuid::new_v4);
+                    let key = format!("proxy:{}:ovpn:{version}", item.id);
+                    self.store_secret(&key, &item.endpoint)?;
+                    staged.push(key);
+                    version.to_string()
+                };
+                (ProxyType::OpenVpn, version, 0, None)
+            }
             ProxyKind::ProxyCommand => (
                 ProxyType::Command,
                 String::new(),
@@ -442,7 +488,7 @@ impl VaultRuntime {
                 .payload
                 .proxy_profiles
                 .iter()
-                .filter_map(secret_key)
+                .flat_map(profile_keys)
             {
                 removed.remove(&key);
             }
@@ -459,7 +505,7 @@ impl VaultRuntime {
         self.payload()
             .proxy_profiles
             .iter()
-            .filter_map(secret_key)
+            .flat_map(profile_keys)
             .collect()
     }
 }
@@ -467,6 +513,46 @@ impl VaultRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openvpn_local_binding_survives_reopen_but_cannot_be_injected_by_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileVaultStore::with_dir(dir.path().into());
+        let secrets = Arc::new(MemorySecretStore::default());
+        let mut vault = VaultRuntime::open_with_store(store.clone(), secrets.clone()).unwrap();
+        let path = dir.path().join("private client.ovpn").display().to_string();
+        let mut state = vault.to_ui_subpages();
+        state.proxies.profiles.push(ProxyProfileItem {
+            id: "office".into(),
+            name: "Office".into(),
+            kind: ProxyKind::OpenVpn,
+            endpoint: path.clone(),
+            has_auth: true,
+            is_global_default: false,
+        });
+        state.proxies.profile_usernames.insert("office".into(), "user".into());
+        state.proxies.profile_passwords.insert("office".into(), "test-vpn-password".into());
+        vault.sync_proxy_page(&state.proxies, None).unwrap();
+        let saved = vault.payload().proxy_profiles[0].clone();
+        assert_eq!(saved.config.kind, ProxyType::OpenVpn);
+        assert!(saved.config.password.is_none());
+        let portable = serde_json::to_string(&vault.portable_payload().unwrap()).unwrap();
+        assert!(!portable.contains("private client.ovpn"));
+        drop(vault);
+
+        let mut vault = VaultRuntime::open_with_store(store, secrets).unwrap();
+        let state = vault.to_ui_subpages();
+        assert_eq!(state.proxies.profiles[0].endpoint, path);
+        assert_eq!(state.proxies.profile_passwords["office"], "test-vpn-password");
+        vault.sync_proxy_page(&state.proxies, None).unwrap();
+        assert_eq!(vault.payload().proxy_profiles[0], saved);
+
+        let mut imported = saved;
+        imported.config.host = path;
+        assert!(vault.openvpn_path(&imported).unwrap().is_none());
+        imported.config.host = Uuid::new_v4().to_string();
+        assert!(vault.openvpn_path(&imported).unwrap().is_none());
+    }
 
     #[test]
     fn proxy_credentials_survive_notes_reopen_and_local_backup() {

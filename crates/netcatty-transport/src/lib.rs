@@ -18,6 +18,7 @@ pub mod http_proxy;
 mod local_account;
 pub mod local_pty;
 pub mod monitor;
+mod openvpn;
 pub mod plugin_host;
 pub mod port_forward;
 pub mod remote_desktop;

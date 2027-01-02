@@ -40,6 +40,8 @@ impl NetcattyShell {
         if let Some(reason) = selected.desktop_execution_error() {
             return Err(reason.into());
         }
+        // Preserve VPN requirements until the complete jump route is known.
+        let gateway_proxy = gateway_proxy && proxy.kind != ProxyType::OpenVpn;
         let unavailable = "Unlock or update the credentials for this proxy.";
         let identity_id = proxy.identity_id.as_deref().filter(|id| !id.is_empty());
         let (username, password) = if let Some(id) = identity_id {
@@ -93,9 +95,11 @@ impl NetcattyShell {
         let kind = match proxy.kind {
             ProxyType::Http => ProxyKind::Http,
             ProxyType::Socks5 => ProxyKind::Socks5,
+            ProxyType::OpenVpn => ProxyKind::OpenVpn,
             ProxyType::Command => ProxyKind::Command,
         };
         let invalid = match kind {
+            ProxyKind::OpenVpn => profile.is_none(),
             ProxyKind::Command => proxy
                 .command
                 .as_deref()
@@ -107,7 +111,13 @@ impl NetcattyShell {
         }
         Ok(Some(ProxyConfig {
             kind,
-            host: proxy.host.clone(),
+            host: if kind == ProxyKind::OpenVpn {
+                vault.ok_or(unavailable)?.openvpn_path(profile.ok_or(unavailable)?)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Select a local .ovpn file in the saved OpenVPN profile.")?
+            } else {
+                proxy.host.clone()
+            },
             port: proxy.port,
             command: proxy.command.clone(),
             username,

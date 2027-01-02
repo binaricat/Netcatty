@@ -243,6 +243,13 @@ pub fn export_csv_with_stats(
         };
         let proxy_text = if effective.host.direct_proxy == Some(true) {
             "direct".into()
+        } else if proxy.is_some_and(|p| p.kind == ProxyType::OpenVpn) {
+            // A VPN file and credentials are device-local. Keep the saved
+            // reference so importing without the profile cannot dial directly.
+            match &effective.effective_proxy {
+                Some(ProxySelection::Profile(id)) => format!("openvpn://{}", uri(id)),
+                _ => "openvpn://unavailable".into(),
+            }
         } else {
             proxy
                 .map(|p| format_proxy(p, identities, &mut report.unreadable_proxy_credentials))
@@ -559,6 +566,10 @@ pub(super) fn apply_proxy_string(h: &mut Host, value: &str) -> Result<(), ()> {
         identity_id: None,
         extras: Default::default(),
     };
+    if scheme.eq_ignore_ascii_case("openvpn") {
+        h.proxy_profile_id = Some(decode_uri_component(rest).filter(|id| !id.is_empty()).ok_or(())?);
+        return Ok(());
+    }
     if scheme.eq_ignore_ascii_case("command") {
         if rest.trim().is_empty() {
             return Err(());

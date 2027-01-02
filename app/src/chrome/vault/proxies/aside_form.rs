@@ -22,6 +22,7 @@ pub(super) fn render_proxy_aside<V: 'static>(
     let rev = state.form_rev;
     let key_name = format!("{PROXIES_FORM_PREFIX}{rev}.name");
     let key_host = format!("{PROXIES_FORM_PREFIX}{rev}.host");
+    let key_vpn = format!("{PROXIES_FORM_PREFIX}{rev}.ovpn");
     let key_port = format!("{PROXIES_FORM_PREFIX}{rev}.port");
     let key_user = format!("{PROXIES_FORM_PREFIX}{rev}.user");
     let key_pass = format!("{PROXIES_FORM_PREFIX}{rev}.pass");
@@ -31,7 +32,7 @@ pub(super) fn render_proxy_aside<V: 'static>(
         .map(|p| p.name.clone())
         .unwrap_or_default();
     let (initial_host, initial_port) = editing_profile
-        .filter(|p| p.kind != ProxyKind::ProxyCommand)
+        .filter(|p| matches!(p.kind, ProxyKind::Http | ProxyKind::Socks5))
         .map(|p| split_host_port(&p.endpoint, state.draft_kind.default_port()))
         .unwrap_or_else(|| {
             (
@@ -61,7 +62,7 @@ pub(super) fn render_proxy_aside<V: 'static>(
     let on_save = on_action.clone();
 
     let k_name_save = key_name.clone();
-    let k_host_save = key_host.clone();
+    let k_host_save = if state.draft_kind == ProxyKind::OpenVpn { key_vpn.clone() } else { key_host.clone() };
     let k_port_save = key_port.clone();
     let k_user_save = key_user.clone();
     let k_pass_save = key_pass.clone();
@@ -130,7 +131,7 @@ pub(super) fn render_proxy_aside<V: 'static>(
                 "proxies-kind-select",
                 40.,
                 state.draft_kind.seg_id().to_owned(),
-                [ProxyKind::Http, ProxyKind::Socks5, ProxyKind::ProxyCommand]
+                ProxyKind::ALL
                     .iter()
                     .map(|k| (k.seg_id().to_owned(), k.label().to_owned()))
                     .collect(),
@@ -161,6 +162,34 @@ pub(super) fn render_proxy_aside<V: 'static>(
                 .child(VaultLiveInput::new(key_cmd, initial_cmd,
                     messages.text("hostDetails.proxyPanel.commandPlaceholder"), ui)
                     .size(NcInputSize::HostField).monospace(true).typography(12., 12.)),
+        );
+    } else if state.draft_kind == ProxyKind::OpenVpn {
+        let path = editing_profile.filter(|p| p.kind == ProxyKind::OpenVpn)
+            .map(|p| p.endpoint.clone()).unwrap_or_default();
+        let picker_key = key_vpn.clone();
+        let view = cx.entity().downgrade();
+        conn_card = conn_card.child(
+            div().w_full().flex().flex_col().gap(px(8.))
+                .child(div().text_size(px(12.)).line_height(px(16.)).whitespace_normal()
+                    .text_color(ui.muted_foreground).child(messages.text("proxyProfiles.openvpn.file")))
+                .child(VaultLiveInput::new(key_vpn, path, "client.ovpn", ui).size(NcInputSize::HostField))
+                .child(NcButton::new("openvpn-browse", ui)
+                    .label(messages.text("settings.externalEditor.browse"))
+                    .on_click(move |_, window, cx| {
+                        let picker = cx.prompt_for_paths(PathPromptOptions {
+                            files: true, directories: false, multiple: false, prompt: Some("OpenVPN (.ovpn)".into()),
+                        });
+                        let key = picker_key.clone();
+                        let view = view.clone();
+                        window.spawn(cx, async move |cx| {
+                            let Ok(Ok(Some(paths))) = picker.await else { return };
+                            let Some(path) = paths.first().and_then(|p| p.to_str()) else { return };
+                            let _ = view.update_in(cx, |_, w, cx| {
+                                UiInputRegistry::set_value(&key, path, w, cx);
+                                cx.notify();
+                            });
+                        }).detach();
+                    })),
         );
     } else {
         // Chromium centers digits in the space left by its number stepper.

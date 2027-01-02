@@ -52,7 +52,9 @@ impl ProxyChoices {
                     kind: p.kind.label().to_owned(),
                     // A saved command can contain authentication material. Only
                     // the proxy editor should ever receive the command itself.
-                    endpoint: if p.kind == crate::chrome::vault::proxies::ProxyKind::ProxyCommand {
+                    endpoint: if p.kind == crate::chrome::vault::proxies::ProxyKind::OpenVpn {
+                        "OpenVPN".to_owned()
+                    } else if p.kind == crate::chrome::vault::proxies::ProxyKind::ProxyCommand {
                         "ProxyCommand".to_owned()
                     } else {
                         p.endpoint.clone()
@@ -328,7 +330,7 @@ pub(super) fn render<V: 'static>(input_owner: gpui_kit::WindowId,
                         .variant(netcatty_ui::controls::NcBadgeVariant::Secondary),
                 )
                 .items_center().text_size(px(14.))
-                .child(div().min_w_0().truncate().child(p.endpoint.clone())),
+                .child(div().min_w_0().truncate().child(if p.endpoint == p.kind { p.label.clone() } else { p.endpoint.clone() })),
         );
         if let Some(issue) = p.issue {
             top = top.child(alert(issue));

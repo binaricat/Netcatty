@@ -337,6 +337,7 @@ impl NetcattyShell {
             s.external_editor_shell_integration = h.external_editor_shell_integration;
             s.ssh_input_compatibility = host.is_some_and(|saved| saved.ssh_input_compatibility.unwrap_or(true));
             s.proxy_kind = match proxy.map(|p| &p.kind) {
+                Some(ProxyType::OpenVpn) => "Profile",
                 Some(ProxyType::Http) => "HTTP",
                 Some(ProxyType::Socks5) => "SOCKS5",
                 Some(ProxyType::Command) => "ProxyCommand",
@@ -604,6 +605,7 @@ impl NetcattyShell {
             Some(ProxySelection::Inline(c)) => (
                 Some(match c.kind {
                     ProxyType::Command => "ProxyCommand",
+                    ProxyType::OpenVpn => "Profile",
                     ProxyType::Http => "HTTP",
                     ProxyType::Socks5 => "SOCKS5",
                 }),

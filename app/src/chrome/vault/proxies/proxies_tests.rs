@@ -10,6 +10,20 @@ mod tests {
     };
 
     #[test]
+    fn openvpn_requires_local_file_instead_of_port_and_keeps_path_out_of_cards() {
+        let validate = |s: &str| validate_proxy_draft("Office", ProxyKind::OpenVpn, s, "", "", None, "", "", &[]);
+        let path = std::env::temp_dir().join("private office.OVPN").display().to_string();
+        assert_eq!(validate(&path).unwrap(), path);
+        assert_eq!(validate("office.ovpn"), Err(ProxyValidationError::InvalidVpnFile));
+        assert_eq!(validate(&format!("{path}.txt")), Err(ProxyValidationError::InvalidVpnFile));
+        let profile = ProxyProfileItem {
+            id: "office".into(), name: "Office".into(), kind: ProxyKind::OpenVpn,
+            endpoint: path, has_auth: false, is_global_default: false,
+        };
+        assert_eq!(format_proxy_card_summary(&profile), "OpenVPN");
+    }
+
+    #[test]
     fn proxy_numeric_ports_and_search_use_the_original_config_fields() {
         let validate = |port| validate_proxy_draft("A", ProxyKind::Http, "::1", port, "", None, "", "", &[]);
         for raw in ["", "0"] {

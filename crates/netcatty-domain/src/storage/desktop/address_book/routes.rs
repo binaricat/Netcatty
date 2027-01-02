@@ -8,7 +8,7 @@ pub(super) fn proxy(config: &Value) -> bool {
 }
 
 fn network_proxy(config: &Value, same_profile: bool) -> bool {
-    matches!(config["type"].as_str(), Some("http" | "socks5"))
+    (matches!(config["type"].as_str(), Some("http" | "socks5")) || (same_profile && config["type"] == "openvpn"))
         && config["host"].as_str().is_some_and(|s| {
             !s.is_empty()
                 && !s
@@ -17,7 +17,7 @@ fn network_proxy(config: &Value, same_profile: bool) -> bool {
         })
         && config["port"]
             .as_u64()
-            .is_some_and(|n| (1..=65535).contains(&n))
+            .is_some_and(|n| if config["type"] == "openvpn" { n == 0 } else { (1..=65535).contains(&n) })
         && config.as_object().is_some_and(|map| {
             map.keys().all(|k| match k.as_str() {
                 "type" | "host" | "port" | "username" => true,

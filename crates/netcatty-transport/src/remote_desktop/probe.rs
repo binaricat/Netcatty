@@ -76,6 +76,7 @@ async fn dial_stream(
         res = tokio::time::timeout(timeout, async {
             let stream: Stream = match (route, proxy) {
                 (DesktopRoute::Direct, Some(proxy)) => match proxy.kind {
+                    crate::types::ProxyKind::OpenVpn => Box::new(crate::openvpn::connect(proxy, host, port, timeout).await?),
                     crate::types::ProxyKind::Http => {
                         Box::new(crate::ssh::connect_via_http_proxy(proxy, host, port, timeout).await?)
                     }

@@ -532,6 +532,7 @@ impl From<netcatty_domain::models::SshKey> for SshKeyMaterial {
 pub enum ProxyKind {
     Http,
     Socks5,
+    OpenVpn,
     Command,
 }
 

@@ -79,6 +79,7 @@ pub(crate) fn hydrate(group: &GroupConfig, choices: ProxyChoices, w: &mut Window
             "Profile"
         } else {
             match proxy.map(|p| &p.kind) {
+                Some(ProxyType::OpenVpn) => "Profile",
                 Some(ProxyType::Http) => "HTTP",
                 Some(ProxyType::Socks5) => "SOCKS5",
                 Some(ProxyType::Command) => "ProxyCommand",

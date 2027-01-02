@@ -25,6 +25,7 @@ impl DesktopRoute {
             Self::Proxy(proxy) => {
                 let timeout = Duration::from_secs(20);
                 let stream: Box<dyn DesktopIo> = match proxy.kind {
+                    crate::types::ProxyKind::OpenVpn => Box::new(crate::openvpn::connect(proxy, host, port, timeout).await?),
                     crate::types::ProxyKind::Http => Box::new(crate::ssh::connect_via_http_proxy(proxy, host, port, timeout).await?),
                     crate::types::ProxyKind::Socks5 => Box::new(crate::ssh::connect_via_socks5_proxy(proxy, host, port, timeout).await?),
                     crate::types::ProxyKind::Command => {

@@ -154,6 +154,8 @@ impl Default for SerialConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelnetConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openvpn: Option<ProxyConfig>,
     #[serde(default)]
     pub terminal_charset: Option<String>,
     pub session_id: String,
@@ -174,6 +176,7 @@ pub struct TelnetConfig {
 impl Default for TelnetConfig {
     fn default() -> Self {
         Self {
+            openvpn: None,
             terminal_charset: None,
             session_id: uuid::Uuid::new_v4().to_string(),
             hostname: String::new(),

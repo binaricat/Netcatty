@@ -29,6 +29,11 @@ pub(super) async fn dial_base_stream(config: &SshConnectConfig, proxy: Option<&P
     let timeout = Duration::from_secs(config.connect_timeout_secs.max(1));
     if let Some(proxy) = proxy {
         match proxy.kind {
+            ProxyKind::OpenVpn => {
+                let stream = crate::openvpn::connect(proxy, &config.hostname, config.port, timeout).await?;
+                ready();
+                return Ok(RoutedStream::connected(Box::new(stream)));
+            }
             ProxyKind::Http => {
                 let s =
                     connect_via_http_proxy(proxy, &config.hostname, config.port, timeout).await?;

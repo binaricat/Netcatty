@@ -13,6 +13,9 @@ rdp-test = []
 sync-test = []
 
 [dependencies]
+openvpn-rust-bindings = "0.1.0"
+tokio-smoltcp = "0.7"
+dns-parser = "0.8"
 aes = "0.8"
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 icu_collator = "2.4"

@@ -187,3 +187,27 @@ async fn proxy_command_auth_deadline_starts_after_the_first_server_byte() {
         ]
     );
 }
+
+#[tokio::test]
+async fn openvpn_missing_file_blocks_ssh_before_tcp_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy = ProxyConfig {
+        kind: ProxyKind::OpenVpn,
+        host: dir.path().join("missing.ovpn").display().to_string(),
+        port: 0,
+        command: None,
+        username: None,
+        password: None,
+    };
+    let config = SshConnectConfig {
+        hostname: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+        ..Default::default()
+    };
+    let (tx, rx) = async_channel::unbounded();
+    let result = dial_base_stream(&config, Some(&proxy), &tx, 0, 1).await;
+    assert!(matches!(result, Err(TransportError::Connect(msg)) if msg.contains("OpenVPN")));
+    assert!(rx.is_empty());
+    assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+}

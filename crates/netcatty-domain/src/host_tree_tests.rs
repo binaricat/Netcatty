@@ -34,6 +34,22 @@ use crate::models::{HostChainConfig, ProxyConfig, ProxyType, SyncPayload};
 use std::collections::HashSet;
 
 #[test]
+fn openvpn_group_route_round_trips_and_allows_explicit_direct_override() {
+    let payload: SyncPayload = serde_json::from_value(serde_json::json!({
+        "proxyProfiles": [{"id":"vpn", "label":"Office", "createdAt":1,
+            "config":{"type":"openvpn","host":"local-reference","port":0}}],
+        "groupConfigs": [{"path":"prod","proxyProfileId":"vpn"}]
+    })).unwrap();
+    let payload: SyncPayload = serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap();
+    assert_eq!(payload.proxy_profiles[0].config.kind, ProxyType::OpenVpn);
+    let resolve = |h: &Host| resolve_connection_host(h, &payload.group_configs, None, &payload.proxy_profiles);
+    let mut host = Host { group: Some("prod/web".into()), ..Default::default() };
+    assert_eq!(resolve(&host).proxy_profile_id.as_deref(), Some("vpn"));
+    host.direct_proxy = Some(true);
+    assert!(resolve(&host).proxy_profile_id.is_none());
+}
+
+#[test]
 fn resolve_effective_host_filters_stale_proxy_profile_ids() {
     let parent_inline = ProxyConfig {
         kind: ProxyType::Http,

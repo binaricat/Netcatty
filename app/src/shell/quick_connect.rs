@@ -867,6 +867,13 @@ impl NetcattyShell {
                 }
             }
             TerminalLaunchSpec::Telnet(config) => {
+                config.openvpn = match self.connection_proxy(&host) {
+                    Ok(proxy) => proxy.filter(|p| p.kind == netcatty_transport::types::ProxyKind::OpenVpn),
+                    Err(error) => {
+                        toast_error(error, None);
+                        return None;
+                    }
+                };
                 config.terminal_charset = host.charset.clone();
                 config.startup_command = host.startup_command.clone();
                 config.port = super::host_protocol::protocol_port(&host, "telnet")
