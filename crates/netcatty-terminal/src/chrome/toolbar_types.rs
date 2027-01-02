@@ -178,6 +178,7 @@ pub enum TerminalChromeAction {
     ToggleHostInfoBar,
     ToggleServerStats,
     HoverServerStats(Option<ServerStatsHoverCard>),
+    StatsChipHidden(ServerStatsHoverCard),
     ToggleToolbarItem(TerminalToolbarItem),
     SetToolbarPlacement(TerminalToolbarItem, &'static str),
     ToolbarSubmenu(Option<TerminalToolbarItem>),
