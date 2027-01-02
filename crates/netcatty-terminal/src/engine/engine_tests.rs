@@ -2,6 +2,32 @@ use super::*;
 
 #[cfg(feature = "ui-tests")]
 #[test]
+fn reconnect_sends_the_retained_grid_to_the_new_sink() {
+    use crate::RecordingByteSink;
+    use gpui_kit::{AppContext, TestAppContext};
+
+    let app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        let initial = RecordingByteSink::new();
+        let session = cx.new(|cx| TerminalSessionEntity::new(
+            "local", "Local", "localhost", "local", initial.clone(), None, None,
+            TerminalConfig::default(), cx,
+        ));
+        let replacement = RecordingByteSink::new();
+        session.update(cx, |session, cx| {
+            session.resize_grid(149, 41, cx);
+            session.replace_sink(replacement.clone());
+            assert_eq!(session.engine.dimensions(), (149, 41));
+            session.resize_grid(149, 41, cx);
+        });
+        assert_eq!(&*initial.resizes.lock(), &[(149, 41)]);
+        assert_eq!(&*replacement.resizes.lock(), &[(149, 41)]);
+    });
+}
+
+#[cfg(feature = "ui-tests")]
+#[test]
 fn reconnect_clears_toolbar_stats_before_the_new_first_sample() {
     use crate::RecordingByteSink;
     use gpui_kit::{AppContext, TestAppContext};

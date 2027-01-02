@@ -380,7 +380,6 @@ pub(super) enum AdapterCommand {
         current: netcatty_terminal::compose_context::CurrentPrompt,
         result: async_channel::Sender<bool>,
     },
-    Resize { cols: u16, rows: u16 },
 }
 
 #[derive(Clone, Copy)]
