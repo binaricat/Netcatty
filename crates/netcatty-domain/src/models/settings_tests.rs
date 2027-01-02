@@ -131,8 +131,16 @@ fn terminal_input_settings_normalize_malformed_fields_without_losing_other_choic
     let defaults: TerminalSettings = serde_json::from_value(json!({})).unwrap();
     assert!(defaults.shift_enter_newline_enabled);
     assert_eq!(defaults.shift_enter_newline_text, r"\e\r");
-    assert!(!defaults.shift_enter_force_text);
-    assert!(!defaults.kitty_keyboard_protocol_enabled);
+    assert_eq!(defaults.shift_enter_force_text, cfg!(windows));
+    assert!(defaults.kitty_keyboard_protocol_enabled);
+    let opted_out: TerminalSettings = serde_json::from_value(json!({
+        "shiftEnterNewlineEnabled": false,
+        "shiftEnterForceText": false,
+        "kittyKeyboardProtocolEnabled": false,
+    })).unwrap();
+    assert!(!opted_out.shift_enter_newline_enabled);
+    assert!(!opted_out.shift_enter_force_text);
+    assert!(!opted_out.kitty_keyboard_protocol_enabled);
     assert!(!defaults.confirm_before_multiline_paste);
     assert_eq!(defaults.multiline_paste_confirm_min_lines, 2);
 

@@ -166,9 +166,9 @@ pub struct TerminalSettings {
     pub shift_enter_newline_enabled: bool,
     #[serde(default = "default_shift_enter_text", deserialize_with = "terminal_input::read_shift_enter_text")]
     pub shift_enter_newline_text: String,
-    #[serde(default)]
+    #[serde(default = "default_shift_enter_force_text")]
     pub shift_enter_force_text: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub kitty_keyboard_protocol_enabled: bool,
     #[serde(default = "default_true")]
     pub scroll_on_input: bool,
@@ -319,8 +319,8 @@ impl Default for TerminalSettings {
             option_arrow_word_jump: false,
             shift_enter_newline_enabled: true,
             shift_enter_newline_text: default_shift_enter_text(),
-            shift_enter_force_text: false,
-            kitty_keyboard_protocol_enabled: false,
+            shift_enter_force_text: default_shift_enter_force_text(),
+            kitty_keyboard_protocol_enabled: true,
             scroll_on_input: true,
             scroll_on_output: false,
             scroll_on_key_press: false,
@@ -875,6 +875,7 @@ fn default_settings_schema_version() -> u32 {
 }
 
 fn default_true() -> bool { true }
+fn default_shift_enter_force_text() -> bool { cfg!(windows) }
 fn default_hibernate_delay() -> u32 { 5 }
 fn default_hibernate_keep() -> u32 { 2 }
 fn default_scrollback() -> u32 { 3_000 }
