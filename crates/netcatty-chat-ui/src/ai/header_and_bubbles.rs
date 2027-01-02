@@ -13,6 +13,7 @@ pub struct AiPanelHeaderProps {
     pub on_undo: Option<ClickHandler>,
     pub on_export: Option<MenuTrigger>,
     pub on_toggle_history: Option<ClickHandler>,
+    pub on_find: Option<ClickHandler>,
     pub on_new_chat: Option<ClickHandler>,
     pub on_close: Option<ClickHandler>,
 }
@@ -45,6 +46,7 @@ pub fn ai_panel_header(
         let hover_fg = if primary_tint { t.primary } else { t.foreground };
 
         let hint=match sub {
+            "find"=>"ai.chat.findDialogue",
             "undo"=>"ai.chat.undoLastTurn", "history"=>"ai.chat.sessionHistory",
             "new-chat"=>"ai.chat.newChat", "export"=>"ai.chat.exportConversation", _=>"common.close",
         };
@@ -153,6 +155,9 @@ pub fn ai_panel_header(
                     let mut export=make_icon_btn("export",IconName::Download,!props.can_export,false,None);
                     if props.can_export {if let Some(cb)=props.on_export{export=bind_menu_trigger(export,cb);}}
                     this.child(export.a11y_disabled(!props.can_export))
+                })
+                .when_some(props.on_find, |row, action| {
+                    row.child(make_icon_btn("find", IconName::Search, false, false, Some(action)))
                 })
                 .child(make_icon_btn(
                     "history",

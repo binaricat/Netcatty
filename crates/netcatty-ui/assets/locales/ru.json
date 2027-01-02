@@ -166,6 +166,8 @@
   "ai.chat.importSessions": "Импортировать чаты ИИ",
   "ai.chat.outputLimitReached": "Модель достигла лимита вывода. Ответ не завершён.",
   "ai.chat.iterationLimitReached": "Достигнут лимит цикла инструментов ({limit} итераций). Можно продолжить в этом чате. Запущенные задачи терминала не останавливаются.",
+  "ai.chat.findDialogue": "Найти в диалоге",
+  "ai.chat.findCase": "Учитывать регистр",
   "ai.chat.jumpNav": "Перейти к сообщению",
   "ai.chat.jumpUntitled": "(пустое сообщение)",
   "ai.chat.justNow": "Только что",

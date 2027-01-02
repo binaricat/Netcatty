@@ -1351,6 +1351,41 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom").is_none().then_some(()));
     assert_eq!(position(&mut ui).1, None);
     settle(&mut ui);
+    // Open only in the focused chat. Navigating through dialogue must not
+    // type the query into the composer or submit a turn on Enter.
+    ui.update(|w, cx| {
+        crate::shell::bind_global_keybindings(cx);
+        UiInputRegistry::focus(&key, w, cx);
+        w.press(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" }, cx);
+    });
+    await_window(&mut ui, |ui| ui.debug_bounds("ai-dialogue-find"));
+    ui.simulate_input("Example message 1");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    let bar = ui.debug_bounds("ai-dialogue-find").unwrap();
+    let mut previous = bar.left();
+    for id in ["ai-find-case", "ai-find-prev", "ai-find-next", "ai-find-close"] {
+        let button = ui.debug_bounds(id).unwrap();
+        assert!(button.size.width > px(0.) && button.left() >= previous && button.right() <= bar.right(),
+            "{id} overlaps its neighbour or overflows the find bar: {button:?} in {bar:?}");
+        previous = button.right();
+    }
+    ui.simulate_keystrokes("enter");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m10")).then_some(()));
+    ui.simulate_keystrokes("shift-enter");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    ui.simulate_keystrokes("f3");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m10")).then_some(()));
+    ui.simulate_keystrokes("shift-f3");
+    await_window(&mut ui, |ui| (position(ui).1.as_deref() == Some("m1")).then_some(()));
+    ui.simulate_keystrokes("escape");
+    await_window(&mut ui, |ui| ui.debug_bounds("ai-dialogue-find").is_none().then_some(()));
+    ui.update(|w,cx| assert!(UiInputRegistry::value(w.window_handle().window_id(), &key, cx).is_empty()));
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(20));
+        ui.debug_bounds("ai-scroll-bottom")
+    });
+    super::ui_test_support::click(&mut ui, "ai-scroll-bottom");
+    settle(&mut ui);
     super::ui_test_support::click(&mut ui, "ai-header-export");
     assert!(ui.debug_bounds("ai-export-md").is_some());
     super::ui_test_support::click(&mut ui, "ai-header-export");

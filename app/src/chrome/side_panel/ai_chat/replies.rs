@@ -663,6 +663,7 @@ impl LiveAiPanelRuntime {
     }
 
     pub(super) fn leave_chat(&mut self) {
+        self.transcript.find = None;
         self.revoke_successful_summary();
         if self.compacting {
             self.stop_active_stream();

@@ -166,6 +166,8 @@
   "ai.chat.importSessions": "AI 채팅 가져오기",
   "ai.chat.outputLimitReached": "모델이 출력 한도에 도달했습니다. 이 응답은 완전하지 않습니다.",
   "ai.chat.iterationLimitReached": "도구 반복 한도({limit}회)에 도달했습니다. 이 채팅에서 계속할 수 있습니다. 실행 중인 터미널 작업은 중지되지 않습니다.",
+  "ai.chat.findDialogue": "대화 본문 찾기",
+  "ai.chat.findCase": "대소문자 구분",
   "ai.chat.jumpNav": "메시지로 이동",
   "ai.chat.jumpUntitled": "(빈 메시지)",
   "ai.chat.justNow": "방금 전",

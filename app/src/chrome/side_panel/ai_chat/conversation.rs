@@ -2,6 +2,7 @@
 mod approvals;
 pub(super) use approvals::render_gate_approval_card;
 mod jump_menu;
+pub(super) mod dialogue_find;
 use jump_menu::jump_menu;
 mod windowing;
 mod answer_input;
@@ -18,6 +19,7 @@ const NAV_INSET: f32 = 5.;
 
 #[derive(Default)]
 pub(super) struct Transcript {
+    pub(super) find: Option<dialogue_find::Find>,
     session: Option<String>,
     visible: usize,
     measurements: windowing::Measurements,
@@ -192,6 +194,7 @@ pub(super) fn render(
 ) -> AnyElement {
     let t = *t;
     let measured_width = scroll.bounds().size.width;
+    let highlighted = rt.lock().transcript.find.as_ref().and_then(|find| find.active_id()).map(str::to_owned);
     let measured_limit = scroll.max_offset().y;
     let was_at_bottom = measured_limit + scroll.offset().y <= px(70.);
     let resizing = ResizeLayoutGlobal::snapshot(window.window_handle().window_id(), cx)
@@ -378,6 +381,7 @@ pub(super) fn render(
         let shell = div()
             .id(SharedString::from(format!("ai-message-{}", row.id())))
             .debug_selector(move || format!("ai-message-row-{i}"))
+            .when(highlighted.as_deref() == Some(row.id()), |row| row.bg(t.primary.alpha(0.10)).rounded(px(6.)))
             .w_full()
             .min_w_0()
             .flex_shrink_0();

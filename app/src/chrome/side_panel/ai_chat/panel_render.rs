@@ -51,6 +51,7 @@ pub(crate) fn render_terminal_chat(
         let mut rt = rt_arc.lock();
         if state.history_drawer_open || (rt.reply.messages.is_empty() && !rt.is_streaming()) {
             rt.transcript.release_layout();
+            rt.transcript.find = None;
         }
         rt.mention.sync_hosts(&state.mention_hosts);
         (
@@ -199,6 +200,11 @@ pub(crate) fn render_terminal_chat(
                     cx.refresh_windows();
                 })
             }),
+            on_find: if !state.history_drawer_open && !empty_transcript {
+                let rt = rt_arc.clone();
+                let key = composer_key.clone();
+                Some(Box::new(move |_, w, cx| conversation::dialogue_find::open(&rt, &key, w, cx)))
+            } else { None },
             on_toggle_history: Some({
                 let toggle=toggle_history.clone();
                 Box::new(move |_,w,cx| toggle(w,cx))
@@ -451,6 +457,7 @@ pub(crate) fn render_terminal_chat(
     }
 
     // Main viewport: exact official ChatMessageList.tsx:497-505 empty state + AIChatPanelContent.tsx:490 Recent list
+    let find_bar = conversation::dialogue_find::bar(&rt_arc, &composer_key, is_streaming, &ui, window, cx);
     let viewport: AnyElement = if empty_transcript && !is_streaming {
         let recent_summaries: Vec<UiSessionSummary> = history_scope::ordered(&sessions_snapshot,state,&state.history_scope(),false,cx).into_iter()
             .take(3)
@@ -811,6 +818,7 @@ pub(crate) fn render_terminal_chat(
     let warning_label=labels.text("ai.vision.unsupportedModelWarning").replace("{model}",&active_model_id);
     let warning_runtime=rt_arc.clone();
     let root_esc_rt = rt_arc.clone();
+    let find_key = composer_key.clone();
 
     div()
         .id("sp-ai-root")
@@ -823,7 +831,20 @@ pub(crate) fn render_terminal_chat(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .capture_key_down(move |ev, _, cx| {
+        .capture_key_down(move |ev, w, cx| {
+            let mods = ev.keystroke.modifiers;
+            if !empty_transcript && !mods.alt && !mods.shift && (mods.control || mods.platform)
+                && ev.keystroke.key.eq_ignore_ascii_case("f") {
+                let panel = root_esc_rt.lock();
+                if panel.active_popover.is_some() || panel.preview.is_some() || panel.link_prompt.is_some() {
+                    return;
+                }
+                drop(panel);
+                w.prevent_default();
+                cx.stop_propagation();
+                conversation::dialogue_find::open(&root_esc_rt, &find_key, w, cx);
+                return;
+            }
             if ev.keystroke.key == "escape" {
                 let mut g = root_esc_rt.lock();
                 if g.active_popover==Some(ActivePopover::Notes) {return;}
@@ -840,6 +861,7 @@ pub(crate) fn render_terminal_chat(
             sizing.update(cx, |state, cx| state.measure_panel(bounds.size.height.as_f32(), cx));
         }, |_, _, _, _| {}).absolute().inset_0())
         .child(header)
+        .when_some(find_bar, |panel, bar| panel.child(bar))
         .when_some(plugin_panel::context_header(state, &ui, window, cx), |d, context| d.child(context))
         .child(viewport)
         .when_some(if empty_transcript {plugin_panel::suggestions(state, &ui, !is_streaming && has_enabled_providers)} else {None}, |this, chips| this.child(chips))
