@@ -294,7 +294,10 @@ async fn closing_shell_interrupts_stalled_write_without_closing_sibling() {
     use bytes::Bytes;
     use russh::{server, Channel, ChannelId};
 
-    struct Echo(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+    struct Echo {
+        received: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        sizes: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
+    }
     impl server::Handler for Echo {
         type Error = russh::Error;
 
@@ -345,12 +348,25 @@ async fn closing_shell_interrupts_stalled_write_without_closing_sibling() {
             data: &[u8],
             session: &mut server::Session,
         ) -> Result<(), Self::Error> {
-            self.0.send(data.to_vec()).unwrap();
+            self.received.send(data.to_vec()).unwrap();
             session.data(id, Bytes::copy_from_slice(data))
+        }
+        async fn window_change_request(
+            &mut self,
+            _: ChannelId,
+            cols: u32,
+            rows: u32,
+            _: u32,
+            _: u32,
+            _: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            self.sizes.send((cols, rows)).unwrap();
+            Ok(())
         }
     }
 
     let (received, mut wire) = tokio::sync::mpsc::unbounded_channel();
+    let (sizes, mut changes) = tokio::sync::mpsc::unbounded_channel();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = pool_fixture_config(&listener);
     let peer = tokio::spawn(async move {
@@ -361,7 +377,7 @@ async fn closing_shell_interrupts_stalled_write_without_closing_sibling() {
             ..Default::default()
         };
         let (socket, _) = listener.accept().await.unwrap();
-        let _ = server::run_stream(Arc::new(config), socket, Echo(received))
+        let _ = server::run_stream(Arc::new(config), socket, Echo { received, sizes })
             .await
             .unwrap()
             .await;
@@ -387,6 +403,9 @@ async fn closing_shell_interrupts_stalled_write_without_closing_sibling() {
         assert_eq!(leases(&id), Some((TransportState::Live, 2)));
         first.write(Bytes::from_static(b"ab")).await.unwrap();
         assert_eq!(wire.recv().await.unwrap(), b"a");
+        // The second byte cannot advance, but SSH channel requests still can.
+        first.resize(142, 40).await.unwrap();
+        assert_eq!(changes.recv().await, Some((142, 40)));
         first.close().await.unwrap();
         wait_for(|| leases(&id) == Some((TransportState::Live, 1))).await;
         sibling.write(Bytes::from_static(b"x")).await.unwrap();
