@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-acp = sys.argv[1:] == ["acp"]
+acp = sys.argv[1:2] == ["acp"]
 
 
 def receive():
