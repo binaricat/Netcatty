@@ -2245,6 +2245,7 @@
   "hostDetails.distro.option.mikrotik": "MikroTik",
   "hostDetails.distro.option.fortinet": "Fortinet",
   "hostDetails.distro.option.paloalto": "Palo Alto Networks",
+  "hostDetails.distro.option.windows": "Windows",
   "hostDetails.distro.option.zyxel": "ZyXEL",
   "hostDetails.distro.option.ruijie": "Ruijie",
   "hostDetails.section.mosh": "Mosh",

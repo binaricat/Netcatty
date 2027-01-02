@@ -302,8 +302,10 @@ impl NetcattyShell {
                 self.aside_username_input
                     .update(cx, |i, cx| i.set_value("root", window, cx));
             }
-            if next == HostProtocol::Rdp && self.aside_distro == "linux" {
-                self.aside_distro = "windows".into();
+            if !self.aside_icon_picker.choice_edited {
+                let rdp = next == HostProtocol::Rdp;
+                self.aside_distro = if rdp { "windows" } else { "linux" }.into();
+                self.aside_icon_picker.source_manual = rdp;
             }
         }
         self.aside_protocol = next;

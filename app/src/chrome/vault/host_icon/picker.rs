@@ -476,7 +476,7 @@ pub fn render_host_icon_picker<V: 'static>(
             LINUX_DISTRO_OPTIONS
                 .iter()
                 .copied()
-                .chain(["macos", "freebsd"])
+                .chain(["macos", "freebsd", "windows"])
                 .chain(NETWORK_DEVICE_OPTIONS.iter().copied())
                 .map(|id| Choice {
                     id: format!("host-icon-brand-{id}"),

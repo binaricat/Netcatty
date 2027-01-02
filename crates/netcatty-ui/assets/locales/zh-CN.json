@@ -1548,6 +1548,7 @@
   "hostDetails.distro.option.rocky": "Rocky Linux",
   "hostDetails.distro.option.ruijie": "锐捷",
   "hostDetails.distro.option.ubuntu": "Ubuntu",
+  "hostDetails.distro.option.windows": "Windows",
   "hostDetails.distro.option.zyxel": "合勤",
   "hostDetails.distro.pending": "首次连接后自动探测",
   "hostDetails.distro.unknown": "未知",
