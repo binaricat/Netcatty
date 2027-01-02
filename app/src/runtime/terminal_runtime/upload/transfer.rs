@@ -659,78 +659,24 @@ pub(super) enum DragDropStep {
     RecoveredErr(anyhow::Error),
 }
 
-const RZ_PROBE_TIMEOUT_MS: u64 = 3_000;
-
-enum OutOfBandRz {
-    Present,
-    Missing,
-    Unavailable,
-}
-
-async fn probe_rz_out_of_band(
-    ssh: Option<&SshClientConnection>,
-    incoming: &mut mpsc::Receiver<Chunk>,
-) -> anyhow::Result<OutOfBandRz> {
-    let Some(conn) = ssh.filter(|conn| conn.allows_directory_probe() && !conn.is_single_channel())
-    else {
-        return Ok(OutOfBandRz::Unavailable);
-    };
-    let probe = conn.exec_one_shot_with_options(
-        "sh -lc 'command -v rz >/dev/null 2>&1'",
-        netcatty_transport::ExecOneShotOptions {
-            opening_timeout_ms: Some(RZ_PROBE_TIMEOUT_MS),
-            run_timeout_ms: Some(RZ_PROBE_TIMEOUT_MS),
-            max_output_bytes: Some(1024),
-            invalidate_on_open_timeout: false,
-            invalidate_transport_on_abort: false,
-            guard_single_channel_ssh: true,
-            ..Default::default()
-        },
-    );
-    tokio::pin!(probe);
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut probe => {
-                return Ok(match result {
-                    Ok(out) if out.exit_code == 0 => OutOfBandRz::Present,
-                    Ok(_) => OutOfBandRz::Missing,
-                    Err(_) => OutOfBandRz::Unavailable,
-                });
-            }
-            chunk = incoming.recv() => {
-                let chunk = chunk.context("Terminal disconnected")?;
-                let _ = chunk.display.send(chunk.data);
-            }
-        }
-    }
-}
-
 pub(super) async fn send_drag_drop(
     transport: &dyn TerminalTransport,
     incoming: &mut mpsc::Receiver<Chunk>,
     paths: Vec<PathBuf>,
     fallback: bool,
     status: &watch::Sender<Progress>,
-    ssh: Option<&SshClientConnection>,
+    pending: &mut Vec<u8>,
 ) -> anyhow::Result<DragDropStep> {
     let entries = collect_files(paths).await?;
     let all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     let offer_count = entries.len();
-    let mut rz_confirmed = false;
-    if fallback {
-        match probe_rz_out_of_band(ssh, incoming).await? {
-            OutOfBandRz::Missing => return Ok(DragDropStep::Done(Outcome::Missing, false)),
-            OutOfBandRz::Present => rz_confirmed = true,
-            OutOfBandRz::Unavailable => {}
-        }
-    }
+    // Only the active PTY knows which host/container and directory will receive
+    // the files. A separate SSH exec runs on the outer host. The leading space
+    // requests history suppression only on shells configured to honor it.
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
-    let command = if fallback && !rz_confirmed {
+    let command = if fallback {
         format!(" sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
-    } else if fallback {
-        " sh -lc 'exec rz -y'\r".into()
     } else {
         " rz -y\r".into()
     };
@@ -738,10 +684,9 @@ pub(super) async fn send_drag_drop(
     let mut echo = DragDropCommandEcho::new(&rz_echo_bytes);
     transport.write_file_transfer(Bytes::from(command)).await?;
     let handshake = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut pending = Vec::new();
         loop {
             let chunk = incoming.recv().await.context("Terminal disconnected")?;
-            match handshake(&mut pending, chunk, marker.as_bytes(), Some(&mut echo)) {
+            match handshake(pending, chunk, marker.as_bytes(), Some(&mut echo)) {
                 Handshake::More => continue,
                 result => return Ok::<_, anyhow::Error>(result),
             }
@@ -770,7 +715,7 @@ pub(super) async fn send_drag_drop(
         entries,
         status,
         false,
-        Some(&rz_echo_bytes),
+        echo.unmatched_command(),
     )
     .await?;
     if outcome.peer_cancelled {

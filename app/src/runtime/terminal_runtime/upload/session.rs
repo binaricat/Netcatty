@@ -119,26 +119,41 @@ impl TerminalSessionManager {
         fallback: bool,
     ) -> anyhow::Result<Upload> {
         let session = self.sessions.get(id).context("Terminal session closed")?;
-        let adapter = session.adapter.clone();
-        let transport = adapter
-            .transport
-            .read()
-            .clone()
+        session.adapter.start_drag_drop(
+            paths,
+            fallback,
+            session.cancel.clone(),
+            session.ui_events.clone(),
+        )
+    }
+}
+
+impl LiveTerminalAdapter {
+    pub(super) fn start_drag_drop(
+        self: &Arc<Self>,
+        paths: Vec<PathBuf>,
+        fallback: bool,
+        closed: CancellationToken,
+        ui: async_channel::Sender<TerminalByteEvent>,
+    ) -> anyhow::Result<Upload> {
+        let adapter = self.clone();
+        let transport = self
+            .current_transport()
             .context("Terminal transport closed")?;
-        let cancel = session.cancel.child_token();
+        let cancel = closed.child_token();
         let (txid, mut rx) = reserve(&adapter, &transport, cancel.clone())?;
         let (progress, progress_rx) = watch::channel(Progress::default());
         let abort = cancel.clone();
-        let closed = session.cancel.clone();
-        let job = adapter.tokio.clone().spawn(async move {
-            let ssh = adapter.current_ssh_connection();
+        let job = self.tokio.spawn(async move {
+            // Keep unconfirmed text outside the cancellable handshake future.
+            let mut pending = Vec::new();
             let transfer = send_drag_drop(
                 transport.as_ref(),
                 &mut rx,
                 paths,
                 fallback,
                 &progress,
-                ssh.as_deref(),
+                &mut pending,
             );
             let outcome = tokio::select! {
                 biased;
@@ -146,6 +161,10 @@ impl TerminalSessionManager {
                 _ = abort.cancelled() => Ok(DragDropStep::Done(Outcome::Cancelled, true)),
                 result = transfer => result,
             };
+            if !pending.is_empty() && !closed.is_cancelled() {
+                let text = transport.file_transfer_display_output(Bytes::from(pending));
+                let _ = ui.send(TerminalByteEvent::output(text)).await;
+            }
             let result = match outcome {
                 Ok(DragDropStep::Done(res, needs_abort)) => {
                     if needs_abort && !closed.is_cancelled() {
@@ -268,131 +287,96 @@ pub(super) enum Handshake {
 }
 pub(super) const RZ: &[u8] = b"**\x18B01";
 
-/// Strip the PTY echo of a drag-drop probe/`rz -y` command during handshake.
-/// Holds a partial match across chunks and accepts `\r` echoed as `\r\n`.
-pub(super) struct DragDropCommandEcho {
-    needles: Vec<Vec<u8>>,
-    held: Vec<u8>,
-    done: bool,
+/// Match one echo of this upload's command, never a generic shell pattern.
+pub(super) struct DragDropCommandEcho<'a> {
+    command: &'a [u8],
+    pending_lf: bool,
 }
 
-impl DragDropCommandEcho {
-    pub(super) fn new(command: &[u8]) -> Self {
-        let mut needles = Vec::new();
-        let crlf = crlf_echo(command);
-        if crlf.as_slice() != command {
-            needles.push(crlf);
-        }
-        if !command.is_empty() {
-            needles.push(command.to_vec());
-        }
+impl<'a> DragDropCommandEcho<'a> {
+    pub(super) fn new(command: &'a [u8]) -> Self {
         Self {
-            needles,
-            held: Vec::new(),
-            done: command.is_empty(),
+            command,
+            pending_lf: false,
         }
     }
 
-    pub(super) fn strip(&mut self, incoming: &[u8]) -> Vec<u8> {
-        if self.done {
-            return incoming.to_vec();
-        }
-        self.held.extend_from_slice(incoming);
-        let mut visible = Vec::new();
-        loop {
-            if self.held.is_empty() {
-                break;
+    pub(super) fn unmatched_command(&self) -> Option<&[u8]> {
+        (!self.command.is_empty()).then_some(self.command)
+    }
+
+    // Keep an incomplete candidate verbatim so mismatches and cancellation
+    // can release even the original cursor motion, not normalized output.
+    fn strip(&mut self, bytes: &mut Vec<u8>) -> usize {
+        if self.pending_lf && !bytes.is_empty() {
+            self.pending_lf = false;
+            if bytes[0] == b'\n' {
+                bytes.remove(0);
             }
-            if let Some(needle_len) = self.matched_needle_len() {
-                self.held.drain(..needle_len);
-                self.done = true;
-                continue;
+        }
+        let Some(command) = self.unmatched_command() else {
+            return 0;
+        };
+        'candidate: for start in 0..bytes.len() {
+            let mut pos = start;
+            for (i, &expected) in command.iter().enumerate() {
+                // At a soft wrap Readline may redraw the last column: x\rx.
+                if i > 0 && expected != b'\r' && bytes.get(pos) == Some(&b'\r') {
+                    if pos + 1 == bytes.len() {
+                        return bytes.len() - start;
+                    }
+                    if bytes[pos + 1] != command[i - 1] {
+                        continue 'candidate;
+                    }
+                    pos += 2;
+                }
+                match bytes.get(pos) {
+                    None => return bytes.len() - start,
+                    Some(&byte) if byte == expected => pos += 1,
+                    _ => continue 'candidate,
+                }
             }
-            if self
-                .needles
-                .iter()
-                .any(|needle| needle.starts_with(&self.held))
-            {
-                break;
+            self.pending_lf = pos == bytes.len();
+            if bytes.get(pos) == Some(&b'\n') {
+                pos += 1;
             }
-            visible.push(self.held.remove(0));
+            bytes.drain(start..pos);
+            self.command = &[];
+            break;
         }
-        visible
+        0
     }
-
-    pub(super) fn finish(&mut self) -> Vec<u8> {
-        if !self.done
-            && self
-                .needles
-                .iter()
-                .any(|needle| needle.starts_with(&self.held) || self.held.starts_with(needle))
-        {
-            self.held.clear();
-        }
-        self.done = true;
-        std::mem::take(&mut self.held)
-    }
-
-    fn matched_needle_len(&self) -> Option<usize> {
-        let matched = self
-            .needles
-            .iter()
-            .filter(|needle| self.held.starts_with(needle.as_slice()))
-            .map(Vec::len)
-            .max()?;
-        if self
-            .needles
-            .iter()
-            .any(|needle| needle.len() > matched && needle.starts_with(&self.held))
-        {
-            return None;
-        }
-        Some(matched)
-    }
-}
-
-fn crlf_echo(command: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(command.len() + 1);
-    for (index, &byte) in command.iter().enumerate() {
-        out.push(byte);
-        if byte == b'\r' && command.get(index + 1) != Some(&b'\n') {
-            out.push(b'\n');
-        }
-    }
-    out
 }
 
 pub(super) fn handshake(
     pending: &mut Vec<u8>,
     chunk: Chunk,
     marker: &[u8],
-    mut echo: Option<&mut DragDropCommandEcho>,
+    echo: Option<&mut DragDropCommandEcho<'_>>,
 ) -> Handshake {
-    let incoming = match echo.as_mut() {
-        Some(echo) => echo.strip(&chunk.data),
-        None => chunk.data.to_vec(),
-    };
-    pending.extend_from_slice(&incoming);
+    pending.extend_from_slice(&chunk.data);
     if let Some(start) = pending.windows(RZ.len()).position(|b| b == RZ) {
         let wire = pending.split_off(start);
-        let mut shown = std::mem::take(pending);
-        if let Some(echo) = echo.as_mut() {
-            shown.extend(echo.finish());
+        if let Some(echo) = echo {
+            echo.strip(pending);
         }
-        let _ = chunk.display.send(Bytes::from(shown));
+        let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
         return Handshake::Ready(wire);
     }
     if !marker.is_empty() {
         if let Some(start) = pending.windows(marker.len()).position(|b| b == marker) {
-            pending.drain(start..start + marker.len());
-            let mut shown = std::mem::take(pending);
-            if let Some(echo) = echo.as_mut() {
-                shown.extend(echo.finish());
+            let tail = pending.split_off(start + marker.len());
+            pending.truncate(start);
+            if let Some(echo) = echo {
+                echo.strip(pending);
             }
+            let mut shown = std::mem::take(pending);
+            shown.extend(tail);
             let _ = chunk.display.send(Bytes::from(shown));
             return Handshake::Missing;
         }
     }
+    let partial_echo = echo.map_or(0, |echo| echo.strip(pending));
     let keep = (1..=pending
         .len()
         .min(marker.len().max(RZ.len()).saturating_sub(1)))
@@ -403,7 +387,7 @@ pub(super) fn handshake(
             })
         })
         .unwrap_or(0);
-    let tail = pending.split_off(pending.len() - keep);
+    let tail = pending.split_off(pending.len() - keep.max(partial_echo));
     let _ = chunk
         .display
         .send(Bytes::from(std::mem::replace(pending, tail)));
