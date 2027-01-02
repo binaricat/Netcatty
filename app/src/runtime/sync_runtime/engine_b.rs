@@ -182,9 +182,25 @@ impl SyncRuntime {
         provider: &dyn CloudSyncService,
         password: &str,
     ) -> Result<Option<SyncPayload>, DomainError> {
-        let Some(wire)=provider.pull().await.map_err(|e|DomainError::Storage(e.to_string()))? else {return Ok(None)};
-        let file=transport_to_domain_synced(&wire);
-        let payload=WebCryptoCompatibleCrypto.decrypt_cloud_payload(&file,password)?;
+        let Some(wire) = provider
+            .pull()
+            .await
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let file = transport_to_domain_synced(&wire);
+        let crypto = WebCryptoCompatibleCrypto;
+        let raw = crypto.decrypt_cloud_document_raw(&file, password)?;
+        let hydrated =
+            convergent::hydrate_sharded_document_stateless(provider, raw, password).await?;
+        netcatty_domain::convergent_sync::envelope::validate_wire(
+            file.meta.sync_schema_version,
+            &hydrated,
+        )
+        .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
+        let payload: SyncPayload = serde_json::from_value(hydrated)
+            .map_err(|e| DomainError::Crypto(format!("invalid decrypted sync JSON: {e}")))?;
         Ok(Some(payload))
     }
 

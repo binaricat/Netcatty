@@ -79,6 +79,7 @@ pub struct GoogleDriveSyncProvider {
     pub(super) client: Client,
     pub(super) access_token: String,
     pub(super) file_id: Mutex<Option<String>>,
+    pub(super) sibling_ids: Mutex<HashMap<String, String>>,
     pub(super) filename: String,
     pub(super) api_base: String,
 }
@@ -100,9 +101,31 @@ impl GoogleDriveSyncProvider {
             client: build_http_client()?,
             access_token,
             file_id: Mutex::new(file_id.filter(|s| !s.is_empty())),
+            sibling_ids: Mutex::new(HashMap::new()),
             filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
             api_base: "https://www.googleapis.com".into(),
         })
+    }
+
+    /// Derive a globally unique, immutable sibling namespace bound to the selected primary's
+    /// Google Drive `file_id`. Because Drive `appDataFolder` allows multiple files with the
+    /// same `name` (e.g. concurrent first-time initializations) and second devices may select
+    /// a primary by `file_id` without matching `filename`, keying shards by `file_id` guarantees
+    /// both cross-device hydration without filename coupling and strict GC isolation between
+    /// distinct primaries.
+    pub(super) fn drive_primary_namespace(file_id: &str) -> String {
+        let digest = sha256_hex(file_id.as_bytes());
+        format!("gdrive-{}", &digest[..24])
+    }
+
+    fn primary_sibling_owner(&self) -> Result<String, TransportError> {
+        let selected_id = self.file_id.lock().clone();
+        let Some(id) = selected_id.filter(|s| !s.is_empty()) else {
+            return Err(TransportError::Unsupported(
+                "Google Drive primary file_id is required before creating or listing shard objects.".into(),
+            ));
+        };
+        Ok(Self::drive_primary_namespace(&id))
     }
 
     fn metadata_upload_url(&self, id: &str) -> String {
@@ -138,6 +161,62 @@ impl GoogleDriveSyncProvider {
     pub(super) fn bearer(&self) -> Result<HeaderValue, TransportError> {
         HeaderValue::from_str(&format!("Bearer {}", self.access_token))
             .map_err(|e| TransportError::Auth(e.to_string()))
+    }
+
+    async fn find_app_data_file_id(&self, name: &str) -> Result<Option<String>, TransportError> {
+        if let Some(id) = self.sibling_ids.lock().get(name).cloned() {
+            return Ok(Some(id));
+        }
+        let query = format!("name = '{}'", escape_drive_query_literal(name));
+        let mut url = url::Url::parse(&format!("{}/drive/v3/files", self.api_base))
+            .map_err(|e| TransportError::Protocol(format!("Invalid Google Drive base URL: {e}")))?;
+        url.query_pairs_mut()
+            .append_pair("spaces", "appDataFolder")
+            .append_pair("q", &query)
+            .append_pair("fields", "files(id,name)");
+        let resp = self
+            .client
+            .get(url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "Google Drive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "Google Drive API is not enabled or access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "Google Drive sibling lookup failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let found = body
+            .get("files")
+            .and_then(Value::as_array)
+            .and_then(|files| {
+                files.iter().find_map(|f| {
+                    (f.get("name").and_then(Value::as_str) == Some(name))
+                        .then(|| f.get("id").and_then(Value::as_str).map(ToString::to_string))
+                        .flatten()
+                })
+            });
+        if let Some(id) = &found {
+            self.sibling_ids.lock().insert(name.to_owned(), id.clone());
+        }
+        Ok(found)
     }
 }
 
@@ -369,6 +448,198 @@ impl CloudSyncService for GoogleDriveSyncProvider {
             )));
         }
         Ok(())
+    }
+
+    fn supports_multi_object(&self) -> bool {
+        // Require an assigned Drive `file_id` so every primary backup owns a globally unique
+        // shard namespace. A brand-new backup creates its initial primary inline to obtain a
+        // unique `file_id`, then upgrades cleanly to sharded domains on subsequent writes.
+        self.file_id.lock().is_some()
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let owner_name = self.primary_sibling_owner()?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
+        let Some(id) = self.find_app_data_file_id(&name).await? else {
+            return Ok(None);
+        };
+        let encoded_id = encode_uri_component(&id);
+        let resp = self
+            .client
+            .get(format!("{}/drive/v3/files/{encoded_id}?alt=media", self.api_base))
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            self.sibling_ids.lock().remove(&name);
+            return Ok(None);
+        }
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "Google Drive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "Google Drive API access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "Google Drive sibling GET failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp.bytes().await.map_err(|e| TransportError::Io(e.to_string()))?;
+        Ok((!bytes.is_empty()).then(|| bytes.to_vec()))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        let owner_name = self.primary_sibling_owner()?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
+        let existing = self.find_app_data_file_id(&name).await?;
+        let resp = if let Some(id) = existing {
+            self.client
+                .patch(format!(
+                    "{}/upload/drive/v3/files/{}?uploadType=media",
+                    self.api_base,
+                    encode_uri_component(&id)
+                ))
+                .header(AUTHORIZATION, self.bearer()?)
+                .header(CONTENT_TYPE, "application/json")
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?
+        } else {
+            let boundary = format!("netcatty_gd_{}", uuid::Uuid::new_v4().simple());
+            let meta = json!({ "name": name, "parents": ["appDataFolder"] });
+            let mut multipart = Vec::new();
+            multipart.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n",
+                    meta
+                )
+                .as_bytes(),
+            );
+            multipart.extend_from_slice(bytes);
+            multipart.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
+            self.client
+                .post(format!(
+                    "{}/upload/drive/v3/files?uploadType=multipart",
+                    self.api_base
+                ))
+                .header(AUTHORIZATION, self.bearer()?)
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/related; boundary={boundary}"),
+                )
+                .body(multipart)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?
+        };
+        check_drive_write(resp.status())?;
+        if let Ok(json) = resp.json::<Value>().await {
+            if let Some(id) = json.get("id").and_then(Value::as_str) {
+                self.sibling_ids.lock().insert(name, id.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        let owner_name = self.primary_sibling_owner()?;
+        let name = sibling_object_path(&owner_name, relative_key)?;
+        if let Some(id) = self.find_app_data_file_id(&name).await? {
+            self.delete(&id).await?;
+            self.sibling_ids.lock().remove(&name);
+        }
+        Ok(())
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let owner_name = self.primary_sibling_owner()?;
+        let (base_prefix, full_prefix) = sibling_object_prefix(&owner_name, prefix)?;
+        let query = format!(
+            "name contains '{}'",
+            escape_drive_query_literal(&full_prefix)
+        );
+        let mut out = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..50 {
+            let mut url = url::Url::parse(&format!("{}/drive/v3/files", self.api_base))
+                .map_err(|e| TransportError::Protocol(format!("Invalid Google Drive base URL: {e}")))?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs
+                    .append_pair("spaces", "appDataFolder")
+                    .append_pair("q", &query)
+                    .append_pair("pageSize", "1000")
+                    .append_pair("fields", "nextPageToken,files(id,name)");
+                if let Some(token) = &page_token {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+            let resp = self
+                .client
+                .get(url)
+                .header(AUTHORIZATION, self.bearer()?)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return Err(TransportError::Auth(format!(
+                    "Google Drive token expired: HTTP {}",
+                    resp.status()
+                )));
+            }
+            if !resp.status().is_success() {
+                return Err(TransportError::Io(format!(
+                    "Google Drive sibling list failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| TransportError::Protocol(e.to_string()))?;
+            let mut cache = self.sibling_ids.lock();
+            for f in body
+                .get("files")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(id), Some(name)) = (
+                    f.get("id").and_then(Value::as_str),
+                    f.get("name").and_then(Value::as_str),
+                ) {
+                    if name.starts_with(&full_prefix) {
+                        cache.insert(name.to_owned(), id.to_owned());
+                        if let Some(rel) = name.strip_prefix(&base_prefix) {
+                            if validate_relative_object_key(rel).is_ok() {
+                                out.push(rel.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            drop(cache);
+            let next = body
+                .get("nextPageToken")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map(ToString::to_string);
+            match next {
+                Some(token) => page_token = Some(token),
+                None => break,
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -775,6 +1046,212 @@ impl CloudSyncService for OneDriveSyncProvider {
             )));
         }
         Ok(())
+    }
+
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let name = sibling_object_path(&self.filename, relative_key)?;
+        let url = format!(
+            "{}/me/drive/special/approot:/{}:/content",
+            self.graph_base,
+            s3_encode_path(&name)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "OneDrive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if resp.status() == StatusCode::FORBIDDEN {
+            return Err(TransportError::Auth(format!(
+                "OneDrive access denied: HTTP {}",
+                resp.status()
+            )));
+        }
+        let media = if resp.status().is_redirection() {
+            let Some(link) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Err(TransportError::Protocol(
+                    "OneDrive redirect missing Location header".into(),
+                ));
+            };
+            let parsed = url::Url::parse(link)
+                .ok()
+                .filter(|u| {
+                    u.scheme() == "https"
+                        || (u.scheme() == "http"
+                            && u.host_str() == Some("127.0.0.1")
+                            && self.graph_base.starts_with("http://127.0.0.1:"))
+                })
+                .ok_or_else(|| TransportError::Protocol("Invalid OneDrive download URL".into()))?;
+            self.download_client
+                .get(parsed)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.without_url().to_string()))?
+        } else {
+            resp
+        };
+        if media.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !media.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "OneDrive sibling GET failed ({relative_key}): HTTP {}",
+                media.status()
+            )));
+        }
+        let bytes = media
+            .bytes()
+            .await
+            .map_err(|e| TransportError::Io(e.without_url().to_string()))?;
+        Ok((!bytes.is_empty()).then(|| bytes.to_vec()))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        let name = sibling_object_path(&self.filename, relative_key)?;
+        let url = format!(
+            "{}/me/drive/special/approot:/{}:/content",
+            self.graph_base,
+            s3_encode_path(&name)
+        );
+        let resp = self
+            .client
+            .put(&url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        check_drive_write(resp.status())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        let name = sibling_object_path(&self.filename, relative_key)?;
+        let url = format!(
+            "{}/me/drive/special/approot:/{}",
+            self.graph_base,
+            s3_encode_path(&name)
+        );
+        let resp = self
+            .client
+            .delete(&url)
+            .header(AUTHORIZATION, self.bearer()?)
+            .send()
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "OneDrive token expired: HTTP {}",
+                resp.status()
+            )));
+        }
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(TransportError::Io(format!(
+                "OneDrive sibling DELETE failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let (_base_prefix, _full_prefix) = sibling_object_prefix(&self.filename, prefix)?;
+        let (dir, owner) = sibling_namespace(&self.filename);
+        let owner_prefix = format!("{owner}{SIBLING_NAMESPACE_MARKER}");
+        let match_prefix = format!("{owner_prefix}{prefix}");
+        let base_origin = url::Url::parse(&self.graph_base)
+            .map_err(|e| TransportError::Protocol(format!("Invalid OneDrive graph base: {e}")))?;
+        let mut next_url = match dir {
+            Some(d) => format!(
+                "{}/me/drive/special/approot:/{}:/children?$top=1000",
+                self.graph_base,
+                s3_encode_path(d)
+            ),
+            None => format!(
+                "{}/me/drive/special/approot/children?$top=1000",
+                self.graph_base
+            ),
+        };
+        let mut out = Vec::new();
+        for _ in 0..50 {
+            let resp = self
+                .client
+                .get(&next_url)
+                .header(AUTHORIZATION, self.bearer()?)
+                .send()
+                .await
+                .map_err(|e| TransportError::Connect(e.to_string()))?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                return Ok(out);
+            }
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return Err(TransportError::Auth(format!(
+                    "OneDrive list failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            if !resp.status().is_success() {
+                return Err(TransportError::Io(format!(
+                    "OneDrive sibling list failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| TransportError::Protocol(e.to_string()))?;
+            for item in body
+                .get("value")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = item.get("name").and_then(Value::as_str) {
+                    if name.starts_with(&match_prefix) {
+                        if let Some(rel) = name.strip_prefix(&owner_prefix) {
+                            if validate_relative_object_key(rel).is_ok()
+                                && !out.iter().any(|x| x == rel)
+                            {
+                                out.push(rel.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            let next_link = body
+                .get("@odata.nextLink")
+                .and_then(Value::as_str)
+                .filter(|link| {
+                    url::Url::parse(link).is_ok_and(|u| {
+                        u.scheme() == base_origin.scheme()
+                            && u.host_str() == base_origin.host_str()
+                            && u.port_or_known_default() == base_origin.port_or_known_default()
+                    })
+                });
+            match next_link {
+                Some(link) => next_url = link.to_owned(),
+                None => break,
+            }
+        }
+        Ok(out)
     }
 }
 

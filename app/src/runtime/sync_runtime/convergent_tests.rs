@@ -311,6 +311,7 @@ fn chat_shrink_checks_final_merge_against_every_cycle_baseline() {
             state: state.clone(),
             document: payload(n),
             modern: true,
+            domain_state: None,
         })
     };
     let merge = |copies: &[_], strategy| {
@@ -917,4 +918,508 @@ fn pending_hashes_matches_canonical_payload_hash_for_replica_snapshot_and_detect
     vault.replace_payload(extra_edited).unwrap();
     let (after_extra, base_hash) = rt.pending_hashes(&vault).unwrap();
     assert_ne!(base_hash.as_deref(), Some(after_extra.as_str()));
+}
+
+#[derive(Default)]
+struct InMemoryMultiObjectState {
+    primary: Option<TransportSyncedFile>,
+    objects: BTreeMap<String, Vec<u8>>,
+    put_log: Vec<String>,
+    get_log: Vec<String>,
+    reject_sibling_writes: bool,
+}
+
+struct InMemoryMultiObjectProvider {
+    state: Arc<SyncMutex<InMemoryMultiObjectState>>,
+}
+
+#[async_trait::async_trait]
+impl CloudSyncService for InMemoryMultiObjectProvider {
+    fn provider(&self) -> netcatty_transport::types::CloudProviderKind {
+        netcatty_transport::types::CloudProviderKind::S3
+    }
+    async fn test_connection(
+        &self,
+    ) -> Result<ProviderAccountInfo, netcatty_transport::types::TransportError> {
+        Ok(ProviderAccountInfo {
+            provider: netcatty_transport::types::CloudProviderKind::S3,
+            account_name: Some("mock-s3".into()),
+            endpoint: None,
+        })
+    }
+    async fn pull(
+        &self,
+    ) -> Result<Option<TransportSyncedFile>, netcatty_transport::types::TransportError> {
+        Ok(self.state.lock().primary.clone())
+    }
+    async fn push(
+        &self,
+        file: &TransportSyncedFile,
+    ) -> Result<String, netcatty_transport::types::TransportError> {
+        self.state.lock().primary = Some(file.clone());
+        Ok("s3-primary".into())
+    }
+    async fn list(
+        &self,
+    ) -> Result<
+        Vec<netcatty_transport::types::CloudSyncObjectInfo>,
+        netcatty_transport::types::TransportError,
+    > {
+        Ok(Vec::new())
+    }
+    async fn delete(
+        &self,
+        _resource_id: &str,
+    ) -> Result<(), netcatty_transport::types::TransportError> {
+        self.state.lock().primary = None;
+        Ok(())
+    }
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+    async fn get_object(
+        &self,
+        relative_key: &str,
+    ) -> Result<Option<Vec<u8>>, netcatty_transport::types::TransportError> {
+        let mut st = self.state.lock();
+        st.get_log.push(relative_key.to_owned());
+        Ok(st.objects.get(relative_key).cloned())
+    }
+    async fn put_object(
+        &self,
+        relative_key: &str,
+        bytes: &[u8],
+    ) -> Result<(), netcatty_transport::types::TransportError> {
+        let mut st = self.state.lock();
+        if st.reject_sibling_writes {
+            return Err(netcatty_transport::types::TransportError::Io(
+                "sibling PUT rejected: HTTP 405".into(),
+            ));
+        }
+        st.put_log.push(relative_key.to_owned());
+        st.objects.insert(relative_key.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+    async fn delete_object(
+        &self,
+        relative_key: &str,
+    ) -> Result<(), netcatty_transport::types::TransportError> {
+        self.state.lock().objects.remove(relative_key);
+        Ok(())
+    }
+    async fn list_objects(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<String>, netcatty_transport::types::TransportError> {
+        Ok(self
+            .state
+            .lock()
+            .objects
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_domain_sharded_sync_splits_vault_config_and_incremental_ai_blobs_across_mixed_providers() {
+    let root = tempdir().unwrap();
+    let multi_state = Arc::new(SyncMutex::new(InMemoryMultiObjectState::default()));
+    let s3_provider: Arc<dyn CloudSyncService> = Arc::new(InMemoryMultiObjectProvider {
+        state: multi_state.clone(),
+    });
+    let (gist_url, _gist_body) = super::super::tests::spawn_mock_gist_server().await;
+    let gist_provider = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(),
+        gist_id: Some("gist-mock-1".into()),
+        filename: None,
+        api_base: Some(gist_url),
+    })
+    .unwrap();
+    let mixed_providers = vec![s3_provider.clone(), gist_provider.clone()];
+    let s3_only = vec![s3_provider.clone()];
+
+    let mut a = SyncRuntime::new(root.path().join("a/checkpoints"));
+    let mut va = VaultRuntime::open_in_dir(root.path().join("a"), true).unwrap();
+    let mut b = SyncRuntime::new(root.path().join("b/checkpoints"));
+    let mut vb = VaultRuntime::open_in_dir(root.path().join("b"), true).unwrap();
+    let pass = "three-domain-e2ee-key";
+    let ka = a.unlock_master_key(pass).unwrap();
+    let kb = b.unlock_master_key(pass).unwrap();
+    a.include_chat_history = true;
+    a.sharded_domains_enabled = true;
+    b.include_chat_history = true;
+
+    let make_session = |id: &str, text: &str, ts: i64| {
+        serde_json::json!({
+            "id": id,
+            "title": format!("Session {id}"),
+            "createdAt": 1,
+            "updatedAt": ts,
+            "scope": {"type": "global"},
+            "agentId": "catty",
+            "messages": [{
+                "id": format!("m-{id}-{ts}"),
+                "role": "user",
+                "timestamp": ts,
+                "content": text,
+                "attachments": [{
+                    "filename": "notes.txt",
+                    "mediaType": "text/plain",
+                    "base64Data": "c2VjcmV0LWJ5dGVz",
+                    "filePath": "/private/local.txt"
+                }]
+            }]
+        })
+    };
+
+    let seed = SyncPayload {
+        custom_groups: vec!["ops".into()],
+        raw_settings_json: Some(serde_json::json!({
+            "customSettingMarker": "dark-custom-theme",
+            "fontSize": 15
+        })),
+        ai_sessions: Some(vec![
+            make_session("chat-1", "secret-prompt-one", 10),
+            make_session("chat-2", "secret-prompt-two", 20),
+            make_session("chat-3", "secret-prompt-three", 30),
+        ]),
+        ..Default::default()
+    };
+    va.replace_payload(seed).unwrap();
+    let plan_a = a
+        .prepare_migration(&mixed_providers, &va.cloud_payload().unwrap(), pass, &ka)
+        .await
+        .unwrap();
+    a.initialize_replica(&plan_a, &mut va, &ka).unwrap();
+    let verified = a
+        .sync_replica(&mixed_providers, &mut va, pass, &ka)
+        .await
+        .unwrap();
+    assert_eq!(verified.len(), 2);
+
+    // 1. S3 primary file has syncDomains pointer, NO inline aiSessions/settings, and all objects are E2EE.
+    {
+        let st = multi_state.lock();
+        let primary = st.primary.as_ref().unwrap();
+        let decrypted = a
+            .crypto
+            .decrypt_cloud_document_raw(&transport_to_domain_synced(primary), pass)
+            .unwrap();
+        assert!(decrypted.get("syncDomains").is_some());
+        assert!(decrypted.get("aiSessions").is_none());
+        assert!(decrypted.get("settings").is_none());
+        assert_eq!(
+            st.objects.keys().filter(|k| k.starts_with("ai-blob-")).count(),
+            3
+        );
+        assert_eq!(
+            st.objects.keys().filter(|k| k.starts_with("ai-manifest-")).count(),
+            1
+        );
+        assert_eq!(
+            st.objects.keys().filter(|k| k.starts_with("config-")).count(),
+            1
+        );
+        for raw_bytes in st.objects.values() {
+            let wire_text = String::from_utf8_lossy(raw_bytes);
+            assert!(!wire_text.contains("secret-prompt-one"));
+            assert!(!wire_text.contains("dark-custom-theme"));
+            assert!(!wire_text.contains("c2VjcmV0LWJ5dGVz"));
+        }
+    }
+
+    // 2. Single-file Gist received the full inline document cleanly alongside sharded S3.
+    let gist_doc = a
+        .crypto
+        .decrypt_cloud_document(
+            &transport_to_domain_synced(&gist_provider.pull_verified().await.unwrap().unwrap()),
+            pass,
+        )
+        .unwrap();
+    assert!(gist_doc.get("syncDomains").is_none());
+    assert_eq!(gist_doc["aiSessions"].as_array().unwrap().len(), 3);
+
+    // 3. Cold-start Device B adopts from sharded S3 without needing sharded_domains_enabled set.
+    let plan_b = b
+        .prepare_migration(&s3_only, &vb.cloud_payload().unwrap(), pass, &kb)
+        .await
+        .unwrap();
+    assert!(plan_b.plan.preview.can_initialize);
+    b.initialize_replica(&plan_b, &mut vb, &kb).unwrap();
+    b.sync_replica(&s3_only, &mut vb, pass, &kb).await.unwrap();
+    let b_payload = vb.cloud_payload().unwrap();
+    assert_eq!(b_payload.custom_groups, vec!["ops"]);
+    assert_eq!(
+        b_payload.raw_settings_json.as_ref().unwrap()["customSettingMarker"],
+        "dark-custom-theme"
+    );
+    assert_eq!(b_payload.ai_sessions.as_ref().unwrap().len(), 3);
+
+    // 4. Edit ONLY chat-2 on Device A: ONLY 1 blob + 1 manifest uploaded, 0 config uploads!
+    multi_state.lock().put_log.clear();
+    let mut chat_edit = va.cloud_payload().unwrap();
+    chat_edit.ai_sessions.as_mut().unwrap()[1]["updatedAt"] = serde_json::json!(40);
+    chat_edit.ai_sessions.as_mut().unwrap()[1]["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "m-chat-2-40",
+            "role": "assistant",
+            "timestamp": 40,
+            "content": "incremental delta only"
+        }));
+    va.replace_payload(chat_edit).unwrap();
+    a.sync_replica(&s3_only, &mut va, pass, &ka).await.unwrap();
+    {
+        let st = multi_state.lock();
+        let blob_puts: Vec<_> = st.put_log.iter().filter(|k| k.starts_with("ai-blob-")).collect();
+        let cfg_puts: Vec<_> = st.put_log.iter().filter(|k| k.starts_with("config-")).collect();
+        let man_puts: Vec<_> = st.put_log.iter().filter(|k| k.starts_with("ai-manifest-")).collect();
+        assert_eq!(blob_puts.len(), 1, "only the 1 modified session blob should upload");
+        assert_eq!(cfg_puts.len(), 0, "unchanged config must not re-upload");
+        assert_eq!(man_puts.len(), 1);
+    }
+
+    // 5. Vault-only edit on Device A: 0 config, 0 blobs, 0 manifest uploads!
+    multi_state.lock().put_log.clear();
+    let mut vault_edit = va.cloud_payload().unwrap();
+    vault_edit.custom_groups.push("vault-only".into());
+    va.replace_payload(vault_edit).unwrap();
+    a.sync_replica(&s3_only, &mut va, pass, &ka).await.unwrap();
+    assert!(
+        multi_state.lock().put_log.is_empty(),
+        "vault-only edit must not upload any config, manifest, or AI blob"
+    );
+
+    // 6. Freshly restarted Device B pulls update: downloads ONLY 1 changed blob (local seed hits the other 2!).
+    let mut b_restarted = SyncRuntime::new(root.path().join("b/checkpoints"));
+    let kb2 = b_restarted.unlock_master_key(pass).unwrap();
+    b_restarted.include_chat_history = true;
+    multi_state.lock().get_log.clear();
+    b_restarted
+        .sync_replica(&s3_only, &mut vb, pass, &kb2)
+        .await
+        .unwrap();
+    {
+        let st = multi_state.lock();
+        let blob_gets: Vec<_> = st.get_log.iter().filter(|k| k.starts_with("ai-blob-")).collect();
+        assert_eq!(
+            blob_gets.len(),
+            1,
+            "cold-restarted peer should download only the 1 changed AI session blob"
+        );
+    }
+    let b_after = vb.cloud_payload().unwrap();
+    assert!(b_after.custom_groups.contains(&"vault-only".into()));
+    let b_chat2 = b_after
+        .ai_sessions
+        .unwrap()
+        .into_iter()
+        .find(|s| s["id"] == "chat-2")
+        .unwrap();
+    assert!(b_chat2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == "m-chat-2-40"));
+}
+
+#[tokio::test]
+async fn sharded_sibling_upload_requires_the_primary_publication_fence() {
+    let root = tempdir().unwrap();
+    let mut runtime = SyncRuntime::new(root.path().join("checkpoints"));
+    let key = runtime.unlock_master_key("shard fence fixture").unwrap();
+    runtime.sharded_domains_enabled = true;
+    let state = Arc::new(SyncMutex::new(InMemoryMultiObjectState::default()));
+    let provider = InMemoryMultiObjectProvider {
+        state: state.clone(),
+    };
+    let outgoing = serde_json::to_value(chat_fixture(2)).unwrap();
+    let publishing = runtime.publication_guard().unwrap();
+
+    let result = runtime
+        .prepare_wire_document_for_provider(&provider, &outgoing, None, &key)
+        .await;
+    assert!(matches!(result, Err(DomainError::SyncBlocked(_))));
+    assert!(state.lock().put_log.is_empty());
+
+    drop(publishing);
+    runtime
+        .prepare_wire_document_for_provider(&provider, &outgoing, None, &key)
+        .await
+        .unwrap();
+    assert!(!state.lock().put_log.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_multi_object_provider_falls_back_gracefully_to_inline_single_file() {
+    let dir = tempdir().unwrap();
+    let restricted_state = Arc::new(SyncMutex::new(InMemoryMultiObjectState {
+        reject_sibling_writes: true,
+        ..Default::default()
+    }));
+    let provider: Arc<dyn CloudSyncService> = Arc::new(InMemoryMultiObjectProvider {
+        state: restricted_state.clone(),
+    });
+    let providers = vec![provider];
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let pass = "fallback-key";
+    let key = rt.unlock_master_key(pass).unwrap();
+    rt.include_chat_history = true;
+    rt.sharded_domains_enabled = true;
+
+    let mut seed = chat_fixture(2);
+    seed.custom_groups.push("inline-fallback".into());
+    vault.replace_payload(seed).unwrap();
+    let plan = rt
+        .prepare_migration(&providers, &vault.cloud_payload().unwrap(), pass, &key)
+        .await
+        .unwrap();
+    rt.initialize_replica(&plan, &mut vault, &key).unwrap();
+    let verified = rt
+        .sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
+    assert_eq!(verified.len(), 1);
+    let primary = restricted_state.lock().primary.clone().unwrap();
+    let doc = rt
+        .crypto
+        .decrypt_cloud_document(&transport_to_domain_synced(&primary), pass)
+        .unwrap();
+    assert!(doc.get("syncDomains").is_none());
+    assert_eq!(doc["aiSessions"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sharded_vault_with_materialized_settings_survives_master_key_rotation_and_cold_adopt() {
+    let root = tempdir().unwrap();
+    let multi_state = Arc::new(SyncMutex::new(InMemoryMultiObjectState::default()));
+    let provider: Arc<dyn CloudSyncService> = Arc::new(InMemoryMultiObjectProvider {
+        state: multi_state.clone(),
+    });
+    let providers = vec![provider.clone()];
+
+    let mut a = SyncRuntime::new(root.path().join("a/checkpoints"));
+    let mut va = VaultRuntime::open_in_dir(root.path().join("a"), true).unwrap();
+    let old_pass = "old-master-pass-123";
+    let new_pass = "new-master-pass-456";
+    let ka = a.unlock_master_key(old_pass).unwrap();
+    a.include_chat_history = true;
+    a.sharded_domains_enabled = true;
+
+    let mut seed = chat_fixture(2);
+    seed.custom_groups.push("rotated-group".into());
+    seed.raw_settings_json = Some(serde_json::json!({
+        "theme": "dark",
+        "fontSize": 16,
+        "terminalFontFamily": "JetBrains Mono"
+    }));
+    va.replace_payload(seed).unwrap();
+    let plan = a
+        .prepare_migration(&providers, &va.cloud_payload().unwrap(), old_pass, &ka)
+        .await
+        .unwrap();
+    a.initialize_replica(&plan, &mut va, &ka).unwrap();
+    a.sync_replica(&providers, &mut va, old_pass, &ka)
+        .await
+        .unwrap();
+
+    // Verify primary wire file actually externalized both settings and aiSessions.
+    {
+        let st = multi_state.lock();
+        let primary = st.primary.as_ref().unwrap();
+        let raw = a
+            .crypto
+            .decrypt_cloud_document_raw(&transport_to_domain_synced(primary), old_pass)
+            .unwrap();
+        assert!(raw.get("syncDomains").is_some());
+        assert!(raw.get("settings").is_none());
+        assert!(raw.get("aiSessions").is_none());
+        assert!(
+            raw.pointer("/convergentSync/state/settings")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty()),
+            "convergentSync.state.settings must contain materialized settings registers"
+        );
+    }
+
+    // Verify standalone remote_snapshot (used by chat-history opt-in) hydrates sharded
+    // settings + AI sessions and passes v2 envelope validation cleanly.
+    let snap = SyncRuntime::remote_snapshot(provider.as_ref(), old_pass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.ai_sessions.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        snap.raw_settings_json.as_ref().unwrap()["terminalFontFamily"],
+        "JetBrains Mono"
+    );
+
+    // Rotate master password while provider holds a sharded vault.
+    let (new_key, errors) = a
+        .rotate_connected_keys(old_pass, new_pass, providers.clone(), None)
+        .await
+        .unwrap();
+    assert!(errors.is_empty(), "key rotation errors: {errors:?}");
+
+    // Cold-start Device B with ONLY the new password (empty cache) must adopt cleanly.
+    let mut b = SyncRuntime::new(root.path().join("b/checkpoints"));
+    let mut vb = VaultRuntime::open_in_dir(root.path().join("b"), true).unwrap();
+    let kb = b.unlock_master_key(new_pass).unwrap();
+    b.include_chat_history = true;
+    let plan_b = b
+        .prepare_migration(&providers, &vb.cloud_payload().unwrap(), new_pass, &kb)
+        .await
+        .unwrap();
+    assert!(plan_b.plan.preview.can_initialize);
+    b.initialize_replica(&plan_b, &mut vb, &kb).unwrap();
+    b.sync_replica(&providers, &mut vb, new_pass, &kb)
+        .await
+        .unwrap();
+    let b_payload = vb.cloud_payload().unwrap();
+    assert_eq!(b_payload.custom_groups, vec!["rotated-group"]);
+    assert_eq!(b_payload.ai_sessions.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        b_payload.raw_settings_json.as_ref().unwrap()["terminalFontFamily"],
+        "JetBrains Mono"
+    );
+
+    // Device A syncing again under new_key cleanly re-shards under the new password.
+    a.sync_replica(&providers, &mut va, new_pass, &new_key)
+        .await
+        .unwrap();
+    let mut c = SyncRuntime::new(root.path().join("c/checkpoints"));
+    let mut vc = VaultRuntime::open_in_dir(root.path().join("c"), true).unwrap();
+    let kc = c.unlock_master_key(new_pass).unwrap();
+    c.include_chat_history = true;
+    let plan_c = c
+        .prepare_migration(&providers, &vc.cloud_payload().unwrap(), new_pass, &kc)
+        .await
+        .unwrap();
+    c.initialize_replica(&plan_c, &mut vc, &kc).unwrap();
+    c.sync_replica(&providers, &mut vc, new_pass, &kc)
+        .await
+        .unwrap();
+    assert_eq!(vc.cloud_payload().unwrap().ai_sessions.unwrap().len(), 2);
+}
+
+#[test]
+fn local_seed_cache_retains_more_than_512_sessions_without_eviction() {
+    let dir = tempdir().unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    rt.include_chat_history = true;
+    let payload = chat_fixture(600);
+    rt.seed_domain_cache_from_local(&payload);
+    let expected = netcatty_domain::sync::index_local_sessions_by_sha256(payload.ai_sessions.as_deref());
+    assert_eq!(expected.len(), 600);
+    let cache = rt.domain_cache.lock();
+    for hash in expected.keys() {
+        assert!(
+            cache.has_local_seed_blob(hash),
+            "all 600 local session hashes must remain available without eviction"
+        );
+    }
 }

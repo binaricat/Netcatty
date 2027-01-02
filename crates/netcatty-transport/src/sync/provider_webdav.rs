@@ -94,6 +94,7 @@ pub struct WebDavSyncProvider {
     pub(super) bearer_scope: Option<WebDavBearerScope>,
     pub(super) allow_replacing_fallback_when_no_etag: bool,
     pub(super) cache: Mutex<Option<(String, SyncedFile)>>,
+    pub(super) sibling_isolation_verified: std::sync::atomic::AtomicBool,
 }
 
 impl WebDavSyncProvider {
@@ -114,6 +115,7 @@ impl WebDavSyncProvider {
             bearer_scope: None,
             allow_replacing_fallback_when_no_etag: false,
             cache: Mutex::new(None),
+            sibling_isolation_verified: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -133,6 +135,74 @@ impl WebDavSyncProvider {
 
     pub(super) fn file_url(&self) -> String {
         format!("{}/{}", self.base_url, self.remote_path)
+    }
+
+    /// Build a sibling object URL anchored to the directory of `file_url()`, rejecting
+    /// query strings, fragments, or directory targets (matching `check_conditional_put`).
+    fn sibling_url(&self, relative_key: &str) -> Result<url::Url, TransportError> {
+        validate_relative_object_key(relative_key)?;
+        let unsupported = || {
+            TransportError::Unsupported(
+                "WebDAV sibling object isolation could not be verified.".into(),
+            )
+        };
+        let mut target = url::Url::parse(&self.file_url()).map_err(|_| unsupported())?;
+        if target.query().is_some() || target.fragment().is_some() || target.path().ends_with('/') {
+            return Err(unsupported());
+        }
+        let (directory, name) = target.path().rsplit_once('/').ok_or_else(unsupported)?;
+        if name.is_empty() {
+            return Err(unsupported());
+        }
+        let original_path = target.path().to_owned();
+        target.set_path(&format!(
+            "{directory}/{name}{SIBLING_NAMESPACE_MARKER}{relative_key}"
+        ));
+        if target.path() == original_path {
+            return Err(unsupported());
+        }
+        Ok(target)
+    }
+
+    /// Read-only probe verifying that unknown sibling URLs do not route to the existing
+    /// primary backup before any mutating sibling PUT/DELETE is issued (mirroring the
+    /// read-only isolation guard in `check_conditional_put`). Cached per provider instance.
+    async fn verify_sibling_isolation(&self) -> Result<(), TransportError> {
+        if self
+            .sibling_isolation_verified
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let probe_key = format!("probe-{}.enc.json", uuid::Uuid::new_v4());
+        let probe_url = self.sibling_url(&probe_key)?;
+        let resp = self
+            .send(
+                self.client
+                    .get(probe_url)
+                    .header("Accept-Encoding", "identity")
+                    .header("Cache-Control", "no-cache"),
+            )
+            .await?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            self.sibling_isolation_verified
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Ok(());
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Auth(format!(
+                "WebDAV sibling isolation probe unauthorized: HTTP {status}"
+            )));
+        }
+        if status.is_server_error() {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling isolation probe failed: HTTP {status}"
+            )));
+        }
+        Err(TransportError::Unsupported(format!(
+            "WebDAV endpoint did not isolate sibling object paths (probe returned HTTP {status}); refusing auxiliary shard write."
+        )))
     }
 
     pub fn with_bearer_token(mut self, token: Option<String>) -> Self {
@@ -718,6 +788,177 @@ impl CloudSyncService for WebDavSyncProvider {
         *self.cache.lock() = None;
         Ok(())
     }
+
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let url = self.sibling_url(relative_key)?;
+        let resp = self
+            .send(
+                self.client
+                    .get(url)
+                    .header("Accept-Encoding", "identity")
+                    .header("Cache-Control", "no-cache"),
+            )
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling GET failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp.bytes().await.map_err(body_error)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(bytes.to_vec()))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        self.verify_sibling_isolation().await?;
+        let url = self.sibling_url(relative_key)?;
+        let resp = self
+            .send(
+                self.client
+                    .put(url)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(bytes.to_vec()),
+            )
+            .await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling PUT failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        self.verify_sibling_isolation().await?;
+        let url = self.sibling_url(relative_key)?;
+        let resp = self.send(self.client.delete(url)).await?;
+        if !resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND {
+            return Err(TransportError::Io(format!(
+                "WebDAV sibling DELETE failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let (_base_prefix, _full_prefix) = sibling_object_prefix(&self.remote_path, prefix)?;
+        let (dir, _owner) = sibling_namespace(&self.remote_path);
+        let dir_url = match dir {
+            Some(d) => format!("{}/{}/", self.base_url, d.trim_matches('/')),
+            None => format!("{}/", self.base_url),
+        };
+        let method = Method::from_bytes(b"PROPFIND").unwrap();
+        let resp = self
+            .send(
+                self.client
+                    .request(method, &dir_url)
+                    .header("Depth", "1")
+                    .header("Accept", "application/xml,text/xml"),
+            )
+            .await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "WebDAV PROPFIND list failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        let xml = resp.text().await.map_err(body_error)?;
+        parse_webdav_sibling_hrefs(&xml, &self.remote_path, prefix)
+    }
+}
+
+/// Percent-decode a URL path segment to UTF-8 without altering `+` or malformed `%` sequences.
+pub(super) fn percent_decode_path_segment(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parse a WebDAV `PROPFIND` `multistatus` XML response, XML-unescaping and percent-decoding
+/// each `<response>/<href>` leaf and the configured primary filename into the same UTF-8
+/// representation before matching sibling object keys.
+pub(super) fn parse_webdav_sibling_hrefs(
+    xml: &str,
+    remote_path: &str,
+    prefix: &str,
+) -> Result<Vec<String>, TransportError> {
+    let (_dir, owner) = sibling_namespace(remote_path);
+    let normalized_owner = percent_decode_path_segment(owner);
+    let owner_prefix = format!("{normalized_owner}{SIBLING_NAMESPACE_MARKER}");
+    let match_prefix = format!("{owner_prefix}{prefix}");
+
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    let doc = roxmltree::Document::parse(trimmed)
+        .map_err(|_| TransportError::Protocol("Invalid WebDAV PROPFIND listing XML".into()))?;
+    let mut out = Vec::new();
+    for response in doc
+        .root_element()
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("response"))
+    {
+        for href_node in response
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("href"))
+        {
+            let raw_href: String = href_node
+                .children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            let href = raw_href.trim();
+            let path = if let Ok(parsed) = url::Url::parse(href) {
+                parsed.path().to_owned()
+            } else {
+                href.split(&['?', '#'][..]).next().unwrap_or("").to_owned()
+            };
+            let raw_leaf = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            let decoded_leaf = percent_decode_path_segment(raw_leaf);
+            if decoded_leaf.starts_with(&match_prefix) {
+                if let Some(rel) = decoded_leaf.strip_prefix(&owner_prefix) {
+                    if validate_relative_object_key(rel).is_ok() && !out.iter().any(|x| x == rel) {
+                        out.push(rel.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

@@ -90,6 +90,19 @@ pub trait CryptoService: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WebCryptoCompatibleCrypto;
 
+/// Cache key identifying a distinct KDF derivation (algorithm + salt + work factors)
+/// so decrypting hundreds of sibling shards written in one batch derives the key once.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DerivedKeyCacheKey {
+    kdf: String,
+    salt: String,
+    iterations: Option<u32>,
+    memory_kib: Option<u32>,
+    parallelism: Option<u32>,
+}
+
+pub type DerivedKeyCache = std::collections::HashMap<DerivedKeyCacheKey, DerivedMasterKey>;
+
 impl WebCryptoCompatibleCrypto {
     /// Derive a 256-bit key using Argon2id (RFC 9106 v0x13) for `SyncFileMeta` `kdf == "Argon2id"`.
     pub fn derive_key_argon2id(
@@ -156,6 +169,15 @@ impl WebCryptoCompatibleCrypto {
         file: &SyncedFile,
         password: &str,
     ) -> Result<Vec<u8>, DomainError> {
+        self.decrypt_sync_bytes_with_cache(file, password, None)
+    }
+
+    fn decrypt_sync_bytes_with_cache(
+        &self,
+        file: &SyncedFile,
+        password: &str,
+        key_cache: Option<&mut DerivedKeyCache>,
+    ) -> Result<Vec<u8>, DomainError> {
         if file.meta.algorithm != SyncConstants::ALGORITHM {
             return Err(DomainError::Crypto(format!(
                 "unsupported encryption algorithm: {}",
@@ -178,23 +200,71 @@ impl WebCryptoCompatibleCrypto {
             .decode(&file.payload)
             .map_err(|_| DomainError::DecryptionFailed)?;
 
-        let key = match file.meta.kdf.as_str() {
+        let cache_key = match file.meta.kdf.as_str() {
             SyncConstants::KDF_PBKDF2 => {
                 let iterations = file
                     .meta
                     .kdf_iterations
                     .filter(|&it| it > 0)
                     .unwrap_or(SyncConstants::PBKDF2_ITERATIONS);
-                self.derive_key(password, &salt, iterations)?
+                DerivedKeyCacheKey {
+                    kdf: file.meta.kdf.clone(),
+                    salt: file.meta.salt.clone(),
+                    iterations: Some(iterations),
+                    memory_kib: None,
+                    parallelism: None,
+                }
             }
             SyncConstants::KDF_ARGON2ID => {
                 let (iterations, memory_kib, parallelism) =
                     Self::argon2id_params_from_extras(file.meta.kdf_iterations, &file.meta.extras)?;
-                self.derive_key_argon2id(password, &salt, iterations, memory_kib, parallelism)?
+                DerivedKeyCacheKey {
+                    kdf: file.meta.kdf.clone(),
+                    salt: file.meta.salt.clone(),
+                    iterations: Some(iterations),
+                    memory_kib: Some(memory_kib),
+                    parallelism: Some(parallelism),
+                }
             }
             other => {
                 return Err(DomainError::Crypto(format!("unsupported KDF: {other}")));
             }
+        };
+
+        if let Some(cache) = key_cache {
+            if let Some(existing) = cache.get(&cache_key) {
+                return Self::decrypt_raw(&ciphertext, &existing.raw_key, &iv);
+            }
+            let derived = match cache_key.kdf.as_str() {
+                SyncConstants::KDF_PBKDF2 => {
+                    self.derive_key(password, &salt, cache_key.iterations.unwrap())?
+                }
+                SyncConstants::KDF_ARGON2ID => self.derive_key_argon2id(
+                    password,
+                    &salt,
+                    cache_key.iterations.unwrap(),
+                    cache_key.memory_kib.unwrap(),
+                    cache_key.parallelism.unwrap(),
+                )?,
+                _ => unreachable!(),
+            };
+            let plain = Self::decrypt_raw(&ciphertext, &derived.raw_key, &iv)?;
+            cache.insert(cache_key, derived);
+            return Ok(plain);
+        }
+
+        let key = match cache_key.kdf.as_str() {
+            SyncConstants::KDF_PBKDF2 => {
+                self.derive_key(password, &salt, cache_key.iterations.unwrap())?
+            }
+            SyncConstants::KDF_ARGON2ID => self.derive_key_argon2id(
+                password,
+                &salt,
+                cache_key.iterations.unwrap(),
+                cache_key.memory_kib.unwrap(),
+                cache_key.parallelism.unwrap(),
+            )?,
+            _ => unreachable!(),
         };
         Self::decrypt_raw(&ciphertext, &key.raw_key, &iv)
     }
@@ -306,15 +376,40 @@ impl WebCryptoCompatibleCrypto {
         )
     }
 
+    /// Decrypt a cloud document without running v2 convergent envelope validation yet.
+    /// Used by three-domain sharded sync readers that must hydrate externalized
+    /// `syncDomains` objects (e.g. `settings`, `aiSessions`) before running
+    /// `convergent_sync::envelope::validate_wire`.
+    pub fn decrypt_cloud_document_raw(
+        &self,
+        file: &SyncedFile,
+        password: &str,
+    ) -> Result<serde_json::Value, DomainError> {
+        let bytes = self.decrypt_sync_bytes(file, password)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| DomainError::Crypto("invalid decrypted sync JSON".into()))
+    }
+
+    /// Variant of `decrypt_cloud_document_raw` that reuses derived KDF keys across sibling
+    /// objects encrypted with the same salt and work factor within a single hydration pass.
+    pub fn decrypt_cloud_document_raw_with_key_cache(
+        &self,
+        file: &SyncedFile,
+        password: &str,
+        key_cache: &mut DerivedKeyCache,
+    ) -> Result<serde_json::Value, DomainError> {
+        let bytes = self.decrypt_sync_bytes_with_cache(file, password, Some(key_cache))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| DomainError::Crypto("invalid decrypted sync JSON".into()))
+    }
+
     /// Check cloud metadata against the original JSON before local model defaults are filled in.
     pub fn decrypt_cloud_document(
         &self,
         file: &SyncedFile,
         password: &str,
     ) -> Result<serde_json::Value, DomainError> {
-        let bytes = self.decrypt_sync_bytes(file, password)?;
-        let raw = serde_json::from_slice(&bytes)
-            .map_err(|_| DomainError::Crypto("invalid decrypted sync JSON".into()))?;
+        let raw = self.decrypt_cloud_document_raw(file, password)?;
         crate::convergent_sync::envelope::validate_wire(file.meta.sync_schema_version, &raw)
             .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
         Ok(raw)
@@ -336,6 +431,30 @@ impl WebCryptoCompatibleCrypto {
         crate::convergent_sync::envelope::validate_wire(meta.sync_schema_version, document)
             .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
         let bytes = serde_json::to_vec(document).map_err(|e| DomainError::Crypto(e.to_string()))?;
+        self.encrypt_sync_bytes(bytes, key, meta)
+    }
+
+    /// Encrypt a sharded primary vault document whose externalized domains (`settings`,
+    /// `aiSessions`) have been split into sibling objects referenced by `syncDomains`.
+    /// Validates `convergentSync` against the complete `hydrated_document` before encrypting
+    /// `wire_document`, preserving full v2 envelope integrity checks.
+    pub fn encrypt_sharded_cloud_document(
+        &self,
+        hydrated_document: &serde_json::Value,
+        wire_document: &serde_json::Value,
+        key: &DerivedMasterKey,
+        meta: EncryptMeta,
+    ) -> Result<SyncedFile, DomainError> {
+        crate::convergent_sync::envelope::validate_wire(
+            meta.sync_schema_version,
+            hydrated_document,
+        )
+        .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
+        crate::sync::extract_sync_domains_pointer(wire_document)?.ok_or_else(|| {
+            DomainError::SyncBlocked("Sharded cloud document is missing syncDomains pointer".into())
+        })?;
+        let bytes =
+            serde_json::to_vec(wire_document).map_err(|e| DomainError::Crypto(e.to_string()))?;
         self.encrypt_sync_bytes(bytes, key, meta)
     }
 

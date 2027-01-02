@@ -333,6 +333,186 @@ impl CloudSyncService for S3SyncProvider {
         }
         Ok(())
     }
+
+    fn supports_multi_object(&self) -> bool {
+        true
+    }
+
+    async fn get_object(&self, relative_key: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        let (url, host, uri) = self.build_object_url(&key)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let headers = self.sign_sigv4("GET", &host, &uri, "", &[], &amz_date)?;
+        let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "S3 sibling GET failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = download(resp, IDLE).await?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
+
+    async fn put_object(&self, relative_key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        let (url, host, uri) = self.build_object_url(&key)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let mut headers = self.sign_sigv4("PUT", &host, &uri, "", bytes, &amz_date)?;
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let resp = send(
+            self.client.put(url).headers(headers),
+            Some(bytes.to_vec()),
+            IDLE,
+        )
+        .await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Io(format!(
+                "S3 sibling PUT failed ({relative_key}): HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_object(&self, relative_key: &str) -> Result<(), TransportError> {
+        let key = sibling_object_path(&self.object_key, relative_key)?;
+        self.delete(&key).await
+    }
+
+    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, TransportError> {
+        let (base_prefix, full_prefix) = sibling_object_prefix(&self.object_key, prefix)?;
+        let parsed = url::Url::parse(&self.endpoint)
+            .map_err(|e| TransportError::Protocol(format!("Invalid S3 endpoint: {e}")))?;
+        let base = parsed
+            .host_str()
+            .ok_or_else(|| TransportError::Protocol("S3 endpoint missing host".into()))?;
+        let dns_bucket = (3..=63).contains(&self.bucket.len())
+            && self
+                .bucket
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !self.bucket.starts_with('-')
+            && !self.bucket.ends_with('-');
+        let virtual_host = !self.force_path_style
+            && dns_bucket
+            && matches!(parsed.host(), Some(url::Host::Domain(_)));
+        let mut host = if virtual_host {
+            format!("{}.{base}", self.bucket)
+        } else {
+            base.to_owned()
+        };
+        if let Some(port) = parsed.port() {
+            host.push_str(&format!(":{port}"));
+        }
+        let mut uri = parsed.path().trim_end_matches('/').to_owned();
+        if !virtual_host {
+            uri.push('/');
+            uri.push_str(&s3_encode_path(&self.bucket));
+        }
+        if uri.is_empty() {
+            uri.push('/');
+        }
+        let encoded_prefix = encode_uri_component(&full_prefix);
+        let mut out = Vec::new();
+        let mut continuation_token: Option<String> = None;
+        for _ in 0..50 {
+            // AWS SigV4 requires canonical query parameters sorted lexicographically by key.
+            let canonical_query = match &continuation_token {
+                Some(token) => format!(
+                    "continuation-token={}&list-type=2&prefix={encoded_prefix}",
+                    encode_uri_component(token)
+                ),
+                None => format!("list-type=2&prefix={encoded_prefix}"),
+            };
+            let url = format!("{}://{host}{uri}?{canonical_query}", parsed.scheme());
+            let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let headers =
+                self.sign_sigv4("GET", &host, &uri, &canonical_query, &[], &amz_date)?;
+            let resp = send(self.client.get(url).headers(headers), None, IDLE).await?;
+            if resp.status() == StatusCode::NOT_FOUND {
+                return Ok(out);
+            }
+            if !resp.status().is_success() {
+                return Err(TransportError::Io(format!(
+                    "S3 ListObjectsV2 failed: HTTP {}",
+                    resp.status()
+                )));
+            }
+            let xml = String::from_utf8_lossy(&download(resp, IDLE).await?).into_owned();
+            let (page_keys, next_token) = parse_s3_list_objects_v2_xml(&xml, &base_prefix)?;
+            for rel in page_keys {
+                if !out.iter().any(|x| x == &rel) {
+                    out.push(rel);
+                }
+            }
+            match next_token {
+                Some(token) => continuation_token = Some(token),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Parse an S3 `ListObjectsV2` XML response with proper XML entity decoding for
+/// `<Key>`, `<IsTruncated>`, and `<NextContinuationToken>`.
+pub(super) fn parse_s3_list_objects_v2_xml(
+    xml: &str,
+    base_prefix: &str,
+) -> Result<(Vec<String>, Option<String>), TransportError> {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    let doc = roxmltree::Document::parse(trimmed)
+        .map_err(|_| TransportError::Protocol("Invalid S3 ListObjectsV2 XML response".into()))?;
+    let mut keys = Vec::new();
+    let mut truncated = false;
+    let mut next_token: Option<String> = None;
+
+    for child in doc.root_element().children().filter(|n| n.is_element()) {
+        let tag = child.tag_name().name();
+        if tag.eq_ignore_ascii_case("Contents") {
+            for key_node in child
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("Key"))
+            {
+                let key: String = key_node
+                    .children()
+                    .filter(|n| n.is_text())
+                    .filter_map(|n| n.text())
+                    .collect();
+                if let Some(rel) = key.strip_prefix(base_prefix) {
+                    if validate_relative_object_key(rel).is_ok() && !keys.iter().any(|x| x == rel) {
+                        keys.push(rel.to_owned());
+                    }
+                }
+            }
+        } else if tag.eq_ignore_ascii_case("IsTruncated") {
+            let val: String = child
+                .children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            truncated = val.trim().eq_ignore_ascii_case("true");
+        } else if tag.eq_ignore_ascii_case("NextContinuationToken") {
+            let val: String = child
+                .children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            let trimmed_tok = val.trim();
+            if !trimmed_tok.is_empty() {
+                next_token = Some(trimmed_tok.to_owned());
+            }
+        }
+    }
+
+    Ok((keys, truncated.then_some(next_token).flatten()))
 }
 
 // ---------------------------------------------------------------------------

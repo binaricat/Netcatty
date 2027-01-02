@@ -1710,6 +1710,223 @@ mod tests {
             assert!(!move_seen.load(Ordering::SeqCst));
         }
     }
+
+    #[test]
+    fn sibling_object_key_validation_and_paths_reject_traversal() {
+        assert_eq!(
+            sibling_object_path("backups/netcatty-vault.json", "ai-blob-abc.enc.json").unwrap(),
+            "backups/netcatty-vault.json.ncshard.ai-blob-abc.enc.json"
+        );
+        assert_eq!(
+            sibling_object_path("netcatty-vault.ncvault.json", "config-1234.enc.json").unwrap(),
+            "netcatty-vault.ncvault.json.ncshard.config-1234.enc.json"
+        );
+        // Distinct primaries in the same directory must never share a sibling namespace.
+        assert_ne!(
+            sibling_object_prefix("dav/vault.json", "").unwrap(),
+            sibling_object_prefix("dav/vault.ncvault.json", "").unwrap()
+        );
+        assert!(validate_relative_object_key("../escape.json").is_err());
+        assert!(validate_relative_object_key("nested/blob.json").is_err());
+        assert!(validate_relative_object_key("").is_err());
+    }
+
+    #[test]
+    fn sibling_webdav_href_normalization_matches_encoded_non_ascii_and_xml_escaped_names() {
+        // Spaces percent-encoded by DAV server vs unencoded configured filename.
+        let xml_spaces = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/vault%20backup.json</D:href></D:response>
+  <D:response><D:href>/dav/vault%20backup.json.ncshard.ai-blob-aaa-11111111.enc.json</D:href></D:response>
+  <D:response><D:href>https://example.invalid/dav/vault%20backup.json.ncshard.config-bbb-22222222.enc.json</D:href></D:response>
+  <D:response><D:href>/dav/vault%20backup.ncvault.json.ncshard.ai-blob-other.enc.json</D:href></D:response>
+</D:multistatus>"#;
+        let matched = parse_webdav_sibling_hrefs(xml_spaces, "dav/vault backup.json", "").unwrap();
+        assert_eq!(
+            matched,
+            vec![
+                "ai-blob-aaa-11111111.enc.json".to_owned(),
+                "config-bbb-22222222.enc.json".to_owned(),
+            ]
+        );
+        // Configured filename already percent-encoded should normalize identically.
+        let matched_pre_encoded =
+            parse_webdav_sibling_hrefs(xml_spaces, "dav/vault%20backup.json", "").unwrap();
+        assert_eq!(matched_pre_encoded, matched);
+
+        // Non-ASCII lowercase percent-encoding + XML-escaped `&amp;` + literal `+`.
+        let xml_unicode = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/%e5%a4%87%e4%bb%bd%20a&amp;b+c.json.ncshard.ai-manifest-ccc-33333333.enc.json</d:href></d:response>
+</d:multistatus>"#;
+        let matched_unicode =
+            parse_webdav_sibling_hrefs(xml_unicode, "dav/备份 a&b+c.json", "").unwrap();
+        assert_eq!(
+            matched_unicode,
+            vec!["ai-manifest-ccc-33333333.enc.json".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn sibling_webdav_put_object_refuses_catch_all_endpoint_without_mutating_backup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let put_seen = std::sync::Arc::new(AtomicBool::new(false));
+        let put_flag = put_seen.clone();
+        // Simulated catch-all endpoint that serves the existing backup on every GET path.
+        let base = spawn_mock_http_server(move |method, _path, _headers, _body| match method.as_str() {
+            "GET" => (200, vec![], b"{\"existing\":\"primary-backup\"}".to_vec()),
+            "PUT" => {
+                put_flag.store(true, Ordering::SeqCst);
+                (200, vec![], vec![])
+            }
+            _ => (405, vec![], vec![]),
+        })
+        .await;
+
+        let dav = WebDavSyncProvider::new(base, "vault.json".into(), None, None).unwrap();
+        let err = dav
+            .put_object("ai-blob-deadbeef-12345678.enc.json", b"{}")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TransportError::Unsupported(_)));
+        assert!(
+            !put_seen.load(Ordering::SeqCst),
+            "must never PUT a shard onto a catch-all WebDAV endpoint that routes unknown paths to the primary backup"
+        );
+    }
+
+    #[test]
+    fn sibling_s3_list_objects_xml_decodes_entities_and_continuation_token() {
+        let (base_prefix, _) = sibling_object_prefix("team&a/netcatty-vault.json", "").unwrap();
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok&amp;page=2</NextContinuationToken>
+  <Contents><Key>team&amp;a/netcatty-vault.json</Key></Contents>
+  <Contents><Key>team&amp;a/netcatty-vault.json.ncshard.ai-blob-aaa-11111111.enc.json</Key></Contents>
+  <Contents><Key>team&amp;a/netcatty-vault.json.ncshard.config-bbb-22222222.enc.json</Key></Contents>
+</ListBucketResult>"#;
+        let (keys, next) = parse_s3_list_objects_v2_xml(xml, &base_prefix).unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "ai-blob-aaa-11111111.enc.json".to_owned(),
+                "config-bbb-22222222.enc.json".to_owned(),
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("tok&page=2"));
+    }
+
+    #[tokio::test]
+    async fn sibling_google_drive_binds_namespace_to_unique_file_id_and_isolates_duplicate_names() {
+        let ns_a = GoogleDriveSyncProvider::drive_primary_namespace("primary-file-42");
+        let ns_b = GoogleDriveSyncProvider::drive_primary_namespace("primary-file-99");
+        assert_ne!(ns_a, ns_b);
+
+        let shard_a = format!("{ns_a}.ncshard.config-abc-12345678.enc.json");
+        let shard_b = format!("{ns_b}.ncshard.config-def-87654321.enc.json");
+        let shard_a_for_srv = shard_a.clone();
+        let shard_b_for_srv = shard_b.clone();
+        let base = spawn_mock_http_server(move |method, path, _headers, _body| {
+            if method == "GET" && path.starts_with("/drive/v3/files?") {
+                if path.contains(&shard_a_for_srv) {
+                    let body = serde_json::json!({
+                        "files": [{"id": "cfg-id-a", "name": shard_a_for_srv}]
+                    });
+                    return (
+                        200,
+                        vec![("Content-Type".into(), "application/json".into())],
+                        body.to_string().into_bytes(),
+                    );
+                }
+                // Listing returns all files in appDataFolder; provider must filter by its own file_id namespace.
+                let body = serde_json::json!({
+                    "files": [
+                        {"id": "cfg-id-a", "name": shard_a_for_srv},
+                        {"id": "cfg-id-b", "name": shard_b_for_srv}
+                    ]
+                });
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    body.to_string().into_bytes(),
+                );
+            }
+            if method == "GET" && path == "/drive/v3/files/cfg-id-a?alt=media" {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"ok":true}"#.to_vec(),
+                );
+            }
+            (404, vec![], vec![])
+        })
+        .await;
+
+        // Brand-new provider with no file_id yet defers multi-object sharding until primary exists.
+        let uninitialized = GoogleDriveSyncProvider::new("tok".into(), None, None).unwrap();
+        assert!(!uninitialized.supports_multi_object());
+
+        // Device B received the valid primary `file_id` but kept default filename `netcatty-vault.json`.
+        let drive_a = GoogleDriveSyncProvider::new(
+            "tok".into(),
+            Some("primary-file-42".into()),
+            Some("netcatty-vault.json".into()),
+        )
+        .unwrap()
+        .with_api_base(base.clone());
+        assert!(drive_a.supports_multi_object());
+        let bytes = drive_a
+            .get_object("config-abc-12345678.enc.json")
+            .await
+            .unwrap()
+            .expect("must resolve sibling via primary file_id namespace regardless of filename");
+        assert_eq!(bytes, br#"{"ok":true}"#);
+
+        // Two same-named Drive backups (`netcatty-vault.json`) with distinct file_ids never list each other's shards.
+        let drive_b = GoogleDriveSyncProvider::new(
+            "tok".into(),
+            Some("primary-file-99".into()),
+            Some("netcatty-vault.json".into()),
+        )
+        .unwrap()
+        .with_api_base(base);
+        assert_eq!(
+            drive_a.list_objects("").await.unwrap(),
+            vec!["config-abc-12345678.enc.json".to_owned()]
+        );
+        assert_eq!(
+            drive_b.list_objects("").await.unwrap(),
+            vec!["config-def-87654321.enc.json".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn sibling_onedrive_list_objects_enumerates_subdirectory_parent() {
+        let base = spawn_mock_http_server(move |method, path, _headers, _body| {
+            if method == "GET"
+                && path == "/v1.0/me/drive/special/approot:/backups:/children?$top=1000"
+            {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    br#"{"value":[
+                        {"id":"1","name":"vault.json"},
+                        {"id":"2","name":"vault.json.ncshard.ai-blob-aaa-11111111.enc.json"},
+                        {"id":"3","name":"vault.ncvault.json.ncshard.ai-blob-other.enc.json"}
+                    ]}"#.to_vec(),
+                );
+            }
+            (404, vec![], vec![])
+        })
+        .await;
+
+        let od = OneDriveSyncProvider::new("tok".into(), Some("backups/vault.json".into()))
+            .unwrap()
+            .with_graph_base(format!("{base}/v1.0"));
+        let listed = od.list_objects("").await.unwrap();
+        assert_eq!(listed, vec!["ai-blob-aaa-11111111.enc.json".to_owned()]);
+    }
 }
 
 #[cfg(test)]
