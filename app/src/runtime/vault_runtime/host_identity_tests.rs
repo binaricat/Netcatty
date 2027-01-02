@@ -44,6 +44,11 @@ fn with_desktop_fixture(name: &str, test: impl FnOnce(&mut VaultRuntime)) {
                 });
                 if protocol == "ssh" {
                     row["password"] = sealed.clone().into();
+                    if i == 1 {
+                        row["telnetEnabled"] = true.into();
+                        row["telnetUsername"] = "other-login".into();
+                        row["telnetPassword"] = sealed.clone().into();
+                    }
                 } else {
                     row["telnetUsername"] = "manual-user".into();
                     row["telnetPassword"] = sealed.clone().into();
@@ -109,6 +114,15 @@ fn shared_ssh_identity_switch_clears_sealed_manual_password() {
                 assert!(vault.load_secret(&slot).is_err());
                 host.username = username.into();
                 host.identity_id = Some("identity".into());
+                if i == 1 {
+                    let mut redirected = host.clone();
+                    redirected.telnet_username = None;
+                    assert!(matches!(vault.save_edited_host(redirected, None), Err(DomainError::Validation(_))));
+                    let saved = vault.reopen().unwrap();
+                    let previous = saved.find_domain_host(&id).unwrap();
+                    assert_eq!(previous.extras["gpuiHostPassword"], true);
+                    assert_eq!(previous.extras["gpuiTelnetPassword"], true);
+                }
                 // The shared editor's empty input is unchanged on save.
                 vault.save_edited_host(host, None).unwrap();
                 let saved = vault.reopen().unwrap();
@@ -117,6 +131,10 @@ fn shared_ssh_identity_switch_clears_sealed_manual_password() {
                 assert!(host.password.is_none());
                 assert!(!host.extras.contains_key("gpuiHostPassword"));
                 assert_eq!(saved.load_secret(&slot).unwrap(), None);
+                if i == 1 {
+                    assert_eq!(host.telnet_username.as_deref(), Some("other-login"));
+                    assert_eq!(host.extras["gpuiTelnetPassword"], true);
+                }
 
                 // Returning to manual login cannot resurrect the discarded password.
                 let mut host = host.clone();

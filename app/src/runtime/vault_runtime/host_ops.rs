@@ -286,6 +286,13 @@ impl VaultRuntime {
         // Shared slots are ciphertext in the original row. An unchanged slot
         // must never enter the read/rollback transaction, even when locked.
         let previous = self.find_domain_host(&host.id).filter(|_| self.store.shares_desktop());
+        // A separate Telnet login does not follow the SSH identity's username.
+        // Without an explicit Telnet user, changing the fallback is a redirect.
+        let same_telnet_user = previous.is_some_and(|old| {
+            old.telnet_username == host.telnet_username && (old.username == host.username
+                || (uses_identity && old.identity_id != host.identity_id
+                    && host.telnet_username.as_deref().is_some_and(|user| !user.trim().is_empty())))
+        });
         if let Some(old) = previous {
             if old.protocol.is_none() && host.protocol.as_ref().is_some_and(|p| p.as_str() == "ssh") {
                 host.protocol = None;
@@ -296,8 +303,8 @@ impl VaultRuntime {
             let redirect = changed_route || old.username != host.username || old.protocol != host.protocol
                 || (old.port != host.port && !old.extras.contains_key("gpuiInvalidPort"));
             if (redirect && old.extras.contains_key("gpuiHostPassword") && password_edit.is_none())
-                || ((changed_route || old.telnet_port != host.telnet_port || old.telnet_username != host.telnet_username
-                    || old.username != host.username) && host.extras.contains_key("gpuiTelnetPassword") && host.telnet_password.is_none())
+                || ((changed_route || old.telnet_port != host.telnet_port || !same_telnet_user)
+                    && host.extras.contains_key("gpuiTelnetPassword") && host.telnet_password.is_none())
                 || (old.proxy_config != host.proxy_config && host.proxy_config.as_ref().is_some_and(|p|
                     p.extras.contains_key("gpuiHostProxyPassword") && p.password.is_none())) {
                 return Err(DomainError::Validation("Clear or re-enter the saved password before changing its destination.".into()));
@@ -310,8 +317,7 @@ impl VaultRuntime {
         });
         let keep_proxy = previous.is_some_and(|old| old.proxy_config == host.proxy_config);
         let keep_telnet = previous.is_some_and(|old| {
-            old.hostname == host.hostname && old.username == host.username
-                && old.telnet_port == host.telnet_port && old.telnet_username == host.telnet_username
+            old.hostname == host.hostname && same_telnet_user && old.telnet_port == host.telnet_port
                 && old.telnet_identity_id == host.telnet_identity_id && old.telnet_password == host.telnet_password
                 && old.extras.get("gpuiTelnetPassword") == host.extras.get("gpuiTelnetPassword")
         });
