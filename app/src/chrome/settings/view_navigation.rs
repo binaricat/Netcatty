@@ -808,7 +808,6 @@ impl SettingsWindowView {
                             .track_scroll(&self.search_results.scroll)
                             .max_h(px(286.0))
                             .overflow_y_scroll()
-                            .when(gutter, |list| list.mr(px(10.)))
                             .flex()
                             .flex_col()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -856,6 +855,7 @@ impl SettingsWindowView {
                                     .w_full()
                                     .flex_shrink_0()
                                     .px(px(12.))
+                                    .when(gutter, |row| row.pr(px(22.)))
                                     .py(px(8.))
                                     .cursor_pointer()
                                     .when(is_active, |el| el.bg(tokens.primary.alpha(0.15)))

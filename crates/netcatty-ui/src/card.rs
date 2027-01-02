@@ -117,9 +117,15 @@ impl ParentElement for NcSectionCard {
     }
 }
 
-impl RenderOnce for NcSectionCard {
+/// A 12px semibold title optically centered beside an icon.
+#[derive(IntoElement)]
+pub struct NcIconTitle {
+    pub title: SharedString,
+    pub container: Div,
+}
+
+impl RenderOnce for NcIconTitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = self.tokens;
         let title_size = px(12.);
         let mut font = window.text_style().font();
         font.weight = FontWeight::SEMIBOLD;
@@ -139,6 +145,17 @@ impl RenderOnce for NcSectionCard {
                 })
             })
             .read(cx);
+        self.container
+            .when(lower_title, |title| title.relative().top(px(1.)))
+            .text_size(title_size)
+            .font_weight(font.weight)
+            .child(self.title)
+    }
+}
+
+impl RenderOnce for NcSectionCard {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let t = self.tokens;
         div()
             .w_full()
             .p(px(14.0))
@@ -163,15 +180,10 @@ impl RenderOnce for NcSectionCard {
                             .flex().items_center().justify_center()
                             .child(Icon::new(icon).size(px(16.)).text_color(t.muted_foreground)))
                     })
-                    .child(
-                        div()
-                            .when(lower_title, |title| title.relative().top(px(1.)))
-                            .text_size(title_size)
-                            .line_height(px(20.0))
-                            .font_weight(font.weight)
-                            .text_color(t.foreground)
-                            .child(self.title.clone()),
-                    )
+                    .child(NcIconTitle {
+                        title: self.title.clone(),
+                        container: div().line_height(px(20.0)).text_color(t.foreground),
+                    })
                     .when_some(self.help_text.filter(|text| !text.is_empty()), |this, text| {
                         this.child(help::Help { label: self.title, text, tokens: t, row_left: None })
                     })
