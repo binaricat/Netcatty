@@ -68,3 +68,59 @@ fn locked_profile_requires_a_valid_verifier_even_with_extra_policy_fields() {
         assert!(FileVaultStore::import_verifier(&unsupported).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_system_unlock_reads_policy_and_rechecks_the_lock_record() {
+    const CHILD: &str = "NETCATTY_TEST_SYSTEM_UNLOCK_POLICY";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["desktop_system_unlock_reads_policy", "--nocapture"])
+            .env(CHILD, "1").env("XDG_CONFIG_HOME", &dir).current_dir(&dir)
+            .status().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = std::env::current_dir().unwrap();
+    assert_eq!(dirs::config_dir().unwrap(), dir);
+    let root = dir.join(ELECTRON_NAME);
+    fs::create_dir(&root).unwrap();
+    let verifier = crate::crypto::WebCryptoCompatibleCrypto
+        .create_app_lock_verifier("synthetic lock", 100_000).unwrap();
+    let lock = root.join("app-lock-settings.json");
+    let disabled = json!({"enabled":true,"passwordVerifier":verifier,"timeoutMinutes":5,
+        "systemUnlockEnabled":false,"systemUnlockAutoPromptEnabled":false});
+    fs::write(&lock, disabled.to_string()).unwrap();
+    assert_eq!(
+        FileVaultStore::desktop_system_unlock_policy().unwrap(),
+        super::DesktopSystemUnlockPolicy { enabled: false, auto_prompt_enabled: false },
+    );
+    assert!(FileVaultStore::authorize_desktop_system_unlock().unwrap().is_none());
+
+    let enabled = json!({"enabled":true,"passwordVerifier":verifier,"timeoutMinutes":5,
+        "systemUnlockEnabled":true,"systemUnlockAutoPromptEnabled":true});
+    fs::write(&lock, enabled.to_string()).unwrap();
+    assert_eq!(
+        FileVaultStore::desktop_system_unlock_policy().unwrap(),
+        super::DesktopSystemUnlockPolicy { enabled: true, auto_prompt_enabled: true },
+    );
+    let recheck = FileVaultStore::authorize_desktop_system_unlock().unwrap().unwrap();
+    recheck().unwrap();
+    let mut changed = enabled.clone();
+    changed["systemUnlockEnabled"] = json!(false);
+    fs::write(&lock, changed.to_string()).unwrap();
+    assert!(recheck().is_err());
+    fs::write(&lock, enabled.to_string()).unwrap();
+    FileVaultStore::authorize_desktop_system_unlock().unwrap().unwrap()().unwrap();
+
+    let unlocked = json!({"enabled":false,"passwordVerifier":null});
+    fs::write(&lock, unlocked.to_string()).unwrap();
+    assert_eq!(
+        FileVaultStore::desktop_system_unlock_policy().unwrap(),
+        super::DesktopSystemUnlockPolicy::default(),
+    );
+    assert!(FileVaultStore::authorize_desktop_system_unlock().is_err());
+}

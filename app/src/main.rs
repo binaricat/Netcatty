@@ -35,6 +35,14 @@ fn upgrade_pending() -> bool {
     upgrade_startup::pending()
 }
 
+/// Authorization handed from the pre-profile lock screen into the mounted shell.
+#[cfg_attr(any(target_os = "macos", feature = "ui-tests"), allow(dead_code))] // No pre-profile lock screen.
+pub(crate) enum StartupUnlock {
+    Password(zeroize::Zeroizing<String>),
+    #[cfg(any(windows, target_os = "linux"))]
+    SystemAuth,
+}
+
 #[cfg(all(target_os = "macos", feature = "ui-tests", not(test)))]
 fn upgrade_failed() -> ! { std::process::exit(1) }
 
@@ -292,8 +300,8 @@ fn main() {
 
             // The normal shell creates settings, vault data and runtime services.
             // Do not start them before the installed profile is authorized.
-            let continue_boot = move |existing: Option<MainWindow>, pass: Option<zeroize::Zeroizing<String>>, cx: &mut App| {
-                let start_hidden = start_hidden && existing.is_none() && pass.is_none();
+            let continue_boot = move |existing: Option<MainWindow>, unlock: Option<StartupUnlock>, cx: &mut App| {
+                let start_hidden = start_hidden && existing.is_none() && unlock.is_none();
                 #[cfg(windows)]
                 if let Some(launch) = &explorer { launch.init(cx); }
                 let (main, shell) = if let Some((main, shell)) = existing {
@@ -310,9 +318,13 @@ fn main() {
                         shell.update(cx, |shell, cx| shell.finish_upgrade(window, cx));
                     });
                 }
-                if let Some(pass) = pass {
+                if let Some(unlock) = unlock {
                     let _ = main.update(cx, |_, window, cx| {
-                        shell.update(cx, |shell, cx| shell.resume_lock_password(pass, window, cx));
+                        shell.update(cx, |shell, cx| match unlock {
+                            StartupUnlock::Password(pass) => shell.resume_lock_password(pass, window, cx),
+                            #[cfg(any(windows, target_os = "linux"))]
+                            StartupUnlock::SystemAuth => shell.resume_system_unlock(cx),
+                        });
                     });
                 }
                 #[cfg(target_os = "linux")]

@@ -35,7 +35,7 @@ impl FileVaultStore {
     }
 
     pub fn authorize_desktop(password: &str)
-        -> Result<Option<impl FnOnce() -> Result<(), DomainError> + Send + 'static>, DomainError> {
+        -> Result<Option<impl Fn() -> Result<(), DomainError> + Send + 'static>, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         let verifier = Self::import_verifier(&record)?;
@@ -47,6 +47,42 @@ impl FileVaultStore {
         }))
     }
 
+    /// System-unlock flags from `app-lock-settings.json`. Disabled when App Lock is off.
+    pub fn desktop_system_unlock_policy() -> Result<DesktopSystemUnlockPolicy, DomainError> {
+        let root = electron_root().ok_or_else(invalid)?;
+        let record = browser::lock_record(&root)?;
+        if record["enabled"] == false {
+            return Ok(DesktopSystemUnlockPolicy::default());
+        }
+        Self::import_verifier(&record)?;
+        let enabled = record["systemUnlockEnabled"] == true;
+        Ok(DesktopSystemUnlockPolicy {
+            enabled,
+            auto_prompt_enabled: enabled && record["systemUnlockAutoPromptEnabled"] == true,
+        })
+    }
+
+    /// Capture the current lock record for a system-unlock attempt. The returned
+    /// recheck fails if App Lock settings change before the prompt completes.
+    pub fn authorize_desktop_system_unlock()
+        -> Result<Option<impl Fn() -> Result<(), DomainError> + Send + 'static>, DomainError> {
+        let root = electron_root().ok_or_else(invalid)?;
+        let record = browser::lock_record(&root)?;
+        Self::import_verifier(&record)?;
+        if record["systemUnlockEnabled"] != true {
+            return Ok(None);
+        }
+        Ok(Some(move || {
+            (browser::lock_record(&root)? == record).then_some(()).ok_or_else(invalid)
+        }))
+    }
+}
+
+/// Installed App Lock system-unlock policy read before the profile is mounted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopSystemUnlockPolicy {
+    pub enabled: bool,
+    pub auto_prompt_enabled: bool,
 }
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
