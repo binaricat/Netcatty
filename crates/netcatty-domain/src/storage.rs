@@ -14,6 +14,8 @@ pub use desktop::sync_handoff::{DesktopSync, Login as DesktopLogin};
 pub use desktop::browser::BookmarkImport;
 #[cfg(any(target_os = "linux", windows))]
 pub use desktop::address_book::DesktopImport;
+#[cfg(any(target_os = "linux", windows))]
+pub use desktop::DesktopSystemUnlockPolicy;
 #[cfg(test)]
 mod native_tests;
 mod device;

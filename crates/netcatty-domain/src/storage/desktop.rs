@@ -11,6 +11,8 @@ pub(super) mod browser;
 pub(super) mod address_book;
 #[cfg(any(target_os = "linux", windows))]
 mod first_run;
+#[cfg(any(target_os = "linux", windows))]
+pub use first_run::DesktopSystemUnlockPolicy;
 #[cfg(windows)]
 mod windows_io;
 mod db;

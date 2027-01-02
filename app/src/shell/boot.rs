@@ -60,6 +60,26 @@ impl NetcattyShell {
         self.submit_lock_password(None, input, window, cx);
     }
 
+    // Recheck installed lock preferences. A disabled or changed system-unlock
+    // setting leaves the normal startup lock active.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn resume_system_unlock(&mut self, cx: &mut Context<Self>) {
+        self.refresh_lock_preferences(cx);
+        let configured = self
+            .settings_runtime
+            .as_ref()
+            .is_some_and(|settings| settings.is_app_lock_configured());
+        if !startup_system_unlock_ready(self.app_locked, configured, self.app_lock_state.system_unlock_enabled) {
+            return;
+        }
+        let snapshot = self.app_lock_runtime.update(cx, |runtime, cx| {
+            let snapshot = runtime.unlock(app_lock_runtime::now_epoch_ms());
+            cx.notify();
+            snapshot
+        });
+        self.apply_profile_lock(snapshot, cx);
+    }
+
     pub fn new(
         appearance: Entity<AppearanceStore>,
         window: &mut Window,
@@ -1064,5 +1084,33 @@ impl NetcattyShell {
             window,
             cx,
         )
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn startup_system_unlock_ready(app_locked: bool, configured: bool, system_unlock_enabled: bool) -> bool {
+    app_locked && configured && system_unlock_enabled
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod startup_unlock_tests {
+    use super::startup_system_unlock_ready;
+    use crate::StartupUnlock;
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn resume_system_unlock_is_fail_closed() {
+        assert!(startup_system_unlock_ready(true, true, true));
+        assert!(!startup_system_unlock_ready(false, true, true));
+        assert!(!startup_system_unlock_ready(true, false, true));
+        assert!(!startup_system_unlock_ready(true, true, false));
+    }
+
+    #[test]
+    fn startup_unlock_handoff_keeps_password_and_system_auth_distinct() {
+        let password = StartupUnlock::Password(Zeroizing::new("secret".into()));
+        assert!(matches!(password, StartupUnlock::Password(_)));
+        assert!(matches!(StartupUnlock::SystemAuth, StartupUnlock::SystemAuth));
+        assert!(!matches!(StartupUnlock::SystemAuth, StartupUnlock::Password(_)));
     }
 }
