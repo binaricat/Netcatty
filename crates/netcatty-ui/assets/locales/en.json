@@ -4830,6 +4830,7 @@
   "terminal.directory.unknown": "Directory unknown",
   "terminal.directory.unsupportedPath": "This directory name cannot be sent safely to the terminal.",
   "terminal.directory.wslIntegrationUnavailable": "Waiting for an idle Bash session in the selected WSL distribution.",
+  "terminal.dragDrop.confirmFallback": "Upload to the original connection? The active terminal may be on another host.",
   "terminal.dragDrop.destinationUnknown": "Could not determine the current terminal folder. Enable directory tracking, or open SFTP and choose an upload folder first.",
   "terminal.dragDrop.errorMessage": "Failed to process dropped files",
   "terminal.dragDrop.errorTitle": "Drop Error",

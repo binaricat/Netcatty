@@ -94,7 +94,7 @@ pub(in crate::shell) mod tests {
                 &netcatty_domain::models::Host { id: "original".into(), ..Default::default() });
             for dir in ["/first", "/second"] {
                 assert!(s.queue_terminal_drop(&sid, &host, &attempt, None,
-                    dir.into(), vec!["receipt.txt".into()], Default::default(), cx));
+                    dir.into(), vec!["receipt.txt".into()], Default::default(), false, cx));
             }
             s.active_tab_id = owner.clone();
             s.side_panel_state.switch_active_tab(owner);
@@ -157,7 +157,7 @@ pub(in crate::shell) mod tests {
             let host = crate::runtime::vault_runtime::domain_host_to_ui(
                 &netcatty_domain::models::Host { id: "original".into(), ..Default::default() });
             assert!(s.queue_terminal_drop(&sid, &host, &attempt, None,
-                "/target".into(), vec!["receipt.txt".into()], Default::default(), cx));
+                "/target".into(), vec!["receipt.txt".into()], Default::default(), false, cx));
             let key = s.sidebar_files.pending_drops[&sid][0].key.clone();
             let workspace = s.workspace_controller.get_workspace(&base).unwrap();
             workspace.update(cx, |view, _| {

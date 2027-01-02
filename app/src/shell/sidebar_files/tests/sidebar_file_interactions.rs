@@ -1073,7 +1073,7 @@ pub(super) fn ssh_tree_drop_and_remote_editor(
             ..Default::default()
         };
         assert!(s.queue_terminal_drop(&terminal_id, &host, &attempt, connection, dir.clone(),
-            vec![cancel_folder.to_str().unwrap().into()], options, cx));
+            vec![cancel_folder.to_str().unwrap().into()], options, false, cx));
         // Simulate an expired attempt while retaining the real authenticated SSH
         // transport and launch configuration. Its pending open must not win.
         let terminal = s.workspace_controller.sessions.get_session(&terminal_id).unwrap();

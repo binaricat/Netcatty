@@ -4830,6 +4830,7 @@
   "terminal.directory.unknown": "Directorio desconocido",
   "terminal.directory.unsupportedPath": "No se puede enviar este nombre de directorio de forma segura.",
   "terminal.directory.wslIntegrationUnavailable": "Esperando una sesión de Bash inactiva en la distribución WSL seleccionada.",
+  "terminal.dragDrop.confirmFallback": "¿Subir al servidor original? El terminal podría estar conectado a otro servidor.",
   "terminal.dragDrop.destinationUnknown": "No se pudo determinar la carpeta actual del terminal. Active el seguimiento de directorios o abra SFTP y elija primero una carpeta de carga.",
   "terminal.dragDrop.errorMessage": "No se pudieron procesar los archivos soltados",
   "terminal.dragDrop.errorTitle": "Error al soltar",

@@ -4830,6 +4830,7 @@
   "terminal.directory.unknown": "目录未知",
   "terminal.directory.unsupportedPath": "此目录名称暂不支持快捷切换。",
   "terminal.directory.wslIntegrationUnavailable": "正在等待所选 WSL 发行版中的 Bash 返回空闲提示符。",
+  "terminal.dragDrop.confirmFallback": "上传到原连接的主机？当前终端可能已登录其他主机。",
   "terminal.dragDrop.destinationUnknown": "无法确定当前终端目录。请启用目录跟踪，或先打开 SFTP 选择上传目录。",
   "terminal.dragDrop.errorMessage": "处理拖放文件失败",
   "terminal.dragDrop.errorTitle": "拖放错误",

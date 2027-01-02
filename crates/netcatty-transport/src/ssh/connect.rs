@@ -652,7 +652,7 @@ impl SshClientConnection {
         if self.shell_sessions.read().len() > 1 {
             return None;
         }
-        self.probe_terminal_cwd(None).await
+        self.probe_terminal_cwd(None).await.map(|(cwd, _)| cwd)
     }
 
     // Only the sole registered shell may use discovery without a known PID.
@@ -664,6 +664,11 @@ impl SshClientConnection {
     }
 
     pub async fn terminal_cwd_for_session(&self, session: &str) -> Option<String> {
+        self.terminal_drop_target(session).await.map(|(cwd, _)| cwd)
+    }
+
+    /// Return the directory and whether the foreground login shell has no children.
+    pub async fn terminal_drop_target(&self, session: &str) -> Option<(String, bool)> {
         let pid = self.shell_probe_target(session)?;
         let cwd = self.probe_terminal_cwd(pid).await?;
         (self.shell_probe_target(session) == Some(pid)).then_some(cwd)
@@ -687,7 +692,7 @@ impl SshClientConnection {
             .unwrap_or_default()
     }
 
-    pub(super) async fn probe_terminal_cwd(&self, pid: Option<u32>) -> Option<String> {
+    async fn probe_terminal_cwd(&self, pid: Option<u32>) -> Option<(String, bool)> {
         if !self.allows_directory_probe() {
             return None;
         }
@@ -696,7 +701,7 @@ impl SshClientConnection {
             .ok()?
             .ok()?;
         let command = format!(
-            "NETCATTY_LOGIN_PID={} exec sh -c '{}'",
+            "NETCATTY_LOGIN_PID={} NETCATTY_DROP_PROBE=1 exec sh -c '{}'",
             pid.map(|n| n.to_string()).unwrap_or_default(),
             include_str!("terminal_cwd.sh").replace('\'', "'\\''")
         );
@@ -717,12 +722,14 @@ impl SshClientConnection {
                 }
             }
             let raw = std::str::from_utf8(&bytes).ok()?.strip_suffix('\n')?;
+            let direct = raw.strip_prefix("NETCATTY_DIRECT=");
+            let raw = direct.unwrap_or(raw);
             let path = match raw.strip_prefix("NETCATTY_LSOF_CWD=") {
                 Some(escaped) => decode_lsof_path(escaped)?,
                 None => raw.to_owned(),
             };
             (path.starts_with('/') && path.len() <= 8192 && !path.chars().any(char::is_control))
-                .then_some(path)
+                .then_some((path, direct.is_some()))
         })
         .await
         .ok()

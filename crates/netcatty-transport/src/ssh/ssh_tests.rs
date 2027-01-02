@@ -1913,6 +1913,20 @@ fn linux_file_descriptors_preserve_long_max_and_ignore_invalid_samples() {
 
 #[cfg(unix)]
 #[test]
+fn terminal_cwd_drop_does_not_trust_a_shell_sharing_foreground_with_ssh() {
+    let script = include_str!("terminal_cwd.sh").split_once("\nlogin=").unwrap().0;
+    // Bash with `set +m` waits for ssh in the same foreground group.
+    let probe = format!(
+        "{script}\nps() {{ echo '11 1 Ss+ bash'; echo '12 11 S+ ssh'; }}\nfind_active_shell 11 1\n\
+         ps() {{ echo '11 1 Ss+ bash'; }}\nfind_active_shell 11 1"
+    );
+    let output = std::process::Command::new("sh").args(["-c", &probe]).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"11\ndirect:11\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn terminal_cwd_busybox_requires_a_foreground_shell_on_the_login_tree() {
     let dir = tempfile::tempdir().unwrap();
     let script = include_str!("terminal_cwd.sh")
