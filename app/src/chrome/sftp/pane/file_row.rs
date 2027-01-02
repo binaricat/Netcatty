@@ -333,6 +333,7 @@ pub(super) fn render_file_row<V: 'static>(
         // Size column
         .when(column_visibility.size, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Size)
+                .debug_selector(|| format!("sftp-row-size-{p}-{full_path}"))
                 .flex()
                 .justify_end()
                 .overflow_hidden()

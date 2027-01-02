@@ -488,13 +488,12 @@ pub(super) fn render_column_header<V: 'static>(
     state: &SftpWorkspaceState,
     side: SftpPaneSide,
     tab: &SftpTabState,
-    sort_strip: bool,
+    vis: SftpColumnVisibility,
     on_action: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     let p = side.id_prefix();
     let sidebar = side == SftpPaneSide::Sidebar;
-    let vis = if sidebar { SftpColumnVisibility::default() } else { state.column_visibility };
     let pane = state.pane(side);
     let on_menu = on_action.clone();
     let on_menu_key = on_action.clone();
@@ -511,6 +510,7 @@ pub(super) fn render_column_header<V: 'static>(
         .id(SharedString::from(format!("sftp-col-header-{p}")))
         .debug_selector(move || format!("sftp-col-header-{p}"))
         .w_full()
+        .h(px(SFTP_COLUMN_HEADER_HEIGHT))
         .flex_shrink_0()
         .px(if sidebar { column_padding(side, vis.size, tab.density) } else { px(16.) })
         .bg(tokens.secondary.alpha(0.10))
@@ -518,8 +518,7 @@ pub(super) fn render_column_header<V: 'static>(
         .border_color(tokens.border.alpha(0.40))
         .flex()
         .flex_row()
-        .items_center()
-        .when(sort_strip, |el| el.flex_wrap().justify_between());
+        .items_center();
     let header = if sidebar {
         header
     } else {
@@ -541,14 +540,13 @@ pub(super) fn render_column_header<V: 'static>(
             }
         }))
     };
-    header.when(!sort_strip, |el| el.h(px(SFTP_COLUMN_HEADER_HEIGHT)))
+    header
         .child(render_sort_header_cell(
             format!("sftp-col-name-{p}"),
             SftpSortField::Name,
             SftpColumnKey::Name,
             false,
             tokens,
-            sort_strip,
             pane,
             tab,
             on_action.clone(),
@@ -561,7 +559,6 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Modified,
                 false,
                 tokens,
-                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -575,7 +572,6 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Size,
                 true,
                 tokens,
-                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -589,7 +585,6 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Type,
                 true,
                 tokens,
-                sort_strip,
                 pane,
                 tab,
                 on_action.clone(),
@@ -603,7 +598,6 @@ pub(super) fn render_column_header<V: 'static>(
                 SftpColumnKey::Owner,
                 true,
                 tokens,
-                sort_strip,
                 pane,
                 tab,
                 on_action,
@@ -619,7 +613,6 @@ pub(super) fn render_sort_header_cell<V: 'static>(
     column: SftpColumnKey,
     align_right: bool,
     tokens: &NetcattyTokens,
-    sort_strip: bool,
     pane: &SftpPaneState,
     tab: &SftpTabState,
     on_action: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
@@ -655,11 +648,7 @@ pub(super) fn render_sort_header_cell<V: 'static>(
             on_action(view, SftpAction::SortBy { side, field }, window, cx);
         }));
 
-    let cell = if sort_strip {
-        cell.h(px(28.)).flex_shrink_0().justify_center().px(px(4.))
-    } else {
-        column_track(cell.h_full(), side, tab.column_widths, column)
-    };
+    let cell = column_track(cell.h_full(), side, tab.column_widths, column);
 
     let key = match column {
         SftpColumnKey::Name => "sftp.columns.name",
@@ -669,22 +658,22 @@ pub(super) fn render_sort_header_cell<V: 'static>(
         SftpColumnKey::Owner => "sftp.columns.owner",
     };
     let label = netcatty_ui::i18n::Messages::current(cx).text(key);
-    if sort_strip {
-        // Reserve the arrow so toggling a sort never moves the next target.
-        return cell.child(label).child(arrow().when(!active, |el| el.invisible()));
-    }
     // Reserve the resize gutter inside the track. Padding the flex item itself
     // inflates its zero basis and prevents Modified from shrinking to zero.
     let trailing_arrow = active && !align_right;
+    let sidebar = side == SftpPaneSide::Sidebar;
+    let resizable = !sidebar && column != SftpColumnKey::Owner;
     let caption = div()
         .min_w_0()
         .truncate()
-        .when(column != SftpColumnKey::Owner && !trailing_arrow, |el| el.mr(px(8.)))
-        .child(label.to_uppercase());
+        .when(resizable && !trailing_arrow, |el| el.mr(px(8.)))
+        .child(if sidebar { label.to_owned() } else { label.to_uppercase() });
     cell.when(active && align_right, |el| el.child(arrow()))
         .child(caption)
-        .when(trailing_arrow, |el| el.child(arrow().mr(px(8.))))
-        .when(column != SftpColumnKey::Owner && side != SftpPaneSide::Sidebar, |cell| {
+        .when(trailing_arrow, |el| {
+            el.child(arrow().when(resizable, |arrow| arrow.mr(px(8.))))
+        })
+        .when(resizable, |cell| {
             cell.child(resize_handle(pane, tab, column, tokens.primary, resize, cx))
         })
 }
@@ -750,16 +739,21 @@ fn resize_handle<V: 'static>(
 
 /// Places a list cell on its column track. The file list uses Electron's grid tracks
 /// (`buildSftpColumnTemplate`): `minmax(min, fr)` becomes a zero-basis flex item that grows by
-/// `fr`. The terminal sidebar keeps its fixed widths.
+/// `fr`. Sidebar tracks shrink together when the preferred widths do not fit.
 pub(super) fn column_track<E: Styled>(el: E, side: SftpPaneSide, widths: ColumnWidths, column: SftpColumnKey) -> E {
     if side == SftpPaneSide::Sidebar {
-        return match column {
-            SftpColumnKey::Name => el.flex_1().min_w(px(120.0)),
-            SftpColumnKey::Modified => el.w(px(COL_MODIFIED_W)).flex_shrink_0(),
-            SftpColumnKey::Size => el.w(px(COL_SIZE_W)).flex_shrink_0(),
-            SftpColumnKey::Type => el.w(px(COL_KIND_W)).flex_shrink_0(),
-            SftpColumnKey::Owner => el.w(px(COL_OWNER_W)).flex_shrink_0(),
+        let basis = match column {
+            SftpColumnKey::Name => 120.,
+            SftpColumnKey::Modified => 122.,
+            SftpColumnKey::Size => 76.,
+            SftpColumnKey::Type => 88.,
+            SftpColumnKey::Owner => 66.,
         };
+        return el
+            .flex_basis(px(basis))
+            .flex_grow(if column == SftpColumnKey::Name { 1. } else { 0. })
+            .flex_shrink(1.)
+            .min_w_0();
     }
     el.flex_grow(column.track_fr(&widths))
         .flex_basis(px(0.0))

@@ -1,10 +1,5 @@
 use super::*;
 
-pub(super) const COL_MODIFIED_W: f32 = 122.0;
-pub(super) const COL_SIZE_W: f32 = 76.0;
-pub(super) const COL_KIND_W: f32 = 88.0;
-pub(super) const COL_OWNER_W: f32 = 66.0;
-
 pub(super) fn filter_shortcut_action(side: SftpPaneSide, key: &Keystroke, window: &mut Window, cx: &mut App) -> SftpAction {
     let quick_switch = cx.try_global::<netcatty_terminal::input::font_zoom::Bindings>()
         .is_some_and(|bindings| bindings.matching_application_actions(key).any(|id| id == "quick-switch"));
@@ -172,7 +167,9 @@ pub fn render_sftp_pane<V: 'static>(
                             })
                             // 4. Multi-column sortable header + scrollable file list / tree
                             .map(|inner| {
-                                let header = render_column_header(tokens, state, side, tab, false, on_action.clone(), cx);
+                                let header = render_column_header(
+                                    tokens, state, side, tab, state.column_visibility, on_action.clone(), cx,
+                                );
                                 if tab.view_mode == SftpViewMode::Tree {
                                     inner.child(tree_region().child(header).child(files).children(overlay))
                                 } else {
