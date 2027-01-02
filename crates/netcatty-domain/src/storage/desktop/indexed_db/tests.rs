@@ -725,6 +725,25 @@ fn installed_chat_exports_restore_and_roll_back_without_startup_reads() {
     store.commit_restored(backup).unwrap();
     drop(store);
     assert_eq!(reopen().read_chats().unwrap(), [chat]);
+
+    // Small sessions stay in the panel listing in full. Together they can
+    // exceed one record's node budget even when no message is large.
+    let store = reopen();
+    let messages: Vec<_> = (0..200).map(|i| {
+        json!({"id":i.to_string(),"role":"user","content":"hi","timestamp":i})
+    }).collect();
+    store.edit_chats_if_changed(|s| {
+        s.payload.ai_sessions = Some((0..600).map(|i| {
+            let mut row = old_chat(&format!("small-{i}"), i);
+            row["messages"] = Value::Array(messages.clone());
+            row
+        }).collect());
+        Ok(true)
+    }).unwrap();
+    assert_eq!(store.read_chats().unwrap().len(), 600);
+    let listing = store.chat_history(None).unwrap();
+    assert!(listing.unavailable.is_empty());
+    assert_eq!(listing.rows.len(), 600);
 }
 
 #[test]

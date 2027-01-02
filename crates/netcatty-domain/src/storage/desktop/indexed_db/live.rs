@@ -112,7 +112,7 @@ impl Transaction {
         let mut records = Vec::new();
         let full_history = self.name == CHATS && only.is_none() && listing.is_none();
         let mut history_nodes = MAX_HISTORY_NODES;
-        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, 500_000usize);
+        let (mut list_bytes, mut list_nodes) = (MAX_TOTAL, MAX_HISTORY_NODES);
         for (key, value) in &self.rows {
             let Some(mut tail) = key.strip_prefix(&[0, db, table, 1, 1]) else {
                 continue;
