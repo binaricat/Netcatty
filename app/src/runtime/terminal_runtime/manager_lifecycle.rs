@@ -301,6 +301,13 @@ impl TerminalSessionManager {
         }
         session.set_transport_protocol(protocol, cx);
         session.connection_address = spec.connection_address(&session.address);
+        if let TerminalLaunchSpec::Telnet(config) = spec {
+            // The vault card may still name the SSH account or a previous manual login.
+            session.address = match config.username.as_deref() {
+                Some(user) if !user.is_empty() => format!("{user}@{}", config.hostname),
+                _ => config.hostname.clone(),
+            };
+        }
         let limits = match spec {
             TerminalLaunchSpec::Ssh(config) => config.jump_chain.iter().chain(std::iter::once(config))
                 .map(|hop| (hop.connect_timeout_secs, hop.auth_timeout_secs)).collect(),
