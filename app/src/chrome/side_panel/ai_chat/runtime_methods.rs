@@ -75,6 +75,12 @@ impl LiveAiPanelRuntime {
         let entry = self.external_agent_info.iter().find(|a| {
             a["id"] == id && a["enabled"] != false && a["available"] != false
         })?;
+        if entry["commandSource"] == "manual" && self.settings_dir.as_deref().is_some_and(|root| {
+            netcatty_domain::FileVaultStore::desktop_profile_attached(root)
+                && netcatty_domain::FileVaultStore::verified_desktop_agent_version(root, entry).is_none()
+        }) {
+            return None;
+        }
         let str_field = |key: &str| {
             entry[key]
                 .as_str()

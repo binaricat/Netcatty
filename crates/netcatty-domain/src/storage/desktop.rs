@@ -139,9 +139,8 @@ pub(super) struct Desktop {
     incomplete_outside_hosts: std::sync::atomic::AtomicBool,
 }
 impl seed::Reader for Desktop {
-    fn verified_version(&self, row: &Value) -> Option<String> {
-        let probes = self.agent_probes.lock().ok()?;
-        probes.get(row["id"].as_str()?)?.version_for(row)
+    fn verified_version(&self, row: &Value) -> Result<Option<String>, DomainError> {
+        self.verified_agent_version(row)
     }
 
     fn malformed(&self) {
@@ -161,7 +160,7 @@ struct SettingsReader<'a> {
     cursor: db::Startup<'a>,
 }
 impl seed::Reader for SettingsReader<'_> {
-    fn verified_version(&self, row: &Value) -> Option<String> { self.desktop.verified_version(row) }
+    fn verified_version(&self, row: &Value) -> Result<Option<String>, DomainError> { self.desktop.verified_version(row) }
     fn malformed(&self) { self.desktop.malformed(); }
     fn recovering(&self) -> bool { true }
     fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
