@@ -274,9 +274,25 @@ impl VaultRuntime {
         let _lock=self.host_credential_lock()?;
         netcatty_domain::importers::managed_sources::bind_managed_group(&mut host, &self.snapshot.payload);
         let serial = host.protocol.as_ref().and_then(DomainProto::built_in) == Some(BuiltInHostProtocol::Serial);
+        let uses_identity = !serial && host.identity_id.as_deref().is_some_and(|id| !id.is_empty());
+        let uses_telnet_identity = host.telnet_identity_id.as_deref().is_some_and(|id| !id.is_empty());
+        // Selecting an identity discards the manual credential; it does not
+        // redirect an untouched password to the identity's username.
+        let password_edit = if uses_identity { Some(None) } else { password_edit };
+        if uses_telnet_identity {
+            host.telnet_password = None;
+            host.extras.remove("gpuiTelnetPassword");
+        }
         // Shared slots are ciphertext in the original row. An unchanged slot
         // must never enter the read/rollback transaction, even when locked.
         let previous = self.find_domain_host(&host.id).filter(|_| self.store.shares_desktop());
+        // A separate Telnet login does not follow the SSH identity's username.
+        // Without an explicit Telnet user, changing the fallback is a redirect.
+        let same_telnet_user = previous.is_some_and(|old| {
+            old.telnet_username == host.telnet_username && (old.username == host.username
+                || (uses_identity && old.identity_id != host.identity_id
+                    && host.telnet_username.as_deref().is_some_and(|user| !user.trim().is_empty())))
+        });
         if let Some(old) = previous {
             if old.protocol.is_none() && host.protocol.as_ref().is_some_and(|p| p.as_str() == "ssh") {
                 host.protocol = None;
@@ -287,8 +303,8 @@ impl VaultRuntime {
             let redirect = changed_route || old.username != host.username || old.protocol != host.protocol
                 || (old.port != host.port && !old.extras.contains_key("gpuiInvalidPort"));
             if (redirect && old.extras.contains_key("gpuiHostPassword") && password_edit.is_none())
-                || ((changed_route || old.telnet_port != host.telnet_port || old.telnet_username != host.telnet_username
-                    || old.username != host.username) && host.extras.contains_key("gpuiTelnetPassword") && host.telnet_password.is_none())
+                || ((changed_route || old.telnet_port != host.telnet_port || !same_telnet_user)
+                    && host.extras.contains_key("gpuiTelnetPassword") && host.telnet_password.is_none())
                 || (old.proxy_config != host.proxy_config && host.proxy_config.as_ref().is_some_and(|p|
                     p.extras.contains_key("gpuiHostProxyPassword") && p.password.is_none())) {
                 return Err(DomainError::Validation("Clear or re-enter the saved password before changing its destination.".into()));
@@ -301,8 +317,7 @@ impl VaultRuntime {
         });
         let keep_proxy = previous.is_some_and(|old| old.proxy_config == host.proxy_config);
         let keep_telnet = previous.is_some_and(|old| {
-            old.hostname == host.hostname && old.username == host.username
-                && old.telnet_port == host.telnet_port && old.telnet_username == host.telnet_username
+            old.hostname == host.hostname && same_telnet_user && old.telnet_port == host.telnet_port
                 && old.telnet_identity_id == host.telnet_identity_id && old.telnet_password == host.telnet_password
                 && old.extras.get("gpuiTelnetPassword") == host.extras.get("gpuiTelnetPassword")
         });
@@ -321,7 +336,9 @@ impl VaultRuntime {
         };
         host.password=None;
         if password.is_some(){host.extras.insert("gpuiHostPassword".into(),true.into());}else{host.extras.remove("gpuiHostPassword");}
-        entries.push((format!("host:password:{}",host.id),password));
+        if !(self.store.shares_desktop() && uses_identity) {
+            entries.push((format!("host:password:{}",host.id),password));
+        }
         }
         if !keep_proxy {
         let proxy_password=match host.proxy_config.as_ref(){
@@ -338,7 +355,9 @@ impl VaultRuntime {
         let telnet_password=self.host_telnet_password(&host)?.filter(|s|!s.is_empty());
         if telnet_password.is_some(){host.telnet_password=None;host.extras.insert("gpuiTelnetPassword".into(),true.into());}
         else{host.extras.remove("gpuiTelnetPassword");}
-        entries.push((format!("host:telnet-password:{}",host.id),telnet_password));
+        if !(self.store.shares_desktop() && uses_telnet_identity) {
+            entries.push((format!("host:telnet-password:{}",host.id),telnet_password));
+        }
         }
         let totp_uri = match host.totp.as_mut() {
             Some(totp) if !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(&totp.uri)) => {
@@ -378,6 +397,7 @@ impl VaultRuntime {
             let old=self.load_secret(&key)?;
             if old!=next{changes.push((key,old,next));}
         }
+        let host_id = host.id.clone();
         let write=|vault:&Self,key:&str,value:Option<&str>|match value{Some(s)=>vault.store_secret(key,s),None=>vault.delete_secret(key)};
         let mut applied=0;
         let result=(||{
@@ -389,6 +409,13 @@ impl VaultRuntime {
                 write(self,key,prev.as_deref()).map_err(|rollback|DomainError::Storage(format!("{error}; restoring a previous credential failed: {rollback}")))?;
             }
             return Err(error);
+        }
+        // Shared passwords live in the original row. Removing their markers
+        // above clears them atomically with the host, without opening them for
+        // rollback. Drop the cached slots only after that save succeeds.
+        if self.store.shares_desktop() {
+            if uses_identity { self.delete_secret(&format!("host:password:{host_id}"))?; }
+            if uses_telnet_identity { self.delete_secret(&format!("host:telnet-password:{host_id}"))?; }
         }
         Ok(())
     }

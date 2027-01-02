@@ -141,6 +141,9 @@ impl VaultRuntime {
 #[path = "vault_runtime/vault_runtime_tests.rs"]
 mod vault_runtime_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+mod host_identity_tests;
+
 #[cfg(test)]
 #[path = "vault_runtime/csv_rollback_tests.rs"]
 mod csv_rollback_tests;

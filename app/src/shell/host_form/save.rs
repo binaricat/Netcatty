@@ -3,6 +3,12 @@ use super::*;
 impl NetcattyShell {
     pub(in crate::shell) fn connection_test_host(&self, cx: &App) -> Result<Host, String> {
         let mut host = self.host_form_value(cx)?;
+        // Probe the selected identity without redirecting the saved manual slot.
+        if host.identity_id.as_deref().is_some_and(|id| !id.is_empty()) {
+            host.extras.remove("gpuiHostPassword");
+            host.password = None;
+            return Ok(host);
+        }
         if self.vault_runtime.as_ref().is_some_and(|v| v.shares_desktop())
             && self.aside_password_input.read(cx).value().is_empty()
             && host.extras.get("gpuiHostPassword").is_some_and(|v| v == true)
