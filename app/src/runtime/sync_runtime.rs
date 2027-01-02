@@ -228,6 +228,7 @@ pub struct SyncRuntime {
     checkpoint_generation: Option<uuid::Uuid>,
     pending_key_updates: BTreeMap<String,cloud_key_rotation::PendingUpdate>,
     remote_anchors: BTreeMap<String, RemoteAnchor>,
+    pub(crate) last_failed_providers: BTreeMap<String, String>,
     history: Vec<HistoryEvent>,
     state: SyncRuntimeState,
     crypto: WebCryptoCompatibleCrypto,

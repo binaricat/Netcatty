@@ -354,7 +354,17 @@ impl NetcattyShell {
                         cx.notify();
                     }
                     Ok((None, true)) => {
-                        publish_checked(&settings, version, None, progress.checked, cx);
+                        let partial_error = {
+                            let failed: Vec<String> = progress
+                                .checked
+                                .iter()
+                                .filter_map(|(id, err)| {
+                                    err.as_ref().map(|msg| format!("{id}: {msg}"))
+                                })
+                                .collect();
+                            (!failed.is_empty()).then(|| failed.join("; "))
+                        };
+                        publish_checked(&settings, version, partial_error, progress.checked, cx);
                         if progress.applied {
                             cx.set_global(VaultSyncApplied(settings.root_dir().into()));
                         }

@@ -918,3 +918,494 @@ fn pending_hashes_matches_canonical_payload_hash_for_replica_snapshot_and_detect
     let (after_extra, base_hash) = rt.pending_hashes(&vault).unwrap();
     assert_ne!(base_hash.as_deref(), Some(after_extra.as_str()));
 }
+
+struct HookedProvider {
+    inner: Arc<dyn CloudSyncService>,
+    on_pull: SyncMutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[async_trait::async_trait]
+impl CloudSyncService for HookedProvider {
+    fn provider(&self) -> netcatty_transport::types::CloudProviderKind {
+        self.inner.provider()
+    }
+    fn plugin_provider_id(&self) -> Option<&str> {
+        self.inner.plugin_provider_id()
+    }
+    fn webdav_review_id(&self) -> Option<String> {
+        self.inner.webdav_review_id()
+    }
+    async fn test_connection(
+        &self,
+    ) -> Result<ProviderAccountInfo, netcatty_transport::types::TransportError> {
+        self.inner.test_connection().await
+    }
+    async fn pull(&self) -> Result<Option<TransportSyncedFile>, netcatty_transport::types::TransportError> {
+        self.inner.pull().await
+    }
+    async fn pull_verified(
+        &self,
+    ) -> Result<Option<TransportSyncedFile>, netcatty_transport::types::TransportError> {
+        self.inner.pull_verified().await
+    }
+    async fn pull_for_write(
+        &self,
+    ) -> Result<
+        (Option<TransportSyncedFile>, Option<WebDavCondition>),
+        netcatty_transport::types::TransportError,
+    > {
+        let result = self.inner.pull_for_write().await;
+        if let Some(hook) = self.on_pull.lock().take() {
+            hook();
+        }
+        result
+    }
+    async fn push_checked(
+        &self,
+        file: &TransportSyncedFile,
+        condition: Option<&WebDavCondition>,
+    ) -> Result<String, netcatty_transport::types::TransportError> {
+        self.inner.push_checked(file, condition).await
+    }
+    async fn push(
+        &self,
+        file: &TransportSyncedFile,
+    ) -> Result<String, netcatty_transport::types::TransportError> {
+        self.inner.push(file).await
+    }
+    async fn list(
+        &self,
+    ) -> Result<
+        Vec<netcatty_transport::types::CloudSyncObjectInfo>,
+        netcatty_transport::types::TransportError,
+    > {
+        self.inner.list().await
+    }
+    async fn delete(
+        &self,
+        resource_id: &str,
+    ) -> Result<(), netcatty_transport::types::TransportError> {
+        self.inner.delete(resource_id).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_provider_sync_isolates_single_provider_storage_failure_and_preserves_fatal_errors() {
+    let dir = tempdir().unwrap();
+    let (gist_url, _gist_body) = super::super::tests::spawn_mock_gist_server().await;
+    // Bind and immediately drop a listener to get a guaranteed-refused localhost port.
+    let dead_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let healthy = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(),
+        gist_id: Some("gist-mock-1".into()),
+        filename: None,
+        api_base: Some(gist_url),
+    })
+    .unwrap();
+    let dead_dav = SyncRuntime::build_provider(&SyncProviderConfig::WebDav {
+        base_url: format!("http://127.0.0.1:{dead_port}"),
+        remote_path: "dav/vault".into(),
+        username: None,
+        password: None,
+        token: None,
+        digest: false,
+        bearer_scope: None,
+        allow_insecure: false,
+    })
+    .unwrap();
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let pass = "resilient sync key";
+    let key = rt.unlock_master_key(pass).unwrap();
+    vault
+        .replace_payload(SyncPayload {
+            custom_groups: vec!["healthy-group".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let single = vec![healthy.clone()];
+    let plan = rt
+        .prepare_migration(&single, &vault.cloud_payload().unwrap(), pass, &key)
+        .await
+        .unwrap();
+    rt.initialize_replica(&plan, &mut vault, &key).unwrap();
+
+    // Multi-provider sync with one dead WebDAV provider still succeeds on Gist and records the partial failure.
+    let mixed = vec![healthy.clone(), dead_dav.clone()];
+    let verified = rt
+        .sync_replica(&mixed, &mut vault, pass, &key)
+        .await
+        .unwrap();
+    assert_eq!(verified.len(), 1);
+    assert_eq!(verified[0].id, "github");
+    assert!(rt.last_failed_providers().contains_key("webdav"));
+    let remote = transport_to_domain_synced(&healthy.pull_verified().await.unwrap().unwrap());
+    let doc = rt.crypto.decrypt_cloud_document(&remote, pass).unwrap();
+    assert_eq!(doc["customGroups"], serde_json::json!(["healthy-group"]));
+
+    // When all providers fail with storage errors, sync must still return an error.
+    let all_dead = vec![dead_dav.clone(), dead_dav];
+    assert!(matches!(
+        rt.sync_replica(&all_dead, &mut vault, pass, &key).await,
+        Err(DomainError::Storage(_))
+    ));
+
+    // A non-storage fatal error (decryption failure) on a peer must not be silently isolated.
+    let (wrong_key_url, wrong_key_body) = super::super::tests::spawn_mock_gist_server().await;
+    let wrong_key = rt.crypto.derive_key("different-password", &[0x55u8; 32], 1_000).unwrap();
+    let wrong_file = rt
+        .crypto
+        .encrypt_cloud_document(
+            &serde_json::json!({"customGroups": []}),
+            &wrong_key,
+            EncryptMeta {
+                version: 1,
+                updated_at: stamp(),
+                device_id: "peer".into(),
+                device_name: None,
+                app_version: "2.0.0".into(),
+                sync_schema_version: Some(2),
+            },
+        )
+        .unwrap();
+    *wrong_key_body.lock() = Some(serde_json::to_string(&wrong_file).unwrap());
+    let wrong_key_dav = SyncRuntime::build_provider(&SyncProviderConfig::WebDav {
+        base_url: wrong_key_url,
+        remote_path: "dav/vault".into(),
+        username: None,
+        password: None,
+        token: None,
+        digest: false,
+        bearer_scope: None,
+        allow_insecure: false,
+    })
+    .unwrap();
+    let fatal_mix = vec![healthy.clone(), wrong_key_dav];
+    assert!(matches!(
+        rt.sync_replica(&fatal_mix, &mut vault, pass, &key).await,
+        Err(DomainError::DecryptionFailed)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_agent_chat_writes_during_sync_live_merge_without_aborting_or_losing_messages() {
+    let root = tempdir().unwrap();
+    let (url, _stored) = super::super::tests::spawn_mock_gist_server().await;
+    let service = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(),
+        gist_id: Some("gist-mock-1".into()),
+        filename: None,
+        api_base: Some(url),
+    })
+    .unwrap();
+    let providers = vec![service.clone()];
+
+    let dir_a = root.path().join("a");
+    let dir_b = root.path().join("b");
+    let mut a = SyncRuntime::new(dir_a.join("checkpoints"));
+    let mut va = VaultRuntime::open_in_dir(dir_a.clone(), true).unwrap();
+    let mut b = SyncRuntime::new(dir_b.join("checkpoints"));
+    let mut vb = VaultRuntime::open_in_dir(dir_b, true).unwrap();
+    let pass = "live agent merge";
+    let ka = a.unlock_master_key(pass).unwrap();
+    let kb = b.unlock_master_key(pass).unwrap();
+    a.include_chat_history = true;
+    b.include_chat_history = true;
+
+    let initial = SyncPayload {
+        custom_groups: vec!["base".into()],
+        ai_sessions: Some(vec![serde_json::json!({
+            "id": "chat-1",
+            "title": "Shared Agent",
+            "createdAt": 1,
+            "updatedAt": 10,
+            "scope": {"type": "global"},
+            "agentId": "catty",
+            "messages": [{
+                "id": "m1",
+                "role": "user",
+                "timestamp": 10,
+                "content": "hello",
+                "attachments": [{
+                    "filename": "secret.txt",
+                    "mediaType": "text/plain",
+                    "base64Data": "c2VjcmV0",
+                    "filePath": "/local/secret.txt"
+                }]
+            }]
+        })]),
+        ..Default::default()
+    };
+    va.replace_payload(initial).unwrap();
+    let plan_a = a
+        .prepare_migration(&providers, &va.cloud_payload().unwrap(), pass, &ka)
+        .await
+        .unwrap();
+    a.initialize_replica(&plan_a, &mut va, &ka).unwrap();
+    a.sync_replica(&providers, &mut va, pass, &ka)
+        .await
+        .unwrap();
+
+    // Device B adopts and pushes a remote vault edit + remote AI message on chat-1.
+    let plan_b = b
+        .prepare_migration(&providers, &vb.cloud_payload().unwrap(), pass, &kb)
+        .await
+        .unwrap();
+    b.initialize_replica(&plan_b, &mut vb, &kb).unwrap();
+    b.sync_replica(&providers, &mut vb, pass, &kb)
+        .await
+        .unwrap();
+    let mut b_edit = vb.cloud_payload().unwrap();
+    b_edit.custom_groups.push("from-remote".into());
+    b_edit.ai_sessions.as_mut().unwrap()[0]["updatedAt"] = serde_json::json!(20);
+    b_edit.ai_sessions.as_mut().unwrap()[0]["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "m-remote",
+            "role": "assistant",
+            "timestamp": 20,
+            "content": "reply from device B"
+        }));
+    vb.replace_payload(b_edit).unwrap();
+    b.sync_replica(&providers, &mut vb, pass, &kb)
+        .await
+        .unwrap();
+
+    // Device A also has a local vault edit so this round exercises both the pre-upload
+    // live-append check AND the post-upload live-chat 3-way merge on local commit.
+    let mut a_local_edit = va.cloud_payload().unwrap();
+    a_local_edit.custom_groups.push("from-device-a".into());
+    va.replace_payload(a_local_edit).unwrap();
+
+    // Simulate an active Agent on device A writing a new message + new session mid-sync.
+    let dir_a_for_hook = dir_a.clone();
+    let hooked: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
+        inner: service.clone(),
+        on_pull: SyncMutex::new(Some(Box::new(move || {
+            let mut writer = VaultRuntime::open_in_dir(dir_a_for_hook, true).unwrap();
+            let mut live = writer.cloud_payload().unwrap();
+            let sessions = live.ai_sessions.as_mut().unwrap();
+            sessions[0]["updatedAt"] = serde_json::json!(30);
+            sessions[0]["messages"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": "m-live",
+                    "role": "assistant",
+                    "timestamp": 30,
+                    "content": "streaming response on device A"
+                }));
+            sessions.push(serde_json::json!({
+                "id": "chat-live",
+                "title": "New Live Agent",
+                "createdAt": 31,
+                "updatedAt": 31,
+                "scope": {"type": "global"},
+                "agentId": "catty",
+                "messages": [{
+                    "id": "m-new-1",
+                    "role": "user",
+                    "timestamp": 31,
+                    "content": "fresh prompt"
+                }]
+            }));
+            writer.replace_payload(live).unwrap();
+        }))),
+    });
+    let hooked_providers = vec![hooked];
+
+    // Sync on device A must succeed instead of aborting on active Agent writes.
+    let verified = a
+        .sync_replica(&hooked_providers, &mut va, pass, &ka)
+        .await
+        .unwrap();
+    assert_eq!(verified.len(), 1);
+    assert!(verified[0].local_applied);
+
+    // Device A's disk must contain remote edits, remote chat message, live Agent message,
+    // new live session, AND preserved local attachment bytes/path.
+    let after = va.reopen().unwrap().cloud_payload().unwrap();
+    assert!(after.custom_groups.contains(&"from-device-a".into()));
+    assert!(after.custom_groups.contains(&"from-remote".into()));
+    let sessions = after.ai_sessions.as_ref().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let chat1 = sessions.iter().find(|s| s["id"] == "chat-1").unwrap();
+    let msg_ids: Vec<&str> = chat1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(msg_ids.contains(&"m1"));
+    assert!(msg_ids.contains(&"m-remote"));
+    assert!(msg_ids.contains(&"m-live"));
+    let att = &chat1["messages"][0]["attachments"][0];
+    assert_eq!(att["base64Data"], "c2VjcmV0");
+    assert_eq!(att["filePath"], "/local/secret.txt");
+    assert!(sessions.iter().any(|s| s["id"] == "chat-live"));
+
+    // Pending hashes must immediately show the newly appended live Agent messages need upload.
+    let (current_hash, base_hash) = a.pending_hashes(&va).unwrap();
+    assert_ne!(base_hash.as_deref(), Some(current_hash.as_str()));
+
+    // Follow-up sync uploads the live Agent messages cleanly and converges hashes.
+    a.sync_replica(&providers, &mut va, pass, &ka)
+        .await
+        .unwrap();
+    let (current_hash, base_hash) = a.pending_hashes(&va).unwrap();
+    assert_eq!(base_hash.as_deref(), Some(current_hash.as_str()));
+    b.sync_replica(&providers, &mut vb, pass, &kb)
+        .await
+        .unwrap();
+    let b_sessions = vb.cloud_payload().unwrap().ai_sessions.unwrap();
+    assert_eq!(b_sessions.len(), 2);
+    let b_chat1 = b_sessions.iter().find(|s| s["id"] == "chat-1").unwrap();
+    assert!(b_chat1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == "m-live"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_chat_deletion_or_non_chat_vault_edit_still_blocks_sync() {
+    let dir = tempdir().unwrap();
+    let (url, _stored) = super::super::tests::spawn_mock_gist_server().await;
+    let service = SyncRuntime::build_provider(&SyncProviderConfig::GithubGist {
+        token: "fixture".into(),
+        gist_id: Some("gist-mock-1".into()),
+        filename: None,
+        api_base: Some(url),
+    })
+    .unwrap();
+    let providers = vec![service.clone()];
+    let mut rt = SyncRuntime::new(dir.path().join("checkpoints"));
+    let mut vault = VaultRuntime::open_in_dir(dir.path().into(), true).unwrap();
+    let pass = "concurrent safety";
+    let key = rt.unlock_master_key(pass).unwrap();
+    rt.include_chat_history = true;
+
+    let mut seed = chat_fixture(2);
+    seed.custom_groups.push("initial".into());
+    vault.replace_payload(seed).unwrap();
+    let plan = rt
+        .prepare_migration(&providers, &vault.cloud_payload().unwrap(), pass, &key)
+        .await
+        .unwrap();
+    rt.initialize_replica(&plan, &mut vault, &key).unwrap();
+    rt.sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
+
+    // Case 1: deleting a chat session mid-sync must still block upload so stale data is not pushed.
+    let mut local_edit = vault.cloud_payload().unwrap();
+    local_edit.custom_groups.push("trigger-push".into());
+    vault.replace_payload(local_edit).unwrap();
+    let root_for_delete = dir.path().to_path_buf();
+    let hooked_delete: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
+        inner: service.clone(),
+        on_pull: SyncMutex::new(Some(Box::new(move || {
+            crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(root_for_delete)
+                .remove_chats(&["session-0".into()])
+                .unwrap();
+        }))),
+    });
+    assert!(matches!(
+        rt.sync_replica(&vec![hooked_delete], &mut vault, pass, &key)
+            .await,
+        Err(DomainError::SyncBlocked(_))
+    ));
+
+    // Case 2: deleting a chat session mid-sync during a pure download-only round (no local upload)
+    // must also block at local commit so the remote edit cannot resurrect the deleted chat.
+    // First converge rt cleanly so rt has zero local edits before the peer pushes an update.
+    rt.sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
+    let dir_remote = tempdir().unwrap();
+    let mut peer = SyncRuntime::new(dir_remote.path().join("checkpoints"));
+    let mut peer_vault = VaultRuntime::open_in_dir(dir_remote.path().into(), true).unwrap();
+    let peer_key = peer.unlock_master_key(pass).unwrap();
+    peer.include_chat_history = true;
+    let peer_plan = peer
+        .prepare_migration(&providers, &peer_vault.cloud_payload().unwrap(), pass, &peer_key)
+        .await
+        .unwrap();
+    peer.initialize_replica(&peer_plan, &mut peer_vault, &peer_key)
+        .unwrap();
+    peer.sync_replica(&providers, &mut peer_vault, pass, &peer_key)
+        .await
+        .unwrap();
+    let mut remote_chat_edit = peer_vault.cloud_payload().unwrap();
+    let target_session = remote_chat_edit
+        .ai_sessions
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == "session-1")
+        .unwrap();
+    target_session["updatedAt"] = serde_json::json!(99);
+    target_session["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "m-remote-edit",
+            "role": "assistant",
+            "timestamp": 99,
+            "content": "remote reply to deleted chat"
+        }));
+    peer_vault.replace_payload(remote_chat_edit).unwrap();
+    peer.sync_replica(&providers, &mut peer_vault, pass, &peer_key)
+        .await
+        .unwrap();
+
+    let root_for_dl_delete = dir.path().to_path_buf();
+    let hooked_dl_delete: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
+        inner: service.clone(),
+        on_pull: SyncMutex::new(Some(Box::new(move || {
+            crate::runtime::vault_runtime::chat_sessions::ChatSessionStore::new(root_for_dl_delete)
+                .remove_chats(&["session-1".into()])
+                .unwrap();
+        }))),
+    });
+    assert!(matches!(
+        rt.sync_replica(&vec![hooked_dl_delete], &mut vault, pass, &key)
+            .await,
+        Err(DomainError::SyncBlocked(_))
+    ));
+    let after_blocked_dl = vault.reopen().unwrap().cloud_payload().unwrap();
+    assert!(
+        !after_blocked_dl
+            .ai_sessions
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "session-1"),
+        "deleted session-1 must not be resurrected by a blocked download-only round"
+    );
+
+    // Case 3: a concurrent non-chat vault edit mid-sync must still block local commit.
+    // Re-converge cleanly so Case 3 isolates the non-chat vault change check.
+    rt.sync_replica(&providers, &mut vault, pass, &key)
+        .await
+        .unwrap();
+    let root_for_vault = dir.path().to_path_buf();
+    let hooked_vault: Arc<dyn CloudSyncService> = Arc::new(HookedProvider {
+        inner: service,
+        on_pull: SyncMutex::new(Some(Box::new(move || {
+            let mut writer = VaultRuntime::open_in_dir(root_for_vault, true).unwrap();
+            let mut edited = writer.cloud_payload().unwrap();
+            edited.custom_groups.push("concurrent-vault-edit".into());
+            writer.replace_payload(edited).unwrap();
+        }))),
+    });
+    assert!(matches!(
+        rt.sync_replica(&vec![hooked_vault], &mut vault, pass, &key)
+            .await,
+        Err(DomainError::SyncBlocked(_))
+    ));
+}

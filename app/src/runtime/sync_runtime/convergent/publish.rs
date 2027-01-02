@@ -26,6 +26,7 @@ impl SyncRuntime {
             mutations::apply_mutations, state::merge_convergent_sync_states,
         };
         stop::checkpoint()?;
+        self.last_failed_providers.clear();
         if self.replica_paused || self.gist_restore_pending {
             return Err(blocked(REPLICA_PAUSED));
         }
@@ -67,18 +68,94 @@ impl SyncRuntime {
             apply_mutations(&replica, &self.state.device_id, &edits, stamp()).map_err(blocked)?;
         let mut canonical = local_state.clone();
         let mut resources = BTreeMap::new();
+        let can_isolate = providers.len() > 1;
+        let mut active_indices: Vec<usize> = (0..providers.len()).collect();
+        let mut first_storage_error: Option<DomainError> = None;
+
         for round in 0..3 {
-            let mut copies = Vec::new();
-            for provider in providers {
-                stop::checkpoint()?;
-                self.finish_remote_key_update(provider.as_ref()).await?;
-                let id = provider_key(provider.as_ref());
-                let (copy, _) = self
-                    .read_cloud_copy(provider.as_ref(), password, &records)
-                    .await
-                    .inspect_err(|error| self.record_merge_failure(id, error))?;
-                copies.push((id.to_owned(), copy));
+            stop::checkpoint()?;
+            // Complete any pending remote key rotations before pulling.
+            let mut key_update_survivors = Vec::with_capacity(active_indices.len());
+            for idx in active_indices.iter().copied() {
+                let id = provider_key(providers[idx].as_ref()).to_owned();
+                if self.pending_key_updates.contains_key(&id) {
+                    stop::checkpoint()?;
+                    match self.finish_remote_key_update(providers[idx].as_ref()).await {
+                        Ok(()) => key_update_survivors.push(idx),
+                        Err(error) => {
+                            self.record_merge_failure(&id, &error);
+                            if can_isolate && matches!(error, DomainError::Storage(_)) {
+                                self.last_failed_providers.insert(id, error.to_string());
+                                if first_storage_error.is_none() {
+                                    first_storage_error = Some(error);
+                                }
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                } else {
+                    key_update_survivors.push(idx);
+                }
             }
+            active_indices = key_update_survivors;
+            if !providers.is_empty() && active_indices.is_empty() {
+                return Err(first_storage_error
+                    .unwrap_or_else(|| storage("All cloud providers failed during sync.")));
+            }
+
+            // Pull all active providers concurrently.
+            let pull_results = {
+                let this: &SyncRuntime = &*self;
+                let records_ref = &records;
+                futures::future::join_all(active_indices.iter().map(|&idx| {
+                    let provider = providers[idx].as_ref();
+                    let id = provider_key(provider).to_owned();
+                    async move {
+                        let res = this.read_cloud_copy(provider, password, records_ref).await;
+                        (idx, id, res)
+                    }
+                }))
+                .await
+            };
+
+            let mut round_entries: Vec<(usize, String, Option<CloudCopy>)> =
+                Vec::with_capacity(pull_results.len());
+            let mut next_active = Vec::with_capacity(pull_results.len());
+            for (idx, id, res) in pull_results {
+                match res {
+                    Ok((copy, _)) => {
+                        next_active.push(idx);
+                        round_entries.push((idx, id, copy));
+                    }
+                    Err(error) => {
+                        self.record_merge_failure(&id, &error);
+                        if can_isolate && matches!(error, DomainError::Storage(_)) {
+                            self.last_failed_providers.insert(id, error.to_string());
+                            if first_storage_error.is_none() {
+                                first_storage_error = Some(error);
+                            }
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            active_indices = next_active;
+            if !providers.is_empty() && active_indices.is_empty() {
+                return Err(first_storage_error
+                    .unwrap_or_else(|| storage("All cloud providers failed during sync.")));
+            }
+
+            let copies: Vec<(String, Option<CloudCopy>)> = round_entries
+                .iter()
+                .map(|(_, id, copy)| (id.clone(), copy.clone()))
+                .collect();
+            let active_providers: Providers = active_indices
+                .iter()
+                .map(|&idx| providers[idx].clone())
+                .collect();
+
             let mut remote_states = copies
                 .iter()
                 .filter_map(|(_, c)| c.as_ref().map(|c| &c.state));
@@ -117,8 +194,14 @@ impl SyncRuntime {
                 self.merge_document(&canonical, &local, &copies, &records, strategy)?;
             let mut findings = vault_finding.clone().into_iter().chain(chat_finding);
             if let Some(finding) = findings.next() {
-                let review =
-                    ReplicaReview::new(finding, strategy, &local, &records, &copies, providers)?;
+                let review = ReplicaReview::new(
+                    finding,
+                    strategy,
+                    &local,
+                    &records,
+                    &copies,
+                    &active_providers,
+                )?;
                 self.check_review(review, findings.next(), approval.as_ref())?;
             } else if approval.is_some() {
                 self.replica_review = None;
@@ -138,82 +221,238 @@ impl SyncRuntime {
                 // stable persisted baseline does not need to be rewritten.
                 self.persist_replica_if_changed(&records, key, store_changed)?;
             }
+
+            let same_copy = |copy: &CloudCopy,
+                             state: &ConvergentSyncStateV2,
+                             doc: &Value| {
+                copy.modern
+                    && &copy.state == state
+                    && legacy::same_cloud_content(&copy.document, doc)
+                    && copy.document.get("pluginSidecars").is_some()
+                        == doc.get("pluginSidecars").is_some()
+            };
+
             let mut verified = Vec::new();
-            let mut complete = true;
-            for (provider, (id, prior)) in providers.iter().zip(&copies) {
-                let same = |copy: &CloudCopy| {
-                    copy.modern
-                        && copy.state == canonical
-                        && legacy::same_cloud_content(&copy.document, &outgoing)
-                        && copy.document.get("pluginSidecars").is_some()
-                            == outgoing.get("pluginSidecars").is_some()
-                };
-                if let Some(existing) = prior.as_ref().filter(|copy| same(copy)) {
-                    verified.push((id.clone(), existing.clone()));
-                    continue;
-                }
-                // A provider can change between collecting this round and uploading to it.
-                let (current, condition) = self
-                    .read_cloud_copy(provider.as_ref(), password, &records)
-                    .await
-                    .inspect_err(|error| self.record_merge_failure(id, error))?;
-                if current.as_ref().map(|c| (&c.document, c.version))
-                    != prior.as_ref().map(|c| (&c.document, c.version))
-                {
-                    if let Some(c) = current {
-                        canonical =
-                            merge_convergent_sync_states(&canonical, &c.state).map_err(blocked)?;
-                    }
-                    complete = false;
-                    break;
-                }
-                let version = prior
+            let mut pending_publish: Vec<(usize, String, Option<CloudCopy>)> = Vec::new();
+            for (idx, id, prior) in round_entries {
+                if let Some(existing) = prior
                     .as_ref()
-                    .map_or(self.state.local_version, |s| s.version)
-                    .checked_add(1)
-                    .ok_or_else(|| blocked("Cloud revision exhausted"))?;
-                let wire = self.crypto.encrypt_cloud_document(
-                    &outgoing,
-                    key,
-                    EncryptMeta {
-                        version,
-                        updated_at: stamp(),
-                        device_id: self.state.device_id.clone(),
-                        device_name: Some(self.state.device_name.clone()),
-                        app_version: self.state.app_version.clone(),
-                        sync_schema_version: Some(2),
-                    },
-                )?;
-                // Once any mirror is published, finish the entire verified
-                // replica batch, including verification and local commit.
-                self.check_chat_snapshot(&before)?;
-                stop::begin_commit()?;
-                let resource = self
-                    .push_checked(
-                        provider.as_ref(),
-                        &domain_to_transport_synced(&wire),
-                        condition.as_ref(),
-                        None,
-                    )
-                    .await
-                    .map_err(storage)
-                    .inspect_err(|error| self.record_merge_failure(id, error))?;
-                resources.insert(id.clone(), resource);
-                let (Some(copy), _) = self
-                    .read_cloud_copy(provider.as_ref(), password, &records)
-                    .await
-                    .inspect_err(|error| self.record_merge_failure(id, error))?
-                else {
-                    complete = false;
-                    break;
-                };
-                if !same(&copy) {
-                    canonical =
-                        merge_convergent_sync_states(&canonical, &copy.state).map_err(blocked)?;
-                    complete = false;
-                    break;
+                    .filter(|copy| same_copy(copy, &canonical, &outgoing))
+                {
+                    verified.push((id, existing.clone()));
+                } else {
+                    pending_publish.push((idx, id, prior));
                 }
-                verified.push((id.clone(), copy));
+            }
+
+            let mut complete = true;
+            if !pending_publish.is_empty() {
+                // Step 1: Re-read all providers that need an upload concurrently to detect
+                // concurrent writes from peers before committing.
+                let reread_results = {
+                    let this: &SyncRuntime = &*self;
+                    let records_ref = &records;
+                    futures::future::join_all(pending_publish.iter().map(|(idx, id, _)| {
+                        let provider = providers[*idx].as_ref();
+                        let id = id.clone();
+                        let idx = *idx;
+                        async move {
+                            let res = this.read_cloud_copy(provider, password, records_ref).await;
+                            (idx, id, res)
+                        }
+                    }))
+                    .await
+                };
+
+                let mut ready_to_push: Vec<(usize, String, Option<CloudCopy>, Option<WebDavCondition>)> =
+                    Vec::new();
+                for ((idx, id, res), (_, _, prior)) in
+                    reread_results.into_iter().zip(pending_publish.into_iter())
+                {
+                    match res {
+                        Ok((current, condition)) => {
+                            if current.as_ref().map(|c| (&c.document, c.version))
+                                != prior.as_ref().map(|c| (&c.document, c.version))
+                            {
+                                if let Some(c) = current {
+                                    canonical = merge_convergent_sync_states(&canonical, &c.state)
+                                        .map_err(blocked)?;
+                                }
+                                complete = false;
+                            } else {
+                                ready_to_push.push((idx, id, prior, condition));
+                            }
+                        }
+                        Err(error) => {
+                            self.record_merge_failure(&id, &error);
+                            if can_isolate && matches!(error, DomainError::Storage(_)) {
+                                self.last_failed_providers.insert(id, error.to_string());
+                                if first_storage_error.is_none() {
+                                    first_storage_error = Some(error);
+                                }
+                                active_indices.retain(|&i| i != idx);
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+                if !providers.is_empty() && active_indices.is_empty() {
+                    return Err(first_storage_error
+                        .unwrap_or_else(|| storage("All cloud providers failed during sync.")));
+                }
+
+                if complete && !ready_to_push.is_empty() {
+                    // Encrypt each provider payload up front (preserving per-provider version).
+                    let mut prepared_pushes = Vec::with_capacity(ready_to_push.len());
+                    for (idx, id, prior, condition) in ready_to_push {
+                        let version = prior
+                            .as_ref()
+                            .map_or(self.state.local_version, |s| s.version)
+                            .checked_add(1)
+                            .ok_or_else(|| blocked("Cloud revision exhausted"))?;
+                        let wire = self.crypto.encrypt_cloud_document(
+                            &outgoing,
+                            key,
+                            EncryptMeta {
+                                version,
+                                updated_at: stamp(),
+                                device_id: self.state.device_id.clone(),
+                                device_name: Some(self.state.device_name.clone()),
+                                app_version: self.state.app_version.clone(),
+                                sync_schema_version: Some(2),
+                            },
+                        )?;
+                        prepared_pushes.push((
+                            idx,
+                            id,
+                            domain_to_transport_synced(&wire),
+                            condition,
+                        ));
+                    }
+
+                    // Under normal merge strategies allow concurrent live Agent appends
+                    // without aborting sync; keep strict snapshot checks for PreferCloud
+                    // or explicit shrink-review confirmations.
+                    let strict_chat_guard =
+                        strategy == CloudSyncStrategy::PreferCloud || approval.is_some();
+                    if strict_chat_guard {
+                        self.check_chat_snapshot(&before)?;
+                    } else {
+                        self.check_chat_snapshot_allows_live_append(&before)?;
+                    }
+                    stop::begin_commit()?;
+
+                    // Step 2: Push all ready providers concurrently under a single publication guard.
+                    let push_results = {
+                        let _publication = self.publication_guard()?;
+                        let this: &SyncRuntime = &*self;
+                        futures::future::join_all(prepared_pushes.iter().map(
+                            |(idx, id, wire, condition)| {
+                                let provider = providers[*idx].as_ref();
+                                let id = id.clone();
+                                let idx = *idx;
+                                async move {
+                                    let (res, review_update) = this
+                                        .push_checked_under_guard(
+                                            provider,
+                                            wire,
+                                            condition.as_ref(),
+                                            None,
+                                        )
+                                        .await;
+                                    (idx, id, res, review_update)
+                                }
+                            },
+                        ))
+                        .await
+                    };
+
+                    let mut pushed = Vec::with_capacity(push_results.len());
+                    for (idx, id, res, review_update) in push_results {
+                        if let Some(required) = review_update {
+                            self.schedule.webdav_review_required = required;
+                        }
+                        match res {
+                            Ok(resource) => {
+                                resources.insert(id.clone(), resource);
+                                pushed.push((idx, id));
+                            }
+                            Err(transport_err) => {
+                                let error = storage(transport_err);
+                                self.record_merge_failure(&id, &error);
+                                if can_isolate {
+                                    self.last_failed_providers.insert(id, error.to_string());
+                                    if first_storage_error.is_none() {
+                                        first_storage_error = Some(error);
+                                    }
+                                    active_indices.retain(|&i| i != idx);
+                                } else {
+                                    return Err(error);
+                                }
+                            }
+                        }
+                    }
+                    if !providers.is_empty() && active_indices.is_empty() {
+                        return Err(first_storage_error.unwrap_or_else(|| {
+                            storage("All cloud providers failed during upload.")
+                        }));
+                    }
+
+                    // Step 3: Verify all newly pushed providers concurrently.
+                    if !pushed.is_empty() {
+                        let verify_results = {
+                            let this: &SyncRuntime = &*self;
+                            let records_ref = &records;
+                            futures::future::join_all(pushed.iter().map(|(idx, id)| {
+                                let provider = providers[*idx].as_ref();
+                                let id = id.clone();
+                                let idx = *idx;
+                                async move {
+                                    let res =
+                                        this.read_cloud_copy(provider, password, records_ref).await;
+                                    (idx, id, res)
+                                }
+                            }))
+                            .await
+                        };
+
+                        for (idx, id, res) in verify_results {
+                            match res {
+                                Ok((Some(copy), _)) => {
+                                    if same_copy(&copy, &canonical, &outgoing) {
+                                        verified.push((id, copy));
+                                    } else {
+                                        canonical =
+                                            merge_convergent_sync_states(&canonical, &copy.state)
+                                                .map_err(blocked)?;
+                                        complete = false;
+                                    }
+                                }
+                                Ok((None, _)) => {
+                                    complete = false;
+                                }
+                                Err(error) => {
+                                    self.record_merge_failure(&id, &error);
+                                    if can_isolate && matches!(error, DomainError::Storage(_)) {
+                                        self.last_failed_providers.insert(id, error.to_string());
+                                        if first_storage_error.is_none() {
+                                            first_storage_error = Some(error);
+                                        }
+                                        active_indices.retain(|&i| i != idx);
+                                    } else {
+                                        return Err(error);
+                                    }
+                                }
+                            }
+                        }
+                        if !providers.is_empty() && active_indices.is_empty() {
+                            return Err(first_storage_error.unwrap_or_else(|| {
+                                storage("All cloud providers failed during verification.")
+                            }));
+                        }
+                    }
+                }
             }
             if !complete {
                 continue;
@@ -221,11 +460,23 @@ impl SyncRuntime {
             stop::begin_commit()?;
             let latest = vault.cloud_payload_with_chats(self.include_chat_history)?;
             let latest_local = self.migration_local(&latest)?;
-            if !legacy::same_cloud_content(&latest_local, &local) {
+            let local_non_chat = Self::without_chat_fields(&local);
+            let strict_local_check =
+                strategy == CloudSyncStrategy::PreferCloud || approval.is_some();
+            let live_chats_diverged = if legacy::same_cloud_content(&latest_local, &local) {
+                false
+            } else if !strict_local_check
+                && legacy::same_cloud_content(&Self::without_chat_fields(&latest_local), &local_non_chat)
+            {
+                if self.include_chat_history {
+                    Self::check_chat_snapshot_allows_live_append_against(&before, &latest)?;
+                }
+                true
+            } else {
                 return Err(blocked(
                     "Local data changed during sync. Retry to include the newer edits.",
                 ));
-            }
+            };
             // The complete cloud document keeps merged chats for opted-in peers.
             // Compare only the fields this device participates in before deciding
             // whether we need a protective checkpoint and a local vault write.
@@ -238,15 +489,39 @@ impl SyncRuntime {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             );
-            let latest_local = self.observed_hosts(latest_local, &outgoing_local)?;
-            let local_applied = !legacy::same_cloud_content(&latest_local, &outgoing_local);
-            let snapshot = if local_applied {
-                self.apply_replica_payload(vault, &latest, &outgoing, key)?;
+            let starting_local = self.observed_hosts(local.clone(), &outgoing_local)?;
+            let local_applied = !legacy::same_cloud_content(&starting_local, &outgoing_local);
+            let mut snapshot = if local_applied {
+                if live_chats_diverged {
+                    self.apply_replica_payload_merging_live_chats(
+                        vault,
+                        &before,
+                        &local_non_chat,
+                        &latest,
+                        &outgoing,
+                        key,
+                        is_preserve_deletions_strategy(strategy),
+                    )?;
+                } else {
+                    self.apply_replica_payload(vault, &latest, &outgoing, key)?;
+                }
                 let applied = vault.cloud_payload_with_chats(self.include_chat_history)?;
                 self.observed_hosts(self.migration_local(&applied)?, &outgoing_local)?
             } else {
-                latest_local
+                starting_local
             };
+            // When concurrent Agent writes were live-merged during commit, record the
+            // actually-published chat snapshot in `records.local_snapshot` so
+            // `pending_hashes()` sees the newer local messages and uploads them next cycle.
+            if live_chats_diverged && self.include_chat_history {
+                if let Some(obj) = snapshot.as_object_mut() {
+                    if let Some(published_chats) = outgoing_local.get("aiSessions") {
+                        obj.insert("aiSessions".into(), published_chats.clone());
+                    } else {
+                        obj.remove("aiSessions");
+                    }
+                }
+            }
             let mut store_changed = records.replica.as_ref() != Some(&canonical)
                 || records.local_snapshot.as_ref() != Some(&snapshot);
             records.replica = Some(canonical);

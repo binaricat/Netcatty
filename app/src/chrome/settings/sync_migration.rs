@@ -306,7 +306,8 @@ impl SettingsWindowView {
             let paused = manual && !rt.gist_restore_pending
                 && matches!(&status, Ok((true, false, _)))
                 && matches!(&result, Err(DomainError::SyncBlocked(reason)) if reason == REPLICA_PAUSED);
-            (result, status, paused)
+            let failed_providers = rt.last_failed_providers().clone();
+            (result, status, paused, failed_providers)
         });
         cx.spawn(async move |_, cx| {
             let result = job.await;
@@ -318,7 +319,7 @@ impl SettingsWindowView {
                 for (i,p) in view.state.sync_providers.iter_mut().enumerate() {
                     if only.is_none_or(|index| i == index) { p.busy = false; }
                 }
-                if let Ok((_, Ok((initialized, enabled, conflicts)), _)) = &result {
+                if let Ok((_, Ok((initialized, enabled, conflicts)), _, _)) = &result {
                     // Publication may fail after local initialization. Never offer
                     // the old migration plan against an initialized replica.
                     if *initialized {
@@ -328,11 +329,15 @@ impl SettingsWindowView {
                     view.state.sync_convergent_enabled = *enabled;
                     view.migration.conflicts = conflicts.clone();
                 }
-                let stopped = matches!(&result, Ok((Err(DomainError::SyncStopped), _, _)));
-                let paused = matches!(&result, Ok((_, _, true)));
+                let stopped = matches!(&result, Ok((Err(DomainError::SyncStopped), _, _, _)));
+                let paused = matches!(&result, Ok((_, _, true, _)));
+                let failed_providers = match &result {
+                    Ok((_, _, _, failed)) => failed.clone(),
+                    Err(_) => std::collections::BTreeMap::new(),
+                };
                 let result = result
                     .map_err(|e| e.to_string())
-                    .and_then(|(r, status, _)| status.and(r).map_err(|e| e.to_string()));
+                    .and_then(|(r, status, _, _)| status.and(r).map_err(|e| e.to_string()));
                 match result {
                     Ok((prepared, verified)) => {
                         view.migration.prepared = prepared.map(std::sync::Arc::new);
@@ -358,6 +363,22 @@ impl SettingsWindowView {
                                 }
                                 view.remember_checked_provider(index, Some(done.version), saved);
                             }
+                        }
+                        if !failed_providers.is_empty() {
+                            for (provider_key, err) in &failed_providers {
+                                let ui_id = provider_ui_id(provider_key);
+                                if let Some(p) =
+                                    view.state.sync_providers.iter_mut().find(|p| p.id == ui_id)
+                                {
+                                    p.last_error = Some(err.clone());
+                                }
+                            }
+                            let summary = failed_providers
+                                .iter()
+                                .map(|(id, err)| format!("{id}: {err}"))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            view.migration.error = Some(summary);
                         }
                         if requested {
                             view.state.sync_last_status = crate::chrome::i18n::Messages::current(cx).text("sync.stopped").into();
