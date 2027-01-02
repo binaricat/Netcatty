@@ -168,7 +168,7 @@ pub fn display_sender(
                             .ok_or(PRIVACY_ERROR)?
                             .to_owned();
                     }
-                    Done => {
+                    Done | NativeReplyStarted => {
                         for (id, text) in filter.flush(None).await? {
                             let part = if id == "text" {
                                 TextDelta(text)

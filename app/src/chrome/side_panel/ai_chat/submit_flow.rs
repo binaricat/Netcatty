@@ -428,8 +428,9 @@ pub(super) fn submit_prompt_or_command(
                                 url, token,
                             )
                         });
-                        netcatty_transport::external_agent::run_configured_claude_turn(
-                            netcatty_transport::external_agent::ClaudeRequest {
+                        use netcatty_transport::external_agent::{run_steerable_claude_turn, ClaudeRequest};
+                        run_steerable_claude_turn(
+                            ClaudeRequest {
                                 command: &launch.command,
                                 cwd: &cwd,
                                 prompt: &prompt_owned,
@@ -442,7 +443,7 @@ pub(super) fn submit_prompt_or_command(
                             },
                             &claude_options,
                             &cancel,
-                            Some(&tx),
+                            &tx,
                             Some(&save_thread),
                         )
                         .await
