@@ -1,11 +1,12 @@
 use super::*;
 #[path = "connection_overlay.rs"]
 mod connection_overlay;
+#[cfg(all(test, feature = "ui-tests"))]
+mod sidebar_columns_tests;
 
 pub(crate) fn render_sidebar_browser<V: 'static>(
     tokens: &NetcattyTokens,
     state: &SftpWorkspaceState,
-    width: f32,
     editor_label: &str,
     allow_terminal_paths: bool,
     act: impl Fn(&mut V, SftpAction, &mut Window, &mut Context<V>) + Clone + 'static,
@@ -24,15 +25,8 @@ pub(crate) fn render_sidebar_browser<V: 'static>(
         )
     });
     let path_editor = render_path_row(tokens, state, side, tab, act.clone(), cx).into_any_element();
-    // Keep a usable name track plus the row insets and the pane border.
-    let narrow = width < 120. + COL_MODIFIED_W + COL_SIZE_W + COL_KIND_W + COL_OWNER_W + 34.;
-    let columns = SftpColumnVisibility {
-        modified: !narrow,
-        file_type: !narrow,
-        owner: !narrow,
-        ..Default::default()
-    };
-    let header = render_column_header(tokens, state, side, tab, narrow, act.clone(), cx);
+    let columns = SftpColumnVisibility::default();
+    let header = render_column_header(tokens, state, side, tab, columns, act.clone(), cx);
     let (files, overlay) = render_file_body(tokens, state, side, tab, columns, act.clone(), cx);
     Some((
         path_editor,
