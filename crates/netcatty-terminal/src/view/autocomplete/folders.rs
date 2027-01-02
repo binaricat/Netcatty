@@ -273,6 +273,7 @@ impl TerminalView {
             let mut panel = div()
                 .id(("completion-folder", level))
                 .debug_selector(move || format!("terminal-completion-folder-{level}"))
+                .cursor_pointer()
                 .w(px(w))
                 .h(px(h))
                 .flex_shrink_0()

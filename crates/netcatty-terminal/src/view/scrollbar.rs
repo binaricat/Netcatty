@@ -118,6 +118,7 @@ impl TerminalView {
         let mut track = div()
             .id("terminal-scroll-track")
             .debug_selector(|| "terminal-scroll-track".into())
+            .cursor_default()
             .absolute()
             .right_0()
             .top(px(4.))
