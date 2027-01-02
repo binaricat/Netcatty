@@ -335,20 +335,27 @@ fn new_rdp_host_persists_windows_icon_and_preview_badge() {
     click(&mut ui, "host-aside-save-check");
     assert_saved_windows_icon(&mut ui, &shell, "Switched RDP");
 
-    ui.update(|w, cx| {
-        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
-        w.render_frame(cx);
-    });
-    scroll_click(&mut ui, "host-aside-protocol-bar-rdp");
-    scroll_click(&mut ui, "host-aside-protocol-bar-ssh");
-    ui.update(|w, cx| {
-        shell.update(cx, |s, _| {
+    for via in [
+        None,
+        Some("host-aside-protocol-bar-vnc"),
+        Some("host-aside-protocol-bar-telnet"),
+    ] {
+        ui.update(|w, cx| {
+            shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
+            w.render_frame(cx);
+        });
+        scroll_click(&mut ui, "host-aside-protocol-bar-rdp");
+        if let Some(tab) = via {
+            scroll_click(&mut ui, tab);
+        }
+        scroll_click(&mut ui, "host-aside-protocol-bar-ssh");
+        ui.update(|_, cx| {
+            let s = shell.read(cx);
             assert_eq!(s.aside_protocol, HostProtocol::Ssh);
-            assert_eq!(s.aside_distro, "linux");
+            assert_eq!(s.aside_distro, "linux", "via {via:?}");
             assert!(!s.aside_icon_picker.source_manual);
         });
-        w.render_frame(cx);
-    });
+    }
 
     ui.update(|w, cx| {
         netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
@@ -373,6 +380,29 @@ fn new_rdp_host_persists_windows_icon_and_preview_badge() {
         w.render_frame(cx);
     });
     assert!(ui.debug_bounds("host-appearance-Database-0891b2").is_some());
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn selected_linux_brand_survives_switching_to_rdp_and_back() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut ui) = window(root.path());
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
+        w.render_frame(cx);
+    });
+    scroll_click(&mut ui, "host-icon-source");
+    click(&mut ui, "host-icon-source-manual");
+    reveal_brand_option(&mut ui, "host-icon-brand-linux");
+    click(&mut ui, "host-icon-brand-linux");
+    for tab in ["host-aside-protocol-bar-rdp", "host-aside-protocol-bar-ssh"] {
+        scroll_click(&mut ui, tab);
+        ui.update(|_, cx| {
+            let s = shell.read(cx);
+            assert!(s.aside_icon_picker.source_manual);
+            assert_eq!(s.aside_distro, "linux", "{tab}");
+        });
+    }
     app.quit();
 }
 
