@@ -360,6 +360,9 @@ impl RenderOnce for NcCheckbox {
                         .text_size(px(if self.compact_monospace {11.} else {13.}))
                         .when_some(self.label_metrics, |el, (size, line)| el.text_size(size).line_height(line))
                         .when(self.compact_monospace, |el|el.font_family("monospace").truncate())
+                        .when(!self.compact_monospace, |label| {
+                            label.flex_1().min_w_0().whitespace_normal()
+                        })
                         .text_color(t.foreground)
                         .child(label),
                 )

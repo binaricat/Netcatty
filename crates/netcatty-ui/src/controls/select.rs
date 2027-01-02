@@ -46,8 +46,7 @@ impl NcSelectTrigger {
         }
     }
 
-    /// Grow with the selected label instead of truncating it, as Electron's `min-w-max` select
-    /// trigger does. The wrapper keeps its minimum width.
+    /// Grow with the selected label up to the available width.
     pub fn fit_content(mut self) -> Self {
         self.fit_content = true;
         self
@@ -121,6 +120,8 @@ impl RenderOnce for NcSelectTrigger {
             .role(gpui_kit::Role::ComboBox)
             .aria_label(self.value_label.clone())
             .when(!self.fit_content, |this| this.w_full())
+            .min_w_0()
+            .max_w_full()
             .h(px(self.height_px))
             .px(px(12.0))
             .rounded(px(RADIUS_MD))
@@ -139,20 +140,19 @@ impl RenderOnce for NcSelectTrigger {
                 this.cursor_pointer()
                     .hover(move |s| s.bg(t.secondary.alpha(0.35)))
             })
-            .child({
-                let mut value = div().flex().flex_row().items_center().gap(px(8.0)).min_w_0();
-                if let Some(path) = self.image {
-                    value = value.child(select_image(path));
-                }
-                value.child(if self.fit_content {
-                    div().flex_none().whitespace_nowrap().child(self.value_label)
-                } else {
-                    div().flex_1().min_w_0().truncate().child(self.value_label)
-                })
-            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .when_some(self.image, |value, path| value.child(select_image(path)))
+                    .child(div().min_w_0().truncate().child(self.value_label)),
+            )
             .child(
                 Icon::new(IconName::ChevronDown)
                     .size(px(16.0))
+                    .flex_shrink_0()
                     .text_color(t.muted_foreground.alpha(0.50)),
             );
 
