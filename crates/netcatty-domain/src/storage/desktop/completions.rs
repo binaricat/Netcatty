@@ -19,6 +19,17 @@ fn host_key(id: &str) -> &str {
     }
 }
 
+pub(super) fn was_seeded(db: &dyn Reader, host: &str) -> Result<bool, DomainError> {
+    let remote_key;
+    let key = if host_key(host) == "local-shell" {
+        LOCAL_SEEDED
+    } else {
+        remote_key = format!("{SEEDED_PREFIX}{host}");
+        &remote_key
+    };
+    Ok(db.read(key)?.as_deref() == Some("true"))
+}
+
 fn visible(db: &dyn Reader, entries: &[Value]) -> Vec<(usize, Entry)> {
     // Commands recorded after a clear remain valid. Never reconstruct a
     // missing or corrupt command store from old shell-history rows.
@@ -60,7 +71,7 @@ fn decode(text: &str) -> Option<Value> {
 
 pub(super) fn seed(db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError> {
     let cleared = db.read(CLEARED)?.as_deref() == Some("true");
-    let local_seeded = db.read(LOCAL_SEEDED)?.as_deref() == Some("true");
+    let local_seeded = was_seeded(db, "local-shell")?;
     let raw = db.read(HISTORY)?;
     let store = raw.as_deref().and_then(decode);
     if raw.is_some() && store.is_none() { db.malformed(); }
@@ -73,11 +84,7 @@ pub(super) fn seed(db: &dyn Reader, doc: &mut Value) -> Result<bool, DomainError
     }
     let hosts: std::collections::BTreeSet<_> = rows.iter().map(|entry| &entry.host_id).collect();
     for id in hosts.into_iter().filter(|id| id.as_str() != "local-shell") {
-        if db
-            .read(&format!("{SEEDED_PREFIX}{id}"))?
-            .as_deref()
-            == Some("true")
-        {
+        if was_seeded(db, id)? {
             seeded.push(id.clone());
         }
     }

@@ -159,12 +159,17 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<SystemTime>);
+pub(super) struct Db {
+    database: Database<Key>,
+    directory: same_file::Handle,
+    settings_modified: Mutex<SystemTime>,
+    commit_lock: Mutex<()>,
+}
 impl Db {
-    pub(super) fn settings_modified(&self) -> SystemTime { *self.2.lock().unwrap() }
+    pub(super) fn settings_modified(&self) -> SystemTime { *self.settings_modified.lock().unwrap() }
     pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
         let path = root.join("Local Storage/leveldb");
-        Ok(path.join("CURRENT").is_file() && self.1 == same_file::Handle::from_path(path).map_err(|_| invalid())?)
+        Ok(path.join("CURRENT").is_file() && self.directory == same_file::Handle::from_path(path).map_err(|_| invalid())?)
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
@@ -191,11 +196,16 @@ impl Db {
         options.error_if_exists = fresh;
         options.paranoid_checks = true;
         let directory = same_file::Handle::from_path(&path).map_err(|_| invalid())?;
-        let db = Self(Database::open(&path, options).map_err(|_| {
-            DomainError::Storage(
-                "Close the other Netcatty window and check the original profile.".into(),
-            )
-        })?, directory, Mutex::new(SystemTime::now()));
+        let db = Self {
+            database: Database::open(&path, options).map_err(|_| {
+                DomainError::Storage(
+                    "Close the other Netcatty window and check the original profile.".into(),
+                )
+            })?,
+            directory,
+            settings_modified: Mutex::new(SystemTime::now()),
+            commit_lock: Mutex::new(()),
+        };
         if fresh {
             let mut batch = Writebatch::new();
             batch.put(Key(b"VERSION".to_vec()), b"1");
@@ -208,7 +218,7 @@ impl Db {
             }
             let mut options = WriteOptions::new();
             options.sync = true;
-            db.0.write(options, &batch).map_err(|_| invalid())?;
+            db.database.write(options, &batch).map_err(|_| invalid())?;
         }
         Ok(db)
     }
@@ -227,17 +237,17 @@ impl Db {
         }
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
+        self.database.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
-        let reader = Startup(self.0.iter(read_options()));
+        let reader = Startup(self.database.iter(read_options()));
         if !reader.lookup(Key(b"VERSION".to_vec()))? || reader.0.value() != b"1" {
             return Err(invalid());
         }
         Ok(reader)
     }
     fn raw(&self, k: Key) -> Result<Option<Vec<u8>>, DomainError> {
-        self.0.get(read_options(), k).map_err(|_| invalid())
+        self.database.get(read_options(), k).map_err(|_| invalid())
     }
     pub(super) fn read_optional(&self, name: &str, malformed: impl FnOnce() -> Option<String>) -> Result<Option<String>, DomainError> {
         let Some(bytes) = self.raw(key(name))? else { return Ok(None) };
@@ -248,7 +258,7 @@ impl Db {
     }
     pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
         // A batch alone does not serialize the read-modify-write of the origin byte count.
-        let mut modified = self.2.lock().map_err(|_| invalid())?;
+        let _commit = self.commit_lock.lock().map_err(|_| invalid())?;
         let mut batch = Writebatch::new();
         let mut delta = 0i64;
         let mut changed = false;
@@ -282,7 +292,7 @@ impl Db {
         batch.put(Key(META.to_vec()), &metadata(&meta, delta)?);
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.write(options, &batch).map_err(|_| invalid())?;
+        self.database.write(options, &batch).map_err(|_| invalid())?;
         // This handle excludes Electron writers. Notify other GPUI windows only
         // after the settings batch or provider change is durable.
         if updates.iter().any(|(key, _)| {
@@ -291,7 +301,7 @@ impl Db {
                 || *key == "netcatty_convergent_sync_config_v2"
                 || electron::AI.iter().any(|(name, _)| name == key)
         }) {
-            *modified = SystemTime::now();
+            *self.settings_modified.lock().map_err(|_| invalid())? = SystemTime::now();
         }
         Ok(())
     }

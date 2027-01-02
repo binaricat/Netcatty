@@ -181,6 +181,7 @@ impl NetcattyShell {
             }
         }));
         subscriptions.push(cx.on_app_quit(|shell, cx| {
+            shell.finish_command_history(cx);
             shell.flush_sidebar_note_draft(cx);
             if shell.window_role == ShellWindowRole::Primary {
                 global_hotkey::cleanup(cx);
@@ -211,6 +212,7 @@ impl NetcattyShell {
         }));
         let owner = cx.entity_id();
         subscriptions.push(cx.on_release(move |shell, cx| {
+            shell.finish_command_history(cx);
             shell.finish_desktop_logs_on_close();
             for id in shell.desktop_targets.keys() {
                 shell.release_desktop_session(id, cx);
@@ -468,7 +470,7 @@ impl NetcattyShell {
         let upload_tx = term_ui_tx.clone();
         let term_tx_close = term_ui_tx;
         let script_shell=cx.weak_entity();
-        let (command_history, on_history_command)=command_history::CommandHistory::install(cx);
+        let (command_history, on_history_command)=command_history::CommandHistory::install(vault_runtime.as_ref(), cx);
         if let Some(v)=vault_runtime.as_ref(){command_history.completions.borrow_mut().clone_from(&v.snapshot().completion_history);}
         if let Some(s)=settings_runtime.as_ref(){cx.set_global(netcatty_terminal::autocomplete::Preferences::from(&s.settings().terminal_settings));}
         if let Some(s)=settings_runtime.as_ref(){cx.set_global(netcatty_terminal::SelectionAiAction(s.settings().ai.show_terminal_selection_action));}

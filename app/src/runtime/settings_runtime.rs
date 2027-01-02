@@ -15,7 +15,7 @@ mod session_patch;
 pub(crate) mod chat_preferences;
 pub(crate) mod skill_catalog;
 pub use app_lock::LockSettingsChanged;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use uuid::Uuid;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use netcatty_domain::models::{
     AppSettings, KeyBinding, KeyBindingExtra,
-    SessionRestoreSnapshot, SessionRestoreTab, SettingsDiskEnvelope, SyncConstants,
+    SessionRestoreSnapshot, SessionRestoreTab, SettingsDiskEnvelope, SyncConstants, TerminalSettings,
 };
 use netcatty_domain::{AppLockVerifier, DomainError, WebCryptoCompatibleCrypto};
 
@@ -162,6 +162,12 @@ impl SettingsRuntime {
 
     pub(crate) fn settings_modified(&self) -> Option<std::time::SystemTime> {
         Self::settings_modified_at(&self.root_dir)
+    }
+
+    pub(crate) fn terminal_settings_at(root: &Path) -> Result<TerminalSettings, DomainError> {
+        netcatty_domain::FileVaultStore::desktop_terminal_settings(root).unwrap_or_else(|| {
+            Self::open_in_dir(root.to_owned()).map(|runtime| runtime.envelope.settings.terminal_settings)
+        })
     }
 
     pub(crate) fn settings_modified_at(root: &Path) -> Option<std::time::SystemTime> {
@@ -313,6 +319,19 @@ impl SettingsRuntime {
         self.update_local_ui_and_settings(name,|value,_|edit(value))
     }
 
+    pub(crate) fn update_chat_pointers_at(
+        root: &Path,
+        edit: impl FnOnce(&mut HashMap<String, Option<String>>),
+    ) -> Result<(), DomainError> {
+        if netcatty_domain::FileVaultStore::desktop_profile_attached(root) {
+            let _guard = Self::lock_settings_at(root)?;
+            return netcatty_domain::FileVaultStore::edit_desktop_chat_pointers(root, edit);
+        }
+        Self::open_in_dir(root.to_owned())?
+            .update_local_ui("netcatty_ai_active_session_map_v1", edit)
+            .map(drop)
+    }
+
     pub(crate) fn update_local_ui_and_settings<T:serde::de::DeserializeOwned+serde::Serialize+Default>(
         &mut self,name:&str,edit:impl FnOnce(&mut T,&mut SettingsDiskEnvelope),
     )->Result<T,DomainError>{
@@ -436,8 +455,12 @@ impl SettingsRuntime {
     }
 
     fn lock_settings(&self) -> Result<File, DomainError> {
+        Self::lock_settings_at(&self.root_dir)
+    }
+
+    fn lock_settings_at(root: &Path) -> Result<File, DomainError> {
         let error = |e: std::io::Error| DomainError::Storage(format!("lock settings: {e}"));
-        let lock = Self::lock_file(&self.root_dir).map_err(error)?;
+        let lock = Self::lock_file(root).map_err(error)?;
         lock.lock().map_err(error)?;
         Ok(lock)
     }
@@ -573,7 +596,11 @@ impl SettingsRuntime {
         // The preference check and snapshot publication must be serialized
         // with the settings window disabling restore.
         let _lock = self.lock_settings()?;
-        if !Self::open_in_dir(self.root_dir.clone())?.restore_previous_session() {
+        let restore_enabled = match netcatty_domain::FileVaultStore::desktop_restore_previous_session(&self.root_dir) {
+            Some(enabled) => enabled?,
+            None => Self::open_in_dir(self.root_dir.clone())?.restore_previous_session(),
+        };
+        if !restore_enabled {
             return self.clear_session_restore();
         }
         let tabs: Vec<SessionRestoreTab> = work_tabs
