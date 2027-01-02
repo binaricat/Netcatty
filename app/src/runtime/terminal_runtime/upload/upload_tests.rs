@@ -1461,7 +1461,7 @@ mod tests {
                     let chunk = from_client.recv().await.unwrap();
                     written.extend_from_slice(&chunk);
                 }
-                transport.emit_wire(b" rz -y\r\n").await;
+                transport.emit_wire(b" sh -lc 'exec rz -y'\r\n").await;
                 transport.emit_wire(RZ).await;
                 transport.emit_wire(&[0x18; 5]).await;
                 written
@@ -1484,7 +1484,7 @@ mod tests {
         .unwrap();
         assert!(matches!(outcome, Outcome::Cancelled));
         let written = peer.await.unwrap();
-        assert_eq!(written, b" rz -y\r");
+        assert_eq!(written, b" sh -lc 'exec rz -y'\r");
         assert!(!written
             .windows(b"NetcattyRzMissing".len())
             .any(|w| w == b"NetcattyRzMissing"));

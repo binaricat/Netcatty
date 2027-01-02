@@ -729,6 +729,8 @@ pub(super) async fn send_drag_drop(
     let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
     let command = if fallback && !rz_confirmed {
         format!(" sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
+    } else if fallback {
+        " sh -lc 'exec rz -y'\r".into()
     } else {
         " rz -y\r".into()
     };
