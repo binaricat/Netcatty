@@ -882,20 +882,41 @@ fn unverified_fallback_names_original_peer_and_cancel_keeps_sftp_closed() {
         ui.read(|cx| session.read(cx).status == SessionStatus::Connected)
     });
     // An inner shell can emit OSC 7; this server cannot verify a foreground shell.
-    send_command(&mut ui, &session, r"printf '\033]7;file://localhost/drop\007'");
+    send_command(&mut ui, &session, r#"sh() { /bin/sh -c "PATH=/nonexistent; $2"; }; printf '\033]7;file://localhost/drop\007'"#);
     wait_until(&mut ui, "inner directory", |ui| {
         ui.read(|cx| session.read(cx).renderer_cwd_for_files() == Some("/drop"))
     });
     let source = profile.path().join("local.txt");
     std::fs::write(&source, "private").unwrap();
     let sid = ui.read(|cx| session.read(cx).session_id.clone());
-    ui.update(|w, cx| shell.update(cx, |s, cx| {
-        s.route_terminal_files(&sid, &[source], None, true, w, cx);
+    let (workspace, other) = ui.update(|w, cx| shell.update(cx, |s, cx| {
+        use netcatty_terminal::{SplitDropHint, SplitDropPosition};
+        let orphan = s.active_tab_id.clone();
+        s.start_local_tab(None, cx);
+        let workspace = s.workspace_controller.get_workspace(&s.active_tab_id).unwrap();
+        let other = workspace.read(cx).focused_session_id.clone();
+        workspace.update(cx, |ws, _| ws.drop_hint = Some(SplitDropHint {
+            target_session_id: other.clone(),
+            position: SplitDropPosition::Right,
+        }));
+        s.drop_tab_on_workspace(&orphan, cx);
+        workspace.update(cx, |ws, cx| ws.set_focused(other.clone(), cx));
+        assert_eq!(s.sidebar_terminal_id(cx), Some(other.clone()));
+        s.receive_terminal_files(&sid, std::slice::from_ref(&source), None, w, cx);
+        (workspace, other)
     }));
     wait_until(&mut ui, "fallback destination", |_| app.has_pending_prompt());
     let (_, detail) = app.pending_prompt().unwrap();
     assert!(detail.contains(&format!("tester@127.0.0.1:{}\n/drop", server.port)));
     app.simulate_prompt_answer(ui.read(Messages::current).text("common.cancel"));
+    ui.run_until_parked();
+    ui.update(|w, cx| shell.update(cx, |s, cx| {
+        assert!(!s.sidebar_files.tabs.contains_key(&sid));
+        s.route_terminal_files(&sid, &[source], None, true, w, cx);
+    }));
+    wait_until(&mut ui, "second destination", |_| app.has_pending_prompt());
+    ui.update(|_, cx| workspace.update(cx, |ws, cx| ws.set_focused(other, cx)));
+    app.simulate_prompt_answer(ui.read(Messages::current).text("sftp.upload"));
     ui.run_until_parked();
     ui.read(|cx| {
         let s = shell.read(cx);

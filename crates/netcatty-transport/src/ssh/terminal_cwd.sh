@@ -51,8 +51,8 @@ find_login_shell() {
   [ -n "$_any" ] && echo "$_any"
 }
 find_active_shell() {
-  process_table stat | awk -v start="$1" '
-    { pp[$1]=$2; st[$1]=$3; cm[$1]=$4; ord[NR]=$1 }
+  process_table stat | awk -v start="$1" -v drop="$2" '
+    { pp[$1]=$2; child[$2]=1; st[$1]=$3; cm[$1]=$4; ord[NR]=$1 }
     function isshell(c) { sub(/^.*\//, "", c); sub(/^-/, "", c); return c ~ /^(ba|z|fi|k|da|a|c|tc)?sh$/ }
     function depth(p,   d) { d=0; while (p != "" && d < 64) { if (p == start) return d; p=pp[p]; d++ } return -1 }
     END {
@@ -71,7 +71,10 @@ find_active_shell() {
         }
         if (d > best) { best=d; bp=p }
       }
-      if (bp != "") print bp
+      # With job control disabled, ssh and the waiting login shell can both
+      # be foreground. Only an idle login shell can attest to a direct drop.
+      if (bp != "" && drop == 1 && bp == start && !child[bp]) print "direct:" bp
+      else if (bp != "") print bp
     }
   '
 }
@@ -129,6 +132,7 @@ read_shell_cwd() {
 }
 login=${NETCATTY_LOGIN_PID:-$(find_login_shell "$PPID")}
 [ -n "$login" ] || exit 1
-pid=$(find_active_shell "$login")
+pid=$(find_active_shell "$login" "${NETCATTY_DROP_PROBE:-}")
 [ -n "$pid" ] || exit 1
+case "$pid" in direct:*) printf 'NETCATTY_DIRECT='; pid=${pid#direct:} ;; esac
 read_shell_cwd "$pid"

@@ -575,6 +575,15 @@ impl NetcattyShell {
                     return;
                 }
             };
+            // A drop need not be preceded by a click. Bind focus once, at the
+            // gesture, never when a delayed fallback or its answer arrives.
+            if sftp_fallback {
+                if let Some(workspace) = self.workspace_controller.get_workspace(&self.active_tab_id)
+                    .filter(|ws| ws.read(cx).panes.contains_key(id))
+                {
+                    workspace.update(cx, |ws, cx| ws.set_focused(id.to_owned(), cx));
+                }
+            }
             let cancel = show_terminal_transfer(&terminal, raw.progress, raw.cancel, false, cx);
             let id = id.to_owned();
             let paths = paths.to_vec();
@@ -698,16 +707,17 @@ impl NetcattyShell {
                 probe_directory && conn.allows_directory_probe() && !conn.is_single_channel()
                     && (force_sftp || reported_cwd.is_none())
             }) {
-                conn.terminal_cwd_for_session(&probe_id).await
+                conn.terminal_drop_target(&probe_id).await
             } else {
                 None
             };
-            let confirm = force_sftp && (from_pty.is_none()
-                || reported_cwd.is_some() && from_pty != reported_cwd);
+            let confirm = force_sftp && !from_pty.as_ref().is_some_and(|(cwd, direct)| {
+                *direct && reported_cwd.as_ref().is_none_or(|reported| reported == cwd)
+            });
             // Compose and previous probes can describe a different foreground
             // shell. A drop needs a live shell report or this request's probe.
             let path = reported_cwd
-                .or_else(|| from_pty.filter(|path| valid_cwd(&path.as_str())))
+                .or_else(|| from_pty.map(|(cwd, _)| cwd).filter(|path| valid_cwd(&path.as_str())))
                 .ok_or_else(|| anyhow::anyhow!("terminal.dragDrop.destinationUnknown"))?;
             let protected = is_protected_drop(&path, &user);
             let sudo_password = if elevated_default || (protected && !scp) {
