@@ -167,6 +167,7 @@ pub async fn run_configured_acp_turn(
         permission_mode: request.permission_mode,
         questions: questions::Support::new(kind, request.allow_native_questions, events.is_some()),
         session: None,
+        text_message_id: None,
         started: HashSet::new(),
         turn: ExternalAgentTurn {
             text: String::new(),
@@ -208,6 +209,7 @@ struct Client<'a> {
     permission_mode: AiPermissionMode,
     questions: questions::Support,
     session: Option<String>,
+    text_message_id: Option<String>,
     started: HashSet<String>,
     turn: ExternalAgentTurn,
     remaining: usize,
@@ -685,6 +687,16 @@ impl Client<'_> {
                     return Ok(());
                 };
                 if kind == "agent_message_chunk" {
+                    // OpenCode can stream multiple Markdown replies before one prompt settles.
+                    if let Some(id) = update["messageId"].as_str().filter(|id| {
+                        !id.is_empty() && self.text_message_id.as_deref() != Some(*id)
+                    }) {
+                        if self.text_message_id.is_some() {
+                            self.turn.text.push_str("\n\n");
+                            self.emit(AiStreamChunk::TextDelta("\n\n".into())).await?;
+                        }
+                        self.text_message_id = Some(id.to_owned());
+                    }
                     self.turn.text.push_str(text);
                     self.emit(AiStreamChunk::TextDelta(text.into())).await?;
                 } else {

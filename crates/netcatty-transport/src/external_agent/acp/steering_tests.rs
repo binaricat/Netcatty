@@ -20,7 +20,7 @@ prompt = recv()
 assert prompt["method"] == "session/prompt"
 send(method="session/update", params={
     "sessionId": "local-session",
-    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "first"}}
+    "update": {"sessionUpdate": "agent_message_chunk", "messageId": "a", "content": {"type": "text", "text": "first"}}
 })
 if mode not in ("unsupported", "opted-out"):
     steer = recv()
@@ -31,6 +31,10 @@ if mode not in ("unsupported", "opted-out"):
         "prompt": [{"type": "text", "text": "change direction"}]
     }
     if mode == "late-ack":
+        for mid, text in [("a", "!"), ("b", "second")]:
+            send(method="session/update", params={"sessionId": "local-session", "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}
+            }})
         send(id=prompt["id"], result={"stopReason": "end_turn"})
     if mode == "rejected":
         send(id=steer["id"], result={"outcome": "promptRequired", "reason": "noRunningTurn"})
@@ -78,6 +82,14 @@ async fn opencode_steers_only_advertised_turns_and_keeps_unaccepted_drafts() {
             let (accepted, result) = async_channel::bounded(1);
             sender.send(ExternalSteerRequest { text: "change direction".into(), accepted }).await.unwrap();
             if matches!(mode, "injected" | "late-ack") {
+                if mode == "late-ack" {
+                    let mut tail = String::new();
+                    while !tail.ends_with("second") {
+                        let AiStreamChunk::TextDelta(text) = rx.recv().await.unwrap() else { panic!("missing reply") };
+                        tail.push_str(&text);
+                    }
+                    assert_eq!(tail, "!\n\nsecond");
+                }
                 let AiStreamChunk::NativeSteerAccepted { text, delivery } = rx.recv().await.unwrap() else {
                     panic!("missing accepted steer for {mode}")
                 };
@@ -91,7 +103,8 @@ async fn opencode_steers_only_advertised_turns_and_keeps_unaccepted_drafts() {
         };
         let (turn, ()) = timeout(Duration::from_secs(10), async { tokio::join!(run, watch) })
             .await.unwrap_or_else(|_| panic!("steering timed out for {mode}"));
-        assert_eq!(turn.unwrap().text, "first", "{mode}");
+        let expected = if mode == "late-ack" { "first!\n\nsecond" } else { "first" };
+        assert_eq!(turn.unwrap().text, expected, "{mode}");
         assert!(rx.try_recv().is_err(), "{mode}");
     }
 }
