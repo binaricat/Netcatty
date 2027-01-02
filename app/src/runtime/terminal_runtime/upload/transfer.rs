@@ -75,7 +75,9 @@ pub(super) async fn send_files(
         match sender.poll() {
             Action::WriteWire(out) => {
                 let byte_count = out.len();
-                if suppressed_initial_zrqinit && (out.starts_with(b"**\x18B00") || is_zsinit_frame(out)) {
+                if suppressed_initial_zrqinit
+                    && (out.starts_with(b"**\x18B00") || is_zsinit_frame(out))
+                {
                     suppressed_initial_zrqinit = false;
                     sender.wire_written(byte_count);
                     continue;
@@ -303,7 +305,11 @@ pub(super) fn build_zfin_header() -> Vec<u8> {
 pub(super) fn find_valid_zfin_offset(buf: &[u8]) -> Option<usize> {
     const PREFIX: &[u8] = b"**\x18B08";
     const HEADER_HEX_LEN: usize = 18;
-    for (pos, _) in buf.windows(PREFIX.len()).enumerate().filter(|(_, w)| *w == PREFIX) {
+    for (pos, _) in buf
+        .windows(PREFIX.len())
+        .enumerate()
+        .filter(|(_, w)| *w == PREFIX)
+    {
         if pos + HEADER_HEX_LEN > buf.len() {
             continue;
         }
@@ -625,11 +631,8 @@ pub(super) async fn run_remote_upload(
         {
             return Ok(RemoteTaskOutcome::LocalCancelled);
         }
-        let msg = format_skipped_error(
-            &send_outcome.skipped_offer_indices,
-            &all_names,
-            offer_count,
-        );
+        let msg =
+            format_skipped_error(&send_outcome.skipped_offer_indices, &all_names, offer_count);
         return Ok(RemoteTaskOutcome::AlreadyAbortedError(anyhow!(msg)));
     }
 
@@ -662,24 +665,28 @@ pub(super) async fn send_drag_drop(
     paths: Vec<PathBuf>,
     fallback: bool,
     status: &watch::Sender<Progress>,
+    pending: &mut Vec<u8>,
 ) -> anyhow::Result<DragDropStep> {
     let entries = collect_files(paths).await?;
     let all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     let offer_count = entries.len();
+    // Only the active PTY knows which host/container and directory will receive
+    // the files. A separate SSH exec runs on the outer host. The leading space
+    // requests history suppression only on shells configured to honor it.
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
     let command = if fallback {
-        format!("sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
+        format!(" sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
     } else {
-        "rz -y\r".into()
+        " rz -y\r".into()
     };
     let rz_echo_bytes = command.as_bytes().to_vec();
+    let mut echo = DragDropCommandEcho::new(&rz_echo_bytes);
     transport.write_file_transfer(Bytes::from(command)).await?;
     let handshake = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut pending = Vec::new();
         loop {
             let chunk = incoming.recv().await.context("Terminal disconnected")?;
-            match handshake(&mut pending, chunk, marker.as_bytes()) {
+            match handshake(pending, chunk, marker.as_bytes(), Some(&mut echo)) {
                 Handshake::More => continue,
                 result => return Ok::<_, anyhow::Error>(result),
             }
@@ -708,7 +715,7 @@ pub(super) async fn send_drag_drop(
         entries,
         status,
         false,
-        Some(&rz_echo_bytes),
+        echo.unmatched_command(),
     )
     .await?;
     if outcome.peer_cancelled {
@@ -726,4 +733,3 @@ pub(super) async fn send_drag_drop(
     }
     Ok(DragDropStep::Done(Outcome::Complete, false))
 }
-

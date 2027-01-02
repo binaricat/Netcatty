@@ -87,7 +87,11 @@ pub(super) fn release(adapter: &LiveTerminalAdapter, id: uuid::Uuid) {
 }
 
 // Keep completed downloads beside any existing file, including a symbolic link of the same name.
-pub(super) fn publish(staged: tempfile::NamedTempFile, dir: &Path, name: &str) -> anyhow::Result<String> {
+pub(super) fn publish(
+    staged: tempfile::NamedTempFile,
+    dir: &Path,
+    name: &str,
+) -> anyhow::Result<String> {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let suffix = name.strip_prefix(stem).unwrap_or("");
@@ -115,25 +119,52 @@ impl TerminalSessionManager {
         fallback: bool,
     ) -> anyhow::Result<Upload> {
         let session = self.sessions.get(id).context("Terminal session closed")?;
-        let adapter = session.adapter.clone();
-        let transport = adapter
-            .transport
-            .read()
-            .clone()
+        session.adapter.start_drag_drop(
+            paths,
+            fallback,
+            session.cancel.clone(),
+            session.ui_events.clone(),
+        )
+    }
+}
+
+impl LiveTerminalAdapter {
+    pub(super) fn start_drag_drop(
+        self: &Arc<Self>,
+        paths: Vec<PathBuf>,
+        fallback: bool,
+        closed: CancellationToken,
+        ui: async_channel::Sender<TerminalByteEvent>,
+    ) -> anyhow::Result<Upload> {
+        let adapter = self.clone();
+        let transport = self
+            .current_transport()
             .context("Terminal transport closed")?;
-        let cancel = session.cancel.child_token();
+        let cancel = closed.child_token();
         let (txid, mut rx) = reserve(&adapter, &transport, cancel.clone())?;
         let (progress, progress_rx) = watch::channel(Progress::default());
         let abort = cancel.clone();
-        let closed = session.cancel.clone();
-        let job = adapter.tokio.clone().spawn(async move {
-            let transfer = send_drag_drop(transport.as_ref(), &mut rx, paths, fallback, &progress);
+        let job = self.tokio.spawn(async move {
+            // Keep unconfirmed text outside the cancellable handshake future.
+            let mut pending = Vec::new();
+            let transfer = send_drag_drop(
+                transport.as_ref(),
+                &mut rx,
+                paths,
+                fallback,
+                &progress,
+                &mut pending,
+            );
             let outcome = tokio::select! {
                 biased;
                 _ = closed.cancelled() => Ok(DragDropStep::Done(Outcome::Cancelled, false)),
                 _ = abort.cancelled() => Ok(DragDropStep::Done(Outcome::Cancelled, true)),
                 result = transfer => result,
             };
+            if !pending.is_empty() && !closed.is_cancelled() {
+                let text = transport.file_transfer_display_output(Bytes::from(pending));
+                let _ = ui.send(TerminalByteEvent::output(text)).await;
+            }
             let result = match outcome {
                 Ok(DragDropStep::Done(res, needs_abort)) => {
                     if needs_abort && !closed.is_cancelled() {
@@ -248,6 +279,7 @@ impl LiveTerminalAdapter {
     }
 }
 
+#[derive(Debug)]
 pub(super) enum Handshake {
     More,
     Ready(Vec<u8>),
@@ -255,27 +287,107 @@ pub(super) enum Handshake {
 }
 pub(super) const RZ: &[u8] = b"**\x18B01";
 
-pub(super) fn handshake(pending: &mut Vec<u8>, chunk: Chunk, marker: &[u8]) -> Handshake {
+/// Match one echo of this upload's command, never a generic shell pattern.
+pub(super) struct DragDropCommandEcho<'a> {
+    command: &'a [u8],
+    pending_lf: bool,
+}
+
+impl<'a> DragDropCommandEcho<'a> {
+    pub(super) fn new(command: &'a [u8]) -> Self {
+        Self {
+            command,
+            pending_lf: false,
+        }
+    }
+
+    pub(super) fn unmatched_command(&self) -> Option<&[u8]> {
+        (!self.command.is_empty()).then_some(self.command)
+    }
+
+    // Keep an incomplete candidate verbatim so mismatches and cancellation
+    // can release even the original cursor motion, not normalized output.
+    fn strip(&mut self, bytes: &mut Vec<u8>) -> usize {
+        if self.pending_lf && !bytes.is_empty() {
+            self.pending_lf = false;
+            if bytes[0] == b'\n' {
+                bytes.remove(0);
+            }
+        }
+        let Some(command) = self.unmatched_command() else {
+            return 0;
+        };
+        'candidate: for start in 0..bytes.len() {
+            let mut pos = start;
+            for (i, &expected) in command.iter().enumerate() {
+                // At a soft wrap Readline may redraw the last column: x\rx.
+                if i > 0 && expected != b'\r' && bytes.get(pos) == Some(&b'\r') {
+                    if pos + 1 == bytes.len() {
+                        return bytes.len() - start;
+                    }
+                    if bytes[pos + 1] != command[i - 1] {
+                        continue 'candidate;
+                    }
+                    pos += 2;
+                }
+                match bytes.get(pos) {
+                    None => return bytes.len() - start,
+                    Some(&byte) if byte == expected => pos += 1,
+                    _ => continue 'candidate,
+                }
+            }
+            self.pending_lf = pos == bytes.len();
+            if bytes.get(pos) == Some(&b'\n') {
+                pos += 1;
+            }
+            bytes.drain(start..pos);
+            self.command = &[];
+            break;
+        }
+        0
+    }
+}
+
+pub(super) fn handshake(
+    pending: &mut Vec<u8>,
+    chunk: Chunk,
+    marker: &[u8],
+    echo: Option<&mut DragDropCommandEcho<'_>>,
+) -> Handshake {
     pending.extend_from_slice(&chunk.data);
     if let Some(start) = pending.windows(RZ.len()).position(|b| b == RZ) {
         let wire = pending.split_off(start);
+        if let Some(echo) = echo {
+            echo.strip(pending);
+        }
         let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
         return Handshake::Ready(wire);
     }
-    if let Some(start) = pending.windows(marker.len()).position(|b| b == marker) {
-        pending.drain(start..start + marker.len());
-        let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
-        return Handshake::Missing;
+    if !marker.is_empty() {
+        if let Some(start) = pending.windows(marker.len()).position(|b| b == marker) {
+            let tail = pending.split_off(start + marker.len());
+            pending.truncate(start);
+            if let Some(echo) = echo {
+                echo.strip(pending);
+            }
+            let mut shown = std::mem::take(pending);
+            shown.extend(tail);
+            let _ = chunk.display.send(Bytes::from(shown));
+            return Handshake::Missing;
+        }
     }
-    let keep = (1..=pending.len().min(marker.len().max(RZ.len()) - 1))
+    let partial_echo = echo.map_or(0, |echo| echo.strip(pending));
+    let keep = (1..=pending
+        .len()
+        .min(marker.len().max(RZ.len()).saturating_sub(1)))
         .rev()
         .find(|&n| {
-            [RZ, marker]
-                .iter()
-                .any(|needle| needle.starts_with(&pending[pending.len() - n..]))
+            [RZ, marker].iter().any(|needle| {
+                !needle.is_empty() && needle.starts_with(&pending[pending.len() - n..])
+            })
         })
         .unwrap_or(0);
-    let tail = pending.split_off(pending.len() - keep);
+    let tail = pending.split_off(pending.len() - keep.max(partial_echo));
     let _ = chunk
         .display
         .send(Bytes::from(std::mem::replace(pending, tail)));
@@ -377,14 +489,20 @@ pub(super) fn is_zeof_frame(out: &[u8]) -> bool {
     out.starts_with(b"**\x18B0b") || out.starts_with(b"**\x18B0B")
 }
 
-pub(super) fn format_skipped_error(skipped_offer_indices: &[usize], names: &[String], total_offered: usize) -> String {
+pub(super) fn format_skipped_error(
+    skipped_offer_indices: &[usize],
+    names: &[String],
+    total_offered: usize,
+) -> String {
     let listed = skipped_offer_indices
         .iter()
         .filter_map(|&idx| names.get(idx).map(String::as_str))
         .collect::<Vec<_>>()
         .join(", ");
     if skipped_offer_indices.len() == total_offered {
-        format!("Remote protected existing files and skipped the upload (not overwritten): {listed}")
+        format!(
+            "Remote protected existing files and skipped the upload (not overwritten): {listed}"
+        )
     } else {
         format!("Remote skipped some files (not overwritten): {listed}")
     }
@@ -532,13 +650,15 @@ impl PendingEchoSuppressor {
 
     pub fn record_outgoing(&mut self, bytes: &[u8], now: std::time::Instant) {
         if !bytes.is_empty() {
-            self.pending.push((bytes.to_vec(), now, Self::OUTGOING_ECHO_TTL));
+            self.pending
+                .push((bytes.to_vec(), now, Self::OUTGOING_ECHO_TTL));
         }
     }
 
     pub fn record_rz_drop_echo(&mut self, command: &[u8], now: std::time::Instant) {
         if !command.is_empty() {
-            self.pending.push((command.to_vec(), now, Self::RZ_DROP_ECHO_TTL));
+            self.pending
+                .push((command.to_vec(), now, Self::RZ_DROP_ECHO_TTL));
         }
     }
 
@@ -569,4 +689,3 @@ impl PendingEchoSuppressor {
         out
     }
 }
-
