@@ -1,7 +1,7 @@
 //! Official `HostIconPicker` (`domain/hostIcon.ts` & `components/HostIconPicker.tsx`).
 //!
 //! 20 curated host icon glyphs + 16 preset colors + custom `#RRGGBB` hex, with
-//! Brand (28 official distro/vendor SVGs) vs Type (20 icon glyphs) tabbed picker.
+//! Brand (29 official distro/vendor SVGs) vs Type (20 icon glyphs) tabbed picker.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;

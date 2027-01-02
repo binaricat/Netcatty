@@ -460,6 +460,11 @@ impl NetcattyShell {
             password: self.aside_password_input.read(cx).value().to_string(),
             text,
         });
+        // Keep the saved/default picker as the baseline so a new RDP host's
+        // Windows brand is treated as a pending manual icon and written on Save.
+        if host.is_none() && self.aside_protocol == HostProtocol::Rdp {
+            self.aside_icon_picker.source_manual = true;
+        }
         self.refresh_host_group_previews(window, cx);
     }
 

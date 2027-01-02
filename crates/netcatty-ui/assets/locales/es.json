@@ -1548,6 +1548,7 @@
   "hostDetails.distro.option.rocky": "Rocky Linux",
   "hostDetails.distro.option.ruijie": "Ruijie",
   "hostDetails.distro.option.ubuntu": "Ubuntu",
+  "hostDetails.distro.option.windows": "Windows",
   "hostDetails.distro.option.zyxel": "ZyXEL",
   "hostDetails.distro.pending": "Detectar después de la primera conexión",
   "hostDetails.distro.unknown": "Desconocido",

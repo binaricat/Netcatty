@@ -304,6 +304,14 @@ impl NetcattyShell {
             }
             if next == HostProtocol::Rdp && self.aside_distro == "linux" {
                 self.aside_distro = "windows".into();
+                self.aside_icon_picker.source_manual = true;
+            } else if next == HostProtocol::Ssh
+                && self.aside_protocol == HostProtocol::Rdp
+                && self.aside_distro == "windows"
+                && self.aside_icon_picker.source_manual
+            {
+                self.aside_distro = "linux".into();
+                self.aside_icon_picker.source_manual = false;
             }
         }
         self.aside_protocol = next;

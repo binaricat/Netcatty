@@ -1,6 +1,6 @@
 use super::super::ui_test_support::{click, connection_action, scroll_click, window};
 use super::*;
-use gpui_kit::{assets::IconName, test::TestWindowExt};
+use gpui_kit::{assets::IconName, test::TestWindowExt, VisualTestContext};
 
 #[::core::prelude::v1::test]
 fn edited_host_icon_and_typed_color_reopen_and_reach_connections() {
@@ -224,5 +224,198 @@ fn automatic_detected_brand_and_previous_manual_brand_survive_switching() {
     ui.update(|w, cx| w.render_frame(cx));
     assert!(ui.debug_bounds("host-icon-source").is_none());
     assert!(ui.debug_bounds("host-icon-manual-trigger").is_some());
+    app.quit();
+}
+
+fn reveal_brand_option(ui: &mut VisualTestContext, id: &'static str) {
+    if ui.debug_bounds("host-icon-manual-trigger-scroll").is_none() {
+        scroll_click(ui, "host-icon-manual-trigger");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let mut scanned_from_top = false;
+    loop {
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+        if ui.debug_bounds(id).is_some() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing brand option {id}"
+        );
+        let area = ui
+            .debug_bounds("host-icon-manual-trigger-scroll")
+            .expect("brand options");
+        let delta = if scanned_from_top {
+            px(-180.)
+        } else {
+            scanned_from_top = true;
+            px(1200.)
+        };
+        ui.simulate_event(ScrollEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), delta)),
+            ..Default::default()
+        });
+    }
+}
+
+fn fill_new_host_identity(
+    ui: &mut VisualTestContext,
+    shell: &Entity<NetcattyShell>,
+    label: &str,
+    hostname: &str,
+) {
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.aside_label_input
+                .update(cx, |input, cx| input.set_value(label.to_owned(), w, cx));
+            s.aside_hostname_input
+                .update(cx, |input, cx| input.set_value(hostname.to_owned(), w, cx));
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+}
+
+fn assert_saved_windows_icon(
+    ui: &mut VisualTestContext,
+    shell: &Entity<NetcattyShell>,
+    label: &str,
+) {
+    ui.update(|_, cx| {
+        shell.update(cx, |s, _| {
+            let saved = s
+                .vault_runtime
+                .as_ref()
+                .unwrap()
+                .payload()
+                .hosts
+                .iter()
+                .find(|h| h.label == label)
+                .unwrap()
+                .clone();
+            assert_eq!(saved.distro_mode.as_deref(), Some("manual"), "{label}");
+            assert_eq!(saved.manual_distro.as_deref(), Some("windows"), "{label}");
+            assert_eq!(
+                netcatty_domain::host_tree::get_effective_host_distro(&saved),
+                "windows",
+                "{label}"
+            );
+            let ui_host = crate::runtime::vault_runtime::domain_host_to_ui(&saved);
+            assert_eq!(ui_host.distro, "windows", "{label}");
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn new_rdp_host_persists_windows_icon_and_preview_badge() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut ui) = window(root.path());
+    ui.update(|w, cx| {
+        netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Rdp, w, cx));
+        w.render_frame(cx);
+    });
+    assert!(ui.debug_bounds("host-icon-source").is_none());
+    assert!(ui.debug_bounds("host-brand-windows-0078d4").is_some());
+    fill_new_host_identity(&mut ui, &shell, "Direct RDP", "rdp.direct.invalid");
+    click(&mut ui, "host-aside-save-check");
+    assert_saved_windows_icon(&mut ui, &shell, "Direct RDP");
+
+    ui.update(|w, cx| {
+        netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
+        w.render_frame(cx);
+    });
+    scroll_click(&mut ui, "host-aside-protocol-bar-rdp");
+    ui.update(|w, cx| w.render_frame(cx));
+    assert!(ui.debug_bounds("host-brand-windows-0078d4").is_some());
+    fill_new_host_identity(&mut ui, &shell, "Switched RDP", "rdp.switched.invalid");
+    click(&mut ui, "host-aside-save-check");
+    assert_saved_windows_icon(&mut ui, &shell, "Switched RDP");
+
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Ssh, w, cx));
+        w.render_frame(cx);
+    });
+    scroll_click(&mut ui, "host-aside-protocol-bar-rdp");
+    scroll_click(&mut ui, "host-aside-protocol-bar-ssh");
+    ui.update(|w, cx| {
+        shell.update(cx, |s, _| {
+            assert_eq!(s.aside_protocol, HostProtocol::Ssh);
+            assert_eq!(s.aside_distro, "linux");
+            assert!(!s.aside_icon_picker.source_manual);
+        });
+        w.render_frame(cx);
+    });
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn brand_picker_lists_windows_and_reselecting_it_persists() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut ui) = window(root.path());
+    ui.update(|w, cx| {
+        netcatty_terminal::distro_avatar::set_host_logo_test_assets(crate::assets::AppAssets, cx);
+        shell.update(cx, |s, cx| s.open_new_host_aside(HostProtocol::Rdp, w, cx));
+        w.render_frame(cx);
+    });
+    reveal_brand_option(&mut ui, "host-icon-brand-windows");
+    reveal_brand_option(&mut ui, "host-icon-brand-ubuntu");
+    click(&mut ui, "host-icon-brand-ubuntu");
+    assert!(ui.debug_bounds("host-brand-ubuntu-e95420").is_some());
+    reveal_brand_option(&mut ui, "host-icon-brand-windows");
+    click(&mut ui, "host-icon-brand-windows");
+    assert!(ui.debug_bounds("host-brand-windows-0078d4").is_some());
+    fill_new_host_identity(&mut ui, &shell, "Reselected Windows", "rdp.reselect.invalid");
+    click(&mut ui, "host-aside-save-check");
+    assert_saved_windows_icon(&mut ui, &shell, "Reselected Windows");
+
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            let host = Host {
+                id: "legacy-rdp".into(),
+                label: "Legacy RDP".into(),
+                hostname: "rdp.legacy.invalid".into(),
+                protocol: Some(netcatty_domain::models::HostProtocol::BuiltIn(
+                    netcatty_domain::models::BuiltInHostProtocol::Rdp,
+                )),
+                os: "windows".into(),
+                distro_mode: Some("auto".into()),
+                manual_distro: Some("windows".into()),
+                ..Host::default()
+            };
+            s.vault_runtime
+                .as_mut()
+                .unwrap()
+                .upsert_host(host.clone())
+                .unwrap();
+            s.insert_host_in_group(crate::runtime::vault_runtime::domain_host_to_ui(&host), "");
+            s.open_edit_host_aside(&host.id, w, cx);
+        });
+        w.render_frame(cx);
+    });
+    reveal_brand_option(&mut ui, "host-icon-brand-windows");
+    reveal_brand_option(&mut ui, "host-icon-brand-ubuntu");
+    click(&mut ui, "host-icon-brand-ubuntu");
+    reveal_brand_option(&mut ui, "host-icon-brand-windows");
+    click(&mut ui, "host-icon-brand-windows");
+    click(&mut ui, "host-aside-save-check");
+    ui.update(|_, cx| {
+        let saved = shell
+            .read(cx)
+            .vault_runtime
+            .as_ref()
+            .unwrap()
+            .find_domain_host("legacy-rdp")
+            .unwrap();
+        assert_eq!(saved.distro_mode.as_deref(), Some("manual"));
+        assert_eq!(saved.manual_distro.as_deref(), Some("windows"));
+        assert_eq!(
+            netcatty_domain::host_tree::get_effective_host_distro(saved),
+            "windows"
+        );
+    });
     app.quit();
 }
