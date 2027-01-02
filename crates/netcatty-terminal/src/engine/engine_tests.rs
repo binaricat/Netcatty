@@ -569,6 +569,7 @@ mod erase_in_display {
         assert!(!engine.snapshot(true).degrade_keyword_highlight);
     }
 
+    #[cfg(feature = "ui-tests")]
     #[gpui_kit::test]
     fn session_script_recording_pause_ignores_keystrokes_and_preserves_buffer(
         app: &mut gpui_kit::TestAppContext,
@@ -613,6 +614,7 @@ mod erase_in_display {
         });
     }
 
+    #[cfg(feature = "ui-tests")]
     #[gpui_kit::test]
     fn submit_compose_routes_line_delay_multiline_draft_through_paced_lines(
         app: &mut gpui_kit::TestAppContext,
