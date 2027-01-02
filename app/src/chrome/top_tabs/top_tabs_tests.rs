@@ -2,14 +2,14 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Hsla, px, rgb};
+    use gpui_kit::{Bounds, Corners, Hsla, point, px, rgb, size};
 
     use super::{
-        SESSION_STATUS_DOT_RADIUS, SESSION_STATUS_DOT_RING_ALPHA, SESSION_STATUS_DOT_RING_PX,
+        SESSION_STATUS_DOT_RING_ALPHA, SESSION_STATUS_DOT_RING_PX,
         SESSION_STATUS_DOT_SIZE, TOP_TABS_MIN_DRAG_SPACER_PX, compute_top_tabs_overflow,
         host_tree_tab_gutter_width, host_tree_tab_gutter_width_for, is_code_file_extension,
         local_os_distro, reorder_tabs_in_place, session_status_dot_color, session_status_dot_hex,
-        session_status_dot_ring_shadow, top_tabs_left_padding,
+        session_status_dot_layers, top_tabs_left_padding,
     };
     use crate::chrome::protocol_visuals::{AMBER_400, EMERALD_400, ROSE_500};
     use crate::model::{
@@ -70,8 +70,6 @@ mod tests {
     fn session_status_dot_is_8px_circle_with_official_colors_and_ring() {
         // Official `TopTabItems.tsx`: `h-2 w-2 rounded-full ring-2`
         assert_eq!(SESSION_STATUS_DOT_SIZE, 8.0);
-        assert_eq!(SESSION_STATUS_DOT_RADIUS, 4.0);
-        assert_eq!(SESSION_STATUS_DOT_RADIUS * 2.0, SESSION_STATUS_DOT_SIZE);
         assert_eq!(SESSION_STATUS_DOT_RING_PX, 2.0);
         assert!((SESSION_STATUS_DOT_RING_ALPHA - 0.60).abs() < 1e-6);
 
@@ -92,14 +90,18 @@ mod tests {
             Hsla::from(rgb(0xf43f5e))
         );
 
-        // Ring box-shadow: `0 0 0 2px color-mix(in srgb, var(--top-tabs-active-bg) 60%, transparent)`
+        // Check the actual painted circles at rest and at peak activity.
         for tokens in [NetcattyTokens::midnight(), NetcattyTokens::snow()] {
-            let ring = session_status_dot_ring_shadow(&tokens);
-            assert_eq!(ring.offset.x, px(0.0));
-            assert_eq!(ring.offset.y, px(0.0));
-            assert_eq!(ring.blur_radius, px(0.0));
-            assert_eq!(ring.spread_radius, px(2.0));
-            assert_eq!(ring.color, tokens.top_tabs_active_bg.alpha(0.60));
+            for d in [px(8.0), px(8.8)] {
+                let bounds = Bounds::new(point(px(17.), px(23.)), size(d, d));
+                let bg = tokens.top_tabs_active_bg;
+                let [ring, dot] = session_status_dot_layers(bounds, SessionStatus::Connected, bg);
+                assert_eq!(dot.bounds, bounds);
+                assert_eq!(dot.corner_radii, Corners::all(d * 0.5));
+                assert_eq!(ring.bounds, bounds.dilate(px(2.)));
+                assert_eq!(ring.corner_radii, Corners::all(d * 0.5 + px(2.)));
+                assert_eq!(ring.background, bg.alpha(0.60).into());
+            }
         }
     }
 
