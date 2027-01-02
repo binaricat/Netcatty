@@ -63,6 +63,41 @@ mod wave2_ui_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn terminal_scrollbar_uses_arrow_cursor() {
+        use gpui_kit::CursorStyle;
+
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|w, cx| {
+                session.update(cx, |s, cx| {
+                    s.engine.feed_bytes(&b"previous output\r\n".repeat(160));
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            });
+
+            let grid = ui.debug_bounds("terminal-file-drop-target").unwrap();
+            let track = ui.debug_bounds("terminal-scroll-track").unwrap();
+            let thumb = ui.debug_bounds("terminal-scroll-thumb").unwrap();
+            for (position, cursor) in [
+                (grid.center(), CursorStyle::IBeam),
+                (
+                    point(track.center().x, track.top() + px(1.)),
+                    CursorStyle::Arrow,
+                ),
+                (thumb.center(), CursorStyle::Arrow),
+            ] {
+                ui.simulate_mouse_move(position, None, Modifiers::none());
+                ui.read(|cx| {
+                    assert_eq!(
+                        cx.debug_state()["windows"][0]["cursor_style"],
+                        serde_json::json!(cursor)
+                    );
+                });
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn stats_card_follows_each_chip_and_stays_open_across_the_gap() {
         super::paste_tests::with_window(|ui, _, session, _| {
             ui.update(|w, cx| {

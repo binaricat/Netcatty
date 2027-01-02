@@ -385,6 +385,7 @@ impl TerminalView {
             let mut menu = div()
                 .id("terminal-completion-menu")
                 .debug_selector(|| "terminal-completion-menu".into())
+                .cursor_pointer()
                 .w(px(menu_w))
                 .h(px(h))
                 .flex_shrink_0()

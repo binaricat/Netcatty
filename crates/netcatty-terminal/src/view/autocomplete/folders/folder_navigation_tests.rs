@@ -2,7 +2,7 @@ use super::*;
 use crate::autocomplete::{PathEntryKind, PathListingRequest, PathQuery};
 use crate::{TerminalByteSink, TerminalConfig};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{CursorStyle, TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 
 type Entries = Vec<(String, PathEntryKind)>;
@@ -129,6 +129,31 @@ fn fixture(run: impl FnOnce(&mut VisualTestContext, Entity<TerminalView>, Arc<Fa
     });
     sink.writes.lock().clear();
     run(ui, view, sink);
+}
+
+#[::core::prelude::v1::test]
+fn autocomplete_suggestions_use_pointing_hand_cursor() {
+    fixture(|ui, _, sink| {
+        sink.pending
+            .lock()
+            .remove(0)
+            .try_send(vec![("one".into(), PathEntryKind::File)])
+            .unwrap();
+        ui.run_until_parked();
+        ui.update(|w, cx| w.render_frame(cx));
+
+        for selector in ["terminal-completion-0", "terminal-folder-0-0"] {
+            let position = ui.debug_bounds(selector).unwrap().center();
+            ui.simulate_mouse_move(position, None, Default::default());
+            ui.read(|cx| {
+                assert_eq!(
+                    cx.debug_state()["windows"][0]["cursor_style"],
+                    serde_json::json!(CursorStyle::PointingHand),
+                    "{selector}"
+                );
+            });
+        }
+    });
 }
 
 #[::core::prelude::v1::test]
