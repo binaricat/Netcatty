@@ -159,6 +159,8 @@ fn process_basename(cmd: &str) -> &str {
 pub fn render_server_stats_strip<F>(
     session_id: &str,
     stats: &ServerStats,
+    active: Option<ServerStatsHoverCard>,
+    messages: netcatty_ui::i18n::Messages,
     colors: &TerminalChromeColors,
     on_action: F,
 ) -> AnyElement
@@ -186,11 +188,22 @@ where
                      sel: String,
                      card: ServerStatsHoverCard,
                      on_act: F| {
-        let on_hover = on_act.clone();
-        let on_click = on_act;
+        let on_click = on_act.clone();
+        let on_hover = move |inside: &bool, window: &mut Window, cx: &mut App| {
+            if *inside {
+                // Enter must win over leave, regardless of the two hitboxes' paint order.
+                let enter = on_act.clone();
+                window.defer(cx, move |w, cx| {
+                    enter(TerminalChromeAction::HoverServerStats(Some(card)), w, cx);
+                });
+            } else {
+                on_act(TerminalChromeAction::HoverServerStats(None), window, cx);
+            }
+        };
         div()
             .id(SharedString::from(id))
             .debug_selector(move || sel.clone())
+            .h(px(TERMINAL_TOPBAR_HEIGHT))
             .flex()
             .items_center()
             .gap(px(2.0))
@@ -199,13 +212,27 @@ where
             .cursor_pointer()
             .min_w_0()
             .flex_shrink(1.0)
-            .on_hover(move |inside, window, cx| {
-                on_hover(
-                    TerminalChromeAction::HoverServerStats(if *inside { Some(card) } else { None }),
-                    window,
-                    cx,
-                );
+            .when(active == Some(card), |chip| {
+                let body = render_server_stats_hover_card(card, stats, messages, colors);
+                let dismiss = on_click.clone();
+                // Keep the visual gap inside the hover region so a slow crossing is safe.
+                let popup = div()
+                    .id("stats-hover-region")
+                    .occlude()
+                    .pt(px(8.))
+                    .on_hover(on_hover.clone())
+                    .on_mouse_down_out(move |_, w, cx| {
+                        dismiss(TerminalChromeAction::HoverServerStats(None), w, cx);
+                    })
+                    .child(body);
+                let anchor = div()
+                    .absolute()
+                    .left_0()
+                    .top(relative(1.))
+                    .child(gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(popup));
+                chip.child(deferred(anchor).with_priority(15))
             })
+            .on_hover(on_hover)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_click(TerminalChromeAction::HoverServerStats(Some(card)), window, cx);
@@ -345,17 +372,12 @@ where
 }
 
 /// Renders the active Server Stats HoverCard popover (`sideOffset 8px`, `p-3`).
-pub fn render_server_stats_hover_card<F>(
+fn render_server_stats_hover_card(
     card: ServerStatsHoverCard,
     stats: &ServerStats,
-    pane_width_px: f32,
     messages: netcatty_ui::i18n::Messages,
     colors: &TerminalChromeColors,
-    on_action: F,
-) -> AnyElement
-where
-    F: Fn(TerminalChromeAction, &mut Window, &mut App) + Clone + 'static,
-{
+) -> AnyElement {
     let muted_track = colors.toolbar_btn_hover;
     let body: AnyElement = match card {
         ServerStatsHoverCard::Cpu => {
@@ -845,39 +867,19 @@ where
         }
     };
 
-    let card_left = ((pane_width_px * 0.35).min((pane_width_px - 320.0).max(8.0))).max(8.0);
-    let on_hover_card = on_action.clone();
-    let on_dismiss = on_action;
-    deferred(
-        div()
-            .id("terminal-server-stats-hover-card")
-            .debug_selector(|| "terminal-server-stats-hover-card".into())
-            .absolute()
-            .top(px(TERMINAL_TOPBAR_HEIGHT + 8.0))
-            .left(px(card_left))
-            .occlude()
-            .rounded(px(netcatty_ui::tokens::RADIUS_MD))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.side_panel_bg)
-            .shadow_md()
-            .p(px(12.0))
-            .text_size(px(12.0))
-            .text_color(colors.surface_fg)
-            .on_hover(move |inside, window, cx| {
-                on_hover_card(
-                    TerminalChromeAction::HoverServerStats(if *inside { Some(card) } else { None }),
-                    window,
-                    cx,
-                );
-            })
-            .on_mouse_down_out(move |_, window, cx| {
-                on_dismiss(TerminalChromeAction::HoverServerStats(None), window, cx);
-            })
-            .child(body),
-    )
-    .with_priority(15)
-    .into_any_element()
+    div()
+        .id("terminal-server-stats-hover-card")
+        .debug_selector(|| "terminal-server-stats-hover-card".into())
+        .rounded(px(netcatty_ui::tokens::RADIUS_MD))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.side_panel_bg)
+        .shadow_md()
+        .p(px(12.0))
+        .text_size(px(12.0))
+        .text_color(colors.surface_fg)
+        .child(body)
+        .into_any_element()
 }
 
 #[cfg(test)]
