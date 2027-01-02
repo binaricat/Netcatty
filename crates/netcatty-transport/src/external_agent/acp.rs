@@ -1,4 +1,4 @@
-use super::{process::Process, ExternalAgentKind, ExternalAgentTurn};
+use super::{process::Process, ExternalAgentKind, ExternalAgentTurn, ExternalSteerRequest};
 use crate::types::{AiPermissionMode, AiStreamChunk};
 use async_channel::Sender;
 use netcatty_domain::agent_activity::AgentUsage;
@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::time::timeout;
+use tokio::sync::mpsc;
+use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
 mod questions;
@@ -20,6 +21,8 @@ pub(super) fn structured_questions(params: &Value) -> Option<Vec<crate::Elicitat
 
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(test)]
+mod steering_tests;
 
 const CANCELLED: &str = "external agent cancelled";
 const LINE_LIMIT: usize = 64 * 1024 * 1024;
@@ -106,7 +109,7 @@ pub async fn run_managed_acp_turn(
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
     fallback_history: Option<&str>,
 ) -> Result<ExternalAgentTurn, String> {
-    run_configured_acp_turn(kind, request, None, cancel, events, on_thread, fallback_history).await
+    run_configured_acp_turn(kind, request, None, cancel, events, on_thread, fallback_history, false).await
 }
 
 mod codebuddy;
@@ -120,6 +123,7 @@ pub async fn run_configured_acp_turn(
     events: Option<&Sender<AiStreamChunk>>,
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
     fallback_history: Option<&str>,
+    allow_steering: bool,
 ) -> Result<ExternalAgentTurn, String> {
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
@@ -163,6 +167,7 @@ pub async fn run_configured_acp_turn(
         permission_mode: request.permission_mode,
         questions: questions::Support::new(kind, request.allow_native_questions, events.is_some()),
         session: None,
+        text_message_id: None,
         started: HashSet::new(),
         turn: ExternalAgentTurn {
             text: String::new(),
@@ -179,7 +184,7 @@ pub async fn run_configured_acp_turn(
                 None => std::future::pending().await,
             }
         } => Err(CANCELLED.to_owned()),
-        result = rpc.prompt(&cwd, &request, kind, on_thread, fallback_history) => result,
+        result = rpc.prompt(&cwd, &request, kind, on_thread, fallback_history, allow_steering) => result,
     };
     let cancelled = result.as_ref().err().map(String::as_str) == Some(CANCELLED);
     if cancelled && (cancel.is_cancelled() || events.is_some_and(Sender::is_closed)) {
@@ -204,6 +209,7 @@ struct Client<'a> {
     permission_mode: AiPermissionMode,
     questions: questions::Support,
     session: Option<String>,
+    text_message_id: Option<String>,
     started: HashSet<String>,
     turn: ExternalAgentTurn,
     remaining: usize,
@@ -248,6 +254,7 @@ impl Client<'_> {
         kind: ExternalAgentKind,
         on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
         fallback_history: Option<&str>,
+        allow_steering: bool,
     ) -> Result<(), String> {
         let init = self
             .request(
@@ -262,6 +269,9 @@ impl Client<'_> {
         if init["protocolVersion"] != 1 {
             return Err("unsupported ACP protocol version".into());
         }
+        let steerable = allow_steering
+            && kind == ExternalAgentKind::OpenCode
+            && init["_meta"]["steering"]["supported"] == true;
         let cwd_str = cwd.to_str().ok_or("invalid ACP working directory")?;
         let existing = request.session_id.filter(|s| !s.trim().is_empty());
         let mut restored = None;
@@ -317,14 +327,16 @@ impl Client<'_> {
             request.prompt
         };
         let result = self
-            .request(
+            .exchange(
                 3,
                 "session/prompt",
                 json!({
                     "sessionId":id, "prompt":[{"type":"text","text":prompt}]
                 }),
+                steerable,
             )
-            .await?;
+            .await?
+            .ok_or("ACP session/prompt rejected")?;
         match result["stopReason"].as_str() {
             Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => {}
             Some("cancelled") => return Err(CANCELLED.into()),
@@ -410,8 +422,28 @@ impl Client<'_> {
         method: &str,
         params: Value,
     ) -> Result<Option<Value>, String> {
+        self.exchange(id, method, params, false).await
+    }
+
+    async fn exchange(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        steerable: bool,
+    ) -> Result<Option<Value>, String> {
         self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .await?;
+        let mut steering = if steerable && self.events.is_some() {
+            let (tx, rx) = mpsc::channel(1);
+            self.emit(AiStreamChunk::NativeSteerReady(tx)).await?;
+            Some(rx)
+        } else {
+            None
+        };
+        let mut next_steer_id = id + 1;
+        let mut sent_steer = None;
+        let mut completed_prompt = None;
         let mut pending: Option<questions::Pending> = None;
         let mut grok_ids = std::collections::HashSet::new();
         // read_until is cancellation-safe if the partially read buffer survives select!.
@@ -433,9 +465,32 @@ impl Client<'_> {
                     }
                 }
             } else {
-                timeout(Duration::from_secs(120), self.read(&mut line))
-                    .await
-                    .map_err(|_| format!("ACP {method} timed out"))??
+                let deadline = completed_prompt
+                    .as_ref()
+                    .map(|(_, deadline)| *deadline)
+                    .unwrap_or_else(|| Instant::now() + Duration::from_secs(120));
+                tokio::select! {
+                    biased;
+                    result = timeout_at(deadline, self.read(&mut line)) => {
+                        match result {
+                            Ok(Ok(frame)) => frame,
+                            _ if completed_prompt.is_some() => return Ok(completed_prompt.map(|(result, _)| result)),
+                            Ok(Err(error)) => return Err(error),
+                            Err(_) => return Err(format!("ACP {method} timed out")),
+                        }
+                    }
+                    request = async { steering.as_mut().unwrap().recv().await },
+                        if steering.is_some() && sent_steer.is_none() =>
+                    {
+                        if let Some(request) = request {
+                            sent_steer = self.send_steer(next_steer_id, request).await?;
+                            next_steer_id += 1;
+                        } else {
+                            steering = None;
+                        }
+                        continue;
+                    }
+                }
             };
             line.clear();
             if let Some(incoming) = message["method"].as_str() {
@@ -561,6 +616,21 @@ impl Client<'_> {
                 }
                 continue;
             }
+            if sent_steer.as_ref().is_some_and(|(sent_id, _)| message["id"] == *sent_id) {
+                let (_, request) = sent_steer.take().unwrap();
+                if message.get("error").is_none() && message["result"]["outcome"] == "injected" {
+                    self.emit(AiStreamChunk::NativeSteerAccepted {
+                        text: request.text,
+                        delivery: request.accepted,
+                    }).await?;
+                } else {
+                    let _ = request.accepted.try_send(false);
+                }
+                if let Some((result, _)) = completed_prompt {
+                    return Ok(Some(result));
+                }
+                continue;
+            }
             if let Some(form) = pending.take() {
                 form.withdraw(self).await?;
             }
@@ -582,8 +652,31 @@ impl Client<'_> {
             }
             let result = message["result"].clone();
             self.turn.raw.push(message);
+            if sent_steer.is_some() {
+                // The steer response can arrive after the prompt response.
+                // Close the composer channel but let the outstanding RPC settle.
+                steering = None;
+                completed_prompt = Some((result, Instant::now() + Duration::from_secs(3)));
+                continue;
+            }
             return Ok(Some(result));
         }
+    }
+
+    async fn send_steer(
+        &mut self,
+        id: u64,
+        request: ExternalSteerRequest,
+    ) -> Result<Option<(u64, ExternalSteerRequest)>, String> {
+        let Ok(text) = crate::ai_model_privacy::external::protect_answer(json!(request.text)).await else {
+            let _ = request.accepted.try_send(false);
+            return Ok(None);
+        };
+        self.write(json!({
+            "jsonrpc":"2.0", "id":id, "method":"_session/steering",
+            "params":{"sessionId":self.session,"prompt":[{"type":"text","text":text}]}
+        })).await?;
+        Ok(Some((id, request)))
     }
 
     async fn update(&mut self, update: &Value) -> Result<(), String> {
@@ -594,6 +687,16 @@ impl Client<'_> {
                     return Ok(());
                 };
                 if kind == "agent_message_chunk" {
+                    // OpenCode can stream multiple Markdown replies before one prompt settles.
+                    if let Some(id) = update["messageId"].as_str().filter(|id| {
+                        !id.is_empty() && self.text_message_id.as_deref() != Some(*id)
+                    }) {
+                        if self.text_message_id.is_some() {
+                            self.turn.text.push_str("\n\n");
+                            self.emit(AiStreamChunk::TextDelta("\n\n".into())).await?;
+                        }
+                        self.text_message_id = Some(id.to_owned());
+                    }
                     self.turn.text.push_str(text);
                     self.emit(AiStreamChunk::TextDelta(text.into())).await?;
                 } else {

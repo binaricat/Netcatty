@@ -480,6 +480,8 @@
   "ai.codex.statusUnknown": "状态未知",
   "ai.codex.steer.addInstruction": "补充指令",
   "ai.codex.steer.busy": "已有一条补充指令正在发送给 Codex。",
+  "ai.chat.steerFailed": "Agent 未能接收补充指令，草稿已保留。",
+  "ai.chat.steerInactive": "当前任务已经结束，草稿已保留。",
   "ai.codex.steer.failed": "Codex 未能接收补充指令，草稿已保留。",
   "ai.codex.steer.inactive": "当前 Codex 任务已经结束，草稿已保留。",
   "ai.codex.steer.notSteerableCompact": "当前 Codex 压缩任务无法接收补充指令，草稿已保留。",

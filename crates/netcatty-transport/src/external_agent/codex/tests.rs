@@ -159,7 +159,7 @@ async fn app_server_steers_the_active_turn_and_keeps_streaming_after_a_rejection
                     let (accepted, response) = async_channel::bounded(1);
                     assert!(
                         steer
-                            .send(CodexSteerRequest { text: text.into(), accepted })
+                            .send(ExternalSteerRequest { text: text.into(), accepted })
                             .await
                             .is_ok()
                     );
@@ -176,7 +176,7 @@ async fn app_server_steers_the_active_turn_and_keeps_streaming_after_a_rejection
                             approval_seen = true;
                             respond.send(false).await.unwrap();
                         }
-                        AiStreamChunk::CodexSteerAccepted { text, delivery } => {
+                        AiStreamChunk::NativeSteerAccepted { text, delivery } => {
                             assert!(approval_seen);
                             assert_eq!(text, "accepted correction");
                             delivery.send(true).await.unwrap();
@@ -277,6 +277,11 @@ start = recv()
 send(id=start["id"], result={"thread": {"id": "t-ui"}})
 turn = recv()
 send(id=turn["id"], result={"turn": {"id": "u-ui", "status": "inProgress"}})
+send(id="expired", method="item/tool/requestUserInput", params={
+    "threadId": "t-ui", "turnId": "u-ui", "autoResolutionMs": 1,
+    "questions": [{"id": "first", "question": "Which target?"}]
+})
+assert recv()["result"]["answers"] == {}
 send(id="ask-1", method="item/tool/requestUserInput", params={
     "threadId": "t-ui", "turnId": "u-ui",
     "questions": [{"id": "env", "header": "Target", "question": "Which env?", "options": [{"label": "staging"}, {"label": "prod"}], "isOther": True, "isSecret": False}]
@@ -316,6 +321,10 @@ send(method="turn/completed", params={"threadId": "t-ui", "turn": {"id": "u-ui",
                     ..
                 } = chunk
                 {
+                    if interaction_id == "expired" {
+                        assert!(matches!(rx.recv().await.unwrap(), AiStreamChunk::CodexUserInputExpired(id) if id == interaction_id));
+                        continue;
+                    }
                     assert_eq!(interaction_id, "ask-1");
                     assert_eq!(questions.len(), 1);
                     assert_eq!(questions[0].id, "env");

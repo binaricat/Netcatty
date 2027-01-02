@@ -4119,6 +4119,8 @@
   "ai.codex.steer.busy": "يتم بالفعل إرسال تعليمات أخرى إلى Codex.",
   "ai.codex.steer.inactive": "انتهى دور Codex بالفعل. تم الاحتفاظ بمسودتك.",
   "ai.codex.steer.unsupported": "تتطلب التعليمات أثناء التنفيذ بيئة تشغيل Codex App Server.",
+  "ai.chat.steerInactive": "انتهى الدور بالفعل. تم الاحتفاظ بمسودتك.",
+  "ai.chat.steerFailed": "تعذّر على الوكيل قبول التعليمات الإضافية. تم الاحتفاظ بمسودتك.",
   "ai.codex.steer.failed": "تعذّر على Codex قبول التعليمات الإضافية. تم الاحتفاظ بمسودتك.",
   "ai.codex.detecting": "جارٍ الاكتشاف...",
   "ai.codex.notFound": "غير موجود",

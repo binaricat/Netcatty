@@ -302,7 +302,7 @@ pub(super) fn submit_prompt_or_command(
             rt.reply.cancel = Some(cancel.clone());
             let steering = (launch.kind == ExternalAgentKind::CodexAppServer).then(|| {
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
-                rt.reply.codex_steer_tx = Some(tx);
+                rt.reply.native_steer_tx = Some(tx);
                 rx
             });
             let cli_cancel=cancel.child_token();
@@ -479,6 +479,7 @@ pub(super) fn submit_prompt_or_command(
                             Some(&tx),
                             Some(&save_thread),
                             fallback_history.as_deref(),
+                            launch.kind == ExternalAgentKind::OpenCode,
                         )
                         .await
                     }

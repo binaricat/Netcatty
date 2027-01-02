@@ -1,6 +1,6 @@
 use super::*;
 
-use netcatty_transport::external_agent::CodexSteerRequest;
+use netcatty_transport::external_agent::ExternalSteerRequest;
 use netcatty_transport::{
     CodexUserInputQuestion, ElicitationAction, ElicitationField,
 };
@@ -35,8 +35,8 @@ pub(super) struct ChatReply {
     pub(super) revision: u64,
     pub(super) cancel: Option<CancellationToken>,
     pub(super) steer_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-    pub(super) codex_steer_tx: Option<tokio::sync::mpsc::Sender<CodexSteerRequest>>,
-    pub(super) codex_steer_pending: bool,
+    pub(super) native_steer_tx: Option<tokio::sync::mpsc::Sender<ExternalSteerRequest>>,
+    pub(super) native_steer_pending: bool,
     pub(super) stop_jobs: Option<CancellationToken>,
     pub(super) poll_cards: crate::shell::ai_context::jobs::PollCards,
     // Grant decisions must use the arguments delivered with the approval request.
@@ -52,9 +52,9 @@ pub(super) struct ChatReply {
 }
 
 impl ChatReply {
-    fn clear_codex_steering(&mut self) {
-        self.codex_steer_tx = None;
-        self.codex_steer_pending = false;
+    fn clear_native_steering(&mut self) {
+        self.native_steer_tx = None;
+        self.native_steer_pending = false;
     }
 
     pub(super) fn stale_sftp(&self, call: &str, cx: &App) -> bool {
@@ -67,7 +67,7 @@ impl ChatReply {
     }
 
     pub(super) fn stop(&mut self) {
-        self.clear_codex_steering();
+        self.clear_native_steering();
         self.compaction_status = None;
         self.steer_warning = None;
         self.pending_approval_scroll_id = None;
@@ -148,7 +148,11 @@ impl ChatReply {
             }
             return;
         }
-        if let AiStreamChunk::CodexSteerAccepted { text, delivery } = chunk {
+        if let AiStreamChunk::NativeSteerReady(sender) = chunk {
+            self.native_steer_tx = Some(sender);
+            return;
+        }
+        if let AiStreamChunk::NativeSteerAccepted { text, delivery } = chunk {
             // Keep the active assistant segment addressable by the same turn.
             self.messages.insert(
                 start,
@@ -208,7 +212,8 @@ impl ChatReply {
             self.messages.push(next);
         }
         if matches!(chunk, AiStreamChunk::Done | AiStreamChunk::Error(_)) {
-            self.clear_codex_steering();
+            self.clear_native_steering();
+            self.pending_codex_inputs.clear();
         }
         let Some(msg) = self.messages[start..].iter_mut().rev().find(|m| {
             m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
@@ -423,6 +428,9 @@ impl ChatReply {
                     respond,
                 });
             }
+            AiStreamChunk::CodexUserInputExpired(id) => {
+                self.pending_codex_inputs.retain(|p| p.interaction_id != id);
+            }
             AiStreamChunk::CodebuddyElicitationCompleted(id) => {
                 self.pending_elicitations.retain(|p|p.elicitation_id != id);
             }
@@ -535,7 +543,9 @@ impl ChatReply {
             }
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
-            AiStreamChunk::UserInputRejected | AiStreamChunk::CodexSteerAccepted { .. } => {}
+            AiStreamChunk::UserInputRejected
+            | AiStreamChunk::NativeSteerReady(_)
+            | AiStreamChunk::NativeSteerAccepted { .. } => {}
             AiStreamChunk::OutputLimitReached => {
                 msg.output_limit_reached = true;
                 // Provider chunks may announce a proposed call before the
