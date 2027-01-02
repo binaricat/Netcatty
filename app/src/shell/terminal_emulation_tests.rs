@@ -114,6 +114,7 @@ fn toolbar_encoding_switch_updates_telnet_auto_login_on_the_live_connection() {
     vault.upsert_host(serde_json::from_value(serde_json::json!({
         "id": "encoded-telnet", "label": "Encoded Telnet", "protocol": "telnet",
         "hostname": "127.0.0.1", "port": port, "telnetPort": port, "charset": "GBK",
+        "username": "other-account",
         "telnetUsername": "测试户", "telnetPassword": "口令甲",
     })).unwrap()).unwrap();
     let (app, shell, mut ui) = window(root.path());
@@ -130,6 +131,7 @@ fn toolbar_encoding_switch_updates_telnet_auto_login_on_the_live_connection() {
         peer.is_some() && ui.read(|cx| session.read(cx).status == SessionStatus::Connected)
     });
     let mut peer = peer.unwrap();
+    assert_eq!(ui.read(|cx| session.read(cx).address.clone()), "测试户@127.0.0.1");
     assert_eq!(ui.read(|cx| session.read(cx).encoding.clone()), "gb18030");
     ui.cx
         .background_executor
