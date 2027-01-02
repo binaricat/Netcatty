@@ -675,7 +675,6 @@ impl Client<'_> {
                     if let Some(tx) = self.events {
                         tx.send(AiStreamChunk::NativeSteerAccepted {
                             text: request.text,
-                            starts_reply: false,
                             delivery: request.accepted,
                         })
                         .await

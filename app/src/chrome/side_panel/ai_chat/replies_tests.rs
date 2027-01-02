@@ -34,7 +34,7 @@ fn acknowledged_native_steer_keeps_the_active_reply_addressable() {
     reply.native_steer_pending = true;
     for chunk in [
         AiStreamChunk::TextDelta("before ".into()),
-        AiStreamChunk::NativeSteerAccepted { text: "continue here".into(), starts_reply: false, delivery },
+        AiStreamChunk::NativeSteerAccepted { text: "continue here".into(), delivery },
         AiStreamChunk::TextDelta("after".into()),
         AiStreamChunk::Done,
     ] {
@@ -59,7 +59,8 @@ fn native_follow_up_can_create_a_new_reply_under_the_original_stream() {
     let (delivery, delivered) = async_channel::bounded(1);
     for chunk in [
         AiStreamChunk::TextDelta("first answer".into()),
-        AiStreamChunk::NativeSteerAccepted { text: "queued instruction".into(), starts_reply: true, delivery },
+        AiStreamChunk::NativeReplyStarted,
+        AiStreamChunk::NativeSteerAccepted { text: "queued instruction".into(), delivery },
         AiStreamChunk::TextDelta("next answer".into()),
         AiStreamChunk::Done,
     ] {
@@ -78,6 +79,40 @@ fn native_follow_up_can_create_a_new_reply_under_the_original_stream() {
 }
 
 #[::core::prelude::v1::test]
+fn queued_approval_and_replayed_tool_share_one_call_on_the_new_reply() {
+    use netcatty_transport::ai::approval_gate::{global_approval_gate, ResolveApprovalOptions};
+    let mut reply = running(&[]);
+    let id = uuid::Uuid::new_v4().to_string();
+    let (respond, decision) = async_channel::bounded(1);
+    reply.apply(None, "step", AiStreamChunk::TextDelta("first".into()));
+    reply.apply(None, "step", AiStreamChunk::NativeReplyStarted);
+    reply.apply(None, "step", AiStreamChunk::ToolApprovalRequired {
+        tool_call_id: id.clone(), tool_name: "Read".into(), arguments_json: "{}".into(), respond,
+    });
+    assert!(reply.messages[0].tool_calls.is_empty());
+    assert_eq!(reply.messages[1].tool_calls[0].status, AiToolCallStatus::PendingApproval);
+    assert!(global_approval_gate().resolve_approval(&id, ResolveApprovalOptions::approve_once()));
+    assert_eq!(decision.try_recv(), Ok(true));
+    reply.approvals.remove(&id);
+    let (delivery, delivered) = async_channel::bounded(1);
+    for chunk in [
+        AiStreamChunk::NativeSteerAccepted { text: "read".into(), delivery },
+        AiStreamChunk::ToolCall { id: id.clone(), name: "Read".into(), arguments_json: "{}".into() },
+        AiStreamChunk::ToolResult { tool_call_id: id, output: "read ok".into(), is_error: false },
+        AiStreamChunk::Error("Claude turn failed".into()),
+    ] {
+        reply.apply(None, "step", chunk);
+    }
+    assert_eq!(delivered.try_recv(), Ok(true));
+    assert!(reply.messages[0].tool_calls.is_empty());
+    assert_eq!(reply.messages[1].role, AiMessageRole::User);
+    assert_eq!(reply.messages[2].tool_calls.len(), 1);
+    assert_eq!(reply.messages[2].tool_calls[0].output.as_deref(), Some("read ok"));
+    assert!(reply.messages.last().unwrap().error.is_some());
+    assert!(reply.cancel.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn undeliverable_native_steer_leaves_the_composer_unacknowledged() {
     let mut reply = running(&[]);
     let (delivery, delivered) = async_channel::bounded(1);
@@ -86,7 +121,6 @@ fn undeliverable_native_steer_leaves_the_composer_unacknowledged() {
         "unmounted-assistant",
         AiStreamChunk::NativeSteerAccepted {
             text: "continue here".into(),
-            starts_reply: false,
             delivery,
         },
     );

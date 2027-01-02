@@ -621,7 +621,6 @@ impl Client<'_> {
                 if message.get("error").is_none() && message["result"]["outcome"] == "injected" {
                     self.emit(AiStreamChunk::NativeSteerAccepted {
                         text: request.text,
-                        starts_reply: false,
                         delivery: request.accepted,
                     }).await?;
                 } else {

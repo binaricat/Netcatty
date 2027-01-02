@@ -176,7 +176,7 @@ async fn app_server_steers_the_active_turn_and_keeps_streaming_after_a_rejection
                             approval_seen = true;
                             respond.send(false).await.unwrap();
                         }
-                        AiStreamChunk::NativeSteerAccepted { text, starts_reply: false, delivery } => {
+                        AiStreamChunk::NativeSteerAccepted { text, delivery } => {
                             assert!(approval_seen);
                             assert_eq!(text, "accepted correction");
                             delivery.send(true).await.unwrap();

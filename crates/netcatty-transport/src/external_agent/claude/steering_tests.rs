@@ -32,6 +32,8 @@ enum Scenario {
     NextReply,
     NextReplyResultConfirmation,
     NextEmpty,
+    FailedEmpty,
+    FailedAfterApproval,
     Cancel,
     DropDelivery,
 }
@@ -48,7 +50,7 @@ async fn drive(scenario: Scenario) {
         output: BufReader::new(output),
         partial: Vec::new(),
         remaining: 64 * 1024,
-        permission_mode: AiPermissionMode::Observer,
+        permission_mode: AiPermissionMode::Confirm,
         events: Some(&events),
         cancel: &cancel,
         emitted_tool_calls: HashSet::new(),
@@ -57,7 +59,7 @@ async fn drive(scenario: Scenario) {
         command: "synthetic",
         cwd: Path::new("."),
         prompt: "first prompt",
-        permission_mode: AiPermissionMode::Observer,
+        permission_mode: AiPermissionMode::Confirm,
         model: None,
         resume_session_id: None,
         mcp_config_json: None,
@@ -138,6 +140,7 @@ async fn drive(scenario: Scenario) {
         let starts_reply = matches!(
             scenario,
             Scenario::NextReply | Scenario::NextReplyResultConfirmation | Scenario::NextEmpty
+                | Scenario::FailedEmpty | Scenario::FailedAfterApproval
         );
         if starts_reply {
             send(&mut peer_write, result(first_id)).await;
@@ -145,6 +148,43 @@ async fn drive(scenario: Scenario) {
         if scenario == Scenario::NextEmpty {
             send(&mut peer_write, result(id)).await;
             assert!(!confirmation.recv().await.unwrap());
+            return;
+        }
+        if scenario == Scenario::FailedAfterApproval {
+            send(&mut peer_write, json!({"type":"stream_event", "session_id":"claude-test",
+                "event":{"type":"content_block_start", "content_block":{
+                    "type":"tool_use", "name":"Read", "id":"read-1", "input":{}}}})).await;
+            send(&mut peer_write, json!({"type":"control_request", "request_id":"approve",
+                "request":{"subtype":"can_use_tool", "tool_use_id":"read-1", "tool_name":"Read"}})).await;
+            assert!(matches!(stream.recv().await.unwrap(), AiStreamChunk::NativeReplyStarted));
+            let AiStreamChunk::ToolApprovalRequired { tool_call_id, respond, .. } = stream.recv().await.unwrap() else {
+                panic!("expected one live approval");
+            };
+            assert_eq!(tool_call_id, "read-1");
+            assert_eq!(confirmation.try_recv(), Err(async_channel::TryRecvError::Empty));
+            respond.send(true).await.unwrap();
+            let decision = receive(&mut peer_read).await;
+            assert_eq!(decision["response"]["response"]["behavior"], "allow");
+            send(&mut peer_write, json!({"type":"user", "session_id":"claude-test",
+                "message":{"content":[{"type":"tool_result", "tool_use_id":"read-1", "content":"read ok"}]}})).await;
+        }
+        if matches!(scenario, Scenario::FailedEmpty | Scenario::FailedAfterApproval) {
+            let mut failure = result(id);
+            failure["subtype"] = json!("error_during_execution");
+            failure["is_error"] = json!(true);
+            send(&mut peer_write, failure).await;
+            if scenario == Scenario::FailedEmpty {
+                assert!(!confirmation.recv().await.unwrap());
+                return;
+            }
+            let AiStreamChunk::NativeSteerAccepted { delivery, .. } = stream.recv().await.unwrap() else {
+                panic!("expected attributed execution without a second approval");
+            };
+            delivery.send(true).await.unwrap();
+            assert!(confirmation.recv().await.unwrap());
+            assert!(matches!(stream.recv().await.unwrap(), AiStreamChunk::ToolCall { id, .. } if id == "read-1"));
+            assert!(matches!(stream.recv().await.unwrap(), AiStreamChunk::ToolResult { tool_call_id, output, .. }
+                if tool_call_id == "read-1" && output == "read ok"));
             return;
         }
         if scenario != Scenario::ResultConfirmation {
@@ -155,16 +195,17 @@ async fn drive(scenario: Scenario) {
             send(&mut peer_write, reply).await;
         }
         send(&mut peer_write, result(id)).await;
+        if starts_reply {
+            assert!(matches!(stream.recv().await.unwrap(), AiStreamChunk::NativeReplyStarted));
+        }
         let AiStreamChunk::NativeSteerAccepted {
             text,
-            starts_reply: actual,
             delivery,
         } = stream.recv().await.unwrap()
         else {
             panic!("accepted instruction must precede its reply");
         };
         assert_eq!(text, "new instruction");
-        assert_eq!(actual, starts_reply);
         assert_eq!(
             confirmation.try_recv(),
             Err(async_channel::TryRecvError::Empty)
@@ -190,6 +231,9 @@ async fn drive(scenario: Scenario) {
     if scenario == Scenario::Cancel {
         assert_eq!(turn.err().as_deref(), Some(CANCELLED));
         assert!(stream.try_recv().is_err());
+    } else if matches!(scenario, Scenario::FailedEmpty | Scenario::FailedAfterApproval) {
+        assert_eq!(turn.err().as_deref(), Some("Claude turn failed"));
+        assert!(stream.try_recv().is_err());
     } else {
         let expected = if matches!(scenario, Scenario::ResultConfirmation | Scenario::NextEmpty) {
             "first answer. still first. "
@@ -211,6 +255,12 @@ async fn native_input_survives_an_earlier_result_on_the_same_stream() {
     drive(Scenario::NextReply).await;
     drive(Scenario::NextReplyResultConfirmation).await;
     drive(Scenario::NextEmpty).await;
+}
+
+#[tokio::test]
+async fn failed_follow_up_preserves_executed_work_and_rejects_empty_input() {
+    drive(Scenario::FailedEmpty).await;
+    drive(Scenario::FailedAfterApproval).await;
 }
 
 #[tokio::test]

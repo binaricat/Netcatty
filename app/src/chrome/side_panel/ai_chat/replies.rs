@@ -157,20 +157,17 @@ impl ChatReply {
             self.native_steer_tx = Some(sender);
             return;
         }
-        if let AiStreamChunk::NativeSteerAccepted { text, starts_reply, delivery } = chunk {
+        if matches!(chunk, AiStreamChunk::NativeReplyStarted) {
+            self.start_queued_native_reply(start, assistant_id);
+            return;
+        }
+        if let AiStreamChunk::NativeSteerAccepted { text, delivery } = chunk {
             let user = LiveChatMessage::new(
                 AiMessageRole::User,
                 format!("ai-msg-{}", uuid::Uuid::new_v4()),
                 text,
             );
-            if starts_reply {
-                if !self.start_queued_native_reply(start, assistant_id, user) {
-                    return;
-                }
-            } else {
-                // Keep the active assistant segment addressable by the same turn.
-                self.messages.insert(start, user);
-            }
+            self.messages.insert(start, user);
             let _ = delivery.try_send(true);
             return;
         }
@@ -554,6 +551,7 @@ impl ChatReply {
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
             AiStreamChunk::UserInputRejected
             | AiStreamChunk::NativeSteerReady(_)
+            | AiStreamChunk::NativeReplyStarted
             | AiStreamChunk::NativeSteerAccepted { .. } => {}
             AiStreamChunk::OutputLimitReached => {
                 msg.output_limit_reached = true;
@@ -618,15 +616,10 @@ impl ChatReply {
         message.tool_group_expanded = false;
     }
 
-    fn start_queued_native_reply(
-        &mut self,
-        start: usize,
-        assistant_id: &str,
-        user: LiveChatMessage,
-    ) -> bool {
+    fn start_queued_native_reply(&mut self, start: usize, assistant_id: &str) {
         let Some(previous) = self.messages[start..].iter_mut().rev().find(|m| {
             m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
-        }) else { return false };
+        }) else { return };
         Self::finish_reply_segment(previous, self.turn_usage.take());
         let mut next = LiveChatMessage::new(
             AiMessageRole::Assistant,
@@ -639,9 +632,7 @@ impl ChatReply {
         next.tool_group_expanded = true;
         next.activities_expanded = true;
         self.native_reply_target = Some((assistant_id.to_owned(), next.id.clone()));
-        self.messages.push(user);
         self.messages.push(next);
-        true
     }
 }
 

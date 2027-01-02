@@ -90,7 +90,7 @@ async fn opencode_steers_only_advertised_turns_and_keeps_unaccepted_drafts() {
                     }
                     assert_eq!(tail, "!\n\nsecond");
                 }
-                let AiStreamChunk::NativeSteerAccepted { text, starts_reply: false, delivery } = rx.recv().await.unwrap() else {
+                let AiStreamChunk::NativeSteerAccepted { text, delivery } = rx.recv().await.unwrap() else {
                     panic!("missing accepted steer for {mode}")
                 };
                 assert_eq!(text, "change direction");

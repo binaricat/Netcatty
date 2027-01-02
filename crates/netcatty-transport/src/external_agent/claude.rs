@@ -463,6 +463,7 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
         let mut steering: Option<mpsc::Receiver<ExternalSteerRequest>> = None;
         let mut pending: Option<PendingSteer> = None;
         let mut waiting_for_reply = false;
+        let mut reply_open = false;
         let mut held_reply = VecDeque::new();
         let mut replay = VecDeque::new();
         let mut reply_text_start = 0;
@@ -486,6 +487,14 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
                     continue;
                 }
             }};
+            // An approval cannot wait for result attribution. Give it the next reply's
+            // card now, but do not acknowledge the draft or replay the control request.
+            if waiting_for_reply && !reply_open && self.permission_mode == AiPermissionMode::Confirm
+                && frame["type"] == "control_request" && frame["request"]["subtype"] == "can_use_tool"
+            {
+                self.emit(AiStreamChunk::NativeReplyStarted).await?;
+                reply_open = true;
+            }
             // A tool approval must finish once read, including its response write.
             if timeout(Duration::from_secs(120), self.handle_control(&frame))
                 .await.map_err(|_| "Claude stream timed out")??
@@ -527,15 +536,23 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
                 initial = None;
             }
             let matches_steer = pending.as_ref().is_some_and(|item| answers(&frame, &item.id));
-            if (is_reply || answered) && matches_steer {
+            let attributed_result = waiting_for_reply && kind == "result" && matches_steer;
+            if attributed_result && !held_reply.iter().any(has_reply_content) {
+                let _ = pending.take().unwrap().request.accepted.try_send(false);
+                if frame["subtype"] != "success" || frame["is_error"] != false {
+                    return Err("Claude turn failed".into());
+                }
+                return Ok(turn);
+            }
+            // Attribution confirms consumption, not success. Replay executed work
+            // before the normal result handler propagates a failure.
+            if (is_reply || answered || attributed_result) && matches_steer {
                 let item = pending.take().unwrap();
-                if waiting_for_reply && answered && !held_reply.iter().any(has_reply_content) {
-                    let _ = item.request.accepted.try_send(false);
-                    return Ok(turn);
+                if waiting_for_reply && !reply_open {
+                    self.emit(AiStreamChunk::NativeReplyStarted).await?;
                 }
                 self.emit(AiStreamChunk::NativeSteerAccepted {
                     text: item.request.text,
-                    starts_reply: waiting_for_reply,
                     delivery: item.request.accepted,
                 }).await?;
                 if waiting_for_reply {
@@ -548,9 +565,6 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
                 }
             } else if kind == "result" && matches_steer {
                 let _ = pending.take().unwrap().request.accepted.try_send(false);
-                if waiting_for_reply {
-                    return Ok(turn);
-                }
             }
             if waiting_for_reply {
                 // Keep this response off screen until Claude attributes it to our input.
@@ -731,6 +745,7 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
                         // The first result can win the race with a native follow-up.
                         // Keep reading this same session until its UUID is answered.
                         waiting_for_reply = true;
+                        reply_open = false;
                         continue;
                     }
                     return Ok(turn);
@@ -755,6 +770,6 @@ fn has_reply_content(frame: &Value) -> bool {
     }
     event["content_block"]["type"] == "tool_use"
         || frame["message"]["content"].as_array().is_some_and(|blocks| {
-            blocks.iter().any(|block| block["type"] == "tool_use")
+            blocks.iter().any(|block| matches!(block["type"].as_str(), Some("tool_use" | "tool_result")))
         })
 }
