@@ -87,7 +87,11 @@ pub(super) fn release(adapter: &LiveTerminalAdapter, id: uuid::Uuid) {
 }
 
 // Keep completed downloads beside any existing file, including a symbolic link of the same name.
-pub(super) fn publish(staged: tempfile::NamedTempFile, dir: &Path, name: &str) -> anyhow::Result<String> {
+pub(super) fn publish(
+    staged: tempfile::NamedTempFile,
+    dir: &Path,
+    name: &str,
+) -> anyhow::Result<String> {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let suffix = name.strip_prefix(stem).unwrap_or("");
@@ -127,7 +131,15 @@ impl TerminalSessionManager {
         let abort = cancel.clone();
         let closed = session.cancel.clone();
         let job = adapter.tokio.clone().spawn(async move {
-            let transfer = send_drag_drop(transport.as_ref(), &mut rx, paths, fallback, &progress);
+            let ssh = adapter.current_ssh_connection();
+            let transfer = send_drag_drop(
+                transport.as_ref(),
+                &mut rx,
+                paths,
+                fallback,
+                &progress,
+                ssh.as_deref(),
+            );
             let outcome = tokio::select! {
                 biased;
                 _ = closed.cancelled() => Ok(DragDropStep::Done(Outcome::Cancelled, false)),
@@ -248,6 +260,7 @@ impl LiveTerminalAdapter {
     }
 }
 
+#[derive(Debug)]
 pub(super) enum Handshake {
     More,
     Ready(Vec<u8>),
@@ -255,24 +268,139 @@ pub(super) enum Handshake {
 }
 pub(super) const RZ: &[u8] = b"**\x18B01";
 
-pub(super) fn handshake(pending: &mut Vec<u8>, chunk: Chunk, marker: &[u8]) -> Handshake {
-    pending.extend_from_slice(&chunk.data);
+/// Strip the PTY echo of a drag-drop probe/`rz -y` command during handshake.
+/// Holds a partial match across chunks and accepts `\r` echoed as `\r\n`.
+pub(super) struct DragDropCommandEcho {
+    needles: Vec<Vec<u8>>,
+    held: Vec<u8>,
+    done: bool,
+}
+
+impl DragDropCommandEcho {
+    pub(super) fn new(command: &[u8]) -> Self {
+        let mut needles = Vec::new();
+        let crlf = crlf_echo(command);
+        if crlf.as_slice() != command {
+            needles.push(crlf);
+        }
+        if !command.is_empty() {
+            needles.push(command.to_vec());
+        }
+        Self {
+            needles,
+            held: Vec::new(),
+            done: command.is_empty(),
+        }
+    }
+
+    pub(super) fn strip(&mut self, incoming: &[u8]) -> Vec<u8> {
+        if self.done {
+            return incoming.to_vec();
+        }
+        self.held.extend_from_slice(incoming);
+        let mut visible = Vec::new();
+        loop {
+            if self.held.is_empty() {
+                break;
+            }
+            if let Some(needle_len) = self.matched_needle_len() {
+                self.held.drain(..needle_len);
+                self.done = true;
+                continue;
+            }
+            if self
+                .needles
+                .iter()
+                .any(|needle| needle.starts_with(&self.held))
+            {
+                break;
+            }
+            visible.push(self.held.remove(0));
+        }
+        visible
+    }
+
+    pub(super) fn finish(&mut self) -> Vec<u8> {
+        if !self.done
+            && self
+                .needles
+                .iter()
+                .any(|needle| needle.starts_with(&self.held) || self.held.starts_with(needle))
+        {
+            self.held.clear();
+        }
+        self.done = true;
+        std::mem::take(&mut self.held)
+    }
+
+    fn matched_needle_len(&self) -> Option<usize> {
+        let matched = self
+            .needles
+            .iter()
+            .filter(|needle| self.held.starts_with(needle.as_slice()))
+            .map(Vec::len)
+            .max()?;
+        if self
+            .needles
+            .iter()
+            .any(|needle| needle.len() > matched && needle.starts_with(&self.held))
+        {
+            return None;
+        }
+        Some(matched)
+    }
+}
+
+fn crlf_echo(command: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(command.len() + 1);
+    for (index, &byte) in command.iter().enumerate() {
+        out.push(byte);
+        if byte == b'\r' && command.get(index + 1) != Some(&b'\n') {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+pub(super) fn handshake(
+    pending: &mut Vec<u8>,
+    chunk: Chunk,
+    marker: &[u8],
+    mut echo: Option<&mut DragDropCommandEcho>,
+) -> Handshake {
+    let incoming = match echo.as_mut() {
+        Some(echo) => echo.strip(&chunk.data),
+        None => chunk.data.to_vec(),
+    };
+    pending.extend_from_slice(&incoming);
     if let Some(start) = pending.windows(RZ.len()).position(|b| b == RZ) {
         let wire = pending.split_off(start);
-        let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
+        let mut shown = std::mem::take(pending);
+        if let Some(echo) = echo.as_mut() {
+            shown.extend(echo.finish());
+        }
+        let _ = chunk.display.send(Bytes::from(shown));
         return Handshake::Ready(wire);
     }
-    if let Some(start) = pending.windows(marker.len()).position(|b| b == marker) {
-        pending.drain(start..start + marker.len());
-        let _ = chunk.display.send(Bytes::from(std::mem::take(pending)));
-        return Handshake::Missing;
+    if !marker.is_empty() {
+        if let Some(start) = pending.windows(marker.len()).position(|b| b == marker) {
+            pending.drain(start..start + marker.len());
+            let mut shown = std::mem::take(pending);
+            if let Some(echo) = echo.as_mut() {
+                shown.extend(echo.finish());
+            }
+            let _ = chunk.display.send(Bytes::from(shown));
+            return Handshake::Missing;
+        }
     }
-    let keep = (1..=pending.len().min(marker.len().max(RZ.len()) - 1))
+    let keep = (1..=pending
+        .len()
+        .min(marker.len().max(RZ.len()).saturating_sub(1)))
         .rev()
         .find(|&n| {
-            [RZ, marker]
-                .iter()
-                .any(|needle| needle.starts_with(&pending[pending.len() - n..]))
+            [RZ, marker].iter().any(|needle| {
+                !needle.is_empty() && needle.starts_with(&pending[pending.len() - n..])
+            })
         })
         .unwrap_or(0);
     let tail = pending.split_off(pending.len() - keep);
@@ -377,14 +505,20 @@ pub(super) fn is_zeof_frame(out: &[u8]) -> bool {
     out.starts_with(b"**\x18B0b") || out.starts_with(b"**\x18B0B")
 }
 
-pub(super) fn format_skipped_error(skipped_offer_indices: &[usize], names: &[String], total_offered: usize) -> String {
+pub(super) fn format_skipped_error(
+    skipped_offer_indices: &[usize],
+    names: &[String],
+    total_offered: usize,
+) -> String {
     let listed = skipped_offer_indices
         .iter()
         .filter_map(|&idx| names.get(idx).map(String::as_str))
         .collect::<Vec<_>>()
         .join(", ");
     if skipped_offer_indices.len() == total_offered {
-        format!("Remote protected existing files and skipped the upload (not overwritten): {listed}")
+        format!(
+            "Remote protected existing files and skipped the upload (not overwritten): {listed}"
+        )
     } else {
         format!("Remote skipped some files (not overwritten): {listed}")
     }
@@ -532,13 +666,15 @@ impl PendingEchoSuppressor {
 
     pub fn record_outgoing(&mut self, bytes: &[u8], now: std::time::Instant) {
         if !bytes.is_empty() {
-            self.pending.push((bytes.to_vec(), now, Self::OUTGOING_ECHO_TTL));
+            self.pending
+                .push((bytes.to_vec(), now, Self::OUTGOING_ECHO_TTL));
         }
     }
 
     pub fn record_rz_drop_echo(&mut self, command: &[u8], now: std::time::Instant) {
         if !command.is_empty() {
-            self.pending.push((command.to_vec(), now, Self::RZ_DROP_ECHO_TTL));
+            self.pending
+                .push((command.to_vec(), now, Self::RZ_DROP_ECHO_TTL));
         }
     }
 
@@ -569,4 +705,3 @@ impl PendingEchoSuppressor {
         out
     }
 }
-

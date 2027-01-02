@@ -8,7 +8,22 @@ pub(super) async fn send(
     fallback: bool,
     status: watch::Sender<Progress>,
 ) -> anyhow::Result<Outcome> {
-    match send_drag_drop(transport, &mut incoming, paths, fallback, &status).await? {
+    match send_drag_drop(transport, &mut incoming, paths, fallback, &status, None).await? {
+        DragDropStep::Done(outcome, _) => Ok(outcome),
+        DragDropStep::RecoveredErr(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn send_with_ssh(
+    transport: &dyn TerminalTransport,
+    mut incoming: mpsc::Receiver<Chunk>,
+    paths: Vec<PathBuf>,
+    fallback: bool,
+    status: watch::Sender<Progress>,
+    ssh: Option<&SshClientConnection>,
+) -> anyhow::Result<Outcome> {
+    match send_drag_drop(transport, &mut incoming, paths, fallback, &status, ssh).await? {
         DragDropStep::Done(outcome, _) => Ok(outcome),
         DragDropStep::RecoveredErr(err) => Err(err),
     }
@@ -36,6 +51,7 @@ mod tests {
                         display: reply,
                     },
                     marker,
+                    None,
                 ) {
                     Handshake::More => assert!(!last),
                     Handshake::Ready(wire) => {
@@ -52,7 +68,10 @@ mod tests {
 
     #[tokio::test]
     async fn silent_remote_receiver_is_interrupted_before_file_fallback() {
-        use netcatty_transport::{telnet::{TelnetProtocol, TelnetTransport}, types::TelnetConfig};
+        use netcatty_transport::{
+            telnet::{TelnetProtocol, TelnetTransport},
+            types::TelnetConfig,
+        };
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -222,7 +241,11 @@ mod tests {
             Ok(())
         }
 
-        async fn resize(&self, _cols: u16, _rows: u16) -> Result<(), netcatty_transport::TransportError> {
+        async fn resize(
+            &self,
+            _cols: u16,
+            _rows: u16,
+        ) -> Result<(), netcatty_transport::TransportError> {
             Ok(())
         }
 
@@ -408,7 +431,10 @@ mod tests {
         drop(incoming);
         pump.abort();
         let (received_files, saw_session_complete) = receiver_task.await.unwrap();
-        assert!(!saw_session_complete, "ZFIN must not run when any offer was skipped");
+        assert!(
+            !saw_session_complete,
+            "ZFIN must not run when any offer was skipped"
+        );
         assert_eq!(
             received_files,
             vec![("second.txt".to_owned(), b"second-payload".to_vec())]
@@ -433,7 +459,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(adapter.upload.lock().is_some(), "slot must be reserved immediately");
+        assert!(
+            adapter.upload.lock().is_some(),
+            "slot must be reserved immediately"
+        );
 
         let _ = job.selection.send(None);
         let outcome = tokio::time::timeout(Duration::from_secs(5), job.result)
@@ -442,7 +471,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(outcome, UploadOutcome::Cancelled);
-        assert!(adapter.upload.lock().is_none(), "slot must be released on cancel");
+        assert!(
+            adapter.upload.lock().is_none(),
+            "slot must be released on cancel"
+        );
         let mut sent_bytes = Vec::new();
         while let Ok(chunk) = from_client.try_recv() {
             sent_bytes.extend_from_slice(&chunk);
@@ -478,7 +510,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_remote_ssh_conflicts_skip_all_finishes_zfin_and_partial_zskip_restores_accepted_modes() {
+    async fn start_remote_ssh_conflicts_skip_all_finishes_zfin_and_partial_zskip_restores_accepted_modes(
+    ) {
         use russh::server::{self, ChannelOpenHandle};
         use russh::{Channel, ChannelId};
         use std::borrow::Cow;
@@ -545,7 +578,9 @@ mod tests {
                     self.execs.lock().push((cmd, Vec::new()));
                     session.data(
                         channel,
-                        Bytes::from_static(b"DIR\t/home/u\nEXIST\tdup.sh\t755\nEXIST\tskip.txt\t644\n"),
+                        Bytes::from_static(
+                            b"DIR\t/home/u\nEXIST\tdup.sh\t755\nEXIST\tskip.txt\t644\n",
+                        ),
                     )?;
                     session.exit_status_request(channel, 0)?;
                     session.eof(channel)?;
@@ -583,7 +618,9 @@ mod tests {
             }
         }
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let execs = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let execs_srv = Arc::clone(&execs);
@@ -592,9 +629,9 @@ mod tests {
         srv_cfg.server_id = russh::SshId::Standard(Cow::Borrowed("SSH-2.0-OpenSSH_9.9"));
         srv_cfg.auth_rejection_time = Duration::ZERO;
         srv_cfg.auth_rejection_time_initial = Some(Duration::ZERO);
-        srv_cfg.keys.push(
-            russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[9u8; 32]).into(),
-        );
+        srv_cfg
+            .keys
+            .push(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[9u8; 32]).into());
         let srv_cfg = Arc::new(srv_cfg);
         let srv_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -642,7 +679,9 @@ mod tests {
             Arc::clone(&conn),
             tx,
             rx,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let first_dir = dir.path().join("first");
@@ -670,7 +709,10 @@ mod tests {
             Some(shell.session_id().into()),
         )
         .unwrap();
-        job_skip.selection.send(Some(vec![skip_file.clone()])).unwrap();
+        job_skip
+            .selection
+            .send(Some(vec![skip_file.clone()]))
+            .unwrap();
 
         let req = job_skip.overwrite_requests.recv().await.unwrap();
         assert_eq!(req.filename, "skip.txt");
@@ -836,10 +878,13 @@ mod tests {
         );
         receiver2.await.unwrap();
         let recorded = execs.lock().clone();
-        assert_eq!(recorded.len(), 3, "expected probe + rm + chmod: {recorded:?}");
+        assert_eq!(
+            recorded.len(),
+            3,
+            "expected probe + rm + chmod: {recorded:?}"
+        );
         assert!(
-            recorded[1].0.contains("rm -f -- \"$@\"")
-                && recorded[1].0.contains("'/home/u/dup.sh'")
+            recorded[1].0.contains("rm -f -- \"$@\"") && recorded[1].0.contains("'/home/u/dup.sh'")
         );
         assert_eq!(recorded[1].1, b"NETCATTY_ZMODEM_COMMIT\n");
         assert!(
@@ -899,12 +944,14 @@ mod tests {
                             Err(_) => break,
                         }
                     };
-                    if let TransportEvent::Output(bytes) | TransportEvent::FileTransferOutput(bytes) =
-                        ev
+                    if let TransportEvent::Output(bytes)
+                    | TransportEvent::FileTransferOutput(bytes) = ev
                     {
                         let capturing = adapter.upload.lock().is_some();
                         let out = if capturing && !expired {
-                            adapter.filter_upload_output(bytes, Some(shell.as_ref())).await
+                            adapter
+                                .filter_upload_output(bytes, Some(shell.as_ref()))
+                                .await
                         } else if !expired {
                             match sentry.feed_with(bytes, tokio::time::Instant::now(), true, true) {
                                 Input::Text(text) => text,
@@ -944,13 +991,22 @@ mod tests {
         // A PTY can echo input even if rz still owns it. Require shell expansion.
         let check_shell = async |phase: &str| {
             visible.lock().clear();
-            shell.write(Bytes::from(format!("printf 'AFTER_%s\\n' {phase}\r"))).await.unwrap();
+            shell
+                .write(Bytes::from(format!("printf 'AFTER_%s\\n' {phase}\r")))
+                .await
+                .unwrap();
             let expected = format!("AFTER_{phase}");
             tokio::time::timeout(Duration::from_secs(5), async {
-                while !visible.lock().windows(expected.len()).any(|w| w == expected.as_bytes()) {
+                while !visible
+                    .lock()
+                    .windows(expected.len())
+                    .any(|w| w == expected.as_bytes())
+                {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            }).await.expect("shell did not execute printf");
+            })
+            .await
+            .expect("shell did not execute printf");
         };
         check_shell("CANCEL").await;
 
@@ -981,7 +1037,9 @@ mod tests {
             while !visible.lock().windows(5).any(|w| w == b"NCT$ ") {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.expect("no shell prompt after rerun");
+        })
+        .await
+        .expect("no shell prompt after rerun");
 
         // 3. Re-run `rz` (without `-y`) while `hello.txt` exists -> ZSKIP fails loudly, existing file untouched, shell recovers.
         std::fs::write(dest.path().join("hello.txt"), b"keep-protected").unwrap();
@@ -1028,14 +1086,476 @@ mod tests {
         // After 1500ms outgoing expires, but rz -y 5s suppression still applies
         sup.record_outgoing(b"OLD_OUT", t0);
         sup.record_rz_drop_echo(b"rz -y\r", t0);
-        let cleaned2 = sup.strip_echoed(
-            b"rz -y\rOLD_OUT",
-            t0 + std::time::Duration::from_secs(2),
-        );
+        let cleaned2 = sup.strip_echoed(b"rz -y\rOLD_OUT", t0 + std::time::Duration::from_secs(2));
         assert_eq!(cleaned2, b"OLD_OUT");
 
         assert!(is_zsinit_frame(b"**\x18B020000"));
         assert!(is_zsinit_frame(b"*\x18A\x02rest"));
         assert!(!is_zsinit_frame(b"**\x18B000000"));
+    }
+
+    fn handshake_chunks(
+        chunks: &[&[u8]],
+        marker: &[u8],
+        command: Option<&[u8]>,
+    ) -> (Handshake, Vec<u8>) {
+        let mut pending = Vec::new();
+        let mut echo = command.map(DragDropCommandEcho::new);
+        let mut shown = Vec::new();
+        let mut last = Handshake::More;
+        for bytes in chunks {
+            let (reply, mut got) = oneshot::channel();
+            last = handshake(
+                &mut pending,
+                Chunk {
+                    data: Bytes::copy_from_slice(bytes),
+                    display: reply,
+                },
+                marker,
+                echo.as_mut(),
+            );
+            shown.extend(got.try_recv().unwrap());
+            if !matches!(last, Handshake::More) {
+                break;
+            }
+        }
+        (last, shown)
+    }
+
+    #[test]
+    fn handshake_suppresses_probe_and_rz_echo_when_rz_is_present_or_missing() {
+        let marker = b"\x1b]1337;NetcattyRzMissing=test\x07";
+        let probe = b" sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing=test\\007\"; fi'\r";
+        let mut probe_echo = probe.to_vec();
+        probe_echo.push(b'\n');
+        let (ready, shown_ready) = handshake_chunks(
+            &[b"prompt$ ", b" rz -y\r", b"\n", &[RZ, b"rest"].concat()],
+            marker,
+            Some(b" rz -y\r"),
+        );
+        match ready {
+            Handshake::Ready(wire) => assert_eq!(wire, [RZ, b"rest"].concat()),
+            other => panic!("expected ready, got {other:?}"),
+        }
+        assert_eq!(shown_ready, b"prompt$ ");
+        assert!(!shown_ready.windows(5).any(|w| w == b"rz -y"));
+
+        let mut missing_chunks = vec![b"hello".as_slice(), probe_echo.as_slice(), marker];
+        let (missing, shown_missing) = handshake_chunks(&missing_chunks, marker, Some(probe));
+        assert!(matches!(missing, Handshake::Missing));
+        assert_eq!(shown_missing, b"hello");
+        missing_chunks.clear();
+
+        let split_at = probe_echo.len() / 2;
+        let (missing_split, shown_split) = handshake_chunks(
+            &[
+                &probe_echo[..split_at],
+                &probe_echo[split_at..],
+                b"after",
+                marker,
+            ],
+            marker,
+            Some(probe),
+        );
+        assert!(matches!(missing_split, Handshake::Missing));
+        assert_eq!(shown_split, b"after");
+        assert!(!shown_split
+            .windows(b"command -v rz".len())
+            .any(|w| w == b"command -v rz"));
+    }
+
+    fn spawn_display_pump(
+        transport: &Arc<MockZmodemTransport>,
+        incoming: mpsc::Sender<Chunk>,
+        shown: Arc<Mutex<Vec<u8>>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let events = transport.events();
+        tokio::spawn(async move {
+            while let Ok(ev) = events.recv().await {
+                if let TransportEvent::FileTransferOutput(data) | TransportEvent::Output(data) = ev
+                {
+                    let (display, rx) = oneshot::channel();
+                    if incoming.send(Chunk { data, display }).await.is_err() {
+                        break;
+                    }
+                    if let Ok(plain) = rx.await {
+                        shown.lock().extend_from_slice(&plain);
+                    }
+                }
+            }
+        })
+    }
+
+    async fn collect_writes(rx: &mut mpsc::UnboundedReceiver<Bytes>) -> Vec<u8> {
+        let mut written = Vec::new();
+        while let Ok(chunk) = rx.try_recv() {
+            written.extend_from_slice(&chunk);
+        }
+        written
+    }
+
+    #[tokio::test]
+    async fn handshake_hides_in_band_probe_echo_when_rz_is_missing_or_present() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"payload").unwrap();
+
+        let (transport, mut from_client) = MockZmodemTransport::new("echo-missing");
+        let (tx, incoming) = mpsc::channel(1);
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let pump = spawn_display_pump(&transport, tx, Arc::clone(&shown));
+        let peer = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            async move {
+                let mut written = Vec::new();
+                while !written.windows(13).any(|w| w == b"command -v rz") {
+                    let chunk = from_client.recv().await.unwrap();
+                    written.extend_from_slice(&chunk);
+                }
+                assert!(written.starts_with(b" "));
+                let mut echo = written.clone();
+                if echo.last() == Some(&b'\r') {
+                    echo.push(b'\n');
+                }
+                transport.emit_wire(&echo).await;
+                let nonce_start = written
+                    .windows(b"NetcattyRzMissing=".len())
+                    .position(|w| w == b"NetcattyRzMissing=")
+                    .unwrap()
+                    + b"NetcattyRzMissing=".len();
+                let nonce_end = written[nonce_start..]
+                    .iter()
+                    .position(|b| !b.is_ascii_hexdigit())
+                    .map(|i| nonce_start + i)
+                    .unwrap();
+                let nonce = String::from_utf8_lossy(&written[nonce_start..nonce_end]);
+                let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
+                transport.emit_wire(marker.as_bytes()).await;
+                written
+            }
+        });
+        let (status, _) = watch::channel(Progress::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            send(
+                transport.as_ref(),
+                incoming,
+                vec![file.path().to_owned()],
+                true,
+                status,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Missing));
+        let written = peer.await.unwrap();
+        assert!(written
+            .windows(b"command -v rz".len())
+            .any(|w| w == b"command -v rz"));
+        let visible = shown.lock().clone();
+        assert!(!visible
+            .windows(b"command -v rz".len())
+            .any(|w| w == b"command -v rz"));
+        pump.abort();
+
+        let (transport, mut from_client) = MockZmodemTransport::new("echo-present");
+        let (tx, incoming) = mpsc::channel(1);
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let pump = spawn_display_pump(&transport, tx, Arc::clone(&shown));
+        let peer = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            async move {
+                let mut written = Vec::new();
+                while !written.windows(5).any(|w| w == b"rz -y") {
+                    let chunk = from_client.recv().await.unwrap();
+                    written.extend_from_slice(&chunk);
+                }
+                assert_eq!(written, b" rz -y\r");
+                transport.emit_wire(b" rz -y\r\n").await;
+                transport.emit_wire(RZ).await;
+                transport.emit_wire(&[0x18; 5]).await;
+                written
+            }
+        });
+        let (status, _) = watch::channel(Progress::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            send(
+                transport.as_ref(),
+                incoming,
+                vec![file.path().to_owned()],
+                false,
+                status,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Cancelled));
+        peer.await.unwrap();
+        let visible = shown.lock().clone();
+        assert!(!visible.windows(5).any(|w| w == b"rz -y"));
+        pump.abort();
+    }
+
+    #[derive(Clone, Copy)]
+    enum RzProbeMode {
+        Present,
+        Missing,
+        Fail,
+    }
+
+    struct RzProbeMockServer {
+        mode: RzProbeMode,
+        execs: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl russh::server::Handler for RzProbeMockServer {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            _password: &str,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let cmd = String::from_utf8_lossy(data).into_owned();
+            self.execs.lock().push(cmd);
+            if matches!(self.mode, RzProbeMode::Fail) {
+                // Leave the exec unanswered so the client times out and falls back in-band.
+                return Ok(());
+            }
+            session.channel_success(channel)?;
+            let code = if matches!(self.mode, RzProbeMode::Present) {
+                0
+            } else {
+                1
+            };
+            session.exit_status_request(channel, code)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    async fn connect_rz_probe_ssh(
+        mode: RzProbeMode,
+        single_channel: bool,
+    ) -> (
+        Arc<SshClientConnection>,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use russh::server;
+        use std::borrow::Cow;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let execs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let execs_srv = Arc::clone(&execs);
+        let mut srv_cfg = server::Config::default();
+        srv_cfg.server_id = russh::SshId::Standard(Cow::Borrowed("SSH-2.0-OpenSSH_9.9"));
+        srv_cfg.auth_rejection_time = Duration::ZERO;
+        srv_cfg.auth_rejection_time_initial = Some(Duration::ZERO);
+        srv_cfg
+            .keys
+            .push(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[11u8; 32]).into());
+        let srv_cfg = Arc::new(srv_cfg);
+        let srv_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = server::run_stream(
+                srv_cfg,
+                stream,
+                RzProbeMockServer {
+                    mode,
+                    execs: execs_srv,
+                },
+            )
+            .await;
+        });
+        let (ev_tx, _ev_rx) = async_channel::bounded(16);
+        let store: Arc<dyn netcatty_transport::ssh::HostKeyStore> =
+            Arc::new(netcatty_transport::ssh::InMemoryHostKeyStore::new());
+        let conn = Arc::new(
+            SshClientConnection::connect(
+                &netcatty_transport::types::SshConnectConfig {
+                    hostname: "127.0.0.1".into(),
+                    port,
+                    username: "u".into(),
+                    auth_method: netcatty_transport::types::SshAuthMethod::Password,
+                    password: Some("pw".into()),
+                    use_ssh_agent: false,
+                    host_key_policy: netcatty_transport::types::HostKeyPolicy::AcceptAll,
+                    single_channel_ssh: single_channel,
+                    ..Default::default()
+                },
+                store,
+                ev_tx,
+            )
+            .await
+            .unwrap(),
+        );
+        (conn, execs, srv_task)
+    }
+
+    #[tokio::test]
+    async fn out_of_band_rz_probe_skips_pty_when_missing_and_launches_rz_when_present() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"payload").unwrap();
+
+        let (conn, execs, srv_task) = connect_rz_probe_ssh(RzProbeMode::Missing, false).await;
+        let (transport, mut from_client) = MockZmodemTransport::new("oob-missing");
+        let (_tx, incoming) = mpsc::channel(1);
+        let (status, _) = watch::channel(Progress::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            send_with_ssh(
+                transport.as_ref(),
+                incoming,
+                vec![file.path().to_owned()],
+                true,
+                status,
+                Some(conn.as_ref()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Missing));
+        assert!(collect_writes(&mut from_client).await.is_empty());
+        assert_eq!(execs.lock().len(), 1);
+        assert!(execs.lock()[0].contains("command -v rz"));
+        let _ = conn.disconnect().await;
+        srv_task.abort();
+
+        let (conn, execs, srv_task) = connect_rz_probe_ssh(RzProbeMode::Present, false).await;
+        let (transport, mut from_client) = MockZmodemTransport::new("oob-present");
+        let (tx, incoming) = mpsc::channel(1);
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let pump = spawn_display_pump(&transport, tx, Arc::clone(&shown));
+        let peer = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            async move {
+                let mut written = Vec::new();
+                while written.is_empty() {
+                    let chunk = from_client.recv().await.unwrap();
+                    written.extend_from_slice(&chunk);
+                }
+                transport.emit_wire(b" rz -y\r\n").await;
+                transport.emit_wire(RZ).await;
+                transport.emit_wire(&[0x18; 5]).await;
+                written
+            }
+        });
+        let (status, _) = watch::channel(Progress::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            send_with_ssh(
+                transport.as_ref(),
+                incoming,
+                vec![file.path().to_owned()],
+                true,
+                status,
+                Some(conn.as_ref()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Cancelled));
+        let written = peer.await.unwrap();
+        assert_eq!(written, b" rz -y\r");
+        assert!(!written
+            .windows(b"NetcattyRzMissing".len())
+            .any(|w| w == b"NetcattyRzMissing"));
+        assert_eq!(execs.lock().len(), 1);
+        pump.abort();
+        let _ = conn.disconnect().await;
+        srv_task.abort();
+    }
+
+    #[tokio::test]
+    async fn out_of_band_rz_probe_falls_back_to_in_band_when_unavailable() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"payload").unwrap();
+
+        for (mode, single_channel) in [(RzProbeMode::Fail, false), (RzProbeMode::Present, true)] {
+            let (conn, execs, srv_task) = connect_rz_probe_ssh(mode, single_channel).await;
+            let (transport, mut from_client) = MockZmodemTransport::new("oob-fallback");
+            let (tx, incoming) = mpsc::channel(1);
+            let shown = Arc::new(Mutex::new(Vec::new()));
+            let pump = spawn_display_pump(&transport, tx, Arc::clone(&shown));
+            let peer = tokio::spawn({
+                let transport = Arc::clone(&transport);
+                async move {
+                    let mut written = Vec::new();
+                    while !written.windows(13).any(|w| w == b"command -v rz") {
+                        let chunk = from_client.recv().await.unwrap();
+                        written.extend_from_slice(&chunk);
+                    }
+                    let nonce_start = written
+                        .windows(b"NetcattyRzMissing=".len())
+                        .position(|w| w == b"NetcattyRzMissing=")
+                        .unwrap()
+                        + b"NetcattyRzMissing=".len();
+                    let nonce_end = written[nonce_start..]
+                        .iter()
+                        .position(|b| !b.is_ascii_hexdigit())
+                        .map(|i| nonce_start + i)
+                        .unwrap();
+                    let nonce = String::from_utf8_lossy(&written[nonce_start..nonce_end]);
+                    let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
+                    transport.emit_wire(marker.as_bytes()).await;
+                    written
+                }
+            });
+            let (status, _) = watch::channel(Progress::default());
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(15),
+                send_with_ssh(
+                    transport.as_ref(),
+                    incoming,
+                    vec![file.path().to_owned()],
+                    true,
+                    status,
+                    Some(conn.as_ref()),
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(matches!(outcome, Outcome::Missing));
+            let written = peer.await.unwrap();
+            assert!(written.starts_with(b" "));
+            assert!(written
+                .windows(b"NetcattyRzMissing".len())
+                .any(|w| w == b"NetcattyRzMissing"));
+            if single_channel {
+                assert!(execs.lock().is_empty());
+            }
+            pump.abort();
+            let _ = conn.disconnect().await;
+            srv_task.abort();
+        }
     }
 }

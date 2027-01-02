@@ -75,7 +75,9 @@ pub(super) async fn send_files(
         match sender.poll() {
             Action::WriteWire(out) => {
                 let byte_count = out.len();
-                if suppressed_initial_zrqinit && (out.starts_with(b"**\x18B00") || is_zsinit_frame(out)) {
+                if suppressed_initial_zrqinit
+                    && (out.starts_with(b"**\x18B00") || is_zsinit_frame(out))
+                {
                     suppressed_initial_zrqinit = false;
                     sender.wire_written(byte_count);
                     continue;
@@ -303,7 +305,11 @@ pub(super) fn build_zfin_header() -> Vec<u8> {
 pub(super) fn find_valid_zfin_offset(buf: &[u8]) -> Option<usize> {
     const PREFIX: &[u8] = b"**\x18B08";
     const HEADER_HEX_LEN: usize = 18;
-    for (pos, _) in buf.windows(PREFIX.len()).enumerate().filter(|(_, w)| *w == PREFIX) {
+    for (pos, _) in buf
+        .windows(PREFIX.len())
+        .enumerate()
+        .filter(|(_, w)| *w == PREFIX)
+    {
         if pos + HEADER_HEX_LEN > buf.len() {
             continue;
         }
@@ -625,11 +631,8 @@ pub(super) async fn run_remote_upload(
         {
             return Ok(RemoteTaskOutcome::LocalCancelled);
         }
-        let msg = format_skipped_error(
-            &send_outcome.skipped_offer_indices,
-            &all_names,
-            offer_count,
-        );
+        let msg =
+            format_skipped_error(&send_outcome.skipped_offer_indices, &all_names, offer_count);
         return Ok(RemoteTaskOutcome::AlreadyAbortedError(anyhow!(msg)));
     }
 
@@ -656,30 +659,87 @@ pub(super) enum DragDropStep {
     RecoveredErr(anyhow::Error),
 }
 
+const RZ_PROBE_TIMEOUT_MS: u64 = 3_000;
+
+enum OutOfBandRz {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+async fn probe_rz_out_of_band(
+    ssh: Option<&SshClientConnection>,
+    incoming: &mut mpsc::Receiver<Chunk>,
+) -> anyhow::Result<OutOfBandRz> {
+    let Some(conn) = ssh.filter(|conn| conn.allows_directory_probe() && !conn.is_single_channel())
+    else {
+        return Ok(OutOfBandRz::Unavailable);
+    };
+    let probe = conn.exec_one_shot_with_options(
+        "sh -lc 'command -v rz >/dev/null 2>&1'",
+        netcatty_transport::ExecOneShotOptions {
+            opening_timeout_ms: Some(RZ_PROBE_TIMEOUT_MS),
+            run_timeout_ms: Some(RZ_PROBE_TIMEOUT_MS),
+            max_output_bytes: Some(1024),
+            invalidate_on_open_timeout: false,
+            invalidate_transport_on_abort: false,
+            guard_single_channel_ssh: true,
+            ..Default::default()
+        },
+    );
+    tokio::pin!(probe);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut probe => {
+                return Ok(match result {
+                    Ok(out) if out.exit_code == 0 => OutOfBandRz::Present,
+                    Ok(_) => OutOfBandRz::Missing,
+                    Err(_) => OutOfBandRz::Unavailable,
+                });
+            }
+            chunk = incoming.recv() => {
+                let chunk = chunk.context("Terminal disconnected")?;
+                let _ = chunk.display.send(chunk.data);
+            }
+        }
+    }
+}
+
 pub(super) async fn send_drag_drop(
     transport: &dyn TerminalTransport,
     incoming: &mut mpsc::Receiver<Chunk>,
     paths: Vec<PathBuf>,
     fallback: bool,
     status: &watch::Sender<Progress>,
+    ssh: Option<&SshClientConnection>,
 ) -> anyhow::Result<DragDropStep> {
     let entries = collect_files(paths).await?;
     let all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     let offer_count = entries.len();
+    let mut rz_confirmed = false;
+    if fallback {
+        match probe_rz_out_of_band(ssh, incoming).await? {
+            OutOfBandRz::Missing => return Ok(DragDropStep::Done(Outcome::Missing, false)),
+            OutOfBandRz::Present => rz_confirmed = true,
+            OutOfBandRz::Unavailable => {}
+        }
+    }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = format!("\x1b]1337;NetcattyRzMissing={nonce}\x07");
-    let command = if fallback {
-        format!("sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
+    let command = if fallback && !rz_confirmed {
+        format!(" sh -lc 'if command -v rz >/dev/null 2>&1; then exec rz -y; else printf \"\\033]1337;NetcattyRzMissing={nonce}\\007\"; fi'\r")
     } else {
-        "rz -y\r".into()
+        " rz -y\r".into()
     };
     let rz_echo_bytes = command.as_bytes().to_vec();
+    let mut echo = DragDropCommandEcho::new(&rz_echo_bytes);
     transport.write_file_transfer(Bytes::from(command)).await?;
     let handshake = tokio::time::timeout(Duration::from_secs(15), async {
         let mut pending = Vec::new();
         loop {
             let chunk = incoming.recv().await.context("Terminal disconnected")?;
-            match handshake(&mut pending, chunk, marker.as_bytes()) {
+            match handshake(&mut pending, chunk, marker.as_bytes(), Some(&mut echo)) {
                 Handshake::More => continue,
                 result => return Ok::<_, anyhow::Error>(result),
             }
@@ -726,4 +786,3 @@ pub(super) async fn send_drag_drop(
     }
     Ok(DragDropStep::Done(Outcome::Complete, false))
 }
-

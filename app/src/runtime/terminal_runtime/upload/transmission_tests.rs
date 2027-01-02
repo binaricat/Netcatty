@@ -1,5 +1,5 @@
 use super::*;
-use netcatty_transport::telnet::{TelnetProtocol, encode_telnet_tx};
+use netcatty_transport::telnet::{encode_telnet_tx, TelnetProtocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zmodem2::Receiver;
@@ -21,7 +21,7 @@ async fn receive_file_and_login(listener: TcpListener, released: oneshot::Receiv
     socket.set_nodelay(true).unwrap();
     let mut telnet = TelnetProtocol::new("xterm".into(), 80, 24);
     let mut wire = Vec::new();
-    let command = b"rz -y\r";
+    let command = b" rz -y\r";
     while wire.len() < command.len() {
         read_telnet(&mut socket, &mut telnet, &mut wire).await;
     }
