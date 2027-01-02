@@ -539,11 +539,11 @@ pub(crate) fn render_terminal_chat(
 
     attachments.extend(draft_files.iter().map(|f|f.composer_chip(labels)));
     let is_catty = visible_agent == AiAgentKind::Catty;
-    let perm_tone = is_catty.then_some(match state.permission_mode {
+    let perm_tone = match state.permission_mode {
         AiPermissionMode::Observer => AiPermissionTone::Observer,
         AiPermissionMode::Confirm => AiPermissionTone::Confirm,
         AiPermissionMode::Auto => AiPermissionTone::Auto,
-    });
+    };
 
     let (external_current, external_thinking, has_external_models) = {
         let panel=rt_arc.lock();
@@ -655,7 +655,7 @@ pub(crate) fn render_terminal_chat(
             has_provider_switcher:is_catty && has_enabled_providers,
             model_picker_available: has_model_picker,
             thinking_level: if is_catty {active_provider_snapshot.as_ref().is_some_and(|p|!p.reasoning_profile(&active_model_id).levels.is_empty()).then(||thinking_level.clone().into())} else {external_thinking.map(Into::into)},
-            permission_tone: perm_tone,
+            permission_tone: Some(perm_tone),
             context_usage: context_usage.filter(|_|is_catty),
             attachments,
             is_streaming,
