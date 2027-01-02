@@ -1137,13 +1137,45 @@ mod tests {
                 Some(command),
             );
             assert!(matches!(result, Handshake::Missing));
-            assert_eq!(shown, [other.as_slice(), wrapped].concat(), "split {split}");
+            assert_eq!(
+                shown,
+                [other.as_slice(), b"\r\n", wrapped].concat(),
+                "split {split}"
+            );
         }
         let mut chunks: Vec<_> = wrapped.chunks(1).collect();
         chunks.extend([b"notice ".as_slice(), RZ]);
         let (result, shown) = handshake_chunks(&chunks, marker, Some(command));
         assert!(matches!(result, Handshake::Ready(_)));
-        assert_eq!(shown, b"notice ");
+        assert_eq!(shown, b"\r\nnotice \r\n");
+    }
+
+    #[test]
+    fn handshake_separates_drop_output_across_echo_and_header_splits() {
+        let command = b" rz -y\r";
+        let marker = b"\x1b]1337;NetcattyRzMissing=test\x07";
+        for (text, boundary, expected) in [
+            (b"".as_slice(), marker.as_slice(), b"\r\n".as_slice()),
+            (b"waiting.", RZ, b"\r\nwaiting.\r\n"),
+            (b"waiting.\r", RZ, b"\r\nwaiting.\r\n"),
+            (b"waiting.\r\n", RZ, b"\r\nwaiting.\r\n"),
+            (b"notice\n", RZ, b"\r\nnotice\n"),
+            (b"", RZ, b"\r\n"),
+        ] {
+            let stream = [command.as_slice(), b"\n", text, boundary].concat();
+            for split in 0..=stream.len() {
+                let (result, shown) =
+                    handshake_chunks(&[&stream[..split], &stream[split..]], marker, Some(command));
+                assert_eq!(shown, expected, "split {split}: {text:?}");
+                if boundary == RZ {
+                    assert!(matches!(result, Handshake::Ready(wire) if wire == RZ));
+                } else {
+                    assert!(matches!(result, Handshake::Missing));
+                }
+            }
+        }
+        let (_, shown) = handshake_chunks(&[b"ordinary output", RZ], marker, Some(command));
+        assert_eq!(shown, b"ordinary output");
     }
 
     #[test]
@@ -1161,13 +1193,13 @@ mod tests {
             Handshake::Ready(wire) => assert_eq!(wire, [RZ, b"rest"].concat()),
             other => panic!("expected ready, got {other:?}"),
         }
-        assert_eq!(shown_ready, b"prompt$ ");
+        assert_eq!(shown_ready, b"prompt$ \r\n");
         assert!(!shown_ready.windows(5).any(|w| w == b"rz -y"));
 
         let mut missing_chunks = vec![b"hello".as_slice(), probe_echo.as_slice(), marker];
         let (missing, shown_missing) = handshake_chunks(&missing_chunks, marker, Some(probe));
         assert!(matches!(missing, Handshake::Missing));
-        assert_eq!(shown_missing, b"hello");
+        assert_eq!(shown_missing, b"hello\r\n");
         missing_chunks.clear();
 
         let split_at = probe_echo.len() / 2;
@@ -1182,7 +1214,7 @@ mod tests {
             Some(probe),
         );
         assert!(matches!(missing_split, Handshake::Missing));
-        assert_eq!(shown_split, b"after");
+        assert_eq!(shown_split, b"\r\nafter");
         assert!(!shown_split
             .windows(b"command -v rz".len())
             .any(|w| w == b"command -v rz"));
