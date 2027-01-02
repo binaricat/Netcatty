@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_ui::controls::text_with_overflow_tooltip;
 
 pub(super) fn filter_shortcut_action(side: SftpPaneSide, key: &Keystroke, window: &mut Window, cx: &mut App) -> SftpAction {
     let quick_switch = cx.try_global::<netcatty_terminal::input::font_zoom::Bindings>()
@@ -434,7 +435,10 @@ pub(super) fn render_pane_tab_bar<V: 'static>(
                                         .truncate()
                                         .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(tab.label.clone()),
+                                        .child(text_with_overflow_tooltip(
+                                            "tab-label",
+                                            tab.label.clone(),
+                                        )),
                                 ),
                         )
                         .child(

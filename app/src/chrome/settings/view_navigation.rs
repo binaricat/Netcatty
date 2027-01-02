@@ -929,11 +929,12 @@ impl SettingsWindowView {
                     .on_key_down(cx.listener(Self::navigate_tabs))
                     .children(self.navigation_tabs().map(|tab| {
                         let active = tab == self.active_tab;
+                        let label = messages.text(tab.label_key());
                         div()
                             .id(SharedString::from(format!("settings-tab-{}", tab.id())))
                             .debug_selector(|| format!("settings-tab-{}",tab.id()))
                             .role(Role::Tab)
-                            .aria_label(messages.text(tab.label_key()))
+                            .aria_label(label)
                             .aria_selected(active)
                             .when(active, |el| el.track_focus(&self.nav_focus).tab_index(0)
                                 .focus_visible(move |s| s.shadow(vec![
@@ -975,7 +976,10 @@ impl SettingsWindowView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .child(messages.text(tab.label_key())),
+                                    .child(netcatty_ui::controls::text_with_overflow_tooltip(
+                                        "settings-tab-label",
+                                        label,
+                                    )),
                             )
                     })),
             )

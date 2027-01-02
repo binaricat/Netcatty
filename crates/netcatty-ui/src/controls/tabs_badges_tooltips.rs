@@ -632,6 +632,19 @@ pub fn text_tooltip(text: impl Into<SharedString>) -> gpui_kit::component::toolt
     })
 }
 
+/// Show the full label on hover when its parent truncates the rendered text.
+pub fn text_with_overflow_tooltip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> InteractiveText {
+    let label = label.into();
+    let text = StyledText::new(label.clone());
+    let layout = text.layout().clone();
+    InteractiveText::new(id, text).tooltip(move |_, window, cx| {
+        (layout.text() != label.as_ref()).then(|| text_tooltip(label.clone()).build(window, cx))
+    })
+}
+
 pub(super) struct NcTooltipView {
     pub(super) text: SharedString,
     pub(super) tokens: UiTokens,

@@ -1,4 +1,5 @@
 use super::*;
+use netcatty_ui::controls::text_with_overflow_tooltip;
 
 pub(super) const TREE_ROOT_LEFT_PADDING: f32 = 4.0;
 pub(super) const TREE_CHECKBOX_WIDTH: f32 = 16.0;
@@ -551,7 +552,16 @@ fn render_vault_tree_host_row<V: 'static>(
                                 .line_height(px(20.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(fg)
-                                .child(viewport.name_field(&VaultListItem::Host(host.id.clone()),tokens).unwrap_or_else(||host.label.clone().into_any_element())),
+                                .child(
+                                    viewport.name_field(&VaultListItem::Host(host.id.clone()), tokens)
+                                        .unwrap_or_else(|| {
+                                            text_with_overflow_tooltip(
+                                                "host-label",
+                                                host.label.clone(),
+                                            )
+                                            .into_any_element()
+                                        }),
+                                ),
                         )
                         // Hover-only inline edit pencil (`HostTreeView.tsx:895`)
                         .child(
@@ -600,7 +610,7 @@ fn render_vault_tree_host_row<V: 'static>(
                         .text_size(px(11.0))
                         .line_height(px(16.0))
                         .text_color(muted)
-                        .child(subtitle),
+                        .child(text_with_overflow_tooltip("host-subtitle", subtitle)),
                 ),
         )
         // Hover-only trailing protocol tag for non-SSH non-RDP/VNC protocols (`HostTreeView.tsx:960-965`)
