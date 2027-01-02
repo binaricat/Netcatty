@@ -6,6 +6,7 @@ pub const SUPPORTED_UI_LOCALES: &[(&str, &str)] = &[
     ("zh-CN", "简体中文"),
     ("zh-TW", "繁體中文"),
     ("ar", "العربية"),
+    ("ko", "한국어"),
 ];
 
 /// Port of `infrastructure/config/i18n.ts:19-58` (`matchSupportedLocale`), also accepting
@@ -22,6 +23,7 @@ pub fn match_supported_locale(locale: &str) -> Option<&'static str> {
         "Русский" => return Some("ru"),
         "简体中文" => return Some("zh-CN"),
         "繁體中文" => return Some("zh-TW"),
+        "한국어" => return Some("ko"),
         _ => {}
     }
     let normalized = trimmed.replace('_', "-");

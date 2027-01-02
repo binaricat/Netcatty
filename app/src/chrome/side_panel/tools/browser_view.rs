@@ -307,7 +307,20 @@ pub fn render_host_browser_panel(
                         .when(!connected && !drawer_only,|el|el.child(div().id("hb-route-state").debug_selector(||"hb-route-state".into())
                             .size_full().p(px(24.)).flex().flex_col().items_center().justify_center().gap(px(12.))
                             .text_center().text_size(px(12.)).text_color(muted)
-                            .child(messages.text(match state.route {BrowserRouteStatus::Connecting=>"terminal.browser.connecting",BrowserRouteStatus::Unsupported=>"terminal.browser.sshOnly",_=>"terminal.browser.disconnected"}))
+                            .child(match state.route {
+                                BrowserRouteStatus::Unsupported => {
+                                    #[cfg(windows)]
+                                    let runtime = "Microsoft Edge WebView2 Runtime";
+                                    #[cfg(target_os = "linux")]
+                                    let runtime = "WebKitGTK 4.1";
+                                    #[cfg(target_os = "macos")]
+                                    let runtime = "macOS 14+";
+                                    messages.format("terminal.browser.unsupportedPlatform", &[("runtime", runtime)])
+                                }
+                                BrowserRouteStatus::Connecting => messages.text("terminal.browser.connecting").to_owned(),
+                                BrowserRouteStatus::NeedsSession => messages.text("terminal.browser.sshOnly").to_owned(),
+                                _ => messages.text("terminal.browser.disconnected").to_owned(),
+                            })
                             .when(state.route==BrowserRouteStatus::Disconnected,|d|d.child(NcButton::new("hb-route-retry",&ui)
                                 .size(NcButtonSize::Sm).variant(NcButtonVariant::Secondary).label(messages.text("terminal.browser.retry"))
                                 .on_click(move|_,w,cx|retry_route(SidePanelAction::BrowserToggleSocks5,w,cx))))))
@@ -369,7 +382,10 @@ pub fn render_host_browser_panel(
                                 .when_some(speed_dial_grid, |inner, grid| inner.child(grid))
                         })
                         .when(connected && has_url, |el| {
-                            el.child(viewport_canvas).when_some(snapshot, |el, snapshot| {
+                            let el = el.child(viewport_canvas);
+                            #[cfg(target_os = "linux")]
+                            let el = el.children(crate::shell::browser_viewport(state, window, cx));
+                            el.when_some(snapshot, |el, snapshot| {
                                 el.child(div().id("hb-page-snapshot")
                                     .debug_selector(|| "hb-page-snapshot".into())
                                     .absolute().inset_0().overflow_hidden()

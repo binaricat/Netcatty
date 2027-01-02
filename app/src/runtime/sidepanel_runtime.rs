@@ -502,28 +502,6 @@ impl LiveSidePanelController {
             .await
     }
 
-    pub async fn inspect_container_summary(
-        &self,
-        session_id: &str,
-        container_id: &str,
-        runtime: ContainerRuntime,
-    ) -> RuntimeOpOutput<serde_json::Value> {
-        self.system_manager
-            .inspect_container_summary(session_id, container_id, runtime)
-            .await
-    }
-
-    pub async fn inspect_image_summary(
-        &self,
-        session_id: &str,
-        image_id: &str,
-        runtime: ContainerRuntime,
-    ) -> RuntimeOpOutput<serde_json::Value> {
-        self.system_manager
-            .inspect_image_summary(session_id, image_id, runtime)
-            .await
-    }
-
     pub async fn container_action_rich(
         &self,
         session_id: &str,

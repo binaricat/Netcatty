@@ -36,8 +36,24 @@ where
         TerminalAuthMethod::Key | TerminalAuthMethod::Certificate
     );
     let emerald = hex_rgb(0x10b981);
+    // text_xs is only 9.75px at the app's 13px rem. Keep login typography local.
+    let body = px(14.0);
+    let secondary = px(12.0);
+    // Four 48px rows, three 2px gaps and 5px of inset on each side.
+    let picker = |id: &'static str| {
+        div().id(id).w_full().min_h(px(58.)).max_h(px(208.)).overflow_y_scroll()
+            .p(px(4.)).rounded(px(8.)).border_1().border_color(colors.border)
+            .bg(colors.surface_bg).flex().flex_col().gap(px(2.))
+    };
+    let option_name = |id: SharedString, label: &str| {
+        let label = SharedString::from(label.to_owned());
+        div().id(id).truncate().font_weight(FontWeight::MEDIUM).text_color(colors.surface_fg)
+            .child(label.clone())
+            .tooltip(move |w, cx| netcatty_ui::controls::text_tooltip(label.clone()).build(w, cx))
+    };
 
-    card = card.on_key_down(move |ev, window, cx| {
+    // Leave room for the card's entrance animation even in short panes.
+    card = card.max_h(relative(0.98)).on_key_down(move |ev, window, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
             cx.stop_propagation();
             on_esc(TerminalChromeAction::CancelConnection, window, cx);
@@ -66,7 +82,7 @@ where
                     } else {
                         colors.surface_bg.opacity(0.0)
                     })
-                    .text_xs()
+                    .text_size(secondary)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if !is_key_tab {
                         colors.surface_fg
@@ -101,7 +117,7 @@ where
                     } else {
                         colors.surface_bg.opacity(0.0)
                     })
-                    .text_xs()
+                    .text_size(secondary)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_key_tab {
                         colors.surface_fg
@@ -157,7 +173,7 @@ where
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_xs()
+                        .text_size(secondary)
                         .line_height(px(16.0))
                         .text_color(destructive.opacity(0.95))
                         .child(SharedString::from(retry_msg.to_string())),
@@ -166,30 +182,34 @@ where
     }
 
     // 3. Editable Username input (`prompt_inputs[0]`, `04b-052`)
-    let mut fields = div().flex().flex_col().gap(px(12.0));
+    let mut fields = div().id("auth-fields").min_h_0().overflow_y_scroll()
+        .flex().flex_col().gap(px(12.0)).text_size(body).line_height(px(20.));
     if let Some(username_inp) = prompt_inputs.first() {
         fields = fields.child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors.surface_fg)
                         .child(messages.text("terminal.auth.username")),
                 )
-                .child(div().debug_selector(||"connection-username-input".into()).child(render_modal_input_field(username_inp, colors))),
+                .child(div().debug_selector(||"connection-username-input".into())
+                    .child(render_modal_input_field(Input::new(username_inp).text_size(body), colors))),
         );
     }
 
     // 4. Method-specific inputs: Password + Saved Identity Picker (`04b-053`, `04b-054`)
     //    OR SSH Key / Certificate Selector + Passphrase (`04b-055`)
+    // Let the open list shrink before the inputs. The form itself scrolls
+    // only if the pane can't fit the controls and one complete option.
+    let mut options = None;
     if !is_key_tab {
         let mut pw_section = div().flex().flex_col().gap(px(6.0)).child(
             div()
-                .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.surface_fg)
                 .child(messages.text("terminal.auth.password")),
@@ -200,10 +220,11 @@ where
                 border: if auth_ui.retry_message.is_some() { destructive.opacity(0.50) } else { colors.border },
                 ..*colors
             };
-            pw_section = pw_section.child(render_modal_password_field(
-                pw_inp,
+            pw_section = pw_section.child(render_login_secret(
+                Input::new(pw_inp).text_size(body),
                 revealed,
                 &password_colors,
+                false,
                 move |w, cx| on_mask(TerminalChromeAction::TogglePromptMask(1), w, cx),
             ));
         }
@@ -250,23 +271,13 @@ where
                             .justify_center()
                             .child(Icon::new(IconName::User).size(px(12.0))),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(if selected_id.is_some() {
-                                colors.surface_fg
-                            } else {
-                                colors.muted_fg
-                            })
-                            .truncate()
-                            .child(SharedString::from(
-                                selected_id
-                                    .map(|it| it.label.clone())
-                                    .unwrap_or_else(|| "Use saved identity".to_string()),
-                            )),
-                    )
+                    .child(if let Some(identity) = selected_id {
+                        option_name("selected-identity-name".into(), &identity.label)
+                            .flex_1().min_w_0().into_any_element()
+                    } else {
+                        div().flex_1().min_w_0().truncate().text_color(colors.muted_fg)
+                            .child(messages.text("terminal.auth.selectIdentity")).into_any_element()
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -275,22 +286,14 @@ where
                     ),
             );
             if auth_ui.identity_dropdown_open {
-                let mut id_list = div()
-                    .w_full()
-                    .p(px(4.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
+                let mut id_list = picker("auth-identities");
                 for ident in auth_ui.identities {
                     let is_sel = auth_ui.selected_identity_id == Some(ident.id.as_str());
                     let id_pick = ident.id.clone();
                     let on_pick = on_action.clone();
                     id_list = id_list.child(
                         div().debug_selector({let id=ident.id.clone();move||format!("connection-auth-identity-{id}")})
+                            .flex_shrink_0()
                             .px(px(8.0))
                             .py(px(6.0))
                             .rounded(px(6.0))
@@ -321,17 +324,11 @@ where
                                     .flex_1()
                                     .flex()
                                     .flex_col()
+                                    .child(option_name(format!("identity-name-{}", ident.id).into(), &ident.label))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(colors.surface_fg)
-                                            .truncate()
-                                            .child(SharedString::from(ident.label.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
+                                            .text_size(secondary)
+                                            .line_height(px(16.))
                                             .text_color(colors.muted_fg)
                                             .truncate()
                                             .child(SharedString::from(
@@ -342,21 +339,20 @@ where
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(10.0))
+                                    .text_size(secondary)
                                     .text_color(colors.muted_fg)
                                     .child("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"),
                             ),
                     );
                 }
-                pw_section = pw_section.child(id_list);
+                options = Some(id_list);
             }
         }
-        fields = fields.child(pw_section);
+        fields = fields.child(pw_section.flex_shrink_0()).children(options);
     } else {
         // SSH Key / Certificate selector (`04b-055`)
         let mut key_section = div().flex().flex_col().gap(px(6.0)).child(
             div()
-                .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.surface_fg)
                 .child(messages.text("terminal.auth.selectKey")),
@@ -369,7 +365,6 @@ where
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(colors.border.opacity(0.65))
-                    .text_xs()
                     .text_color(colors.muted_fg)
                     .flex()
                     .items_center()
@@ -434,17 +429,11 @@ where
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .child(option_name("selected-key-name".into(), &sk.label))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors.surface_fg)
-                                    .truncate()
-                                    .child(SharedString::from(sk.label.clone())),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
+                                    .text_size(secondary)
+                                    .line_height(px(16.))
                                     .text_color(colors.muted_fg)
                                     .child(SharedString::from(if sk.is_certificate {
                                         "Certificate".to_string()
@@ -457,7 +446,6 @@ where
                 trigger = trigger.child(
                     div()
                         .flex_1()
-                        .text_xs()
                         .text_color(colors.muted_fg)
                         .child(messages.text("hostForm.auth.selectKey")),
                 );
@@ -471,16 +459,7 @@ where
             key_section = key_section.child(trigger);
 
             if auth_ui.key_dropdown_open {
-                let mut key_list = div()
-                    .w_full()
-                    .p(px(4.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
+                let mut key_list = picker("auth-keys");
                 for k in auth_ui.keys {
                     let is_sel = auth_ui.selected_key_id == Some(k.id.as_str());
                     let tone = if k.is_certificate { emerald } else { accent };
@@ -488,6 +467,7 @@ where
                     let on_pick = on_action.clone();
                     key_list = key_list.child(
                         div().debug_selector({let id=kid.clone();move||format!("connection-auth-key-{id}")})
+                            .flex_shrink_0()
                             .px(px(8.0))
                             .py(px(6.0))
                             .rounded(px(6.0))
@@ -535,17 +515,11 @@ where
                                     .flex_1()
                                     .flex()
                                     .flex_col()
+                                    .child(option_name(format!("key-name-{}", k.id).into(), &k.label))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(colors.surface_fg)
-                                            .truncate()
-                                            .child(SharedString::from(k.label.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
+                                            .text_size(secondary)
+                                            .line_height(px(16.))
                                             .text_color(colors.muted_fg)
                                             .child(SharedString::from(if k.is_certificate {
                                                 "Certificate".to_string()
@@ -556,28 +530,28 @@ where
                             ),
                     );
                 }
-                key_section = key_section.child(key_list);
+                options = Some(key_list);
             }
         }
-        fields = fields.child(key_section);
+        fields = fields.child(key_section.flex_shrink_0()).children(options);
 
         // Passphrase field for selected key
         let pp_revealed = prompt_revealed.get(1).copied().unwrap_or(false);
         if let Some(pp_inp) = prompt_inputs.get(1) {
             fields = fields.child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(5.0))
                     .child(
                         div()
-                            .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.surface_fg)
                             .child(messages.text("terminal.auth.passphrase")),
                     )
                     .child(render_login_secret(
-                        pp_inp,
+                        Input::new(pp_inp).text_size(body),
                         pp_revealed,
                         colors,
                         !auth_ui.keys.iter().any(|key| Some(key.id.as_str()) == auth_ui.selected_key_id),
@@ -607,7 +581,7 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_xs()
+                .text_size(body)
                 .font_weight(FontWeight::MEDIUM)
                 .when(valid, |el| el.cursor_pointer())
                 .when(!valid, |el| el.opacity(0.5))
@@ -652,7 +626,7 @@ where
             .justify_between()
             .child(modal_btn(messages.text("common.close"), false, colors, move |w, cx| {
                 on_cancel(TerminalChromeAction::CancelConnection, w, cx)
-            }))
+            }).text_size(body))
             .child(split_cta),
     );
     if *allow_remember && auth_ui.submit_menu_open && valid {
@@ -672,7 +646,7 @@ where
                             .px(px(10.0))
                             .py(px(6.0))
                             .rounded(px(6.0))
-                            .text_xs()
+                            .text_size(body)
                             .text_color(colors.surface_fg)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
@@ -691,6 +665,6 @@ where
             ),
         );
     }
-    card = card.child(footer_col);
+    card = card.child(footer_col.flex_shrink_0());
     card
 }

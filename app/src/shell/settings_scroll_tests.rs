@@ -3,6 +3,102 @@ use super::*;
 use gpui_kit::test::TestWindowExt;
 
 #[::core::prelude::v1::test]
+fn settings_topic_filter_stays_visible_and_search_switches_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut main) = super::ui_test_support::offline_window(root.path());
+    let handle = main.update(|w, cx| {
+        shell.update(cx, |s, cx| s.open_settings(w, cx));
+        shell.read(cx).settings_window(cx).unwrap()
+    });
+    let mut ui = VisualTestContext::from_window(handle, &app);
+    ui.simulate_resize(gpui_kit::size(px(980.), px(590.)));
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-terminal");
+    click(&mut ui, "settings-topics-input");
+    wait(&mut ui, "input group", |ui| {
+        ui.debug_bounds("term-kitty-protocol").is_some() && ui.debug_bounds("term-scrollback").is_none()
+    });
+    let fixed = ui.debug_bounds("settings-topics-input").unwrap();
+    click(&mut ui, "settings-search-open");
+    ui.simulate_input("scrollback buffer");
+    wait(&mut ui, "scrollback hit", |ui| ui.debug_bounds("settings-search-hit-terminal-scrollback-rows").is_some());
+    click(&mut ui, "settings-search-hit-terminal-scrollback-rows");
+    wait(&mut ui, "scrollback in performance", |ui| {
+        ui.debug_bounds("terminal-scrollback-rows").is_some_and(|row| {
+            ui.debug_bounds("settings-scroll-pane").unwrap().contains(&row.center())
+        }) && ui.debug_bounds("term-kitty-protocol").is_none()
+    });
+    assert_eq!(ui.debug_bounds("settings-topics-input"), Some(fixed));
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-system");
+    click(&mut ui, "settings-topics-security");
+    wait(&mut ui, "security group", |ui| {
+        ui.debug_bounds("sys-network-proxy").is_some() && ui.debug_bounds("sys-temp-change").is_none()
+    });
+    super::ui_test_support::scroll_click(&mut ui, "settings-tab-terminal");
+    wait(&mut ui, "retained filter", |ui| ui.debug_bounds("term-kitty-protocol").is_none());
+    click(&mut ui, "settings-topics-all");
+    wait(&mut ui, "continuous browsing", |ui| {
+        ui.debug_bounds("term-kitty-protocol").is_some() && ui.debug_bounds("term-scrollback").is_some()
+    });
+}
+
+#[::core::prelude::v1::test]
+fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, shell, mut main) = super::ui_test_support::offline_window(root.path());
+    let handle = main.update(|w, cx| {
+        shell.update(cx, |s, cx| s.open_settings(w, cx));
+        shell.read(cx).settings_window(cx).unwrap()
+    });
+    let mut ui = VisualTestContext::from_window(handle, &app);
+    ui.simulate_resize(gpui_kit::size(px(820.), px(590.)));
+
+    for (tab, topic, shown, other, query, hit, anchor) in [
+        ("settings-tab-appearance", "settings-topics-interface", "appearance-language",
+            "appearance-theme-mode-seg-dark", "dark", "settings-search-hit-appearance-theme", "appearance-theme"),
+        ("settings-tab-file-associations", "settings-topics-browsing", "sftp-view-mode",
+            "sftp-download-content", "download folder", "settings-search-hit-sftp-default-download-directory", "sftp-default-download-directory"),
+        ("settings-tab-shortcuts", "settings-topics-terminal-bindings", "shortcut-pill-copy",
+            "shortcuts-scheme", "keymap", "settings-search-hit-shortcuts-scheme", "shortcuts-scheme"),
+    ] {
+        super::ui_test_support::scroll_click(&mut ui, tab);
+        click(&mut ui, topic);
+        wait(&mut ui, topic, |ui| {
+            ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_none()
+        });
+        if topic == "settings-topics-interface" {
+            assert!(ui.debug_bounds("appearance-chrome-sizing-toggle").is_some());
+        }
+        click(&mut ui, "settings-search-open");
+        ui.simulate_input(query);
+        wait(&mut ui, hit, |ui| ui.debug_bounds(hit).is_some());
+        click(&mut ui, hit);
+        wait(&mut ui, anchor, |ui| {
+            ui.debug_bounds(anchor).is_some_and(|row| {
+                ui.debug_bounds("settings-scroll-pane").unwrap().contains(&row.center())
+            }) && ui.debug_bounds(shown).is_none()
+        });
+        if topic == "settings-topics-interface" {
+            assert!(ui.debug_bounds("appearance-chrome-sizing-toggle").is_none());
+        }
+        click(&mut ui, "settings-topics-all");
+        wait(&mut ui, tab, |ui| {
+            ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_some()
+        });
+    }
+
+    click(&mut ui, "settings-topics-general");
+    click(&mut ui, "settings-search-open");
+    ui.simulate_input("bindings");
+    let custom = "settings-search-hit-shortcuts-section-custom";
+    wait(&mut ui, custom, |ui| ui.debug_bounds(custom).is_some());
+    click(&mut ui, custom);
+    wait(&mut ui, "all customizable binding categories", |ui| {
+        ui.debug_bounds("shortcut-pill-copy").is_some()
+            && ui.debug_bounds("shortcut-pill-sftp-copy").is_some()
+    });
+}
+
+#[::core::prelude::v1::test]
 fn settings_system_and_terminal_wheel_scroll_then_relocate_saved_controls() {
     let root = tempfile::tempdir().unwrap();
     let (app, shell, mut main) = super::ui_test_support::offline_window(root.path());
@@ -279,6 +375,24 @@ fn settings_search_command_navigation_conditional_targets() {
             assert!(!v.search_expanded && !v.state.app_lock_enabled);
         });
     }
+    use crate::ui_bridge::UiInputRegistry;
+    let url = "settings.system.proxy.url";
+    ui.update(|w, cx| UiInputRegistry::set_value(url, "http://discard.invalid", w, cx));
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("sys-proxy-save").is_none());
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), url, cx), "");
+        UiInputRegistry::set_value(url, "http://user:fixture@proxy.invalid:8080", w, cx);
+        UiInputRegistry::set_value("settings.system.proxy.bypass", " localhost,example.invalid ", w, cx);
+    });
+    click(&mut ui, "sys-proxy-save");
+    let persisted = crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+    let proxy = &persisted.settings().extras["networkProxy"];
+    assert_eq!(proxy["url"], "http://proxy.invalid:8080");
+    assert_eq!(proxy["bypass"], "localhost,example.invalid");
 }
 
 #[path = "settings_system_anchor_tests.rs"]
@@ -395,9 +509,10 @@ fn settings_editor_approval_remove_and_path_input() {
     }));
     wait(&mut ui, "trusted host row", |ui| ui.debug_bounds("sftp-trust-remove-0").is_some());
     let path = "settings.sftp.external_editor.bin";
+    scroll_click(&mut ui, "sftp-editor-edit");
     ui.update(|w,cx| UiInputRegistry::focus(path,w,cx));
     ui.simulate_input("/tmp/testing-editor");
-    ui.simulate_keystrokes("enter");
+    scroll_click(&mut ui, "sftp-editor-save");
     ui.run_until_parked();
     let saved = open().settings().extras["externalEditor"].clone();
     assert_eq!(saved["editors"]["zed"]["executablePath"], "/tmp/testing-editor");

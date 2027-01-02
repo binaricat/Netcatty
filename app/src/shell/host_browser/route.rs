@@ -53,7 +53,9 @@ impl NetcattyShell {
             return;
         };
         let live = &self.host_browsers.live;
-        if self.app_locked || live.pending_route.is_some() || live.tunnel.is_some() {
+        if self.app_locked || live.pending_route.is_some() || live.tunnel.is_some()
+            || !NativeHostBrowser::supports_routed_pages()
+        {
             return;
         }
         if let Some(reason) = self.session_execution_error(&owner, cx) {
@@ -68,12 +70,6 @@ impl NetcattyShell {
             _ => return,
         };
         self.host_browsers.live.route_requested = true;
-        if !NativeHostBrowser::supports_routed_pages() {
-            self.side_panel_state.browser.status_notice =
-                Some("The SSH browser requires macOS 14 or later".into());
-            cx.notify();
-            return;
-        }
         let Some(mut config) = config else {
             self.side_panel_state.browser.status_notice =
                 Some("Connect this terminal to SSH first".into());

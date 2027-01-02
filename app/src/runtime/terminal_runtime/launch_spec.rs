@@ -368,7 +368,7 @@ pub(super) enum AdapterCommand {
         paced_version: Option<u64>,
         bytes: Bytes,
         per_character: bool,
-        rewrite: Option<(String, String)>,
+        rewrites: Vec<(String, String)>,
         local_echo: Option<(String, bool)>,
         startup: bool,
         on_written: Option<InputWritten>,
@@ -380,7 +380,6 @@ pub(super) enum AdapterCommand {
         current: netcatty_terminal::compose_context::CurrentPrompt,
         result: async_channel::Sender<bool>,
     },
-    Resize { cols: u16, rows: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -457,4 +456,3 @@ impl SerialInput {
         }
     }
 }
-

@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Styled, div};
+    use gpui_kit::{BoxShadow, Styled, div, px};
     use netcatty_ui::card::vault_item_surface;
 
     use super::{
@@ -33,7 +33,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_item_surface_is_flat_and_preserves_grid_and_list_radii() {
+    fn vault_item_surface_matches_host_shadow_and_preserves_grid_and_list_radii() {
         assert_eq!(VAULT_SURFACE_RADIUS, 12.0);
         assert_eq!(VAULT_GRID_CARD_RADIUS, 12.0);
         assert_eq!(VAULT_LIST_ROW_RADIUS, 8.0);
@@ -56,11 +56,14 @@ mod tests {
         assert_eq!(left_r, VAULT_TOOLBAR_BUTTON_RADIUS);
         assert_eq!(right_r, VAULT_TOOLBAR_BUTTON_RADIUS);
 
-        let tokens = NetcattyTokens::midnight();
-        let mut card = vault_item_surface(div(), tokens.card, tokens.border);
-        let style = card.style();
-        assert!(style.box_shadow.as_ref().is_none_or(Vec::is_empty));
-        assert_eq!(style.border_color, Some(tokens.border.alpha(0.8)));
+        for tokens in [NetcattyTokens::midnight(), NetcattyTokens::snow()] {
+            let mut card = vault_item_surface(div(), tokens.card, tokens.border, tokens.foreground);
+            let style = card.style();
+            let shadow = BoxShadow::new(px(0.), px(4.), tokens.foreground.alpha(0.06))
+                .blur_radius(px(12.));
+            assert_eq!(style.box_shadow, Some(vec![shadow]));
+            assert_eq!(style.border_color, Some(tokens.border.alpha(0.8)));
+        }
     }
 
     #[test]

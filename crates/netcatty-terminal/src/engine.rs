@@ -346,6 +346,7 @@ pub struct TerminalSessionEntity {
     pub on_osc_notification:
         Option<std::rc::Rc<dyn Fn(&str, OscNotification, OscNotificationMode, bool, &mut gpui_kit::App)>>,
     pub broadcast: Option<Arc<BroadcastBus>>,
+    broadcast_suffix: Option<keyboard_broadcast::BroadcastSuffix>,
     compose_group: Option<Arc<BroadcastBus>>,
     pub(crate) workspace_compose: bool,
     external_mcp_owned: bool,

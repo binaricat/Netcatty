@@ -297,6 +297,7 @@ impl TerminalSessionEntity {
             on_osc7337: None,
             on_osc_notification: None,
             broadcast: None,
+            broadcast_suffix: None,
             compose_group: None,
             workspace_compose: false,
             external_mcp_owned: false,
@@ -373,6 +374,10 @@ impl TerminalSessionEntity {
         self.connection_attempt = self.connection_attempt.wrapping_add(1);
         self.reset_attempt_feedback();
         sink.set_text_encoding(&self.encoding);
+        // The view may already match the retained grid and never send a resize
+        // after reconnecting. Seed the replacement transport with that grid.
+        let (cols, rows) = self.engine.dimensions();
+        sink.resize(cols as u16, rows as u16);
         self.sink = sink;
         if let Some(prompt) = self.zmodem_overwrite.take() {
             (prompt.respond)(ZmodemOverwriteAction::Cancel, false);
@@ -389,6 +394,7 @@ impl TerminalSessionEntity {
         self.local_cwd_probe.skip_initial = false;
         self.compose.pending_shell_input = 0;
         self.pending_path_draft = None;
+        self.broadcast_suffix = None;
         self.compose.wait_for_output = None;
         if let Some(group) = &self.compose_group {
             self.register_broadcast_peer(group);
@@ -659,7 +665,6 @@ impl TerminalSessionEntity {
         !self.attached_popup
             && matches!(self.status, SessionStatus::Disconnected | SessionStatus::Error)
             && self.active_prompt.is_none()
-            && self.auto_reconnect_notice.is_none()
             && self.file_upload.is_none()
             && self.zmodem_overwrite.is_none()
             && self.script_banner.is_none()

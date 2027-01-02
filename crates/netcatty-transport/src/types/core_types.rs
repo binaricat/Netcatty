@@ -32,9 +32,9 @@ pub enum TransportError {
     Unsupported(String),
     #[error("protocol error: {0}")]
     Protocol(String),
-    /// The sibling probe failed before a WebDAV create could reach the target.
+    /// The sibling probe failed before a WebDAV PUT could reach the target.
     #[error("{0}")]
-    WebDavCreateProbe(String),
+    WebDavProbe(String),
     #[error("protocol error: WebDAV push failed: HTTP 412 Precondition Failed. Backup changed during upload. Review both copies again.")]
     WebDavPreconditionFailed,
     #[error("permission denied: {0}")]
@@ -64,7 +64,7 @@ impl TransportError {
             | Self::Timeout(message)
             | Self::Unsupported(message)
             | Self::Protocol(message)
-            | Self::WebDavCreateProbe(message)
+            | Self::WebDavProbe(message)
             | Self::PermissionDenied(message)
             | Self::NotFound(message) => message.clone(),
             Self::Cancelled | Self::WebDavPreconditionFailed | Self::CloudConflict(_) => self.to_string(),

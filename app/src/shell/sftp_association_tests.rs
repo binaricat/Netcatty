@@ -54,6 +54,12 @@ fn sftp_associations_create_edit_confirm_remove_and_sync_default() {
     wait(&mut ui, "empty list", |ui| {
         ui.debug_bounds("sftp-assoc-empty").is_some()
     });
+    scroll_click(&mut ui, "sftp-ext-editor-trust-policy");
+    click(&mut ui, "sftp-ext-editor-trust-policy-popover-option-2");
+    assert_eq!(read()["externalEditor"]["defaultTrustPolicy"], "deny");
+    // The desktop reader omits empty associations on the next read.
+    SettingsRuntime::open_in_dir(root.path().to_owned()).unwrap()
+        .update_settings(|s| { s.extras.remove("fileAssociations"); }).unwrap();
     scroll_click(&mut ui, "sftp-assoc-toggle");
     scroll_click(&mut ui, "sftp-assoc-add-btn");
     assert!(ui.debug_bounds("sftp-assoc-error").is_some());
@@ -119,6 +125,7 @@ fn sftp_associations_create_edit_confirm_remove_and_sync_default() {
         ui.debug_bounds("sftp-assoc-empty").is_some()
     });
     assert_eq!(saved_file_opener("a.yaml", &read()), None);
+    assert!(!read().contains_key("fileAssociations"));
     scroll_click(&mut ui, "sftp-default-opener");
     click(&mut ui, "sftp-default-opener-popover-option-2");
     app.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
@@ -156,8 +163,7 @@ fn sftp_associations_editor_picker_custom_args_and_inactive_trust() {
         SettingsRuntime::open_in_dir(root.path().to_owned())
             .unwrap()
             .settings()
-            .extras["externalEditor"]
-            .clone()
+            .extras.get("externalEditor").cloned().unwrap_or_default()
     };
     ui.simulate_keystrokes("ctrl-f");
     ui.simulate_input("Preferred editor");
@@ -174,16 +180,28 @@ fn sftp_associations_editor_picker_custom_args_and_inactive_trust() {
     std::fs::create_dir(&bundle).unwrap();
     #[cfg(not(target_os = "macos"))]
     std::fs::File::create_new(&bundle).unwrap();
+    scroll_click(&mut ui, "sftp-editor-edit");
+    let before = saved();
+    assert!(before.is_null());
+    ui.simulate_input("/tmp/discard");
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert_eq!(saved(), before);
+    ui.simulate_keystrokes("enter");
     scroll_click(&mut ui, "sftp-editor-browse");
     app.simulate_path_prompt_response(|_| Some(vec![bundle.clone()]));
     ui.run_until_parked();
+    assert_eq!(saved(), before);
+    click(&mut ui, "sftp-editor-save");
     assert_eq!(
         saved()["editors"]["zed"]["executablePath"],
         bundle.to_str().unwrap()
     );
+    scroll_click(&mut ui, "sftp-editor-edit");
     scroll_click(&mut ui, "sftp-editor-browse");
     app.simulate_path_prompt_response(|_| None);
     ui.run_until_parked();
+    click(&mut ui, "sftp-cancel");
     assert_eq!(
         saved()["editors"]["zed"]["executablePath"],
         bundle.to_str().unwrap()
@@ -191,12 +209,13 @@ fn sftp_associations_editor_picker_custom_args_and_inactive_trust() {
     scroll_click(&mut ui, "sftp-external-editor-preset");
     click(&mut ui, "sftp-external-editor-preset-popover-option-4");
     assert!(ui.debug_bounds("sftp-editor-status").is_none());
+    scroll_click(&mut ui, "sftp-editor-edit");
     assert!(ui.debug_bounds("sftp-editor-custom-args").is_some());
     assert!(ui.debug_bounds("sftp-editor-reset").is_none());
     ui.update(|w, cx| UiInputRegistry::focus("settings.sftp.external_editor.args", w, cx));
     ui.simulate_keystrokes(super::ui_test_support::SELECT_ALL);
     ui.simulate_input("--path   {remotePath}");
-    ui.simulate_keystrokes("enter");
+    click(&mut ui, "sftp-editor-save");
     ui.run_until_parked();
     assert_eq!(
         saved()["editors"]["custom"]["customArgs"],
@@ -204,7 +223,9 @@ fn sftp_associations_editor_picker_custom_args_and_inactive_trust() {
     );
     scroll_click(&mut ui, "sftp-external-editor-preset");
     click(&mut ui, "sftp-external-editor-preset-popover-option-0");
+    scroll_click(&mut ui, "sftp-editor-edit");
     scroll_click(&mut ui, "sftp-editor-reset");
+    click(&mut ui, "sftp-editor-save");
     assert_eq!(saved()["editors"]["zed"]["executablePath"], "");
     scroll_click(&mut ui, "sftp-ext-editor-osc");
     assert_eq!(saved()["terminalRequestsEnabled"], false);

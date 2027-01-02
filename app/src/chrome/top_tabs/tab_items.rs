@@ -27,10 +27,11 @@ pub(super) fn render_root_tab<V: 'static>(
         let base_label = div()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(tab_font_size))
-            .font_weight(FontWeight::SEMIBOLD)
-            .line_height(px((tab_font_size + 8.0).round()))
-            .child(label);
+            .child(netcatty_ui::card::NcIconTitle {
+                title: label.into(),
+                font_size: px(tab_font_size),
+                container: div().line_height(px((tab_font_size + 8.0).round())),
+            });
         if anim_gen == 0 || cx.reduce_motion() {
             if compact {
                 base_label.w(px(0.0)).max_w(px(0.0)).opacity(0.0).into_any_element()
@@ -861,16 +862,17 @@ pub(super) fn render_work_tab<V: 'static>(
                         )
                         .into_any_element()
                 } else {
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1.0)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(tab_font_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tab.title.clone())
-                        .into_any_element()
+                    netcatty_ui::card::NcIconTitle {
+                        title: tab.title.clone().into(),
+                        font_size: px(tab_font_size),
+                        container: div()
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    }
+                    .into_any_element()
                 })
                 .when(tab.kind != WorkTabKind::Log, |r| {
                     r.child(render_session_status_dot(&tab.id, tab.status, avatar.has_activity, tokens))

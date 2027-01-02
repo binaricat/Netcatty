@@ -54,13 +54,12 @@ impl Render for SettingsWindowView {
         let target=self.target_tokens(cx);
         let main_revision=self.appearance.read(cx).main_palette_revision;
         self.displayed_palette=Some(self.theme_transition.paint(target,main_revision,"settings",false,target.plugin_security_contrast().is_none(),window,cx));
-        #[cfg(unix)]
         if self.active_tab != SettingsTab::Ai || self.state.ai_sub_tab != AiSubTab::Tools {
             self.mcp_focus.client_controls.reset_selection();
         }
         if self.active_tab != SettingsTab::Ai || self.state.ai_sub_tab != AiSubTab::Tools {self.chat_storage=Default::default();self.quick_editor=None;}
         if let Some(screen) = self.lock_screen.render_if_locked(window, cx) {
-            self.hide_search_key(window, cx);
+            self.search_form = None;
             self.cursor_form = None;
             self.sync_disconnect = None;
             self.close_provider_dialog(cx);
@@ -76,8 +75,8 @@ impl Render for SettingsWindowView {
         } else { self.blocklist = None; }
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Search {
             if self.search_form.is_none() { self.load_search_form(window, cx); }
-        } else if self.search_form.is_some() {
-            self.leave_search_form(cx);
+        } else {
+            self.search_form = None;
         }
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Tools {user_skills::enter(self,cx);} else {user_skills::leave(self);}
         if self.active_tab == SettingsTab::Ai && self.state.ai_sub_tab == AiSubTab::Agents {
@@ -89,7 +88,11 @@ impl Render for SettingsWindowView {
                 self.ai_agent_probe_seen = self.state.ai_agent_probe_generation;
                 tab_ai::schedule_agent_probes(self, cx);
             }
-        } else { self.cursor_form = None; }
+        } else {
+            self.ai_agent_probe_seen = 0;
+            self.agent_dialog = None;
+            self.cursor_form = None;
+        }
         let unlocked = self.sync_runtime.try_lock().ok().map(|rt| {
             let st = rt.state();
             self.state.sync_master_key_configured = st.master_key_config.is_some();
@@ -146,16 +149,8 @@ impl Render for SettingsWindowView {
         self.state.terminal_font_weight = font_weight_label(appearance.terminal_font_weight);
         cjk_font::sync_closed_fields(self,window,cx);
         self.sync_live_inputs_and_persist(&*cx);
-        let (tokens, window_opacity, frosted_glass_active, ui_font_family) = {
-            let store = self.appearance.read(cx);
-            (
-                self.tokens(cx),
-                store.window_opacity,
-                store.frosted_glass_active(),
-                store.effective_ui_font_family(),
-            )
-        };
-        let is_translucent = window_opacity < 1.0;
+        let tokens = self.tokens(cx);
+        let ui_font_family = self.appearance.read(cx).effective_ui_font_family();
         let ui = to_ui_tokens(&tokens);
         let active_toasts = crate::chrome::overlays::ToastHub::global().snapshot();
         if !self.toast_hub_started {
@@ -195,7 +190,7 @@ impl Render for SettingsWindowView {
         let inner = self.lock_screen.track_activity(div().id("settings-window-content"))
             .relative()
             .size_full()
-            .when(!is_translucent, |this| this.bg(tokens.background))
+            .bg(tokens.background)
             .text_color(tokens.foreground)
             .font(ui_font(ui_font_family))
             .when(!cfg!(target_os = "macos"), |this| {
@@ -204,7 +199,6 @@ impl Render for SettingsWindowView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(is_translucent, |this| this.opacity(window_opacity))
             // Outside click anywhere in the window dismisses open select popovers & search dropdown
             .on_mouse_down(
                 MouseButton::Left,
@@ -236,6 +230,7 @@ impl Render for SettingsWindowView {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
+                            .children(self.topic_bar(cx))
                             .child(
                                 div()
                                     .relative()
@@ -360,11 +355,7 @@ impl Render for SettingsWindowView {
             .on_key_up(cx.listener(Self::handle_key_up))
             .relative()
             .size_full()
-            .bg(if is_translucent || frosted_glass_active {
-                transparent_black()
-            } else {
-                tokens.background
-            })
+            .bg(tokens.background)
             .child(inner)
             .when(!self.external_mcp_approvals.is_empty(), |root| {
                 let owner = self.plugin_settings_owner.clone();

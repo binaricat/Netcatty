@@ -151,6 +151,7 @@ pub(super) struct Completion {
     prompt_base: Option<String>,
     visible_line: String,
     query_policy: Option<(&'static str, bool, bool)>,
+    query_suppressed: bool,
     suggestions: Vec<Suggestion>,
     dismissed: Option<String>,
     selected: Option<usize>,

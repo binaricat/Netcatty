@@ -2,6 +2,32 @@ use super::*;
 
 #[cfg(feature = "ui-tests")]
 #[test]
+fn reconnect_sends_the_retained_grid_to_the_new_sink() {
+    use crate::RecordingByteSink;
+    use gpui_kit::{AppContext, TestAppContext};
+
+    let app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        let initial = RecordingByteSink::new();
+        let session = cx.new(|cx| TerminalSessionEntity::new(
+            "local", "Local", "localhost", "local", initial.clone(), None, None,
+            TerminalConfig::default(), cx,
+        ));
+        let replacement = RecordingByteSink::new();
+        session.update(cx, |session, cx| {
+            session.resize_grid(149, 41, cx);
+            session.replace_sink(replacement.clone());
+            assert_eq!(session.engine.dimensions(), (149, 41));
+            session.resize_grid(149, 41, cx);
+        });
+        assert_eq!(&*initial.resizes.lock(), &[(149, 41)]);
+        assert_eq!(&*replacement.resizes.lock(), &[(149, 41)]);
+    });
+}
+
+#[cfg(feature = "ui-tests")]
+#[test]
 fn reconnect_clears_toolbar_stats_before_the_new_first_sample() {
     use crate::RecordingByteSink;
     use gpui_kit::{AppContext, TestAppContext};
@@ -44,9 +70,11 @@ mod timestamp_gutter_tests {
     #[test]
     fn reconnect_after_fullscreen_restores_history_and_releases_input_modes() {
         let engine = TerminalEngine::new(24, 6, 15);
-        engine.feed_bytes(b"previous connection\r\nold prompt\x1b[?1049hfullscreen\x1b[?1h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?25l\x1b[>3u");
+        engine.feed_bytes(b"previous connection\r\nold prompt\x1b[?1049hfullscreen\x1b[?1h\x1b[?1003h\x1b[?1004h\x1b[?1006h\x1b[?2004h\x1b[?25l\x1b[>3u");
         assert!(engine.snapshot(false).alt_screen);
+        assert!(engine.mode().contains(TermMode::FOCUS_IN_OUT));
         engine.prepare_reconnect();
+        assert!(!engine.mode().contains(TermMode::FOCUS_IN_OUT));
         let fresh = engine.snapshot(false);
         assert!(!fresh.alt_screen && !fresh.mouse_mode && !fresh.sgr_mouse && !fresh.app_cursor && !fresh.bracketed_paste);
         assert!(fresh.cursor_visible);
@@ -101,7 +129,95 @@ mod timestamp_gutter_tests {
     }
 
     #[test]
-    fn line_timestamps_compact_sparsely_per_second_within_4096_cap_and_survive_resize() {
+    fn dmesg_burst_keeps_timestamps_under_output_pressure() {
+        let engine = TerminalEngine::new(80, 24, 8_000);
+        let chunk = b"[12345.678901] device: diagnostic output from kernel\r\n".repeat(2_000);
+        assert!(chunk.len() >= output_pressure::TIMESTAMP_SKIP_RATE_BYTES);
+        for _ in 0..3 {
+            engine.feed_bytes(&chunk);
+            assert!(engine.should_skip_line_timestamps());
+            // A trailing newline leaves only the fresh, empty cursor row undated.
+            assert_eq!(stamped_rows(&engine), (0..23).collect::<Vec<_>>());
+        }
+        engine.feed_bytes(b"[12345.678902] device: final diagnostic line");
+        // Tail, middle and first viewport of a multi-chunk burst all retain stamps.
+        for scroll in [0, 3_000, 8_000] {
+            engine.scroll_display(scroll);
+            assert_eq!(stamped_rows(&engine), (0..24).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn timestamp_gutter_follows_ssh_output_before_first_layout() {
+        let engine = TerminalEngine::new(100, 24, 6000);
+        engine.feed_bytes(&b"kernel log\r\n".repeat(5200));
+        engine.feed_bytes(b"lab $ ");
+        assert!(engine.resize(90, 46));
+        assert_eq!(stamped_rows(&engine).len(), 46);
+        assert!(engine.resize(90, 17));
+        engine.scroll_display(10);
+        assert_eq!(stamped_rows(&engine).len(), 17);
+    }
+
+    #[test]
+    fn same_second_burst_preserves_every_line_within_run_cap() {
+        let mut ts = super::osc_and_snapshot::LineTimestamps::new();
+        ts.insert_range_if_absent(0, 5_999, 1_700_000_000);
+        ts.insert_range_if_absent(6_000, 9_999, 1_700_000_000);
+        assert_eq!(ts.len(), 1);
+        assert!(ts.len() <= super::osc_and_snapshot::MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES);
+        for line in 0..10_000 {
+            assert_eq!(ts.get(line), Some(1_700_000_000), "line {line}");
+        }
+        assert_eq!(ts.get(-1), None);
+        assert_eq!(ts.get(10_000), None);
+    }
+
+    #[test]
+    fn timestamp_ranges_fill_gaps_without_overwriting_existing_lines() {
+        let mut ts = super::osc_and_snapshot::LineTimestamps::new();
+        ts.insert_range_if_absent(10, 19, 100);
+        ts.insert_range_if_absent(30, 39, 200);
+        ts.insert_range_if_absent(5, 34, 300);
+        ts.insert_range_if_absent(15, 44, 400);
+        ts.insert_range_if_absent(0, 4, 300);
+        ts.insert_range_if_absent(12, 16, 500);
+        ts.insert_range_if_absent(20, 20, 500);
+        ts.insert_range_if_absent(50, 49, 500);
+        assert_eq!(ts.0.iter().copied().collect::<Vec<_>>(), [
+            (0, 9, 300), (10, 19, 100), (20, 29, 300), (30, 39, 200), (40, 44, 400),
+        ]);
+        assert_eq!(ts.keys().collect::<Vec<_>>(), (0..45).collect::<Vec<_>>());
+        assert_eq!(ts.get(45), None);
+        // Replacing one line splits a run, and restoring it merges both neighbors.
+        ts.insert(15, 600);
+        assert_eq!((ts.get(14), ts.get(15), ts.get(16)), (Some(100), Some(600), Some(100)));
+        ts.insert(15, 100);
+        assert_eq!(ts.len(), 5);
+    }
+
+    #[test]
+    fn timestamp_pruning_and_splitting_clip_runs_in_the_middle() {
+        let mut ts = super::osc_and_snapshot::LineTimestamps::new();
+        ts.insert_range_if_absent(0, 19, 100);
+        ts.prune_before(5);
+        assert_eq!(ts.get(4), None);
+        assert_eq!(ts.get(5), Some(100));
+        assert_eq!(ts.split_off(10), (10..20).map(|line| (line, 100)).collect::<Vec<_>>());
+        assert_eq!(ts.keys().collect::<Vec<_>>(), (5..10).collect::<Vec<_>>());
+        assert_eq!(ts.get(10), None);
+        ts.rebase_after_resize(3, 9, 11);
+        assert_eq!(ts.keys().collect::<Vec<_>>(), [9, 10, 11]);
+        assert_eq!(ts[&10], 100);
+        ts.retain_from(10);
+        assert_eq!(ts.keys().collect::<Vec<_>>(), [10, 11]);
+        assert!(ts.split_off(12).is_empty());
+        assert_eq!(ts.split_off(10), [(10, 100), (11, 100)]);
+        assert_eq!(ts.len(), 0);
+    }
+
+    #[test]
+    fn line_timestamps_merge_per_second_within_4096_cap_and_survive_resize() {
         let mut ts = super::osc_and_snapshot::LineTimestamps::new();
         // Write 6,000 lines across 5 distinct seconds (1,200 lines per second).
         for line in 0..6_000i64 {
@@ -113,9 +229,11 @@ mod timestamp_gutter_tests {
             "LineTimestamps must remain bounded by 4096 entries, got {}",
             ts.len()
         );
-        // Sparse compaction preserves distinct second transitions + newest line.
+        // Every line remains covered, including the interiors of each second.
         assert_eq!(ts.get(0), Some(1_700_000_000));
+        assert_eq!(ts.get(600), Some(1_700_000_000));
         assert_eq!(ts.get(1_200), Some(1_700_000_001));
+        assert_eq!(ts.get(3_000), Some(1_700_000_002));
         assert_eq!(ts.get(5_999), Some(1_700_000_004));
 
         // Even with 5,000 distinct seconds, cap holds strictly <= 4096 (retaining newest).
@@ -127,7 +245,13 @@ mod timestamp_gutter_tests {
             distinct.len(),
             super::osc_and_snapshot::MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES
         );
+        assert_eq!(distinct.get(903), None);
+        assert_eq!(distinct.get(904), Some(1_700_000_904));
         assert_eq!(distinct.get(4_999), Some(1_700_004_999));
+        distinct.insert_range_if_absent(-10, 4_999, 100);
+        assert_eq!(distinct.len(), super::osc_and_snapshot::MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES);
+        assert_eq!(distinct.get(903), None);
+        assert_eq!(distinct.get(904), Some(1_700_000_904));
 
         // Terminal width resize rebases timestamps cleanly without panicking or leaking out-of-range indices.
         let engine = TerminalEngine::new(40, 6, 100);
@@ -137,7 +261,7 @@ mod timestamp_gutter_tests {
         assert!(engine.resize(20, 6));
         let state = engine.inner.lock();
         let max_valid = state.total_scrolled_lines + state.term.grid().screen_lines() as i64;
-        assert!(state.line_timestamps.keys().all(|&l| l >= 0 && l <= max_valid));
+        assert!(state.line_timestamps.keys().all(|l| l >= 0 && l <= max_valid));
         assert!(state.line_timestamps.len() >= 1);
     }
 }
@@ -418,7 +542,7 @@ mod erase_in_display {
     }
 
     #[test]
-    fn engine_output_pressure_degrades_highlights_and_timestamps_under_flood() {
+    fn engine_output_pressure_keeps_legacy_signals_under_flood() {
         let engine = TerminalEngine::new(80, 24, 1000);
         // Normal short output keeps highlights and line timestamps active.
         engine.feed_bytes(b"normal line\r\n");
@@ -429,7 +553,7 @@ mod erase_in_display {
         assert!(!snap_normal.degrade_keyword_highlight);
         assert!(snap_normal.visible_rows[0].timestamp.is_some());
 
-        // High-throughput >= 64 KiB output flood arms both highlight and timestamp shedding (`04d3-063`).
+        // High-throughput >= 64 KiB output flood keeps both legacy pressure signals (`04d3-063`).
         let flood = "flood output line\r\n".repeat(4000);
         engine.feed_bytes(flood.as_bytes());
         assert!(engine.should_degrade_side_work());
@@ -445,6 +569,7 @@ mod erase_in_display {
         assert!(!engine.snapshot(true).degrade_keyword_highlight);
     }
 
+    #[cfg(feature = "ui-tests")]
     #[gpui_kit::test]
     fn session_script_recording_pause_ignores_keystrokes_and_preserves_buffer(
         app: &mut gpui_kit::TestAppContext,
@@ -489,6 +614,7 @@ mod erase_in_display {
         });
     }
 
+    #[cfg(feature = "ui-tests")]
     #[gpui_kit::test]
     fn submit_compose_routes_line_delay_multiline_draft_through_paced_lines(
         app: &mut gpui_kit::TestAppContext,

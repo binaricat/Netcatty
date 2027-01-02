@@ -143,9 +143,13 @@ static void test_snapshot(void *handle) {
 
 // Like GPUI's NSView: a keyboard-capable parent, not an AppKit field editor.
 @interface BrowserHostFixture : NSView
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *gesture;
 @end
 @implementation BrowserHostFixture
 - (BOOL)acceptsFirstResponder { return YES; }
+- (void)mouseDown:(NSEvent *)event { [self.gesture addObject:@(event.type)]; }
+- (void)mouseDragged:(NSEvent *)event { [self.gesture addObject:@(event.type)]; }
+- (void)mouseUp:(NSEvent *)event { [self.gesture addObject:@(event.type)]; }
 @end
 
 static NSEvent *shortcut_event(NSWindow *window, NSString *key, NSEventModifierFlags flags) {
@@ -180,7 +184,17 @@ static void test_browser_shortcuts(void *handle) {
     [view performKeyEquivalent:shortcut_event(window,@"l",NSEventModifierFlagControl)];
     require(!netcatty_webview_take_shortcut(handle) && netcatty_page_has_focus(view),
         @"macOS page ignores control-only shortcuts");
-    netcatty_webview_focus_host(handle);
+    BrowserHostFixture *fixture = (BrowserHostFixture *)host;
+    fixture.gesture = [NSMutableArray array];
+    NSPoint terminal = [host convertPoint:NSMakePoint(120, 120) toView:nil];
+    NSArray *gesture = @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseDragged), @(NSEventTypeLeftMouseUp)];
+    for (NSNumber *type in gesture) {
+        [NSApp sendEvent:[NSEvent mouseEventWithType:type.unsignedIntegerValue location:terminal
+            modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
+            eventNumber:1 clickCount:1 pressure:1]];
+        require(window.firstResponder==host, @"clicking the terminal returns keyboard input to GPUI");
+    }
+    require([fixture.gesture isEqual:gesture], @"GPUI receives the complete gesture exactly once");
     netcatty_webview_set_hidden(handle,false);
     require(window.firstResponder==host, @"repeated layout cannot steal address input");
     require(netcatty_webview_focus_page(handle), @"page can resume focus");
@@ -351,7 +365,16 @@ int main(int argc, char **argv) {
         netcatty_webview_bind_host_view(h,(__bridge void *)b.contentView);
         require(c.webView.window==b && ![a.contentView.subviews containsObject:c.webView],@"explicit owner change");
         require(NSEqualRects(c.webView.frame,NSMakeRect(40,220,300,200)),@"owner rebind recalculates AppKit frame");
-        netcatty_webview_set_frame(h,19,24,350,180);
+        // Resizing must change the CSS viewport, not scale or clip the old page.
+        page_value(c.webView, @"window.onresize=()=>window.lastWidth=innerWidth; window.initialDpr=devicePixelRatio");
+        for (NSNumber *width in @[@540, @350]) {
+            netcatty_webview_set_frame(h,19,24,width.doubleValue,180);
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+            while ([page_value(c.webView, @"String(window.lastWidth)") integerValue] != width.integerValue && deadline.timeIntervalSinceNow > 0)
+                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+            NSString *layout = page_value(c.webView, @"[window.lastWidth, matchMedia('(max-width: 420px)').matches, devicePixelRatio===initialDpr].join(',')");
+            require([layout isEqualToString:width.integerValue == 540 ? @"540,false,true" : @"350,true,true"], layout);
+        }
         require(NSEqualRects(c.webView.frame,NSMakeRect(19,246,350,180)),@"second frame");
         test_browser_shortcuts(h);
         // Commit the enlarged document before scrolling. WebKit can clamp a

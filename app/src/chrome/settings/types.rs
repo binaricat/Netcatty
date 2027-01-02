@@ -245,6 +245,7 @@ pub struct ExternalAgentConfig {
     pub enabled: bool,
     pub detected_status: String,
     pub probe_request: u64,
+    pub(super) probe_running: bool,
     pub cli_version: String,
 }
 
@@ -279,12 +280,13 @@ impl ExternalAgentConfig {
             cli_path: command.into(),
             cli_args: Self::stored_arguments(row),
             enabled: row["enabled"].as_bool().unwrap_or(false),
-            detected_status: if !command.is_empty() && (row["available"] == true || row["enabled"] == true) {
+            detected_status: if !command.is_empty() && row["available"] == true {
                 format!("Detected · {command}")
             } else {
                 "Not checked".into()
             },
             probe_request: 0,
+            probe_running: false,
             cli_version: row["cliVersion"]
                 .as_str()
                 .filter(|v| !v.starts_with("Detected") && !v.starts_with("Found") && !v.starts_with("Not "))
@@ -329,6 +331,7 @@ pub(super) fn managed_agent(id: &str, name: &str) -> ExternalAgentConfig {
         enabled: false,
         detected_status: "Not checked".to_owned(),
         probe_request: 0,
+        probe_running: false,
         cli_version: String::new(),
     }
 }
@@ -353,7 +356,7 @@ pub struct McpServerConfig {
     pub name: String,
     pub transport: McpServerTransport,
     pub command: String,
-    pub args: String,
+    pub args: Vec<String>,
     pub url: String,
     pub enabled: bool,
 }
@@ -499,7 +502,6 @@ pub struct SettingsState {
     pub plugin_sources: Vec<netcatty_domain::plugin_market::PluginSource>,
     pub plugin_source_index: usize,
     pub plugin_source_consent: bool,
-    pub plugin_permission_modes: std::collections::BTreeMap<String, String>,
     pub plugin_catalog_selected: Option<String>,
     pub plugin_catalog_scroll: f32,
     pub plugin_catalog_saved_scroll: f32,
@@ -658,6 +660,7 @@ pub struct SettingsState {
     pub sftp_associations: Vec<LocalSftpAssociation>,
     pub sftp_assoc_error: Option<String>,
     pub sftp_assoc_adding: bool,
+    pub sftp_editor_open: bool,
     pub sftp_assoc_picking: bool,
 
     // AI (All 5 sub-tabs)
@@ -744,6 +747,8 @@ pub struct SettingsState {
     pub(crate) sync_oauth_attempt_seq: u64,
     pub(super) storage_draft: tab_sync::StorageDraft,
     pub sync_provider_dialog: Option<String>,
+    // In-memory only; never expose restored credentials to an active editor.
+    pub(super) pending_provider_restore: Option<(String, CloudProviderState)>,
     pub sync_providers: Vec<CloudProviderState>,
     pub sync_backups: Vec<netcatty_domain::models::VaultBackupInfo>,
     pub backup_encryption_available: bool,
@@ -757,6 +762,7 @@ pub struct SettingsState {
     pub auto_launch_enabled: bool,
     pub auto_launch_supported: bool,
     pub network_proxy_mode: &'static str,
+    pub proxy_editor_open: bool,
     pub network_proxy_url: String,
     pub network_proxy_bypass: String,
     pub app_lock_enabled: bool,

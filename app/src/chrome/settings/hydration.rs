@@ -485,17 +485,14 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                args: obj
-                    .get("args")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                args: obj.get("args").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(Value::as_str).map(str::to_owned).collect(),
                 url: obj
                     .get("url")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                enabled: obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                enabled: obj.get("enabled").and_then(Value::as_bool).unwrap_or(false),
             });
         }
         state.ai_mcp_servers = servers;
@@ -598,12 +595,6 @@ pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &Setting
                         serde_json::from_value(value.clone()).ok()
                     }
                 })
-                .collect();
-        }
-        if let Some(modes) = pp.get("permissionModes").and_then(Value::as_object) {
-            state.plugin_permission_modes = modes
-                .iter()
-                .filter_map(|(key, value)| value.as_str().map(|mode| (key.clone(), mode.to_owned())))
                 .collect();
         }
     }

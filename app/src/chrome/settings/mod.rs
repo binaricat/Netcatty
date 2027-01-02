@@ -9,6 +9,8 @@
 
 pub mod search_catalog;
 mod sidebar_search;
+mod topics;
+use topics::Topic;
 mod sections;
 pub(crate) mod font_zoom;
 mod shortcut_chord;
@@ -159,6 +161,7 @@ pub struct SettingsWindowView {
     pub(crate) ai_privacy_opener_focus: FocusHandle,
     pub(crate) appearance: Entity<AppearanceStore>,
     pub(crate) active_tab: SettingsTab,
+    selected_topics: HashMap<SettingsTab, Topic>,
     search_results: sidebar_search::Results,
     pub(crate) search_opener: FocusHandle,
     pub(crate) nav_focus: FocusHandle,
@@ -194,7 +197,7 @@ pub struct SettingsWindowView {
     update_badge_timer: Option<Task<()>>,
     credential_check: bool,
     credential_availability: Option<bool>,
-    theme_pack_picker: theme_pack_picker::Picker,
+    theme_pack_error: Option<(crate::theme::ResolvedThemeMode, String)>,
     theme_transition: crate::theme::transition::WindowTheme,
     displayed_palette:Option<NetcattyTokens>,
     recording_storage:desktop_recording_preferences::RecordingStorage,
@@ -218,6 +221,8 @@ pub struct SettingsWindowView {
     local_backups_loaded: bool,
     pub(crate) backup_controls: tab_sync::BackupControls,
     ai_agent_probe_seen: u64,
+    agent_dialog: Option<&'static str>,
+    agent_close: FocusHandle,
     pending_plugin_ids: std::collections::HashSet<String>,
     titlebar_drag_pending: Rc<Cell<bool>>,
     shell_ui:local_shell::ShellUi,

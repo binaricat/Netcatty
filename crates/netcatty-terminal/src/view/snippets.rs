@@ -14,12 +14,19 @@ use netcatty_ui::overlay::window_dialog_overlay;
 use netcatty_ui::tokens::{MONO_FONT_FAMILY, RADIUS_LG, RADIUS_MD};
 use std::time::Duration;
 
+pub(super) enum SnippetAction {
+    Insert,
+    Shortcut,
+    Completion { line: String, label: String, attempt: u64, version: u64 },
+    Focused { attempt: u64, sensitive: bool },
+    Workspace(Vec<Entity<TerminalSessionEntity>>),
+}
+
 pub(super) struct ParameterForm {
     snippet: ComposeSnippet,
     template: Template,
     options: RunOptions,
-    send: bool,
-    recipients: Option<Vec<Entity<TerminalSessionEntity>>>,
+    action: SnippetAction,
     blur_on_cancel: bool,
     inputs: Vec<Entity<InputState>>,
     _listeners: Vec<Subscription>,
@@ -152,15 +159,26 @@ impl TerminalView {
             }
             return;
         }
-        self.prepare_snippet(snippet, send, None, window, cx);
+        let action = if send { SnippetAction::Shortcut } else { SnippetAction::Insert };
+        self.prepare_snippet(snippet, action, window, cx);
+    }
+
+    /// A row click belongs to this pane, even when broadcast is enabled.
+    pub fn send_focused_command(&mut self, snippet: ComposeSnippet, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let action = SnippetAction::Focused {
+            attempt: session.connection_attempt,
+            sensitive: session.engine.is_sensitive_input(),
+        };
+        self.prepare_snippet(snippet, action, window, cx);
     }
 
     /// Resolve the template once, then deliver the result to the selected live panes.
     pub fn send_library_command(&mut self, snippet: ComposeSnippet, recipients: Vec<Entity<TerminalSessionEntity>>, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_snippet(snippet, true, Some(recipients), window, cx);
+        self.prepare_snippet(snippet, SnippetAction::Workspace(recipients), window, cx);
     }
 
-    fn prepare_snippet(&mut self, snippet: ComposeSnippet, send: bool, recipients: Option<Vec<Entity<TerminalSessionEntity>>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prepare_snippet(&mut self, snippet: ComposeSnippet, action: SnippetAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = snippet.id.as_str();
         let lib = cx.try_global::<Library>();
         // Keep execution flags tied to the same revision as the visible
@@ -169,7 +187,7 @@ impl TerminalView {
         let options = lib.and_then(|g| g.options.get(id)).cloned().unwrap_or_default();
         let template = Template::parse(&snippet.command);
         if template.parameters.is_empty() {
-            self.apply_snippet(options, snippet.command, send, recipients, window, cx);
+            self.apply_snippet(options, snippet.command, action, window, cx);
             return;
         }
         let cached = lib
@@ -232,8 +250,7 @@ impl TerminalView {
             snippet,
             template,
             options,
-            send,
-            recipients,
+            action,
             blur_on_cancel: false,
             inputs,
             _listeners: listeners,
@@ -245,42 +262,53 @@ impl TerminalView {
         &mut self,
         options: RunOptions,
         command: String,
-        send: bool,
-        recipients: Option<Vec<Entity<TerminalSessionEntity>>>,
+        action: SnippetAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if send {
-            match recipients {
-                Some(recipients) => for session in recipients {
+        match action {
+            SnippetAction::Workspace(recipients) => {
+                for session in recipients {
                     session.update(cx, |s, cx| {
                         if s.accepts_script_input() {
                             s.send_library_command(&command, options.clone(), false, cx);
                         }
                     });
-                },
-                None => self.session.update(cx, |s, cx| s.send_library_command(&command, options, true, cx)),
+                }
             }
-            self.focus_handle.focus(window, cx);
-            return;
+            SnippetAction::Focused { attempt, sensitive } => self.session.update(cx, |s, cx| {
+                // Parameter entry can outlive the connection or the original prompt.
+                if s.connection_attempt == attempt && s.active_prompt.is_none()
+                    && s.engine.is_sensitive_input() == sensitive {
+                    s.send_library_command(&command, options, false, cx);
+                }
+            }),
+            SnippetAction::Shortcut => self.session.update(cx, |s, cx| {
+                s.send_library_command(&command, options, true, cx);
+            }),
+            SnippetAction::Completion { line, label, attempt, version } => self.session.update(cx, |s, cx| {
+                if s.connection_attempt == attempt && s.sink.input_version() == version {
+                    s.send_completed_snippet(&line, &label, &command, options, cx);
+                }
+            }),
+            SnippetAction::Insert => {
+                if self.session.read(cx).compose.staged_branch.is_some() {
+                    return;
+                }
+                let inp = self.ensure_compose_input(window, cx);
+                let current = inp.read(cx).value().to_string();
+                let separator = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+                let next = format!("{current}{separator}{command}");
+                self.session.update(cx, |s, cx| {
+                    s.compose.edit_draft(next.clone());
+                    cx.notify()
+                });
+                inp.update(cx, |s, cx| s.set_value(next, window, cx));
+                inp.read(cx).focus_handle(cx).focus(window, cx);
+                return;
+            }
         }
-        if self.session.read(cx).compose.staged_branch.is_some() {
-            return;
-        }
-        let inp = self.ensure_compose_input(window, cx);
-        let current = inp.read(cx).value().to_string();
-        let separator = if current.is_empty() || current.ends_with('\n') {
-            ""
-        } else {
-            "\n"
-        };
-        let next = format!("{current}{separator}{command}");
-        self.session.update(cx, |s, cx| {
-            s.compose.edit_draft(next.clone());
-            cx.notify()
-        });
-        inp.update(cx, |s, cx| s.set_value(next, window, cx));
-        inp.read(cx).focus_handle(cx).focus(window, cx);
+        self.focus_handle.focus(window, cx);
     }
     fn confirm_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.snippet_form.as_ref() else {
@@ -292,21 +320,32 @@ impl TerminalView {
             return;
         }
         let id = form.snippet.id.clone();
-        if cx.has_global::<Library>() {
+        let private = match form.action {
+            SnippetAction::Focused { sensitive, attempt } => {
+                let s = self.session.read(cx);
+                sensitive || attempt != s.connection_attempt || !s.accepts_script_input()
+            }
+            SnippetAction::Completion { attempt, version, .. } => {
+                let s = self.session.read(cx);
+                attempt != s.connection_attempt || version != s.sink.input_version() || !s.accepts_script_input()
+            }
+            _ => false,
+        };
+        if !private && cx.has_global::<Library>() {
             if let Err(e) = cx.global_mut::<Library>().remember(&id, values) {
                 self.snippet_error(e, cx);
                 return;
             }
         }
         let Some(form) = self.snippet_form.take() else { return };
-        self.apply_snippet(form.options, cmd, form.send, form.recipients, window, cx);
+        self.apply_snippet(form.options, cmd, form.action, window, cx);
         cx.notify();
     }
     pub(super) fn cancel_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.snippet_form.take() else { return };
         if form.blur_on_cancel {
             window.blur(cx);
-        } else if form.recipients.is_some() {
+        } else if matches!(form.action, SnippetAction::Focused { .. } | SnippetAction::Workspace(_) | SnippetAction::Completion { .. }) {
             self.focus_handle.focus(window,cx);
         } else {
             self.ensure_compose_input(window, cx).read(cx).focus_handle(cx).focus(window,cx);

@@ -3,9 +3,7 @@ use super::*;
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
+        let path = db::fixture_temp_dir()
             .join(format!("netcatty-idb-{}", Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
         #[cfg(unix)]

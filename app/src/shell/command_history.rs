@@ -3,8 +3,13 @@ use super::*;
 use netcatty_terminal::SessionStatus as LiveStatus;
 use crate::chrome::side_panel::state::{HistoryEntry, HistoryPanelState, HistoryScope};
 use crate::runtime::command_history::{history_command, parse_remote, HISTFILE_SCRIPT};
-use netcatty_domain::models::ShellHistoryEntry;
+use netcatty_domain::{
+    completion_history::Entry,
+    models::{ShellHistoryEntry, VaultSnapshot},
+    DomainError, FileVaultStore,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 type Record = Arc<dyn Fn(&str, &str, Option<&str>, &str) + Send + Sync>;
 #[derive(Default)]
@@ -12,6 +17,8 @@ pub(super) struct CommandHistory {
     pub(super) completions:
         std::rc::Rc<std::cell::RefCell<Vec<netcatty_domain::completion_history::Entry>>>,
     generation: Arc<AtomicU64>,
+    isolated_requests: Option<async_channel::Sender<HistoryEdit>>,
+    desktop: Option<(DesktopHistoryQueue, DesktopHistoryInput)>,
     // A session can be retargeted. The outer session bucket lets teardown
     // drop all hosts at once. Unsaved sessions still get a private None slot.
     pub(super) remote: HashMap<String, HashMap<Option<String>, RemoteRows>>,
@@ -21,6 +28,233 @@ pub(super) struct CommandHistory {
     seed_home: Option<std::path::PathBuf>,
     inactive_panels: HashMap<String, HistoryView>,
     active_host: Option<String>,
+}
+
+enum HistoryRequest {
+    Edit(HistoryEdit),
+    Seed { host: String, commands: Vec<String> },
+}
+
+enum HistoryEdit {
+    Record(u64, ShellHistoryEntry),
+    Clear,
+    Delete(String),
+}
+
+#[derive(Default)]
+struct DesktopHistoryProfiles(HashMap<PathBuf, DesktopHistoryQueue>);
+
+impl Global for DesktopHistoryProfiles {}
+
+#[derive(Clone)]
+struct DesktopHistoryQueue {
+    requests: async_channel::Sender<DesktopHistorySubmission>,
+    pending: async_channel::Receiver<DesktopHistorySubmission>,
+    jobs: async_channel::Sender<DesktopHistoryWork>,
+    owners: Rc<RefCell<Vec<WeakEntity<NetcattyShell>>>>,
+}
+
+#[derive(Clone)]
+struct DesktopHistoryInput {
+    owner: WeakEntity<NetcattyShell>,
+    requests: Arc<Mutex<Option<async_channel::Sender<DesktopHistorySubmission>>>>,
+}
+
+impl DesktopHistoryInput {
+    fn submit(&self, request: HistoryRequest) -> bool {
+        self.requests.lock().as_ref().is_some_and(|tx| {
+            tx.try_send(DesktopHistorySubmission { owner: self.owner.clone(), request }).is_ok()
+        })
+    }
+
+    fn close(&self) {
+        self.requests.lock().take();
+    }
+}
+
+struct DesktopHistorySubmission {
+    owner: WeakEntity<NetcattyShell>,
+    request: HistoryRequest,
+}
+
+enum DesktopHistoryWork {
+    Save(DesktopHistoryJob),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+struct DesktopHistoryJob {
+    origin: EntityId,
+    request: HistoryRequest,
+    completion_os: Option<String>,
+}
+
+struct DesktopHistoryResult {
+    origin: EntityId,
+    cleared: bool,
+    deleted: bool,
+    importing: bool,
+    snapshot: Result<VaultSnapshot, DomainError>,
+}
+
+impl DesktopHistoryJob {
+    fn persist(self, store: &FileVaultStore) -> DesktopHistoryResult {
+        let Self { origin, request, completion_os } = self;
+        let cleared = matches!(request, HistoryRequest::Edit(HistoryEdit::Clear));
+        let deleted = matches!(request, HistoryRequest::Edit(HistoryEdit::Delete(_)));
+        let importing = matches!(request, HistoryRequest::Seed { .. });
+        let snapshot = match request {
+            HistoryRequest::Edit(edit) => store.edit_desktop_commands(cleared, |rows, frequencies| {
+                edit.edit(rows, frequencies, completion_os.as_deref());
+            }),
+            HistoryRequest::Seed { host, commands } => store.seed_desktop_completions(host, commands),
+        };
+        DesktopHistoryResult { origin, cleared, deleted, importing, snapshot }
+    }
+}
+
+impl DesktopHistoryQueue {
+    fn for_profile(store: FileVaultStore, cx: &mut App) -> Self {
+        let root = store.root_dir().to_owned();
+        if let Some(queue) = cx.try_global::<DesktopHistoryProfiles>()
+            .and_then(|profiles| profiles.0.get(&root))
+        {
+            return queue.clone();
+        }
+
+        let (requests, pending) = async_channel::unbounded();
+        let (jobs, queued) = async_channel::unbounded();
+        let (results, persisted) = async_channel::unbounded();
+        let queue = Self { requests, pending, jobs, owners: Rc::default() };
+
+        // Share both stages so a window cannot overtake submissions from a peer.
+        // The storage worker can finish writes without the UI dispatcher during shutdown.
+        TokioRuntime::handle(cx).spawn(async move {
+            while let Ok(work) = queued.recv().await {
+                match work {
+                    DesktopHistoryWork::Save(job) => {
+                        let result = tokio::task::block_in_place(|| job.persist(&store));
+                        let _ = results.try_send(result);
+                    }
+                    DesktopHistoryWork::Flush(done) => { let _ = done.send(()); }
+                }
+            }
+        });
+
+        let pending = queue.pending.clone();
+        let jobs = queue.jobs.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(submission) = pending.recv().await {
+                let _ = cx.update(|app| {
+                    Self::forward(&jobs, submission, app, |owner, host| {
+                        owner.read_with(app, |shell, _| shell.history_host_os(host)).ok().flatten()
+                    });
+                });
+            }
+        }).detach();
+
+        let owners = queue.owners.clone();
+        let result_root = root.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(result) = persisted.recv().await {
+                let targets = owners.borrow().clone();
+                for owner in targets {
+                    let _ = owner.update(cx, |shell, cx| shell.apply_history_result(&result_root, &result, cx));
+                }
+            }
+        }).detach();
+
+        if !cx.has_global::<DesktopHistoryProfiles>() {
+            cx.set_global(DesktopHistoryProfiles::default());
+        }
+        cx.global_mut::<DesktopHistoryProfiles>().0.insert(root, queue.clone());
+        queue
+    }
+
+    fn register(&self, owner: WeakEntity<NetcattyShell>) -> DesktopHistoryInput {
+        let mut owners = self.owners.borrow_mut();
+        owners.retain(|other| other.is_upgradable() && *other != owner);
+        owners.push(owner.clone());
+        DesktopHistoryInput {
+            owner,
+            requests: Arc::new(Mutex::new(Some(self.requests.clone()))),
+        }
+    }
+
+    fn forward(
+        jobs: &async_channel::Sender<DesktopHistoryWork>,
+        submission: DesktopHistorySubmission,
+        cx: &App,
+        host_os: impl FnOnce(&WeakEntity<NetcattyShell>, &str) -> Option<String>,
+    ) {
+        let completion_os = match &submission.request {
+            HistoryRequest::Edit(HistoryEdit::Record(_, entry)) if record_completions(cx) => {
+                Some(host_os(&submission.owner, &entry.host_id)
+                    .unwrap_or_else(|| std::env::consts::OS.to_owned()))
+            }
+            _ => None,
+        };
+        let _ = jobs.try_send(DesktopHistoryWork::Save(DesktopHistoryJob {
+            origin: submission.owner.entity_id(),
+            request: submission.request,
+            completion_os,
+        }));
+    }
+}
+
+fn record_completions(cx: &App) -> bool {
+    cx.try_global::<netcatty_terminal::autocomplete::Preferences>()
+        .is_none_or(|prefs| prefs.enabled)
+}
+
+impl HistoryEdit {
+    fn edit(
+        self,
+        rows: &mut Vec<ShellHistoryEntry>,
+        frequencies: &mut Vec<Entry>,
+        completion_os: Option<&str>,
+    ) {
+        match self {
+            Self::Record(_, entry) => {
+                if let Some(os) = completion_os {
+                    netcatty_domain::completion_history::record(
+                        frequencies,
+                        &entry.command,
+                        &entry.host_id,
+                        os,
+                        entry.timestamp,
+                    );
+                }
+                if let Some(first) = rows.first_mut().filter(|row| row.command == entry.command) {
+                    let id = first.id.clone();
+                    *first = entry;
+                    first.id = id;
+                } else {
+                    rows.insert(0, entry);
+                }
+                rows.truncate(1000);
+            }
+            Self::Clear => {
+                rows.clear();
+                frequencies.clear();
+            }
+            Self::Delete(id) => {
+                if let Some(index) = rows.iter().position(|row| row.id == id) {
+                    // Imported history can contain multiple copies of the same stable ID.
+                    let removed = rows.remove(index);
+                    rows.retain(|row| row.id != id);
+                    if !removed.host_id.is_empty()
+                        && !rows.iter().any(|row| {
+                            row.command == removed.command && row.host_id == removed.host_id
+                        })
+                    {
+                        frequencies.retain(|row| {
+                            row.command != removed.command || row.host_id != removed.host_id
+                        });
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Electron keeps one HistorySidePanel mounted per terminal tab. Preserve the
@@ -64,11 +298,31 @@ impl CommandHistory {
         self.inactive_panels.retain(|tab_id, _| valid_tab_ids.contains(tab_id));
     }
 
-    pub(super) fn install(cx: &mut Context<NetcattyShell>) -> (Self, Record) {
-        let (tx, rx) = async_channel::unbounded::<(u64, ShellHistoryEntry)>();
+    pub(super) fn install(
+        vault: Option<&VaultRuntime>,
+        cx: &mut Context<NetcattyShell>,
+    ) -> (Self, Record) {
+        let desktop = vault.and_then(VaultRuntime::desktop_command_history_store).map(|store| {
+            let queue = DesktopHistoryQueue::for_profile(store, cx);
+            let input = queue.register(cx.weak_entity());
+            (queue, input)
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let desktop_input = desktop.as_ref().map(|(_, input)| input.clone());
+        if desktop_input.is_none() {
+            cx.spawn(async move |this, cx| {
+                while let Ok(edit) = rx.recv().await {
+                    if this.update(cx, |shell, cx| shell.handle_isolated_history_edit(edit, cx)).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
         // Isolated window harnesses supply a fixture directory explicitly.
         let state = Self {
             seed_home: if cfg!(test) { None } else { dirs::home_dir() },
+            isolated_requests: desktop.is_none().then(|| tx.clone()),
+            desktop,
             ..Default::default()
         };
         let gen = state.generation.clone();
@@ -85,59 +339,13 @@ impl CommandHistory {
                 timestamp: chrono::Utc::now().timestamp_millis(),
                 extras: Default::default(),
             };
-            let _ = tx.try_send((gen.load(Ordering::Acquire), entry));
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok((generation, entry)) = rx.recv().await {
-                if this
-                    .update(cx, |shell, cx| {
-                        if shell.command_history.generation.load(Ordering::Acquire) != generation {
-                            return;
-                        }
-                        let os = shell
-                            .vault_runtime
-                            .as_ref()
-                            .and_then(|v| {
-                                v.snapshot()
-                                    .payload
-                                    .hosts
-                                    .iter()
-                                    .find(|h| h.id == entry.host_id)
-                            })
-                            .map(|h| h.os.clone())
-                            .unwrap_or_else(|| std::env::consts::OS.into());
-                        let completions_enabled = cx
-                            .try_global::<netcatty_terminal::autocomplete::Preferences>()
-                            .is_none_or(|p| p.enabled);
-                        shell.change_global_history(cx, false, |rows, frequencies| {
-                            if completions_enabled {
-                                netcatty_domain::completion_history::record(
-                                    frequencies,
-                                    &entry.command,
-                                    &entry.host_id,
-                                    &os,
-                                    entry.timestamp,
-                                );
-                            }
-                            if let Some(first) =
-                                rows.first_mut().filter(|r| r.command == entry.command)
-                            {
-                                let id = first.id.clone();
-                                *first = entry;
-                                first.id = id;
-                            } else {
-                                rows.insert(0, entry);
-                            }
-                            rows.truncate(1000);
-                        });
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+            let edit = HistoryEdit::Record(gen.load(Ordering::Acquire), entry);
+            if let Some(input) = &desktop_input {
+                input.submit(HistoryRequest::Edit(edit));
+            } else {
+                let _ = tx.try_send(edit);
             }
-        })
-        .detach();
+        });
         (state, record)
     }
     pub(super) fn project(rows: &[ShellHistoryEntry], panel: &mut HistoryPanelState) {
@@ -153,6 +361,85 @@ impl CommandHistory {
     }
 }
 impl NetcattyShell {
+    fn history_host_os(&self, host: &str) -> Option<String> {
+        self.vault_runtime.as_ref()?.find_domain_host(host).map(|host| host.os.clone())
+    }
+
+    fn handle_isolated_history_edit(&mut self, edit: HistoryEdit, cx: &mut Context<Self>) {
+        let completion_os = match &edit {
+            HistoryEdit::Record(generation, entry) => {
+                if self.command_history.generation.load(Ordering::Acquire) != *generation {
+                    return;
+                }
+                record_completions(cx).then(|| self.history_host_os(&entry.host_id)
+                    .unwrap_or_else(|| std::env::consts::OS.to_owned()))
+            }
+            _ => None,
+        };
+        let cleared = matches!(edit, HistoryEdit::Clear);
+        let deleted = matches!(edit, HistoryEdit::Delete(_));
+        if self.change_global_history(cx, cleared, |rows, frequencies| {
+            edit.edit(rows, frequencies, completion_os.as_deref());
+        }) {
+            self.finish_history_edit(cleared, deleted, cx);
+        }
+    }
+
+    fn apply_history_result(
+        &mut self,
+        root: &Path,
+        result: &DesktopHistoryResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault_runtime.as_mut().filter(|vault| vault.root_dir() == root) else {
+            return;
+        };
+        let is_origin = cx.entity_id() == result.origin;
+        match &result.snapshot {
+            Ok(latest) => {
+                vault.apply_desktop_command_history(latest);
+                self.project_global_history(cx);
+                self.finish_history_selection(result.cleared, result.deleted && is_origin);
+            }
+            Err(error) if is_origin => {
+                let title = if result.importing {
+                    "Could not import shell history"
+                } else {
+                    "Could not save command history"
+                };
+                toast_error(error.to_string(), Some(title.into()));
+            }
+            Err(_) => {}
+        }
+    }
+
+    pub(super) fn finish_command_history(&mut self, cx: &App) {
+        if let Some(tx) = self.command_history.isolated_requests.take() {
+            tx.close();
+        }
+        let Some((queue, input)) = self.command_history.desktop.take() else {
+            return;
+        };
+        input.close();
+        queue.owners.borrow_mut().retain(|owner| *owner != input.owner);
+
+        // Forward all earlier submissions before the barrier so closing one
+        // window does not stop or reorder the shared writer.
+        for _ in 0..queue.pending.len() {
+            let Ok(submission) = queue.pending.try_recv() else { break };
+            DesktopHistoryQueue::forward(&queue.jobs, submission, cx, |_, host| {
+                self.history_host_os(host)
+            });
+        }
+        let (done, flushed) = std::sync::mpsc::channel();
+        if queue.jobs.try_send(DesktopHistoryWork::Flush(done)).is_ok() {
+            // GPUI's quit timeout is shorter than a history write on some profiles.
+            if let Err(error) = flushed.recv() {
+                eprintln!("Command history writer failed during close: {error}");
+            }
+        }
+    }
+
     pub(super) fn seed_local_completions(&mut self, host: String, cx: &mut Context<Self>) {
         let Some(home) = self.command_history.seed_home.clone() else {
             return;
@@ -173,7 +460,12 @@ impl NetcattyShell {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.command_history.seeding.remove(&host);
-                if let Some(v) = s.vault_runtime.as_mut() {
+                if rows.is_empty() {
+                    return;
+                }
+                if let Some((_, input)) = &s.command_history.desktop {
+                    input.submit(HistoryRequest::Seed { host, commands: rows });
+                } else if let Some(v) = s.vault_runtime.as_mut() {
                     match v.seed_completion_history(host, rows) {
                         Ok(()) => {
                             s.command_history
@@ -210,6 +502,14 @@ impl NetcattyShell {
             toast_error(e.to_string(), Some("Could not save command history".into()));
             return false;
         }
+        self.project_global_history(cx);
+        true
+    }
+
+    fn project_global_history(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.vault_runtime.as_ref() else {
+            return;
+        };
         self.command_history
             .completions
             .borrow_mut()
@@ -229,7 +529,47 @@ impl NetcattyShell {
             )
             .collect();
         cx.notify();
-        true
+    }
+
+    fn submit_history_edit(&mut self, request: HistoryEdit, cx: &mut Context<Self>) {
+        let cleared = matches!(request, HistoryEdit::Clear);
+        if let Some((queue, input)) = &self.command_history.desktop {
+            if input.submit(HistoryRequest::Edit(request)) && cleared {
+                // Only receipts from before the clear belong to the deleted history.
+                let peers = queue.owners.borrow().clone();
+                self.workspace_controller.sessions.clear_compose_histories(cx);
+                self.side_panel_state.history.confirm_clear = false;
+                let origin = cx.entity_id();
+                for owner in peers.into_iter().filter(|owner| owner.entity_id() != origin) {
+                    let _ = owner.update(cx, |shell, cx| {
+                        shell.workspace_controller.sessions.clear_compose_histories(cx);
+                    });
+                }
+            }
+            return;
+        }
+        let deleted = matches!(request, HistoryEdit::Delete(_));
+        if self.change_global_history(cx, cleared, |rows, frequencies| {
+            request.edit(rows, frequencies, None);
+        }) {
+            self.finish_history_edit(cleared, deleted, cx);
+        }
+    }
+
+    fn finish_history_edit(&mut self, cleared: bool, deleted: bool, cx: &mut Context<Self>) {
+        if cleared {
+            self.command_history.generation.fetch_add(1, Ordering::AcqRel);
+            self.workspace_controller.sessions.clear_compose_histories(cx);
+        }
+        self.finish_history_selection(cleared, deleted);
+    }
+
+    fn finish_history_selection(&mut self, cleared: bool, deleted: bool) {
+        if cleared {
+            self.side_panel_state.apply(SidePanelAction::HistoryClear);
+        } else if deleted {
+            self.side_panel_state.history.selected_id = None;
+        }
     }
 
     pub(super) fn sync_history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -502,41 +842,13 @@ impl NetcattyShell {
                 {
                     return true;
                 }
-                if self.change_global_history(cx, true, |rows, frequencies| {
-                    rows.clear();
-                    frequencies.clear()
-                }) {
-                    self.command_history
-                        .generation
-                        .fetch_add(1, Ordering::AcqRel);
-                    self.workspace_controller
-                        .sessions
-                        .clear_compose_histories(cx);
-                    self.side_panel_state.apply(action.clone());
-                }
+                self.submit_history_edit(HistoryEdit::Clear, cx);
             }
             A::HistoryDelete(id) => {
                 if self.side_panel_state.history.scope == HistoryScope::Global
                     && self.side_panel_state.history.global_entries.iter().any(|row| &row.id == id)
-                    && self.change_global_history(cx, false, |rows, frequencies| {
-                        if let Some(i) = rows.iter().position(|r| &r.id == id) {
-                            // Imported histories may contain duplicate stable IDs. Delete
-                            // all copies before checking for another host/command match.
-                            let removed = rows.remove(i);
-                            rows.retain(|row| &row.id != id);
-                            if !removed.host_id.is_empty()
-                                && !rows.iter().any(|r| {
-                                    r.command == removed.command && r.host_id == removed.host_id
-                                })
-                            {
-                                frequencies.retain(|r| {
-                                    r.command != removed.command || r.host_id != removed.host_id
-                                });
-                            }
-                        }
-                    })
                 {
-                    self.side_panel_state.history.selected_id = None;
+                    self.submit_history_edit(HistoryEdit::Delete(id.clone()), cx);
                 }
             }
             A::HistoryRunEntry(id) | A::HistoryInsertEntry(id) | A::HistorySaveSnippet(id) => {

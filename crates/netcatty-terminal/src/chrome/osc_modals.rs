@@ -829,7 +829,7 @@ pub(super) fn modal_btn<F: Fn(&mut Window, &mut App) + 'static>(
     primary: bool,
     colors: &TerminalChromeColors,
     on_click: F,
-) -> AnyElement {
+) -> Div {
     div()
         .debug_selector(move || format!("connection-action-{label}"))
         .h(px(28.0))
@@ -854,6 +854,5 @@ pub(super) fn modal_btn<F: Fn(&mut Window, &mut App) + 'static>(
             on_click(window, cx);
         })
         .child(label)
-        .into_any_element()
 }
 

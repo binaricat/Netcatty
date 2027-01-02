@@ -2548,6 +2548,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
 name = "fancy-regex"
 version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4332,6 +4344,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashlink"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "heapless"
 version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5162,8 +5183,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96e87a8b2a50e2be2203b7db13c6038b598f7b741080da5fc2854c111dbdc855"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -5564,8 +5583,6 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 [[package]]
 name = "leveldb"
 version = "0.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32651baaaa5596b3a6e0bee625e73fd0334c167db0ea5ac68750ef9a629a2d6a"
 dependencies = [
  "db-key",
  "leveldb-sys",
@@ -5623,6 +5640,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "sqlite-wasm-rs",
+ "vcpkg",
 ]
 
 [[package]]
@@ -6139,7 +6168,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-catty-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -6147,7 +6176,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-catty-read"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "netcatty-domain",
  "serde_json",
@@ -6155,7 +6184,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-chat-ui"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "gpui-kit",
  "markdown",
@@ -6167,7 +6196,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-domain"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -6223,11 +6252,11 @@ dependencies = [
 
 [[package]]
 name = "netcatty-editor-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 
 [[package]]
 name = "netcatty-forms"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "gpui-kit",
  "netcatty-ui",
@@ -6235,7 +6264,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-gpui"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6318,6 +6347,7 @@ dependencies = [
  "usvg",
  "uuid",
  "webp",
+ "webview2-com",
  "windows 0.62.2",
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
@@ -6330,7 +6360,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-macos-recovery"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "core-foundation 0.10.1",
  "dirs 6.0.0",
@@ -6346,18 +6376,18 @@ dependencies = [
 
 [[package]]
 name = "netcatty-notes-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "markdown",
 ]
 
 [[package]]
 name = "netcatty-quick-connect"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 
 [[package]]
 name = "netcatty-rdp-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -6365,14 +6395,14 @@ dependencies = [
 
 [[package]]
 name = "netcatty-settings-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "netcatty-domain",
 ]
 
 [[package]]
 name = "netcatty-sftp-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "icu_collator",
  "icu_locale_core",
@@ -6385,7 +6415,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-sync-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "netcatty-domain",
  "serde",
@@ -6394,7 +6424,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-terminal"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6426,7 +6456,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-transport"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "aes 0.8.4",
  "aes 0.9.4",
@@ -6483,6 +6513,7 @@ dependencies = [
  "resvg",
  "roxmltree 0.21.2",
  "rquickjs",
+ "rusqlite",
  "russh",
  "russh-sftp",
  "rustix",
@@ -6516,7 +6547,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-ui"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "arboard",
  "gpui-kit",
@@ -6530,7 +6561,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-upload-plan"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 dependencies = [
  "anyhow",
  "tokio",
@@ -6538,7 +6569,7 @@ dependencies = [
 
 [[package]]
 name = "netcatty-vault-core"
-version = "2.0.1-rc.3"
+version = "2.0.1-rc.8"
 
 [[package]]
 name = "new_debug_unreachable"
@@ -8946,6 +8977,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
+dependencies = [
+ "bitflags 2.13.2",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
+]
+
+[[package]]
 name = "russh"
 version = "0.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9974,6 +10028,16 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
+name = "sqlite-wasm-rs"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
+dependencies = [
+ "cc",
+ "rsqlite-vfs",
+]
 
 [[package]]
 name = "ssh-cipher"
@@ -11774,6 +11838,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webview2-com"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6"
+dependencies = [
+ "webview2-com-macros",
+ "webview2-com-sys",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "webview2-com-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "webview2-com-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

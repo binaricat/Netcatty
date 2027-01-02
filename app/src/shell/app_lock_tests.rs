@@ -113,6 +113,7 @@ fn relock_keeps_children_mounted_traps_tab_focus_and_blocks_shortcuts_and_popove
                 editor_detached: None,
                 kind: TopTabContextKind::Session {
                     is_active: true,
+                    can_add_session: true,
                 },
                 anchor: point(px(20.0), px(10.0)),
             });

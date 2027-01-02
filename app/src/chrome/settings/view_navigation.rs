@@ -113,7 +113,7 @@ impl SettingsWindowView {
         self.settings_focus.cancel();
         self.sync_live_inputs_and_persist(&*cx);
         if self.active_tab != tab {
-            self.theme_pack_picker = Default::default();
+            self.theme_pack_error = None;
             self.state.keyword_editor = None;
             // Each Electron tab mounts a fresh scroll pane. A pending search
             // request will position the new pane after its first layout.
@@ -401,14 +401,6 @@ impl SettingsWindowView {
                 cx.notify();
                 return;
             }
-            if self.state.ai_mcp_editor_open {
-                self.state.ai_mcp_editor_open = false;
-                self.state.ai_mcp_editing_id = None;
-                self.state.ai_mcp_editor_error = None;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             if self.state.custom_theme_editor.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
@@ -516,6 +508,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         self.select_tab(entry.tab, cx);
+        self.select_topic(Topic::for_entry(entry), cx);
         if let Some(sub) = entry.ai_sub_tab {
             self.state.ai_sub_tab = sub;
         }
@@ -526,6 +519,9 @@ impl SettingsWindowView {
             self.load_search_form(window, cx);
         }
         let target = self.visible_search_target(entry);
+        if matches!(target, "system-network-proxy-url" | "system-network-proxy-bypass") {
+            self.state.proxy_editor_open = true;
+        }
         // The backup-history trigger belongs to the welcome page, outside the
         // setup form. Leave setup through the same cleanup path as Cancel.
         if target == "sync-local-backups" && self.state.sync_setup_open && !self.state.sync_master_key_busy {
@@ -534,8 +530,16 @@ impl SettingsWindowView {
         self.highlighted_anchor_id = Some(target);
         self.settings_focus.request(target, cx);
         self.collapse_search(window, cx);
+        if entry.ai_sub_tab == Some(AiSubTab::Agents) {
+            if let Some(key) = target.strip_prefix("ai-").filter(|key| tab_ai::AGENT_CARD_ORDER.contains(key)) {
+                self.open_agent_dialog(key, window, cx);
+            }
+        }
         if target == "ai-external-mcp-approval-alert" {
             self.open_behavior(window, cx);
+        }
+        if matches!(target, "ai-web-search-api-key" | "ai-web-search-api-host") {
+            self.edit_search_connection(target == "ai-web-search-api-host", window, cx);
         }
     }
 
@@ -679,6 +683,11 @@ impl SettingsWindowView {
         let fg = tokens.foreground;
         let muted = tokens.muted_foreground;
         let tab_hover_bg = tokens.secondary.alpha(0.65);
+        let tab_active_bg = if ui.is_dark {
+            tokens.background.blend(fg.alpha(0.16))
+        } else {
+            tokens.background
+        };
         let ring = ui.ring;
         let focus_bg = tokens.background;
         let messages = crate::chrome::i18n::Messages::current(cx);
@@ -753,7 +762,10 @@ impl SettingsWindowView {
                                 this.open_sidebar_search(window,cx);
                             }))
                             .child(Icon::new(IconName::Search).size(px(14.0)))
-                            .child(open_label)
+                            .child(div().flex_1().min_w_0().truncate().child(open_label))
+                            .child(div().text_size(px(11.)).child(
+                                if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" }
+                            ))
                             .into_any_element()
                     } else {
                         NcInput::new(&search_state, &ui)
@@ -796,7 +808,6 @@ impl SettingsWindowView {
                             .track_scroll(&self.search_results.scroll)
                             .max_h(px(286.0))
                             .overflow_y_scroll()
-                            .when(gutter, |list| list.mr(px(10.)))
                             .flex()
                             .flex_col()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -817,8 +828,16 @@ impl SettingsWindowView {
                             .children(search_hits.into_iter().enumerate().map(|(idx, hit)| {
                                 let entry = hit.entry;
                                 let is_active = idx == active_hit_idx;
-                                let breadcrumb = hit.section.map_or_else(||hit.tab_label.to_string(),
-                                    |section| format!("{} · {}", hit.tab_label, section));
+                                let topic = Topic::for_entry(entry);
+                                let mut breadcrumb = hit.tab_label.to_string();
+                                if topic != Topic::All {
+                                    breadcrumb.push_str(" › ");
+                                    breadcrumb.push_str(topic.label(messages));
+                                }
+                                if let Some(section) = hit.section {
+                                    breadcrumb.push_str(" · ");
+                                    breadcrumb.push_str(section);
+                                }
                                 div()
                                     .id(SharedString::from(format!(
                                         "settings-search-hit-{}",
@@ -836,6 +855,7 @@ impl SettingsWindowView {
                                     .w_full()
                                     .flex_shrink_0()
                                     .px(px(12.))
+                                    .when(gutter, |row| row.pr(px(22.)))
                                     .py(px(8.))
                                     .cursor_pointer()
                                     .when(is_active, |el| el.bg(tokens.primary.alpha(0.15)))
@@ -933,7 +953,7 @@ impl SettingsWindowView {
                             .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .when(active, |this| {
-                                this.bg(tokens.background)
+                                this.bg(tab_active_bg)
                                     .shadow(ui.card_shadow())
                                     .text_color(fg)
                                     .font_weight(FontWeight::MEDIUM)

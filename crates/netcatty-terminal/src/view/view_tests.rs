@@ -62,6 +62,173 @@ mod wave2_ui_tests {
         click_point_with_mods(ui, center, Modifiers::none());
     }
 
+    #[::core::prelude::v1::test]
+    fn terminal_scrollbar_uses_arrow_cursor() {
+        use gpui_kit::CursorStyle;
+
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|w, cx| {
+                session.update(cx, |s, cx| {
+                    s.engine.feed_bytes(&b"previous output\r\n".repeat(160));
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            });
+
+            let grid = ui.debug_bounds("terminal-file-drop-target").unwrap();
+            let track = ui.debug_bounds("terminal-scroll-track").unwrap();
+            let thumb = ui.debug_bounds("terminal-scroll-thumb").unwrap();
+            for (position, cursor) in [
+                (grid.center(), CursorStyle::IBeam),
+                (
+                    point(track.center().x, track.top() + px(1.)),
+                    CursorStyle::Arrow,
+                ),
+                (thumb.center(), CursorStyle::Arrow),
+            ] {
+                ui.simulate_mouse_move(position, None, Modifiers::none());
+                ui.read(|cx| {
+                    assert_eq!(
+                        cx.debug_state()["windows"][0]["cursor_style"],
+                        serde_json::json!(cursor)
+                    );
+                });
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn stats_card_follows_each_chip_and_stays_open_across_the_gap() {
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|w, cx| {
+                session.update(cx, |s, cx| {
+                    s.stats = Some(crate::backend::ServerStats {
+                        gpu_percent: Some(20.),
+                        fd_used: Some(42),
+                        fd_max: Some(1024),
+                        latency_ms: Some(12),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            });
+            let hover = |ui: &mut VisualTestContext, p| {
+                ui.simulate_mouse_move(p, None, Modifiers::none());
+                ui.run_until_parked();
+                ui.cx.background_executor.advance_clock(Duration::from_millis(250));
+                ui.run_until_parked();
+                ui.update(|w, cx| w.render_frame(cx));
+            };
+            for name in [
+                "terminal-stats-memory-preview",
+                "terminal-stats-cpu-preview",
+                "terminal-stats-gpu-preview",
+                "terminal-stats-disk-preview",
+                "terminal-stats-network-preview",
+            ] {
+                let chip = ui.debug_bounds(name).unwrap();
+                hover(ui, chip.center());
+                let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+                assert_eq!(card.left(), chip.left(), "{name}");
+                assert_eq!(card.top(), chip.bottom() + px(8.));
+                assert!(card.size.width > chip.size.width, "{name}: {card:?}");
+                hover(ui, point(chip.center().x, card.top() - px(4.)));
+                hover(ui, card.center());
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_some());
+            }
+            hover(ui, point(px(5.), px(300.)));
+            assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+
+            let gpu = ui.debug_bounds("terminal-stats-gpu-preview").unwrap();
+            hover(ui, gpu.center());
+            let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+            hover(ui, card.center());
+            for usage in [None, Some(25.)] {
+                ui.update(|w, cx| {
+                    session.update(cx, |s, cx| {
+                        s.stats.as_mut().unwrap().gpu_percent = usage;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                });
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn narrow_topbar_only_shows_whole_stats_between_host_and_tools() {
+        super::paste_tests::with_window(|ui, _, session, _| {
+            ui.update(|_, cx| {
+                session.update(cx, |s, cx| {
+                    s.protocol = "ssh".into();
+                    s.address = "long-hostname-".repeat(8);
+                    s.label = s.address.clone();
+                    s.stats = Some(crate::backend::ServerStats {
+                        cpu_cores: Some(128),
+                        gpu_percent: Some(100.),
+                        gpu_mem_used_mb: Some(12000.),
+                        gpu_mem_total_mb: Some(24000.),
+                        mem_total_bytes: 128 << 30,
+                        fd_used: Some(12345),
+                        fd_max: Some(65536),
+                        latency_ms: Some(123),
+                        net_rx_bytes_per_sec: 12345678,
+                        net_tx_bytes_per_sec: 45678901,
+                        ..Default::default()
+                    });
+                    cx.notify();
+                })
+            });
+            let resize = |ui: &mut VisualTestContext, width| {
+                ui.simulate_resize(gpui_kit::size(px(width), px(640.)));
+                ui.run_until_parked();
+                ui.update(|w, cx| w.render_frame(cx));
+            };
+            let ids = [
+                "terminal-stats-cpu-preview",
+                "terminal-stats-gpu-preview",
+                "terminal-stats-memory-preview",
+                "terminal-stats-fd-preview",
+                "terminal-stats-disk-preview",
+                "terminal-stats-network-preview",
+            ];
+            resize(ui, 1500.);
+            let natural = ids.map(|id| ui.debug_bounds(id).unwrap().size.width);
+            let network = ui.debug_bounds("terminal-stats-network-preview").unwrap();
+            ui.simulate_mouse_move(network.center(), None, Modifiers::none());
+            ui.run_until_parked();
+            ui.cx
+                .background_executor
+                .advance_clock(Duration::from_millis(250));
+            ui.run_until_parked();
+            ui.update(|w, cx| w.render_frame(cx));
+            let card = ui.debug_bounds("terminal-server-stats-hover-card").unwrap();
+            ui.simulate_mouse_move(card.center(), None, Modifiers::none());
+            ui.run_until_parked();
+            for width in [810., 1500.] {
+                resize(ui, width);
+                assert!(ui.debug_bounds("terminal-server-stats-hover-card").is_none());
+                let strip = ui.debug_bounds("terminal-server-stats-preview").unwrap();
+                let tools = ui.debug_bounds("terminal-toolbar-overflow").unwrap();
+                assert!(tools.right() <= px(width) && strip.right() <= tools.left());
+                let mut end = ui.debug_bounds("terminal-host-controls-preview").unwrap().right();
+                let mut count = 0;
+                for (id, expected) in ids.into_iter().zip(natural) {
+                    if let Some(chip) = ui.debug_bounds(id) {
+                        assert_eq!(chip.size.width, expected, "{id} at {width}");
+                        assert!(chip.left() > end && chip.right() <= strip.right(), "{id}");
+                        end = chip.right();
+                        count += 1;
+                    }
+                }
+                assert!(count > 0);
+                assert_eq!(count == ids.len(), width == 1500.);
+            }
+        });
+    }
+
     fn cell_center(
         ui: &mut VisualTestContext,
         view: &Entity<TerminalView>,
@@ -653,16 +820,27 @@ mod wave2_ui_tests {
 
         // Focus tracking syncs pane_focused_in_active_window on focus & blur.
         assert!(ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        assert!(sink.written_utf8().is_empty());
         ui.update(|w, cx| {
+            session.read(cx).engine.feed_bytes(b"\x1b[?1004h");
             w.blur(cx);
             w.render_frame(cx);
         });
         assert!(!ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        assert_eq!(sink.written_utf8(), "\x1b[O");
         ui.update(|w, cx| {
             view.read(cx).focus_handle.clone().focus(w, cx);
             w.render_frame(cx);
         });
         assert!(ui.read(|cx| session.read(cx).pane_focused_in_active_window));
+        ui.update(|w, cx| {
+            session.read(cx).engine.feed_bytes(b"\x1b[?1004l");
+            w.blur(cx);
+            w.render_frame(cx);
+            view.read(cx).focus_handle.clone().focus(w, cx);
+            w.render_frame(cx);
+        });
+        assert_eq!(sink.written_utf8(), "\x1b[O\x1b[I");
 
         // Switch host_info_bar_title_mode to Label cleanly without panic or missing elements.
         ui.update(|w, cx| {

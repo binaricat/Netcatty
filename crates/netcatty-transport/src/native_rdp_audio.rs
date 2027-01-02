@@ -104,6 +104,37 @@ impl RdpsndClientHandler for AudioHandler {
 mod tests {
     use super::*;
     use ironrdp_rdpsnd::pdu::WaveFormat;
+
+    #[test]
+    fn training_confirm_echoes_the_server_timestamp_and_pack_size() {
+        use ironrdp_core::encode_vec;
+        use ironrdp_dvc::DvcProcessor;
+        use ironrdp_rdpsnd::client::RdpsndDvc;
+        use ironrdp_rdpsnd::pdu::{ServerAudioFormatPdu, ServerAudioOutputPdu, Version};
+
+        let (tx, _rx) = async_channel::bounded(1);
+        let mut channel = RdpsndDvc::new(Box::new(AudioHandler::new(tx)));
+        let formats = ServerAudioOutputPdu::AudioFormat(ServerAudioFormatPdu {
+            version: Version::V8,
+            formats: vec![],
+        });
+        // FreeRDP appends wPackSize data bytes; MS-RDPEA counts the headers too.
+        for (pack_size, data_len) in [(1024u16, 1024u16), (1024, 1016), (73, 65), (0, 0)] {
+            channel.start(9).unwrap();
+            channel.process(9, &encode_vec(&formats).unwrap()).unwrap();
+            let mut training = vec![0x06, 0]; // SNDC_TRAINING
+            training.extend((data_len + 4).to_le_bytes());
+            training.extend(0x1234u16.to_le_bytes());
+            training.extend(pack_size.to_le_bytes());
+            training.resize(8 + usize::from(data_len), 0);
+            let replies = channel.process(9, &training).unwrap();
+            assert_eq!(replies.len(), 1);
+            let confirm = encode_vec(replies[0].as_ref()).unwrap();
+            assert_eq!(&confirm[..4], &[0x06, 0, 4, 0]);
+            assert_eq!(&confirm[4..], &training[4..8]);
+        }
+    }
+
     #[test]
     fn resolves_server_audio_formats_and_converts_mono_samples_to_48k_stereo() {
         let (tx, rx) = async_channel::bounded(2);

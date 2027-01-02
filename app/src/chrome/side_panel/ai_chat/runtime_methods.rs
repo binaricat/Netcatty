@@ -75,6 +75,12 @@ impl LiveAiPanelRuntime {
         let entry = self.external_agent_info.iter().find(|a| {
             a["id"] == id && a["enabled"] != false && a["available"] != false
         })?;
+        if entry["commandSource"] == "manual" && self.settings_dir.as_deref().is_some_and(|root| {
+            netcatty_domain::FileVaultStore::desktop_profile_attached(root)
+                && netcatty_domain::FileVaultStore::verified_desktop_agent_version(root, entry).is_none()
+        }) {
+            return None;
+        }
         let str_field = |key: &str| {
             entry[key]
                 .as_str()
@@ -191,6 +197,12 @@ impl LiveAiPanelRuntime {
     }
 
     pub(super) fn toggle_popover(&mut self, target: ActivePopover) {
+        // Claude's local card is saved separately from the general settings DB.
+        if target == ActivePopover::Model && self.active_popover != Some(target)
+            && matches!(self.model_pref_scope.as_str(), "claude" | "discovered_claude")
+        {
+            self.settings_mtime = None;
+        }
         if self.active_popover==Some(ActivePopover::Notes) {self.note_picker=Default::default();}
         if target==ActivePopover::Model { if self.active_popover!=Some(target){self.codex_model=Default::default();} self.preview_provider=None;self.model_focus=Some(ModelSearchFocus::Clear);self.catalog=Default::default(); }
         if self.active_popover == Some(target) {
@@ -297,17 +309,13 @@ impl LiveAiPanelRuntime {
 
     pub(super) fn refresh_providers_from_settings(&mut self) {
         let Some(dir) = self.settings_dir.as_ref() else { return };
-        let settings_path = dir.join("settings.json");
-        let mtime = std::fs::metadata(&settings_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
+        let mtime = SettingsRuntime::settings_modified_at(dir);
         let pref_scope=self.visible_agent_id(AiAgentKind::Catty).to_owned();
         if self.settings_mtime.is_some() && self.settings_mtime == mtime && self.model_pref_scope==pref_scope {
             return;
         }
-        self.settings_mtime = mtime;
-
         let Ok(rt) = SettingsRuntime::open_in_dir(dir.clone()) else {
+            self.settings_mtime = None;
             self.tool_integration_mode = "disabled";
             self.providers.clear();
             self.selected_model_id.clear();
@@ -315,6 +323,7 @@ impl LiveAiPanelRuntime {
             self.reply.context_usage = None;
             return;
         };
+        self.settings_mtime = mtime;
         self.manager.saved_active = global_manager::selected_scopes(&rt);
         slash::settings_changed(self,&rt);
         if self.plugin.is_none() && self.active_session_id.is_none()
@@ -345,6 +354,7 @@ impl LiveAiPanelRuntime {
         let external=config.extras.get("externalAgents").cloned().or_else(||rt.local_ui::<serde_json::Value>("netcatty_ai_external_agents_v1"));
         self.external_agent_info=external.and_then(|v|v.as_array().cloned()).unwrap_or_default();
         self.providers = parse_configured_providers(crate::chrome::settings::tab_ai::stored_provider_configs(config));
+        self.harness_catalog.bind(harness_catalog::scope(self));
         if self.model_pref_scope=="catty" {
             let (provider,model)=model_prefs::effective_catty(&rt,&self.providers);
             self.selected_provider_id=provider.map(|p|p.id.clone());
@@ -359,7 +369,7 @@ impl LiveAiPanelRuntime {
             self.selected_provider_id=None;
             let external = self.external_agent_info.iter().find(|a|a["id"]==self.model_pref_scope && a["enabled"]!=false);
             let stored = model_prefs::stored_model(&rt,&self.model_pref_scope);
-            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored);
+            (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored,self.harness_catalog.rows());
             if let Some((rows, selected))=self.codex_model.models_for(&self.model_pref_scope, &stored) {
                 self.external_presets=rows;
                 self.selected_model_id=selected;
@@ -429,6 +439,10 @@ impl LiveAiPanelRuntime {
         let id = self.visible_agent_id(agent).to_owned();
         self.selected_agent_id = Some(id);
         self.sync_active_session_snapshot(agent);
+        self.open_blank_after_snapshot();
+    }
+
+    pub(super) fn open_blank_after_snapshot(&mut self) {
         self.leave_chat();
 
         self.active_session_id = None;global_manager::remember(self);

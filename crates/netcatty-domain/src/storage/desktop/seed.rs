@@ -4,6 +4,11 @@ use super::*;
 // Strict callers use Db directly. Only the detached snapshot has already
 // completed all storage I/O and validated the LevelDB before reading keys.
 pub(super) trait Reader {
+    // Detached imports and snapshots never authorize a command.
+    fn verified_version(&self, _row: &Value) -> Result<Option<String>, DomainError> {
+        Ok(None)
+    }
+
     fn read(&self, key: &str) -> Result<Option<String>, DomainError>;
     fn malformed(&self) {}
     fn recovering(&self) -> bool {
@@ -27,6 +32,19 @@ impl dyn Reader + '_ {
                 .inspect_err(|_| self.malformed())
                 .ok()
         }))
+    }
+}
+
+// A recoverable preference field does not mean a vault record is missing.
+pub(super) struct Preferences<'a>(pub(super) &'a dyn Reader);
+
+impl Reader for Preferences<'_> {
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        self.0.read(key)
+    }
+
+    fn recovering(&self) -> bool {
+        self.0.recovering()
     }
 }
 
@@ -177,16 +195,25 @@ fn shell_row(row: &Value) -> bool {
 }
 
 impl Desktop {
-    pub(super) fn read_history(&self, doc: &mut Value) -> Result<bool, DomainError> {
+    pub(super) fn read_history(&self, doc: &mut Value) -> Result<(), DomainError> {
         doc["connectionLogs"] = self.read_replay_logs()?;
-        let mut found = doc["connectionLogs"].as_array().is_some_and(|rows| !rows.is_empty());
+        self.read_commands(doc)
+    }
+
+    fn read_commands(&self, doc: &mut Value) -> Result<(), DomainError> {
         let mut rows = (self as &dyn Reader).json::<Vec<Value>>(SHELL)?.unwrap_or_default();
         let count = rows.len();
         rows.retain(shell_row);
         if rows.len() != count { self.malformed(); }
-        found |= !rows.is_empty();
         doc["shellHistory"] = Value::Array(rows);
-        Ok(completions::seed(self, doc)? || found)
+        completions::seed(self, doc)?;
+        Ok(())
+    }
+
+    fn command_history_snapshot(&self) -> Result<VaultSnapshot, DomainError> {
+        let mut doc = json!({});
+        self.read_commands(&mut doc)?;
+        serde_json::from_value(doc).map_err(|_| invalid())
     }
 
     pub(super) fn stage_history(
@@ -218,6 +245,64 @@ impl Desktop {
     }
 }
 impl FileVaultStore {
+    /// Record a command against the current history, without round-tripping
+    /// connection logs or writing a stale window's vault back to the profile.
+    pub fn edit_desktop_commands(
+        &self,
+        cleared: bool,
+        update: impl FnOnce(&mut Vec<crate::models::ShellHistoryEntry>, &mut Vec<crate::completion_history::Entry>),
+    ) -> Result<VaultSnapshot, DomainError> {
+        let data = self.desktop.as_ref().ok_or_else(invalid)?;
+        let _lock = self.write_lock()?;
+        let mut snapshot = data.command_history_snapshot()?;
+        snapshot.completion_history_cleared |= cleared;
+        update(&mut snapshot.shell_history, &mut snapshot.completion_history);
+        let mut commands = json!({
+            "shellHistory": snapshot.shell_history,
+            "completionHistory": snapshot.completion_history,
+            "completionHistoryCleared": snapshot.completion_history_cleared,
+        });
+        let mut updates = Vec::new();
+        data.stage_history(&mut commands, &mut updates, &mut Vec::new())?;
+        data.db.commit(&updates)?;
+        Ok(snapshot)
+    }
+
+    /// Import local shell history only once, while serializing with a history clear.
+    pub fn seed_desktop_completions(
+        &self,
+        host: String,
+        commands: Vec<String>,
+    ) -> Result<VaultSnapshot, DomainError> {
+        let data = self.desktop.as_ref().ok_or_else(invalid)?;
+        let _lock = self.write_lock()?;
+        let mut snapshot = data.command_history_snapshot()?;
+        if commands.is_empty() || snapshot.completion_history_cleared
+            || completions::was_seeded(data.as_ref(), &host)?
+        {
+            return Ok(snapshot);
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        for command in commands.iter().rev() {
+            crate::completion_history::record(
+                &mut snapshot.completion_history, command, &host, std::env::consts::OS, now,
+            );
+        }
+        let mut doc = json!({
+            "completionHistory": snapshot.completion_history,
+            "completionSeededHosts": [&host],
+        });
+        let mut updates = Vec::new();
+        let mut seeded = Vec::new();
+        completions::stage(data, &mut doc, &mut updates, &mut seeded)?;
+        let mut updates: Vec<(&str, _)> = updates;
+        updates.extend(seeded.iter().map(|key| (key.as_str(), Some("true".into()))));
+        data.db.commit(&updates)?;
+        snapshot.completion_seeded_hosts.push(host);
+        Ok(snapshot)
+    }
+
     /// Read a count only. Never prune backups as a side effect of opening the profile.
     pub fn desktop_backup_retention(&self) -> Result<Option<usize>, DomainError> {
         Self::read_retention(self.desktop.as_ref().ok_or_else(invalid)?.db.as_ref())
@@ -280,15 +365,6 @@ impl FileVaultStore {
         initial: &mut SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         chat::seed(db, initial)?;
-        // Device preferences have their own defaults. A discarded layout or
-        // appearance option does not mean a vault record is missing.
-        struct Preferences<'a>(&'a dyn Reader);
-        impl Reader for Preferences<'_> {
-            fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
-                self.0.read(key)
-            }
-            fn recovering(&self) -> bool { self.0.recovering() }
-        }
         let db = &Preferences(db);
         preferences::seed_local_ui(db, initial)?;
         display::seed(db, initial)?;

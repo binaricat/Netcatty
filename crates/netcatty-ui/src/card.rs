@@ -117,10 +117,17 @@ impl ParentElement for NcSectionCard {
     }
 }
 
-impl RenderOnce for NcSectionCard {
+/// A semibold title optically centered beside an icon.
+#[derive(IntoElement)]
+pub struct NcIconTitle {
+    pub title: SharedString,
+    pub font_size: Pixels,
+    pub container: Div,
+}
+
+impl RenderOnce for NcIconTitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = self.tokens;
-        let title_size = px(12.);
+        let title_size = self.font_size;
         let mut font = window.text_style().font();
         font.weight = FontWeight::SEMIBOLD;
         let text = cx.text_system();
@@ -129,16 +136,27 @@ impl RenderOnce for NcSectionCard {
         // the cap center a full pixel above it. Leave subpixel differences alone.
         let baseline = (text.ascent(id, title_size) - text.descent(id, title_size).abs()) / 2.;
         let high_title = text.cap_height(id, title_size) / 2. - baseline >= px(1.);
-        // Descenders already pull the visible center down. Check only once per
-        // title and resolved face, ignoring the small overshoot of round letters.
+        // Classify descenders at one size so this result can be shared across
+        // title sizes. Ignore the small overshoot of round letters.
         let lower_title = high_title && *window
             .use_keyed_state((self.title.clone(), id.0), cx, |_, cx| {
                 !self.title.chars().any(|ch| {
-                    cx.text_system().typographic_bounds(id, title_size, ch)
+                    cx.text_system().typographic_bounds(id, px(12.), ch)
                         .is_ok_and(|bounds| bounds.origin.y <= px(-1.))
                 })
             })
             .read(cx);
+        self.container
+            .when(lower_title, |title| title.relative().top(px(1.)))
+            .text_size(title_size)
+            .font_weight(font.weight)
+            .child(self.title)
+    }
+}
+
+impl RenderOnce for NcSectionCard {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let t = self.tokens;
         div()
             .w_full()
             .p(px(14.0))
@@ -163,15 +181,11 @@ impl RenderOnce for NcSectionCard {
                             .flex().items_center().justify_center()
                             .child(Icon::new(icon).size(px(16.)).text_color(t.muted_foreground)))
                     })
-                    .child(
-                        div()
-                            .when(lower_title, |title| title.relative().top(px(1.)))
-                            .text_size(title_size)
-                            .line_height(px(20.0))
-                            .font_weight(font.weight)
-                            .text_color(t.foreground)
-                            .child(self.title.clone()),
-                    )
+                    .child(NcIconTitle {
+                        title: self.title.clone(),
+                        font_size: px(12.0),
+                        container: div().line_height(px(20.0)).text_color(t.foreground),
+                    })
                     .when_some(self.help_text.filter(|text| !text.is_empty()), |this, text| {
                         this.child(help::Help { label: self.title, text, tokens: t, row_left: None })
                     })
@@ -369,12 +383,16 @@ pub fn vault_item_surface<E: Styled + InteractiveElement>(
     element: E,
     background: Hsla,
     border: Hsla,
+    foreground: Hsla,
 ) -> E {
     element
         .rounded(px(RADIUS_XL))
         .border_1()
         .border_color(border.alpha(0.8))
         .bg(background)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(4.), foreground.alpha(0.06)).blur_radius(px(12.)),
+        ])
 }
 
 /// Official `.soft-card` (`index.css`): `rounded-xl bg-card border-border/80` + soft shadow.
@@ -400,7 +418,7 @@ impl NcSoftCard {
         }
     }
 
-    /// Flat Vault collection item with the same surface as a host card.
+    /// Vault item sized by its content rather than a fixed-height grid slot.
     pub fn vault_item(tokens: &UiTokens) -> Self {
         Self {
             vault_item: true,
@@ -436,10 +454,7 @@ impl RenderOnce for NcSoftCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
         if let Some(key) = self.grid_hover_lift {
-            let card = vault_item_surface(div().id(key.clone()), t.card, t.border)
-                .when(!self.vault_item, |card| card.shadow(vec![
-                    BoxShadow::new(px(0.), px(4.), t.foreground.alpha(0.06)).blur_radius(px(12.)),
-                ]))
+            let card = vault_item_surface(div().id(key.clone()), t.card, t.border, t.foreground)
                 .w_full()
                 .p(px(self.padding_px))
                 .when(!self.vault_item, |card| card.h_full().py(px(8.)).justify_center())
@@ -451,7 +466,7 @@ impl RenderOnce for NcSoftCard {
             return crate::hover::vault_grid_hover_lift(key, card, window, cx).into_any_element();
         }
         let surface = if self.vault_item {
-            vault_item_surface(div(), t.card, t.border)
+            vault_item_surface(div(), t.card, t.border, t.foreground)
         } else {
             div()
                 .rounded(px(RADIUS_XL))

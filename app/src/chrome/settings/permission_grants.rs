@@ -547,7 +547,7 @@ fn table_row(tokens: &NetcattyTokens, header: bool) -> Div {
             .font_weight(FontWeight::MEDIUM)
             .text_color(tokens.muted_foreground)
     } else {
-        row.hover(|style| style.bg(tokens.muted.alpha(0.2)))
+        row.hover(move |style| style.bg(tokens.list_item_hover_bg()))
     }
 }
 

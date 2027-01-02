@@ -59,6 +59,7 @@ fn commit(rt: &Arc<Mutex<LiveAiPanelRuntime>>, text: &str, cx: &mut App) {
 pub(super) fn editor(
     rt: Arc<Mutex<LiveAiPanelRuntime>>,
     composer: &str,
+    search: FocusHandle,
     tokens: &UiTokens,
     w: &mut Window,
     cx: &mut App,
@@ -85,6 +86,20 @@ pub(super) fn editor(
     let outside = rt.clone();
     let outside_id = id.clone();
     let outside_input = input.clone();
+    let field = input.clone();
+    let cancel = move |w: &mut Window, cx: &mut App| {
+        if field.read(cx).is_composing() {
+            return;
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        // Clear the edit before moving focus: blur otherwise saves the discarded title.
+        rt.lock().renaming = None;
+        w.focus(&search, cx);
+        cx.refresh_windows();
+    };
+    let dismiss = cancel.clone();
+    let escape = cancel.clone();
     Some((
         id.into(),
         div()
@@ -109,11 +124,11 @@ pub(super) fn editor(
                 }
             })
             .on_click(|_, _, cx| cx.stop_propagation())
-            .capture_key_down(move |e, _, cx| {
+            .capture_action(move |_: &crate::shell::DismissOverlayAction, w, cx| dismiss(w, cx))
+            .capture_action(move |_: &gpui_kit::base::input::Escape, w, cx| escape(w, cx))
+            .capture_key_down(move |e, w, cx| {
                 if e.keystroke.key == "escape" {
-                    rt.lock().renaming = None;
-                    cx.stop_propagation();
-                    cx.refresh_windows();
+                    cancel(w, cx);
                 }
             })
             .child(Input::new(&input).appearance(false).h_full().p_0().text_size(px(12.)))

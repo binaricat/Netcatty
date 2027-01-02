@@ -111,6 +111,42 @@ pub(crate) fn configure(
     apply_target(configured_target(host, settings), config);
 }
 
+pub(crate) fn configured_title(config: &LocalPtyConfig) -> Option<String> {
+    let requested = config.launch_target.as_ref()?.program.as_deref()?;
+    let program = config.program.as_deref().unwrap_or(requested);
+    let shells = discover_local_shells();
+    Some(launch_title(program, &config.args, &shells, cfg!(windows)))
+}
+
+fn launch_title(program: &str, args: &[String], shells: &[LocalShellInfo], windows: bool) -> String {
+    let matches = |a: &str, b: &str| {
+        if windows {
+            a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
+        } else {
+            a == b
+        }
+    };
+    let shell = shells.iter().find(|shell| {
+        matches(&shell.path, program)
+            || (!program.contains(['/', '\\'])
+                && (matches(base(&shell.path), program) || matches(&shell.id, program)))
+    });
+    if windows && matches!(base(program).to_ascii_lowercase().as_str(), "wsl" | "wsl.exe") {
+        return wsl_profile(shells, args).map_or_else(|| base(program).to_owned(), |i| shells[i].name.clone());
+    }
+    shell.map_or_else(|| base(program).to_owned(), |shell| shell.name.clone())
+}
+
+// WSL profiles share the executable. Only match a distribution selector before the guest command.
+fn wsl_profile(shells: &[LocalShellInfo], args: &[String]) -> Option<usize> {
+    let [flag, distro, ..] = args else { return None };
+    if !matches!(flag.as_str(), "-d" | "--distribution") {
+        return None;
+    }
+    shells.iter().position(|s| s.id.starts_with("wsl-")
+        && s.args.get(1).is_some_and(|name| name.eq_ignore_ascii_case(distro)))
+}
+
 /// An SSH session addressed to `localhost` uses the system shell unless the host specifies one.
 pub(crate) fn configure_ssh_localhost(
     config: &mut LocalPtyConfig,
@@ -129,6 +165,17 @@ pub(crate) fn configure_workspace_local(
     settings: Option<&SettingsRuntime>,
 ) {
     configure(config, None, settings);
+}
+
+pub(crate) fn configure_selected_shell(
+    config: &mut LocalPtyConfig,
+    shell: &LocalShellInfo,
+    settings: Option<&SettingsRuntime>,
+) {
+    let mut target = configured_target(None, settings);
+    target.program = Some(shell.path.clone());
+    target.args = Some(shell.args.clone());
+    apply_target(target, config);
 }
 
 /// The create picker snapshots the raw saved local host. A startup command belongs
@@ -314,19 +361,24 @@ fn apply_configured_shell(
     for shell in shells.iter_mut() {
         shell.is_default = false;
     }
-    if let Some(i) = exact {
+    let overridden_wsl = exact.filter(|&i| windows && shells[i].id.starts_with("wsl-") && !args.is_empty());
+    if let Some(i) = exact.filter(|_| overridden_wsl.is_none()) {
         shells[i].is_default = true;
         if !args.is_empty() {
             shells[i].args = args.to_vec();
         }
         return;
     }
+    let name = overridden_wsl.map_or(name, |i| shells[i].path.as_str());
     let normalized = |path: &str| path.trim().replace('\u{5c}', "/").to_lowercase();
     let command = normalized(name);
     let stem = base(&command)
         .strip_suffix(".exe")
         .unwrap_or(base(&command));
-    let target = shells
+    let target = if windows && stem == "wsl" {
+        wsl_profile(shells, args)
+    } else {
+        shells
         .iter()
         .position(|s| normalized(&s.path) == command)
         .or_else(|| {
@@ -338,8 +390,10 @@ fn apply_configured_shell(
             alternatives
                 .iter()
                 .find_map(|id| shells.iter().position(|s| s.id == *id))
-        });
+        })
+    };
     let friendly = match stem {
+        "wsl" if windows => target.map_or(base(name), |i| shells[i].name.as_str()),
         "pwsh" => "PowerShell 7",
         "powershell" => "Windows PowerShell",
         "cmd" => "CMD",
@@ -372,6 +426,31 @@ fn apply_configured_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_title_uses_the_wsl_distribution_in_the_launch_arguments() {
+        let path = r"C:\Windows\System32\wsl.exe";
+        let shells = ["Ubuntu", "Debian"].map(|distro| LocalShellInfo {
+            id: format!("wsl-{}", distro.to_ascii_lowercase()),
+            path: path.into(),
+            name: format!("{distro} (WSL)"),
+            args: vec!["-d".into(), distro.into()],
+            is_default: false,
+        });
+        let args = ["-d", "Debian", "--exec", "bash"].map(str::to_owned);
+        assert_eq!(
+            launch_title("C:/WINDOWS/System32/wsl.exe", &args, &shells, true),
+            "Debian (WSL)"
+        );
+        assert_eq!(launch_title(path, &[], &shells, true), "wsl.exe");
+        let mut catalog = shells.to_vec();
+        apply_configured_shell(&mut catalog, path, &args, true);
+        assert_eq!(catalog[0], shells[0]);
+        assert!(catalog[1].is_default);
+        assert_eq!(catalog[1].args, args);
+        assert_eq!(catalog[1].name, "Debian (WSL)");
+    }
+
     #[test]
     fn custom_programs_keep_path_arguments_and_default_in_a_mixed_catalog() {
         let shell = |id: &str, path: &str| LocalShellInfo {

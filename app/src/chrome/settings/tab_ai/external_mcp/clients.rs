@@ -95,8 +95,15 @@ fn active_profile(view: &SettingsWindowView) -> Option<Uuid> {
 
 pub(super) fn setup(view: &SettingsWindowView) -> Setup {
     let profile = active_profile(view).unwrap_or_else(Uuid::new_v4);
-    let executable = std::env::current_exe()
-        .ok()
+    let executable = std::env::current_exe().ok();
+    #[cfg(target_os = "linux")]
+    let executable = executable.map(|exe| match (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE")) {
+        (Some(dir), Some(image)) => {
+            crate::runtime::mcp_clients::client_executable(&exe, dir.as_ref(), image.as_ref())
+        }
+        _ => exe,
+    });
+    let executable = executable
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_default();
     Setup {
@@ -170,10 +177,19 @@ async fn inspect(
     let Some(command) = binary(client) else {
         return (Status::Missing, false);
     };
+    #[cfg(unix)]
     let Some((path, _)) = paths.resolve(command, "").await else {
         return (Status::Missing, false);
     };
+    #[cfg(unix)]
     let cli = PathBuf::from(path);
+    #[cfg(windows)]
+    let Some(cli) = paths.mcp_executable(command, &home).await else {
+        return (Status::Missing, false);
+    };
+    #[cfg(windows)]
+    let status = setup.windows_status(client, &home).await;
+    #[cfg(unix)]
     let status = setup.check(client, &cli).await;
     if !matches!(status, Status::Ready | Status::Configured) {
         return (status, false);
@@ -241,7 +257,7 @@ fn probe(view: &mut SettingsWindowView, action: Action, cx: &mut Context<Setting
         .as_ref()
         .map(|r| r.root_dir().to_owned());
     #[cfg(not(any(test, feature = "ui-tests")))]
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     // Another settings window may have activated a profile since opening.
     // Use the settings directory (not the CLI's home) and never create an ID.
     let active_profile = if refresh { active_profile(view) } else { None };
@@ -305,8 +321,8 @@ fn probe(view: &mut SettingsWindowView, action: Action, cx: &mut Context<Setting
     cx.notify();
 }
 
-fn snippet(setup: &Setup, client: Client) -> String {
-    let args = ["--mcp-stdio", "--client-profile", &setup.profile];
+pub(super) fn snippet(setup: &Setup, client: Client) -> String {
+    let args = setup.args();
     if matches!(client, Client::Codex | Client::Grok) {
         format!(
             "[mcp_servers.netcatty-external]\ncommand = {}\nargs = {}",

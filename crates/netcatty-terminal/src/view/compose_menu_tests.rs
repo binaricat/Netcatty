@@ -9,6 +9,32 @@ fn frame(ui: &mut VisualTestContext) {
     ui.update(|w, cx| w.render_frame(cx));
 }
 
+#[::core::prelude::v1::test]
+fn compose_controls_align_with_first_editor_line() {
+    for (draft, height) in [("", 120.), ("echo 你好\nsecond", 220.)] {
+        with_window(|ui, view, session, _| {
+            session.update(ui, |s, cx| {
+                let group = BroadcastBus::new();
+                group.register("peer", RecordingByteSink::new());
+                s.attach_broadcast(group);
+                s.compose.open = true;
+                s.compose.height_px = height;
+                s.compose.draft = draft.into();
+                cx.notify();
+            });
+            frame(ui);
+            let first = ui.read(|cx| {
+                let input = view.read(cx).compose_input.as_ref().unwrap().read(cx);
+                input.row_bounds(0).unwrap().center().y
+            });
+            for id in ["compose-send-target", "compose-close"] {
+                let center = ui.debug_bounds(id).unwrap().center().y;
+                assert!((center - first).abs() <= px(1.), "{id}: {center:?} vs {first:?}");
+            }
+        });
+    }
+}
+
 fn open_menu(ui: &mut VisualTestContext) {
     let p = ui.debug_bounds("compose-command-input").unwrap().center();
     ui.simulate_mouse_move(p, None, Default::default());

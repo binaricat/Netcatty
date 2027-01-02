@@ -1,5 +1,5 @@
 //! macOS compatibility for this app's existing safeStorage.encryptString records.
-//! The OS authorizes access. Never create, replace or fall back to another app's key.
+//! Only a new profile may request a first key. Never replace an existing item.
 use super::*;
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use zeroize::Zeroizing;
@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 pub(super) struct Fields {
     key: Mutex<Option<Zeroizing<[u8; 16]>>>,
     store: Arc<dyn SecretStore>,
+    pub(super) request: Mutex<Option<(PathBuf, Arc<Db>)>>,
 }
 fn denied() -> DomainError {
     DomainError::SecretStore(
@@ -18,13 +19,40 @@ impl Fields {
         Self {
             key: Mutex::new(None),
             store,
+            request: Mutex::new(None),
         }
     }
     pub(super) fn protection_available(&self, refresh: bool) -> Option<bool> {
         if !refresh {
             return self.key.try_lock().ok()?.as_ref().map(|_|true);
         }
-        Some(Self::new(self.store.clone()).key().is_ok())
+        // An unclaimed first write is not a lost key. Refresh never provisions it.
+        if let Ok(request) = self.request.lock() {
+            if let Some((root, db)) = request.as_ref() {
+                if db.key_request_pending().unwrap_or(false)
+                    && !root.join("Local State").try_exists().unwrap_or(true)
+                {
+                    return match self.store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT) {
+                        Ok(None) => None,
+                        Ok(Some(value)) => Some(!Zeroizing::new(value).is_empty()),
+                        Err(_) => Some(false),
+                    };
+                }
+            }
+        }
+        Some(self.verify_key(true).is_ok())
+    }
+    pub(super) fn verify_key(&self, refresh: bool) -> Result<(), DomainError> {
+        let cached = self.key.lock().map_err(|_| denied())?;
+        // Without a cache, the first seal will obtain or provision the key.
+        if !refresh && cached.is_none() {
+            return Ok(());
+        }
+        let current = Self::new(self.store.clone()).key()?;
+        if cached.as_ref().is_some_and(|old| old != &current) {
+            return Err(denied());
+        }
+        Ok(())
     }
     fn key(&self) -> Result<Zeroizing<[u8; 16]>, DomainError> {
         self.load_key(true)
@@ -95,6 +123,19 @@ impl Fields {
         if crate::credentials::is_encrypted_credential_placeholder(Some(text)) {
             return Err(denied());
         }
+        let mut request = self.request.lock().map_err(|_| denied())?;
+        if let Some((root, db)) = request.as_ref() {
+            db.finish_key_request(root, || {
+                if self.store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT)?.is_none() {
+                    let random = Zeroizing::new(rand::random::<[u8; 16]>());
+                    let password = Zeroizing::new(BASE64.encode(&*random));
+                    self.store.add_if_absent(ELECTRON_KEYCHAIN_ACCOUNT, &password)?;
+                }
+                Ok(())
+            })?;
+            *request = None;
+        }
+        drop(request);
         let mut bytes = Zeroizing::new(vec![0u8; text.len() + 19]);
         bytes[..3].copy_from_slice(b"v10");
         bytes[3..3 + text.len()].copy_from_slice(text.as_bytes());

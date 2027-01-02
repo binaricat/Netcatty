@@ -47,7 +47,10 @@ pub(super) fn attach_terminal_tab_advanced_sections(
             }, cx,
         ).into_any_element()
     };
+    use crate::chrome::settings::Topic::*;
+    let topic = view.topic(SettingsTab::Terminal);
     root
+        .when(topic.shows(Connection), |page| page
         // Side Panel, Local Shell & Connection
         .child(section_block(
             &tokens,
@@ -134,11 +137,15 @@ pub(super) fn attach_terminal_tab_advanced_sections(
                 ],
             ),
         ))
+        )
+        .when(topic.shows(Display), |page| page
         .child(section_block(
             &tokens,
             messages.text("settings.terminal.section.keywordHighlight"),
             keyword::card(view, &tokens, window, cx),
         ))
+        )
+        .when(topic.shows(Connection), |page| page
         .child(section_block(
             &tokens,
             messages.text("settings.terminal.section.localShell"),
@@ -241,6 +248,8 @@ pub(super) fn attach_terminal_tab_advanced_sections(
                 ],
             ),
         ))
+        )
+        .when(topic.shows(Performance), |page| page
         .child(section_block(
             &tokens,
             messages.text("settings.terminal.section.serverStats"),
@@ -416,6 +425,8 @@ pub(super) fn attach_terminal_tab_advanced_sections(
                 },
             ),
         ))
+        )
+        .when(topic.shows(Display), |page| page
         .child(section_block(
             &tokens, messages.text("settings.terminal.section.workspaceFocus"), setting_card(
                 &tokens, vec![
@@ -443,10 +454,14 @@ pub(super) fn attach_terminal_tab_advanced_sections(
                 ],
             ),
         ))
+        )
+        .when(topic.shows(Input), |page| page
         .child(section_block(&tokens,messages.text("settings.terminal.section.autocomplete"),setting_card(&tokens,completion_setting_rows(view,&tokens,cx))))
         .child(section_block(&tokens,messages.text("settings.terminal.section.passwordPromptAssist"),setting_card(&tokens,vec![
                     super::super::keyboard::Row::PasswordAssist.render(view,&tokens,cx),
                 ])))
+        )
+        .when(topic.shows(Display), |page| page
         .child(section_block(&tokens,messages.text("settings.terminal.section.additional"),setting_card(&tokens,vec![
                     setting_row(
                         &tokens,
@@ -510,4 +525,5 @@ pub(super) fn attach_terminal_tab_advanced_sections(
                 ],
             ),
         ))
+        )
 }

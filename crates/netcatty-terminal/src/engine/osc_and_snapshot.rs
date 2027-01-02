@@ -389,14 +389,13 @@ pub struct TerminalRenderSnapshot {
     pub degrade_keyword_highlight: bool,
 }
 
-/// Maximum retained entries in `LineTimestamps` matching Electron
-/// `MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES = 4096` (`terminalLineTimestamps.ts`, `04d3-047`).
+/// Maximum retained timestamp runs.
 pub const MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES: usize = 4096;
 
-/// Compact sorted `(abs_line, unix_seconds)` ring buffer replacing `BTreeMap<i64, DateTime<Local>>`
-/// (16 bytes/entry, zero per-node heap allocations, O(1) amortized append and front prune).
+/// Sorted, non-overlapping `(start_line, end_line, unix_seconds)` runs.
+/// Adjacent lines sharing a second use one entry, with O(1) amortized append.
 #[derive(Default)]
-pub(super) struct LineTimestamps(pub(super) VecDeque<(i64, i64)>);
+pub(super) struct LineTimestamps(pub(super) VecDeque<(i64, i64, i64)>);
 
 impl LineTimestamps {
     pub(super) fn new() -> Self {
@@ -404,96 +403,148 @@ impl LineTimestamps {
     }
 
     pub(super) fn prune_before(&mut self, first_retained: i64) {
-        while self.0.front().is_some_and(|&(line, _)| line < first_retained) {
+        while self.0.front().is_some_and(|&(_, end, _)| end < first_retained) {
             self.0.pop_front();
+        }
+        if let Some((start, _, _)) = self.0.front_mut() {
+            *start = (*start).max(first_retained);
         }
     }
 
     pub(super) fn insert_if_absent(&mut self, abs_line: i64, unix_secs: i64) {
-        if self.0.back().is_none_or(|&(last, _)| abs_line > last) {
-            self.0.push_back((abs_line, unix_secs));
-            self.compact_if_over_cap();
-            return;
-        }
-        if let Err(idx) = self.0.binary_search_by_key(&abs_line, |&(l, _)| l) {
-            self.0.insert(idx, (abs_line, unix_secs));
-            self.compact_if_over_cap();
+        if self.get(abs_line).is_none() {
+            self.insert(abs_line, unix_secs);
+            self.enforce_cap();
         }
     }
 
-    /// Enforce `MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES` by compacting consecutive
-    /// entries sharing the same second (keeping the first line of each second
-    /// transition plus the latest entry), and dropping oldest entries if still
-    /// above the cap (`04d3-047`).
-    pub(super) fn compact_if_over_cap(&mut self) {
-        if self.0.len() <= MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES {
+    pub(super) fn insert_range_if_absent(&mut self, lo: i64, hi: i64, unix_secs: i64) {
+        if lo > hi {
             return;
         }
-        let newest = self.0.back().copied();
-        let mut compacted = VecDeque::with_capacity(MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES);
-        let mut last_sec: Option<i64> = None;
-        for (line, sec) in self.0.drain(..) {
-            if last_sec != Some(sec) {
-                compacted.push_back((line, sec));
-                last_sec = Some(sec);
+        if self.0.back().is_none_or(|&(_, end, _)| lo > end) {
+            self.push_run(lo, hi, unix_secs);
+            self.enforce_cap();
+            return;
+        }
+        if lo == hi {
+            self.insert_if_absent(lo, unix_secs);
+            return;
+        }
+
+        let mut next = Self::new();
+        let mut uncovered = Some(lo);
+        for (start, end, sec) in self.0.drain(..) {
+            if let Some(line) = uncovered {
+                if line < start {
+                    next.push_run(line, hi.min(start - 1), unix_secs);
+                }
+                uncovered = if end >= hi {
+                    None
+                } else {
+                    Some(line.max(end + 1))
+                };
             }
+            next.push_run(start, end, sec);
         }
-        if let Some(tail) = newest {
-            if compacted.back().is_none_or(|&(l, _)| l != tail.0) {
-                compacted.push_back(tail);
-            }
+        if let Some(line) = uncovered {
+            next.push_run(line, hi, unix_secs);
         }
-        while compacted.len() > MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES {
-            compacted.pop_front();
-        }
-        self.0 = compacted;
+        next.enforce_cap();
+        *self = next;
     }
 
-    /// Rebase timestamp line indices when terminal column width changes and
-    /// scrollback reflows (`04d3-047`). Shifts entries by the history delta
-    /// and clamps/prunes entries outside the live retained buffer range.
-    pub(super) fn rebase_after_cols_change(
+    fn push_run(&mut self, start: i64, end: i64, unix_secs: i64) {
+        if let Some(last) = self.0.back_mut() {
+            if last.2 == unix_secs && last.1 + 1 == start {
+                last.1 = end;
+                return;
+            }
+        }
+        self.0.push_back((start, end, unix_secs));
+    }
+
+    fn enforce_cap(&mut self) {
+        while self.0.len() > MAX_TERMINAL_LINE_TIMESTAMP_ENTRIES {
+            self.0.pop_front();
+        }
+    }
+
+    /// Shift runs after scrollback reflow and clip to the retained buffer.
+    pub(super) fn rebase_after_resize(
         &mut self,
         delta_lines: i64,
         first_retained: i64,
         last_valid: i64,
     ) {
-        if self.0.is_empty() {
-            return;
+        let mut next = Self::new();
+        for (start, end, sec) in self.0.drain(..) {
+            let start = (start + delta_lines).max(first_retained);
+            let end = (end + delta_lines).min(last_valid);
+            if start <= end {
+                next.push_run(start, end, sec);
+            }
         }
-        let mut next = VecDeque::with_capacity(self.0.len());
-        for (line, sec) in self.0.drain(..) {
-            let shifted = line + delta_lines;
-            if shifted >= first_retained && shifted <= last_valid {
-                if next.back().is_none_or(|&(prev, _)| shifted > prev) {
-                    next.push_back((shifted, sec));
+        *self = next;
+    }
+
+    /// Replace a single line, preserving the rest of its run. Viewport moves
+    /// use this uncapped operation before pruning to the retained buffer.
+    pub(super) fn insert(&mut self, abs_line: i64, unix_secs: i64) {
+        let mut idx = self.0.partition_point(|&(_, end, _)| end < abs_line);
+        if let Some(&(start, end, sec)) = self.0.get(idx) {
+            if start <= abs_line {
+                if sec == unix_secs {
+                    return;
+                }
+                self.0.remove(idx);
+                if abs_line < end {
+                    self.0.insert(idx, (abs_line + 1, end, sec));
+                }
+                if start < abs_line {
+                    self.0.insert(idx, (start, abs_line - 1, sec));
+                    idx += 1;
                 }
             }
         }
-        self.0 = next;
-    }
-
-    pub(super) fn insert(&mut self, abs_line: i64, unix_secs: i64) {
-        if self.0.back().is_none_or(|&(last, _)| abs_line > last) {
-            self.0.push_back((abs_line, unix_secs));
-            return;
+        self.0.insert(idx, (abs_line, abs_line, unix_secs));
+        if idx > 0 && self.0[idx - 1].2 == unix_secs && self.0[idx - 1].1 + 1 == abs_line {
+            self.0[idx - 1].1 = abs_line;
+            self.0.remove(idx);
+            idx -= 1;
         }
-        match self.0.binary_search_by_key(&abs_line, |&(l, _)| l) {
-            Ok(idx) => self.0[idx].1 = unix_secs,
-            Err(idx) => self.0.insert(idx, (abs_line, unix_secs)),
+        if idx + 1 < self.0.len()
+            && self.0[idx + 1].2 == unix_secs
+            && self.0[idx].1 + 1 == self.0[idx + 1].0
+        {
+            self.0[idx].1 = self.0[idx + 1].1;
+            self.0.remove(idx + 1);
         }
     }
 
     pub(super) fn split_off(&mut self, first_line: i64) -> Vec<(i64, i64)> {
-        let idx = self.0.partition_point(|&(l, _)| l < first_line);
-        self.0.split_off(idx).into_iter().collect()
+        let idx = self.0.partition_point(|&(_, end, _)| end < first_line);
+        let mut tail = self.0.split_off(idx);
+        if let Some(&(start, _, sec)) = tail.front() {
+            if start < first_line {
+                self.0.push_back((start, first_line - 1, sec));
+                tail.front_mut().unwrap().0 = first_line;
+            }
+        }
+        tail.into_iter()
+            .flat_map(|(start, end, sec)| (start..=end).map(move |line| (line, sec)))
+            .collect()
+    }
+
+    fn run_index(&self, abs_line: i64) -> Option<usize> {
+        let idx = self.0.partition_point(|&(_, end, _)| end < abs_line);
+        self.0.get(idx)
+            .filter(|&&(start, _, _)| start <= abs_line)
+            .map(|_| idx)
     }
 
     pub(super) fn get(&self, abs_line: i64) -> Option<i64> {
-        self.0
-            .binary_search_by_key(&abs_line, |&(l, _)| l)
-            .ok()
-            .map(|idx| self.0[idx].1)
+        self.run_index(abs_line).map(|idx| self.0[idx].2)
     }
 
     pub(super) fn retain_from(&mut self, first_screen_line: i64) {
@@ -507,8 +558,8 @@ impl LineTimestamps {
     }
 
     #[cfg(test)]
-    pub(super) fn keys(&self) -> impl Iterator<Item = &i64> {
-        self.0.iter().map(|(k, _)| k)
+    pub(super) fn keys(&self) -> impl Iterator<Item = i64> + '_ {
+        self.0.iter().flat_map(|&(start, end, _)| start..=end)
     }
 
     #[cfg(test)]
@@ -526,11 +577,7 @@ impl LineTimestamps {
 impl std::ops::Index<&i64> for LineTimestamps {
     type Output = i64;
     fn index(&self, key: &i64) -> &Self::Output {
-        let idx = self
-            .0
-            .binary_search_by_key(key, |&(l, _)| l)
-            .expect("line timestamp present");
-        &self.0[idx].1
+        let idx = self.run_index(*key).expect("line timestamp present");
+        &self.0[idx].2
     }
 }
-

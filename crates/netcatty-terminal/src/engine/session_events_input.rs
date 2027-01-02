@@ -1,6 +1,16 @@
 use super::*;
 
 impl TerminalSessionEntity {
+    pub(crate) fn set_pane_focus(&mut self, focused: bool) {
+        if self.pane_focused_in_active_window == focused {
+            return;
+        }
+        self.pane_focused_in_active_window = focused;
+        if self.status == SessionStatus::Connected && self.engine.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.sink.send_bytes(Bytes::from_static(if focused { b"\x1b[I" } else { b"\x1b[O" }));
+        }
+    }
+
     pub(super) fn apply_backend_event(&mut self, event: TerminalByteEvent, cx: &mut Context<Self>) {
         match event {
             TerminalByteEvent::InitialLocalCwd(_) | TerminalByteEvent::Cwd(_)
@@ -110,7 +120,7 @@ impl TerminalSessionEntity {
                             }
                         };
                         self.is_awaiting_user_input = true;
-                        self.push_connection_log("Server requested password authentication.");
+                        self.push_connection_log("Waiting for login credentials.");
                     }
                     TerminalPrompt::Passphrase { key_label, .. } => {
                         self.is_awaiting_user_input = true;
@@ -388,10 +398,16 @@ impl TerminalSessionEntity {
         true
     }
 
-    pub fn completion_host_key(&self)->String{
-        self.host_id.clone().filter(|id|!id.is_empty()).unwrap_or_else(||{
-            if self.protocol=="local"{"local-shell".into()}else if !self.address.is_empty(){format!("{}:{}",self.protocol,self.address)}else{self.session_id.clone()}
-        })
+    pub fn completion_host_key(&self) -> String {
+        use netcatty_domain::closed_tab_history::LOCAL_TERMINAL_HOST_ID;
+
+        // Session restore encodes an unsaved local tab with a placeholder host ID.
+        match self.host_id.as_deref().filter(|id| !id.is_empty()) {
+            None | Some(LOCAL_TERMINAL_HOST_ID) if self.protocol == "local" => "local-shell".into(),
+            Some(id) => id.into(),
+            None if !self.address.is_empty() => format!("{}:{}", self.protocol, self.address),
+            None => self.session_id.clone(),
+        }
     }
 
     pub(super) fn publish_history_command(&mut self, command:&str) {

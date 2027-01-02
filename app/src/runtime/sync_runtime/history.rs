@@ -28,6 +28,23 @@ impl WebDavReview {
     // failed sibling probe after we know the target PUT was never sent.
     const CREATE_PROBE: &[u8] = b"create-probe:";
 
+    pub(super) fn probe_failed(&self) -> bool {
+        self.failed_create_probe() || self.generation.starts_with(b"replace-probe:")
+    }
+
+    fn probe_prefix(condition: &WebDavCondition) -> Option<Vec<u8>> {
+        if condition.is_create() {
+            return Some(Self::CREATE_PROBE.to_vec());
+        }
+        condition.replacement_fingerprint().map(|hash| format!("replace-probe:{hash}:").into_bytes())
+    }
+
+    pub(super) fn retryable(&self, condition: &WebDavCondition) -> bool {
+        Self::probe_prefix(condition).is_some_and(|prefix| {
+            self.generation.strip_prefix(prefix.as_slice()).is_some_and(|id| id.len() == 16)
+        })
+    }
+
     pub(super) fn failed_create_probe(&self) -> bool {
         self.generation.strip_prefix(Self::CREATE_PROBE).is_some_and(|id| id.len() == 16)
     }
@@ -77,7 +94,7 @@ impl SyncRuntime {
         let _publication = self.publication_guard().map_err(io)?;
         let mut reservation = None;
         let creating = condition.is_some_and(WebDavCondition::is_create);
-        let retry = creating && reviewed.is_some_and(WebDavReview::failed_create_probe);
+        let retry = reviewed.is_some_and(|r| condition.is_some_and(|c| r.retryable(c)));
         if let Some(path) = self.review_path(provider) {
             let _lock = self.state_lock().map_err(io)?;
             if WebDavReview::read(path.clone()).map_err(io)?.as_ref() != reviewed {
@@ -94,15 +111,15 @@ impl SyncRuntime {
         let is_webdav = cloud_key_rotation::provider_key(provider) == "webdav";
         // A server error can arrive after a committed create. Keep the ordinary
         // reservation unless the transport positively identifies a probe failure.
-        let webdav_review_pause = matches!(result, Err(TransportError::WebDavPreconditionFailed))
-            || (is_webdav && creating && result.is_err())
+        let failed_probe = matches!(result, Err(TransportError::WebDavProbe(_)));
+        let webdav_review_pause = failed_probe || matches!(result, Err(TransportError::WebDavPreconditionFailed))
+            || (is_webdav && (creating || retry) && result.is_err())
             || (is_webdav
                 && matches!(
                     result,
                     Err(TransportError::Protocol(_) | TransportError::Unsupported(_))
                 ));
         if webdav_review_pause {
-            let failed_probe = matches!(result, Err(TransportError::WebDavCreateProbe(_)));
             let previous = match &reservation {
                 Some(pause) => failed_probe.then_some(pause),
                 None => reviewed,
@@ -110,8 +127,9 @@ impl SyncRuntime {
             if let Some(previous) = previous {
                 let _lock = self.state_lock().map_err(io)?;
                 if WebDavReview::read(previous.path.clone()).map_err(io)?.as_ref() == Some(previous) {
-                    let generation = if failed_probe {
-                        [WebDavReview::CREATE_PROBE, &previous.generation].concat()
+                    let probe = condition.filter(|_| failed_probe && reservation.is_some()).and_then(WebDavReview::probe_prefix);
+                    let generation = if let Some(prefix) = probe {
+                        [prefix.as_slice(), &previous.generation].concat()
                     } else {
                         uuid::Uuid::new_v4().as_bytes().to_vec()
                     };

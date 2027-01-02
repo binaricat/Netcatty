@@ -7,6 +7,10 @@ impl TerminalView {
         palette: &crate::themes::TerminalPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Shell history and other non-editing input stay quiet until the next edit.
+        if self.completion.query_suppressed {
+            return None;
+        }
         let prefs = cx.try_global::<Preferences>().cloned().unwrap_or_default();
         let input = self.completion_input(window, cx);
         // Readline can deliver the erase and the replacement in separate PTY reads.
@@ -381,6 +385,7 @@ impl TerminalView {
             let mut menu = div()
                 .id("terminal-completion-menu")
                 .debug_selector(|| "terminal-completion-menu".into())
+                .cursor_pointer()
                 .w(px(menu_w))
                 .h(px(h))
                 .flex_shrink_0()

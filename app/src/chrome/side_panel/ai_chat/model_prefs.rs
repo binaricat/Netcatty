@@ -154,7 +154,9 @@ impl Prefs {
         if let Some(settings) = settings {
             let all = settings.update_local_ui_and_settings::<Value>(KEY, |all, envelope| {
                 let ai = &mut envelope.settings.ai;
-                let mut bind = |ai: &mut AiSettings, (name, legacy): (&str, &str), id: &str| {
+                // The local UI alias addresses the same desktop key. Removing it
+                // would delete the entire map after the settings write.
+                let bind = |ai: &mut AiSettings, (name, legacy): (&str, &str), id: &str| {
                     let map = ai.extras.entry(name.into()).or_insert_with(|| {
                         envelope.local_ui.get(legacy).cloned().unwrap_or_default()
                     });
@@ -162,7 +164,6 @@ impl Prefs {
                         *map = serde_json::json!({});
                     }
                     map[scope] = Value::String(id.into());
-                    envelope.local_ui.remove(legacy);
                 };
                 if !pin {
                     if let Some(provider) = provider.as_deref() {

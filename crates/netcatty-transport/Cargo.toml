@@ -88,6 +88,7 @@ roxmltree = "0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 node-semver = "2.2.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
@@ -96,7 +97,7 @@ cc = "1"
 native-tls = "0.2.18"
 tokio-native-tls = "0.3.1"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Wdk_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }
 wait-timeout = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]

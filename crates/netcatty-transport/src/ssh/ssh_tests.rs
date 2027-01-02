@@ -82,11 +82,13 @@ fn algorithm_builder_default_legacy_and_skip_ecdsa() {
 fn ssh_algorithms_cert_only_and_unsupported_lists_never_admit_defaults() {
     let mut cfg = SshConnectConfig::default();
     cfg.algorithms = Some(HostAlgorithmOverrides {
+        kex: Some(vec!["curve25519-sha256".into()]),
         server_host_key: Some(vec!["ssh-ed25519-cert-v01@openssh.com".into()]),
         compress: Some(vec!["zlib@openssh.com".into()]),
         ..Default::default()
     });
     let p=checked_preferred(&cfg).unwrap();
+    assert_eq!(p.kex.as_ref(), &[kex::CURVE25519, kex::EXTENSION_SUPPORT_AS_CLIENT]);
     assert!(p.key.is_empty());
     assert_eq!(p.host_key_certificates.as_ref(), &[Algorithm::Ed25519]);
     assert_eq!(p.compression[0].as_ref(), "zlib@openssh.com");
@@ -98,6 +100,8 @@ fn ssh_algorithms_cert_only_and_unsupported_lists_never_admit_defaults() {
     assert!(matches!(checked_preferred(&cfg),Err(TransportError::Connect(s)) if s.contains("host key")));
     cfg.algorithms.as_mut().unwrap().server_host_key=None;
     assert!(checked_preferred(&cfg).is_ok());
+    cfg.algorithms.as_mut().unwrap().kex = Some(vec!["ext-info-c".into()]);
+    assert!(matches!(checked_preferred(&cfg), Err(TransportError::Connect(s)) if s.contains("key exchange")));
 }
 
 #[test]
@@ -1141,7 +1145,7 @@ async fn mfa_partial_success_handles_consecutive_ki_and_publickey_plus_password(
         let _ = srv.run_on_socket(pk_cfg, &pk_listener).await;
     });
 
-    let (ev_tx2, _ev_rx2) = async_channel::bounded(32);
+    let (ev_tx2, ev_rx2) = async_channel::bounded(32);
     let cfg2 = SshConnectConfig {
         hostname: "127.0.0.1".into(),
         port: pk_port,
@@ -1167,6 +1171,10 @@ async fn mfa_partial_success_handles_consecutive_ki_and_publickey_plus_password(
     )
     .await
     .expect("publickey + password MFA partial_success must succeed");
+    assert!(std::iter::from_fn(|| ev_rx2.try_recv().ok()).any(|event| matches!(
+        event, TransportEvent::ConnectionProgress(p)
+            if p.detail.as_deref() == Some("configured publickey (ssh-ed25519)")
+    )));
     let _ = conn2.disconnect().await;
 }
 

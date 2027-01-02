@@ -46,6 +46,9 @@ impl NetcattyShell {
                 ..Default::default()
             });
         }
+        let docker_service = cx.default_global::<polling::SystemPollGlobal>()
+            .docker_reader(key.attempt, self.side_panel_state.system.docker_runtime)
+            .unwrap_or_else(|| service.clone());
         let tmux_service = sp_ctrl
             .as_ref()
             .map(|c| c.tmux_source(&sid))
@@ -632,7 +635,7 @@ impl NetcattyShell {
                             if !this.update(cx, |shell, cx| shell.container_poll_current(gen, &key, cx)).unwrap_or(false) {
                                 break;
                             }
-                            let svc = service.clone();
+                            let svc = docker_service.clone();
                             let id = sid.clone();
                             let Ok(result) = runtime.spawn(async move {
                                 if table == DockerContainers {
@@ -898,6 +901,8 @@ impl NetcattyShell {
                 svc.register_session(transport.clone());
                 svc
             });
+        let service = cx.default_global::<polling::SystemPollGlobal>()
+            .docker_reader(key.0, key.1).unwrap_or(service);
         let runtime = TokioRuntime::handle(cx);
         let mut first = true;
         cx.spawn(async move |this, cx| loop {

@@ -56,8 +56,10 @@ impl TerminalView {
             cols,
             |buf, reliable| engine.aligned_prompt(buf, reliable, mac_cwd.as_deref()),
         );
+        self.completion.query_suppressed = !outcome.schedule_fetch;
         if outcome.clear_state {
             self.completion.clear();
+            self.completion.dismissed = None;
         } else if let Some(sync_input) = outcome.sync_popup_input {
             let reconciled = crate::autocomplete_runtime::reconcile_autocomplete_suggestions(
                 &self.completion.suggestions,
@@ -158,42 +160,39 @@ impl TerminalView {
             return false;
         }
         if let Some(id) = choice.snippet {
-            if !self.session.update(cx, |s, cx| {
+            let s = self.session.read(cx);
+            let options = cx.try_global::<crate::compose_snippets::Library>()
+                .and_then(|lib| lib.options.get(&id));
+            let snippet = s.compose.available_snippets.iter().find(|snippet| {
+                snippet.id == id && snippet.label == choice.label && snippet.command == choice.detail
+            });
+            let Some(snippet) = snippet.filter(|_| {
                 // The catalogue and host scope can change while suggestions are visible.
-                let options = cx.try_global::<crate::compose_snippets::Library>()
-                    .and_then(|lib| lib.options.get(&id));
-                if !s.can_replace_completion_line()
-                    || !s.compose.available_snippets.iter().any(|snippet| {
-                        snippet.id == id && snippet.label == choice.label && snippet.command == choice.detail
-                    })
-                    || options.is_some_and(|opt| !opt.visible_on_host(
+                s.can_replace_completion_line() && options.is_none_or(|opt| opt.visible_on_host(
                         s.host_id.as_deref(), s.completion_group.as_deref(),
                     ))
-                {
-                    return false;
-                }
-                let erase = crate::autocomplete::snippets::erase_sequence(
-                    &line, &choice.label, &aligned.prompt.prompt_text, s.completion_os,
-                    options.is_some_and(|opt| opt.automation),
-                );
-                if let Some(bytes) = erase {
-                    // Only the initiating pane contains the typed prefix.
-                    s.send_input_local_only(Bytes::from(bytes), cx);
-                    true
-                } else {
-                    s.replace_completion_line(&line, "", cx)
-                }
-            }) {
+            }).cloned() else {
                 // Enter selected this row. A stale selection must not submit the draft.
                 self.close_completion_popup(cx);
                 return true;
-            }
+            };
+            let automation = options.is_some_and(|opt| opt.automation);
+            let action = crate::view::snippets::SnippetAction::Completion {
+                line: line.clone(), label: choice.label, attempt: s.connection_attempt,
+                version: s.sink.input_version(),
+            };
             self.completion.tracker.typed_input_buffer.clear();
             self.completion.tracker.typed_buffer_reliable = true;
             self.completion.tracker.preview_active = false;
             self.completion.tracker.last_accepted_command = None;
             self.completion.clear();
-            self.activate_snippet(&id, true, window, cx);
+            if automation {
+                if self.session.update(cx, |s, cx| s.replace_completion_line(&line, "", cx)) {
+                    self.activate_snippet(&id, true, window, cx);
+                }
+            } else {
+                self.prepare_snippet(snippet, action, window, cx);
+            }
         } else {
             if !self.session.update(cx, |s, cx| {
                 s.replace_completion_line_with_execute(&line, &choice.text, execute, cx)

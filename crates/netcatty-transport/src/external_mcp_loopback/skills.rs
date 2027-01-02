@@ -227,7 +227,7 @@ tokio::task_local! {
 
 struct Turn {
     server: ExternalMcpLoopback,
-    bin: SkillFiles,
+    bin: Option<SkillFiles>,
     chat: String,
     port: u16,
 }
@@ -237,6 +237,14 @@ impl Drop for Turn {
         self.server.stop();
         self.server.set_dispatcher(None);
     }
+}
+
+/// MCP clients use the scoped server directly, without a shell launcher.
+pub fn turn_endpoint() -> Option<(String, String)> {
+    CURRENT
+        .try_with(|turn| Some((turn.server.endpoint_url()?, turn.server.bearer_token())))
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn configure_child(cmd: &mut Command) {
@@ -250,8 +258,9 @@ pub(crate) fn configure_child(cmd: &mut Command) {
         cmd.env_remove(key);
     }
     let _ = CURRENT.try_with(|turn| {
-        let path = turn.bin.0.path();
-        cmd.env("NETCATTY_CLI_SKILL", turn.bin.path());
+        let Some(bin) = &turn.bin else { return };
+        let path = bin.0.path();
+        cmd.env("NETCATTY_CLI_SKILL", bin.path());
         cmd.env("NETCATTY_MCP_PORT", turn.port.to_string())
             .env("NETCATTY_MCP_BEARER_TOKEN", turn.server.bearer_token())
             .env("NETCATTY_CLI_CHAT_SESSION_ID", &turn.chat)
@@ -298,8 +307,9 @@ fn write_launcher(path: &Path, exe: &Path) -> std::io::Result<()> {
 
 /// Keep the endpoint alive only while the driver future owns this turn.
 /// Dropping the future, including on abort, revokes its bearer and listener.
-pub async fn with_cli<T>(
+pub async fn with_turn<T>(
     dispatcher: Option<(String, Arc<dyn ExternalMcpToolDispatcher>)>,
+    use_cli: bool,
     cancel: CancellationToken,
     launch: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
@@ -309,12 +319,17 @@ pub async fn with_cli<T>(
     if chat.is_empty() || cancel.is_cancelled() {
         return Err("Chat is unavailable".into());
     }
-    let bin = SkillFiles::create().map_err(|e| e.to_string())?;
-    write_launcher(
-        &bin.0.path().join(launcher()),
-        &std::env::current_exe().map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let bin = if use_cli {
+        let bin = SkillFiles::create().map_err(|e| e.to_string())?;
+        write_launcher(
+            &bin.0.path().join(launcher()),
+            &std::env::current_exe().map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        Some(bin)
+    } else {
+        None
+    };
     let mut server = ExternalMcpLoopback::new();
     // Share only the live redaction policy. The session table, bearer,
     // cancellation and dispatcher must never alias the public endpoint.

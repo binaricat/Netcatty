@@ -80,6 +80,14 @@ fn settle(ui: &mut VisualTestContext, view: &Entity<SettingsWindowView>) {
     }
 }
 
+fn open_agent(ui: &mut VisualTestContext, row: &'static str) {
+    if ui.debug_bounds("ai-agent-details").is_some() {
+        ui.simulate_keystrokes("escape");
+    }
+    scroll_click(ui, row);
+    assert!(ui.debug_bounds("ai-agent-details").is_some());
+}
+
 fn saved(root: &Path) -> serde_json::Value {
     SettingsRuntime::open_in_dir(root.to_owned())
         .unwrap()
@@ -128,7 +136,7 @@ fn managed_agent_settings_validate_all_nine_with_isolated_commands() {
                 "fixture 1.2.3"
             }
         );
-        let selector = Box::leak(format!("ai-agent-card-{key}").into_boxed_str());
+        let selector = Box::leak(format!("ai-agent-row-{key}").into_boxed_str());
         assert!(ui.debug_bounds(selector).is_some());
     }
     scroll_click(&mut ui, "ai-default-agent");
@@ -153,8 +161,133 @@ fn managed_agent_settings_validate_all_nine_with_isolated_commands() {
     scroll_click(&mut reopened, "ai-default-agent");
     super::ui_test_support::click(&mut reopened, "ai-default-agent-popover-option-0");
     assert_eq!(read_default(), "catty");
+    open_agent(&mut reopened, "ai-agent-row-mimo");
     assert!(reopened.debug_bounds("ai-agent-check-mimo").is_some());
     assert!(reopened.debug_bounds("ai-agent-reset-cursor").is_none());
+}
+
+#[::core::prelude::v1::test]
+fn managed_agent_settings_reuses_probes_and_checks_one_agent_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let copilot = bin.join("copilot");
+    write_cli(&copilot, "echo 'fixture 1.2.3'");
+
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    let status = |ui: &VisualTestContext, key: &str| {
+        view.read_with(ui, |view, _| {
+            let agent = view.state.ai_external_agents.iter().find(|agent| {
+                agent.id == key || agent.id.strip_prefix("discovered_") == Some(key)
+            }).unwrap();
+            (agent.probe_request, agent.cli_version.clone(), agent.detected_status.clone())
+        })
+    };
+    let original_copilot = status(&ui, "copilot");
+    let original_claude = status(&ui, "claude");
+    assert_eq!(original_copilot.1, "fixture 1.2.3");
+    assert_eq!(original_claude.2, "Not found");
+
+    let reenter = |ui: &mut VisualTestContext| {
+        for subtab in [AiSubTab::Providers, AiSubTab::Agents] {
+            ui.update(|w, cx| {
+                view.update(cx, |view, cx| {
+                    view.state.ai_sub_tab = subtab;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+            });
+        }
+        ui.run_until_parked();
+        ui.cx.background_executor.advance_clock(Duration::from_secs(3));
+        settle(ui, &view);
+    };
+    write_cli(&copilot, "echo 'fixture 2.3.4'");
+    write_cli(&bin.join("claude"), "echo 'fixture 3.4.5'");
+    reenter(&mut ui);
+    assert_eq!(status(&ui, "copilot"), original_copilot);
+    assert_eq!(status(&ui, "claude"), original_claude);
+
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    scroll_click(&mut ui, "ai-agent-check-copilot");
+    settle(&mut ui, &view);
+    assert_eq!(status(&ui, "copilot").1, "fixture 2.3.4");
+    assert_eq!(status(&ui, "claude"), original_claude);
+
+    std::fs::remove_file(copilot).unwrap();
+    reenter(&mut ui);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while status(&ui, "copilot").2 != "Not found" {
+        assert!(Instant::now() < deadline, "removed executable should invalidate its cache");
+        ui.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(status(&ui, "claude"), original_claude);
+}
+
+#[::core::prelude::v1::test]
+fn codex_login_survives_automatic_agent_reprobe() {
+    use super::ui_test_support::wait;
+    use netcatty_domain::cli_runtime::CodexLogin;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let version = bin.join("version");
+    std::fs::write(&version, "fixture 1.2.3\n").unwrap();
+    write_cli(
+        &bin.join("codex"),
+        r#"case "$*" in
+--version) /bin/cat "${0%/*}/version" ;;
+"app-server --help") echo "Run the app server" ;;
+"login status") echo "Not logged in" ;;
+login)
+    echo "https://auth.openai.com/device"
+    : > "$HOME/login-started"
+    while [ ! -f "$HOME/finish-login" ]; do /bin/sleep 0.05; done
+    : > "$HOME/login-finished" ;;
+*) exit 2 ;;
+esac"#,
+    );
+
+    let (mut ui, view) = agents_ui(dir.path());
+    settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codex");
+    wait(&mut ui, "Codex authentication status did not load", |ui| {
+        view.read_with(ui, |view, _| !view.state.cli_codex.loading)
+    });
+    scroll_click(&mut ui, "codex-auth-connect");
+    wait(&mut ui, "mock login did not start", |ui| {
+        bin.join("login-started").is_file()
+            && view.read_with(ui, |view, _| view.state.cli_codex.login == CodexLogin::Running)
+    });
+
+    ui.simulate_keystrokes("escape");
+    scroll_click(&mut ui, "settings-ai-subtabs-providers");
+    ui.cx.background_executor.advance_clock(Duration::from_secs(301));
+    std::fs::write(&version, "fixture 2.3.4\n").unwrap();
+    scroll_click(&mut ui, "settings-ai-subtabs-agents");
+    wait(&mut ui, "Codex was not reprobed after cache expiry", |ui| {
+        view.read_with(ui, |view, _| {
+            view.state.ai_external_agents.iter().any(|agent| {
+                (agent.id == "codex" || agent.id == "discovered_codex")
+                    && agent.cli_version == "fixture 2.3.4"
+            })
+        })
+    });
+    assert_eq!(
+        view.read_with(&ui, |view, _| view.state.cli_codex.login),
+        CodexLogin::Running
+    );
+    open_agent(&mut ui, "ai-agent-row-codex");
+    assert!(ui.debug_bounds("codex-auth-open").is_some());
+
+    std::fs::write(bin.join("finish-login"), "").unwrap();
+    wait(&mut ui, "mock login did not complete", |ui| {
+        bin.join("login-finished").is_file()
+            && view.read_with(ui, |view, _| view.state.cli_codex.login == CodexLogin::Idle)
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -172,6 +305,28 @@ fn managed_agent_settings_manual_failure_preserves_saved_command_and_reset_redis
             .iter()
             .all(|agent| agent.detected_status == "Not found")
     }));
+    assert!(ui.debug_bounds("ai-default-agent").is_some());
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    let close = ui.update(|w, cx| w.focused(cx).unwrap());
+    ui.simulate_keystrokes("shift-tab");
+    ui.update(|w, cx| {
+        let path = UiInputRegistry::input(w.window_handle().window_id(), "settings.ai.agent.copilot.path", cx).unwrap();
+        assert!(path.focus_handle(cx).is_focused(w), "reverse wrap should reach the only tab stop in the body");
+    });
+    ui.simulate_keystrokes("tab");
+    ui.update(|w, _| assert!(close.is_focused(w)));
+    ui.update(|w, cx| {
+        UiInputRegistry::set_value("settings.ai.agent.copilot.path", custom.to_str().unwrap(), w, cx);
+        UiInputRegistry::focus("settings.ai.agent.copilot.path", w, cx);
+    });
+    open_agent(&mut ui, "ai-agent-row-claude");
+    let reopened = SettingsRuntime::open_in_dir(dir.path().to_owned()).unwrap();
+    assert!(reopened.settings().ai.extras.get("externalAgents").is_none_or(|rows| rows == &serde_json::json!([])));
+    drop(reopened);
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    ui.update(|w, cx| {
+        assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), "settings.ai.agent.copilot.path", cx), custom.to_str().unwrap());
+    });
     let check = |ui: &mut VisualTestContext, path: &Path| {
         ui.update(|w, cx| {
             UiInputRegistry::set_value(
@@ -238,6 +393,7 @@ fn managed_agent_settings_codex_questions_are_opt_in_and_survive_reprobe() {
     };
     let (mut ui, view) = agents_ui(dir.path());
     settle(&mut ui, &view);
+    open_agent(&mut ui, "ai-agent-row-codex");
     assert!(ui.debug_bounds("ai-codex-native-questions").is_none());
     scroll_click(&mut ui, "ai-codex-app-server");
     assert_eq!(read()["codexRuntime"], "app-server");
@@ -246,6 +402,7 @@ fn managed_agent_settings_codex_questions_are_opt_in_and_survive_reprobe() {
     assert_eq!(read()["allowNativeUserQuestions"], true);
     let (mut reopened, view) = agents_ui(dir.path());
     settle(&mut reopened, &view);
+    open_agent(&mut reopened, "ai-agent-row-codex");
     assert_eq!(read()["allowNativeUserQuestions"], true);
     scroll_click(&mut reopened, "ai-codex-native-questions");
     assert_eq!(read()["allowNativeUserQuestions"], false);
@@ -267,6 +424,7 @@ fn claude_config_card_keeps_drafts_and_uses_only_local_values() {
     settle(&mut ui, &view);
     let launch = || for_launch(Some(root), "discovered_claude", claude.to_str().unwrap());
     assert!(launch().unwrap().1.is_none());
+    open_agent(&mut ui, "ai-agent-row-claude");
     scroll_click(&mut ui, "ai-claude-config-toggle");
     let edit = |ui: &mut VisualTestContext, key, value: &str| {
         ui.update(|w, _| w.activate_window());
@@ -300,6 +458,7 @@ fn claude_config_card_keeps_drafts_and_uses_only_local_values() {
     assert!(!saved(root).to_string().contains("fixture-secret"));
     let (mut reopened, view) = agents_ui(root);
     settle(&mut reopened, &view);
+    open_agent(&mut reopened, "ai-agent-row-claude");
     assert_eq!(launch().unwrap().1, Some(profile));
     assert_eq!(
         reopened.update(|w, cx| UiInputRegistry::value(w.window_handle().window_id(), env, cx)),
@@ -337,6 +496,7 @@ fn managed_agent_settings_cursor_isolates_cli_and_key_and_checks_binding() {
     let read=||saved(dir.path()).as_array().unwrap().iter().find(|row|row["id"]=="discovered_cursor").unwrap().clone();
     let key = |exe:&Path| for_launch(Some(dir.path()),"discovered_cursor",exe.to_str().unwrap(),&["acp".into()]);
     assert_eq!(read()["available"],false);
+    open_agent(&mut ui, "ai-agent-row-cursor");
     scroll_click(&mut ui,"ai-cursor-key");
     ui.simulate_input("fixture-mode-key");
     scroll_click(&mut ui,"ai-cursor-save");
@@ -349,6 +509,7 @@ fn managed_agent_settings_cursor_isolates_cli_and_key_and_checks_binding() {
     assert_eq!(read()["available"],false);
     let (mut other, other_view) = agents_ui(dir.path());
     settle(&mut other,&other_view);
+    open_agent(&mut other, "ai-agent-row-cursor");
     scroll_click(&mut other,"ai-cursor-api");
     assert_eq!(read()["available"],true);
     assert_eq!(key(&path).unwrap().key,"fixture-mode-key");
@@ -370,13 +531,17 @@ fn managed_agent_settings_native_questions_follow_backend_and_version() {
     for key in ["opencode","codebuddy"] {write_cli(&bin.join(key),r#"echo "fixture 1.2.3""#);}
     let (mut ui,view)=agents_ui(root.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-opencode");
     scroll_click(&mut ui,"ai-opencode-native-questions");
+    open_agent(&mut ui, "ai-agent-row-codebuddy");
     scroll_click(&mut ui,"ai-codebuddy-native-questions");
     assert_eq!(saved(root.path()).as_array().unwrap().iter().filter(|r|r["allowNativeUserQuestions"]==true).count(),2);
     write_cli(&bin.join("opencode"),r#"echo "fixture 2.0.1""#);
     let (mut other,view)=agents_ui(root.path());
     settle(&mut other,&view);
+    open_agent(&mut other, "ai-agent-row-opencode");
     assert!(other.debug_bounds("ai-opencode-native-questions").is_none());
+    open_agent(&mut other, "ai-agent-row-codebuddy");
     assert!(other.debug_bounds("ai-codebuddy-native-questions").is_some());
 }
 
@@ -396,12 +561,13 @@ fn managed_agent_environment_label_drag_and_keyboard_preserve_drafts() {
         ui.run_until_parked();
         ui.update(|w, cx| w.render_frame(cx));
     };
-    for (toggle, env, label, resize, draft) in [
-        ("ai-claude-config-toggle", "settings.ai.claude.env", "settings.ai.claude.env-label",
+    for (row, toggle, env, label, resize, draft) in [
+        ("ai-agent-row-claude", "ai-claude-config-toggle", "settings.ai.claude.env", "settings.ai.claude.env-label",
          "settings.ai.claude.env-resize", "ANTHROPIC_MODEL=fixture"),
-        ("ai-codebuddy-config-toggle", "settings.ai.codebuddy.env", "settings.ai.codebuddy.env-label",
+        ("ai-agent-row-codebuddy", "ai-codebuddy-config-toggle", "settings.ai.codebuddy.env", "settings.ai.codebuddy.env-label",
          "settings.ai.codebuddy.env-resize", "# mock"),
     ] {
+        open_agent(&mut ui, row);
         scroll_click(&mut ui, toggle);
         assert!(ui.debug_bounds(env).is_some());
         ui.simulate_keystrokes("enter");
@@ -443,6 +609,10 @@ fn managed_agent_settings_review_imported_path_before_running_it() {
     drop(settings);
     let (mut ui,view)=agents_ui(dir.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-copilot");
+    open_agent(&mut ui, "ai-agent-row-claude");
+    assert!(ui.debug_bounds("ai-agent-check-copilot").is_none());
+    open_agent(&mut ui, "ai-agent-row-copilot");
     assert!(!marker.exists());
     ui.update(|w,cx| {
         assert_eq!(UiInputRegistry::value(w.window_handle().window_id(),"settings.ai.agent.copilot.path",cx),custom.to_str().unwrap());
@@ -462,8 +632,9 @@ fn managed_agent_rescan_installs_then_removes_and_updates_login_status() {
     std::fs::create_dir(&bin).unwrap();
     let (mut ui,view)=agents_ui(dir.path());
     settle(&mut ui,&view);
+    open_agent(&mut ui, "ai-agent-row-agy");
     let refresh=|ui:&mut VisualTestContext| {
-        scroll_click(ui,"ai-agent-rescan-settings");
+        scroll_click(ui,"ai-agent-check-agy");
         ui.run_until_parked();
         ui.cx.background_executor.advance_clock(Duration::from_secs(3));
         settle(ui,&view);
@@ -488,4 +659,56 @@ esac"#);
     refresh(&mut ui);
     assert_eq!(status(&ui),"Not found");
     assert_eq!(saved(dir.path())[0]["available"],false);
+}
+
+#[cfg(target_os = "macos")]
+#[::core::prelude::v1::test]
+fn attached_first_probe_then_default_survives_restart() {
+    use netcatty_domain::FileVaultStore;
+    const PROFILE: &str = "NETCATTY_AGENT_DEFAULT_FIXTURE";
+    let Some(path) = std::env::var_os(PROFILE) else {
+        // An attached desktop belongs to one process. Reopen the same LevelDB in a fresh one.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("fixture-only"), b"Netcatty").unwrap();
+        for phase in ["select", "restart"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("attached_first_probe_then_default_survives_restart")
+                .env(PROFILE, &root).env("NETCATTY_AGENT_PHASE", phase)
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),
+                "{phase}: {stdout} {}", String::from_utf8_lossy(&output.stderr));
+        }
+        return;
+    };
+    let root = Path::new(&path);
+    let first = std::env::var("NETCATTY_AGENT_PHASE").unwrap() == "select";
+    FileVaultStore::connect_update_fixture(root, root, first.then_some(&[])).unwrap();
+    let open = || SettingsRuntime::open_in_dir(root.into()).unwrap();
+    if first {
+        let bin = root.join("isolated-agent-bin");
+        std::fs::create_dir(&bin).unwrap();
+        write_cli(&bin.join("codex"), r#"[ "$1" = "--version" ] && echo 'codex-cli 0.137.0'"#);
+        let (mut ui, view) = agents_ui(root);
+        settle(&mut ui, &view);
+        assert_eq!(saved(root)[0]["id"], "discovered_codex");
+        let mut stale = open();
+        scroll_click(&mut ui, "ai-default-agent");
+        super::ui_test_support::click(&mut ui, "ai-default-agent-popover-option-1");
+        assert_eq!(view.read_with(&ui, |v, _| v.state.ai_default_agent.clone()), "discovered_codex");
+        assert_eq!(open().settings().ai.extras["defaultAgentId"], "discovered_codex");
+        assert!(stale.save_window_form(|s| {
+            s.ai.extras.insert("defaultAgentId".into(), "catty".into());
+        }).is_err());
+        open().update_settings(|s| {
+            s.ai.extras.get_mut("externalAgents").unwrap()[0]["name"] = "Other window".into();
+        }).unwrap();
+        ui.update(|_, cx| view.update(cx, |v, cx| {
+            v.state.ai_auto_llm_title = !v.state.ai_auto_llm_title;
+            v.persist_settings(cx);
+        }));
+    }
+    assert_eq!(saved(root)[0]["name"], "Other window");
+    assert_eq!(open().settings().ai.extras.get("defaultAgentId").and_then(serde_json::Value::as_str), Some("discovered_codex"));
 }

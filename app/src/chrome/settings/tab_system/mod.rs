@@ -23,7 +23,7 @@ use crate::chrome::settings::sections::{
     section_block, setting_card, setting_row,
 };
 use crate::chrome::settings::{
-    AppLockDialogMode, CrashLogEntry, CrashLogFileSummary, SettingsWindowView,
+    AppLockDialogMode, CrashLogEntry, CrashLogFileSummary, SettingsTab, SettingsWindowView,
     app_lock_timeout_minutes_from_str, format_bytes_human, map_app_lock_change_error,
     open_directory_in_os, validate_app_lock_change_typed,
 };

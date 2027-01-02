@@ -25,19 +25,31 @@ impl NetcattyShell {
         workspace_id: &str,
         operation: WorkspaceOperation,
         local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
         host_ids: &[String],
     ) -> Result<Vec<PaneLaunch>, String> {
         let mut launches = Vec::new();
-        if local {
+        let local_shells = local.then_some(None).into_iter().chain(shells.iter().map(Some));
+        for shell in local_shells {
             let mut config = LocalPtyConfig::default();
-            crate::runtime::local_shell::configure_workspace_local(
-                &mut config,
-                self.settings_runtime.as_ref(),
-            );
+            let title = if let Some(shell) = shell {
+                crate::runtime::local_shell::configure_selected_shell(
+                    &mut config,
+                    shell,
+                    self.settings_runtime.as_ref(),
+                );
+                shell.name.clone()
+            } else {
+                crate::runtime::local_shell::configure_workspace_local(
+                    &mut config, self.settings_runtime.as_ref(),
+                );
+                crate::runtime::local_shell::configured_title(&config)
+                    .unwrap_or_else(|| "Local Terminal".into())
+            };
             launches.push(PaneLaunch {
                 tab: WorkTabItem {
                     id: workspace_id.to_owned(),
-                    title: "Local Terminal".into(),
+                    title,
                     address: Some("localhost".into()),
                     host_id: None,
                     distro: None,
@@ -129,6 +141,15 @@ impl NetcattyShell {
                     .is_some_and(|w| w.root.pane_count() > 1))
     }
 
+    /// Returns true for existing workspaces as well as standalone terminal tabs
+    /// (`Ssh` / `Local`) that can be auto-promoted into a workspace when appending sessions.
+    pub(super) fn can_append_session_target(&self, id: &str, cx: &App) -> bool {
+        self.is_workspace_add_target(id, cx)
+            || self.tabs.iter().any(|tab| {
+                tab.id == id && matches!(tab.kind, WorkTabKind::Ssh | WorkTabKind::Local)
+            })
+    }
+
     pub(super) fn append_workspace_targets(
         &mut self,
         workspace_id: &str,
@@ -147,16 +168,34 @@ impl NetcattyShell {
         external_mcp: bool,
         cx: &mut Context<Self>,
     ) -> Result<Vec<String>, String> {
+        self.append_workspace_selection(workspace_id, local, &[], host_ids, external_mcp, cx)
+    }
+
+    pub(super) fn append_workspace_selection(
+        &mut self,
+        workspace_id: &str,
+        local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
+        host_ids: &[String],
+        external_mcp: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<String>, String> {
         if self.app_locked {
             return Err("The app is locked.".into());
         }
-        if !self.is_workspace_add_target(workspace_id, cx) {
+        let allowed = if external_mcp {
+            self.is_workspace_add_target(workspace_id, cx)
+        } else {
+            self.can_append_session_target(workspace_id, cx)
+        };
+        if !allowed {
             return Err("Workspace no longer available.".into());
         }
         let launches = self.workspace_target_launches(
             workspace_id,
             WorkspaceOperation::Append,
             local,
+            shells,
             host_ids,
         )?;
         if external_mcp
@@ -184,6 +223,12 @@ impl NetcattyShell {
                 return Err("Workspace no longer available.".into());
             }
         }
+        if !self.is_workspace_add_target(workspace_id, cx) {
+            self.workspace_tab_ids.insert(workspace_id.to_owned());
+            self.workspace_controller
+                .promote_to_workspace(workspace_id, cx);
+            self.promote_side_panel_for_workspace(workspace_id, cx);
+        }
         let theme = self.current_terminal_theme(cx);
         let created = launches
             .into_iter()
@@ -200,9 +245,20 @@ impl NetcattyShell {
         cx.notify();
         Ok(created)
     }
+    #[cfg(test)]
     pub(super) fn create_workspace_targets(
         &mut self,
         local: bool,
+        host_ids: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>, String> {
+        self.create_workspace_selection(local, &[], host_ids, cx)
+    }
+
+    pub(super) fn create_workspace_selection(
+        &mut self,
+        local: bool,
+        shells: &[netcatty_transport::LocalShellInfo],
         host_ids: &[String],
         cx: &mut Context<Self>,
     ) -> Result<Option<String>, String> {
@@ -211,7 +267,13 @@ impl NetcattyShell {
         }
         let workspace_id = format!("ws-{}", uuid::Uuid::new_v4());
         let mut launches = self
-            .workspace_target_launches(&workspace_id, WorkspaceOperation::Create, local, host_ids)?
+            .workspace_target_launches(
+                &workspace_id,
+                WorkspaceOperation::Create,
+                local,
+                shells,
+                host_ids,
+            )?
             .into_iter();
         let Some(PaneLaunch {
             tab,

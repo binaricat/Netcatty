@@ -67,7 +67,7 @@ pub(crate) fn credentials(handoff: &DesktopLogin) -> Result<SyncProviderCredenti
         };
         return Ok(creds);
     }
-    Err(DomainError::DecryptionFailed)
+    Err(DomainError::SecretStore("Cannot open local sync credentials.".into()))
 }
 
 pub(super) fn row(

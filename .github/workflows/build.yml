@@ -304,10 +304,13 @@ jobs:
         continue-on-error: true
         env:
           PREVIEW_HIT: ${{ steps.preview.outputs.cache-hit }}
+          DEPENDENCIES: ${{ steps.native-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.native-cache.outputs.cache-matched-key && 'prefix hit' || 'not restored' }}
         run: |
           if [[ "$PREVIEW_HIT" == true ]]; then
             echo "Preview binary reused | 1/1 hit (100%) | 0 compilations | no R2 requests" >> "$GITHUB_STEP_SUMMARY"
           else
+            echo "**Actions dependencies** | $DEPENDENCIES" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
             python3 scripts/packaging/r2_cache.py --summary
           fi
       - name: Save compiler access times
@@ -467,6 +470,7 @@ jobs:
           path: ${{ runner.temp }}/intel-deps.tar.zst
           key: ${{ steps.intel-key.outputs.key }}
       - name: Restore Intel Cargo dependencies
+        id: unpack
         if: steps.intel-cache.outputs.cache-hit == 'true'
         run: |
           set -euo pipefail
@@ -474,6 +478,7 @@ jobs:
           if zstd -dc "$RUNNER_TEMP/intel-deps.tar.zst" | tar -xf - -C "$staging"; then
             test ! -e target
             mv "$staging/target" target
+            echo 'restored=true' >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Intel cache extraction failed, rebuilding cold"
           fi
@@ -502,10 +507,13 @@ jobs:
         continue-on-error: true
         env:
           PREVIEW_HIT: ${{ steps.preview.outputs.cache-hit }}
+          DEPENDENCIES: ${{ steps.unpack.outputs.restored == 'true' && 'exact hit' || steps.intel-cache.outcome == 'skipped' && 'skipped' || 'not restored' }}
         run: |
           if [[ "$PREVIEW_HIT" == true ]]; then
             echo "Preview binary reused | 1/1 hit (100%) | 0 compilations | no R2 requests" >> "$GITHUB_STEP_SUMMARY"
           else
+            echo "**Actions dependencies** | $DEPENDENCIES" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
             python3 scripts/packaging/r2_cache.py --summary
           fi
       - name: Save compiler access times

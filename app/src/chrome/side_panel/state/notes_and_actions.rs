@@ -352,6 +352,7 @@ pub enum SidePanelAction {
     SystemTagImage(ImageKey),
     SystemTagSubmit(ImageKey),
     SystemTagCancel,
+    SystemDockerAuthorize(uuid::Uuid, gpui_kit::Entity<gpui_kit::component::input::InputState>),
     SystemRefresh,
     SystemRetryFullRefresh(uuid::Uuid),
     SystemKillProcess(u32),

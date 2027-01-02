@@ -36,19 +36,18 @@ pub(super) enum ApprovalScrollTarget {
 pub(super) struct ApprovalScrollState {
     seen_pending_ids: HashSet<String>,
     pub(super) pending_target: Option<ApprovalScrollTarget>,
-    pub(super) waiting_layout: bool,
+    pub(super) last_offset: Option<gpui_kit::Pixels>,
 }
 
 impl ApprovalScrollState {
     pub(super) fn reset(&mut self) {
         self.seen_pending_ids.clear();
-        self.pending_target = None;
-        self.waiting_layout = false;
+        self.cancel();
     }
 
     pub(super) fn cancel(&mut self) {
         self.pending_target = None;
-        self.waiting_layout = false;
+        self.last_offset = None;
     }
 
     /// Detect newly-entered pending approvals across message tool calls and standalone
@@ -91,6 +90,11 @@ impl ApprovalScrollState {
         self.seen_pending_ids
             .retain(|id| live_set.contains(id.as_str()));
 
+        if let Some(target) = self.pending_target {
+            if !current.iter().any(|(_, t)| *t == target) {
+                self.cancel();
+            }
+        }
         let mut newly_entered: Option<ApprovalScrollTarget> = None;
         if let Some(id) = explicit_id {
             if let Some((_, target)) = current.iter().find(|(cid, _)| cid == &id) {
@@ -106,22 +110,10 @@ impl ApprovalScrollState {
         }
         if let Some(target) = newly_entered {
             self.pending_target = Some(target);
-            self.waiting_layout = true;
+            self.last_offset = None;
         }
         newly_entered
     }
-}
-
-/// Compute target Y scroll offset to align `item_bottom` with `viewport_bottom`
-/// (`scrollIntoView({ block: 'end' })`, `06b-039`).
-pub(super) fn compute_scroll_into_view_block_end(
-    viewport_bottom: f32,
-    item_bottom: f32,
-    max_offset: f32,
-    current_offset: f32,
-) -> f32 {
-    let delta = item_bottom - viewport_bottom;
-    (current_offset - delta).clamp(-max_offset.max(0.0), 0.0)
 }
 
 /// Collect IDs of assistant tool calls that are currently rendered as unresolved/pending
@@ -347,7 +339,7 @@ mod tests {
         // Entering pending triggers Bottom scroll target
         let first = state.observe_pending(&[], None, &HashMap::new(), &[], &mcp);
         assert_eq!(first, Some(ApprovalScrollTarget::Bottom));
-        assert!(state.waiting_layout);
+        assert_eq!(state.pending_target, first);
 
         // Subsequent render frame with the same pending ID does NOT re-trigger
         let second = state.observe_pending(&[], None, &HashMap::new(), &[], &mcp);
@@ -356,27 +348,9 @@ mod tests {
         // Once resolved and a new approval enters, triggers again
         let cleared = state.observe_pending(&[], None, &HashMap::new(), &[], &[]);
         assert_eq!(cleared, None);
+        assert_eq!(state.pending_target, None);
         let mcp2 = vec![("mcp_approval_2".to_owned(), req)];
         let third = state.observe_pending(&[], None, &HashMap::new(), &[], &mcp2);
         assert_eq!(third, Some(ApprovalScrollTarget::Bottom));
-    }
-
-    #[::core::prelude::v1::test]
-    fn compute_scroll_into_view_block_end_clamps_to_scroll_bounds() {
-        // Item bottom is 120px below viewport bottom -> scroll down by 120px
-        assert_eq!(
-            compute_scroll_into_view_block_end(500.0, 620.0, 400.0, -50.0),
-            -170.0
-        );
-        // Clamps to -max_offset when item is beyond max_offset
-        assert_eq!(
-            compute_scroll_into_view_block_end(500.0, 950.0, 300.0, -50.0),
-            -300.0
-        );
-        // Clamps to 0 when scrolling above top
-        assert_eq!(
-            compute_scroll_into_view_block_end(500.0, 300.0, 300.0, -50.0),
-            0.0
-        );
     }
 }

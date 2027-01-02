@@ -203,11 +203,10 @@ impl VaultRuntime {
     pub(super) fn update_host_marks(&mut self,id:&str,apply:impl FnOnce(&mut Host))->Result<(),DomainError>{
         if self.find_domain_host(id).is_none(){return Ok(());}
         let mut marks=None;
-        self.store.edit_snapshot(|latest|{
-            if let Some(host)=latest.payload.hosts.iter_mut().find(|h|h.id==id){
+        self.store.edit_hosts(|hosts|{
+            if let Some(host)=hosts.iter_mut().find(|h|h.id==id){
                 apply(host);marks=Some((host.pinned,host.last_connected_at,host.distro.clone(),host.sftp_follow_terminal_cwd));
             }
-            Ok(())
         })?;
         if let Some((pinned,last_connected,distro,follow))=marks{
             for snapshot in [&mut self.snapshot,&mut *self.last_saved.lock()]{
@@ -647,6 +646,11 @@ impl VaultRuntime {
 
     pub fn seed_completion_history(&mut self,host:String,commands:Vec<String>)->Result<(),DomainError>{
         if commands.is_empty() || self.snapshot.completion_history_cleared || self.snapshot.completion_seeded_hosts.contains(&host){return Ok(())}
+        if self.store.shares_desktop() {
+            let latest = self.store.seed_desktop_completions(host, commands)?;
+            self.apply_desktop_command_history(&latest);
+            return Ok(());
+        }
         let before=self.snapshot.completion_history.clone();let now=chrono::Utc::now().timestamp_millis();
         for command in commands.into_iter().rev(){netcatty_domain::completion_history::record(&mut self.snapshot.completion_history,&command,&host,std::env::consts::OS,now)}
         self.snapshot.completion_seeded_hosts.push(host);
@@ -655,6 +659,11 @@ impl VaultRuntime {
     }
 
     pub fn update_shell_history(&mut self, cleared:bool, update: impl FnOnce(&mut Vec<netcatty_domain::models::ShellHistoryEntry>, &mut Vec<netcatty_domain::completion_history::Entry>))->Result<(),DomainError>{
+        if self.store.shares_desktop() {
+            let latest = self.store.edit_desktop_commands(cleared, update)?;
+            self.apply_desktop_command_history(&latest);
+            return Ok(());
+        }
         let before=(self.snapshot.shell_history.clone(),self.snapshot.completion_history.clone());
         let was_cleared=self.snapshot.completion_history_cleared;
         self.snapshot.completion_history_cleared|=cleared;
@@ -664,6 +673,19 @@ impl VaultRuntime {
             if let Err(error)=self.save(){self.snapshot.completion_history_cleared=was_cleared;(self.snapshot.shell_history,self.snapshot.completion_history)=before;return Err(error)}
         }
         Ok(())
+    }
+
+    pub(crate) fn desktop_command_history_store(&self) -> Option<FileVaultStore> {
+        self.store.shares_desktop().then(|| self.store.clone())
+    }
+
+    pub(crate) fn apply_desktop_command_history(&mut self, latest: &VaultSnapshot) {
+        for snapshot in [&mut self.snapshot, self.last_saved.get_mut()] {
+            snapshot.shell_history.clone_from(&latest.shell_history);
+            snapshot.completion_history.clone_from(&latest.completion_history);
+            snapshot.completion_seeded_hosts.clone_from(&latest.completion_seeded_hosts);
+            snapshot.completion_history_cleared = latest.completion_history_cleared;
+        }
     }
 
     // Full replacements can rotate or remove a key while the current window

@@ -169,32 +169,17 @@ pub fn is_window_background_blur_active(requested: bool, window_opacity: f32) ->
     requested && window_opacity.is_finite() && window_opacity < 1.0
 }
 
-/// Compute GPUI `WindowBackgroundAppearance` for the current opacity and blur state.
-///
-/// Official Netcatty enables native `setVibrancy("hud")` on macOS only and hides the
-/// toggle on Linux/Windows. On this Linux experiment box we expose the toggle so Qi can
-/// review the Appearance UI and approximate the official renderer path (transparent
-/// window backing + content opacity) whenever `opacity < 1.0`, without claiming native
-/// macOS vibrancy or inventing an always-on Linux blur.
+/// Ordinary opacity is applied after the themed surface has been composed.
 pub fn window_background_appearance_for(
     requested_blur: bool,
     window_opacity: f32,
 ) -> WindowBackgroundAppearance {
     let opacity = clamp_window_opacity(window_opacity);
-    if opacity >= 1.0 {
-        return WindowBackgroundAppearance::Opaque;
+    if cfg!(target_os = "macos") && is_window_background_blur_active(requested_blur, opacity) {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Opaque
     }
-    if is_window_background_blur_active(requested_blur, opacity) {
-        #[cfg(target_os = "macos")]
-        {
-            return WindowBackgroundAppearance::Blurred;
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            return WindowBackgroundAppearance::Transparent;
-        }
-    }
-    WindowBackgroundAppearance::Transparent
 }
 
 /// Linux desktops without a settings portal can supply a GTK preference before the first window.
@@ -448,4 +433,3 @@ pub fn composite_opaque_over(dst: Hsla, src: Hsla, alpha: f32) -> Hsla {
     }
     .into()
 }
-

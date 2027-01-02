@@ -613,6 +613,8 @@ pub(super) fn render_remote_desktop_canvas<V: 'static>(
                 el.child(cursor::CursorLayer {
                     id: SharedString::from(format!("desktop-cursor-{session_id}")),
                     cursor,
+                    mode,
+                    viewport: view,
                 })
             })
         }),

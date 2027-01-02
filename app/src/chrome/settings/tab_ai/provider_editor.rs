@@ -5,7 +5,7 @@ pub(super) fn render_provider_config_form(
     provider: &ProviderConfig,
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
-) -> impl IntoElement {
+) -> (Div, Div) {
     let input_owner = window.window_handle().window_id();
     let messages = crate::chrome::i18n::Messages::current(cx);
     let entity_id = cx.entity_id();
@@ -192,7 +192,7 @@ pub(super) fn render_provider_config_form(
     });
 
     let Some((ed, live_rows, headers_valid, resolved_style)) = ed_snapshot else {
-        return div().into_any_element();
+        return (div(), div());
     };
 
     let effective_models_endpoint =
@@ -257,10 +257,6 @@ pub(super) fn render_provider_config_form(
 
     let mut form = div()
         .w_full()
-        .mt(px(12.0))
-        .pt(px(12.0))
-        .border_t_1()
-        .border_color(tokens.border.alpha(0.5))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -363,7 +359,7 @@ pub(super) fn render_provider_config_form(
                                                 transparent_black()
                                             })
                                             .cursor_pointer()
-                                            .hover(move |s| s.bg(tokens.muted.alpha(0.5)))
+                                            .hover(move |s| s.bg(tokens.list_item_hover_bg()))
                                             .flex()
                                             .flex_row()
                                             .items_center()

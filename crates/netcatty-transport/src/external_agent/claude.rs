@@ -1,22 +1,33 @@
-use super::{process::Process, ExternalAgentTurn};
+use super::{process::Process, ExternalAgentTurn, ExternalSteerRequest};
 use crate::types::{AiPermissionMode, AiStreamChunk};
 use async_channel::Sender;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(test)]
+mod steering_tests;
 mod config;
 pub use config::ClaudeOptions;
 
 const CANCELLED: &str = "external agent cancelled";
 const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+pub(super) fn spawn_configured(
+    command: &str, args: &mut Vec<String>, cwd: &Path, options: &ClaudeOptions,
+) -> Result<Process, String> {
+    if let Some(settings) = options.settings.as_ref() {
+        args.extend(["--settings".into(), settings.clone()]);
+    }
+    Process::spawn_with_env(command, args, cwd, &options.env)
+}
 
 pub(super) fn argv() -> Vec<String> {
     [
@@ -65,6 +76,14 @@ pub(crate) fn argv_for_request(request: &ClaudeRequest<'_>) -> Vec<String> {
         }
     }
     if let Some(model) = request.model.map(str::trim).filter(|s| !s.is_empty()) {
+        // Only the picker effort suffix belongs in --effort.
+        let model = match model.split_once('/') {
+            Some((id, effort @ ("low" | "medium" | "high" | "xhigh" | "max"))) if !id.is_empty() => {
+                args.extend(["--effort".into(), effort.to_owned()]);
+                id
+            }
+            _ => model,
+        };
         args.push("--model".into());
         args.push(model.to_owned());
     }
@@ -153,6 +172,27 @@ pub async fn run_configured_claude_turn(
     events: Option<&Sender<AiStreamChunk>>,
     on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> Result<ExternalAgentTurn, String> {
+    run_configured_turn(request, options, cancel, events, on_thread, false).await
+}
+
+pub async fn run_steerable_claude_turn(
+    request: ClaudeRequest<'_>,
+    options: &ClaudeOptions,
+    cancel: &CancellationToken,
+    events: &Sender<AiStreamChunk>,
+    on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<ExternalAgentTurn, String> {
+    run_configured_turn(request, options, cancel, Some(events), on_thread, true).await
+}
+
+async fn run_configured_turn(
+    request: ClaudeRequest<'_>,
+    options: &ClaudeOptions,
+    cancel: &CancellationToken,
+    events: Option<&Sender<AiStreamChunk>>,
+    on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+    steering: bool,
+) -> Result<ExternalAgentTurn, String> {
     if cancel.is_cancelled() || events.is_some_and(Sender::is_closed) {
         return Err(CANCELLED.into());
     }
@@ -166,31 +206,18 @@ pub async fn run_configured_claude_turn(
         return Err("invalid Claude resume session ID".into());
     }
     let mut args = argv_for_request(&request);
-    if let Some(settings) = options.settings.as_ref() {
-        args.push("--settings".into());
-        args.push(settings.clone());
-    }
-    let mut child = Process::spawn_with_env(request.command, &args, &cwd, &options.env)?;
+    let mut child = spawn_configured(request.command, &mut args, &cwd, &options)?;
     let mut client = Client {
         input: child.0.stdin.take().ok_or("Claude stdin unavailable")?,
         output: BufReader::new(child.0.stdout.take().ok_or("Claude stdout unavailable")?),
+        partial: Vec::new(),
         remaining: 32 * 1024 * 1024,
         permission_mode: request.permission_mode,
         events,
         cancel,
         emitted_tool_calls: HashSet::new(),
     };
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(CANCELLED.to_owned()),
-        _ = async {
-            match events {
-                Some(tx) => tx.closed().await,
-                None => std::future::pending().await,
-            }
-        } => Err(CANCELLED.to_owned()),
-        result = client.prompt(&request, on_thread) => result,
-    };
+    let result = client.run(&request, on_thread, steering).await;
     drop(client);
     child
         .stop(result.as_ref().is_err_and(|e| e == CANCELLED))
@@ -201,9 +228,10 @@ pub async fn run_configured_claude_turn(
     result
 }
 
-struct Client<'a> {
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+struct Client<'a, I, O> {
+    input: I,
+    output: BufReader<O>,
+    partial: Vec<u8>,
     remaining: usize,
     permission_mode: AiPermissionMode,
     events: Option<&'a Sender<AiStreamChunk>>,
@@ -211,7 +239,33 @@ struct Client<'a> {
     emitted_tool_calls: HashSet<String>,
 }
 
-impl Client<'_> {
+struct PendingSteer {
+    id: String,
+    request: ExternalSteerRequest,
+}
+
+impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<'_, I, O> {
+    async fn run(
+        &mut self,
+        request: &ClaudeRequest<'_>,
+        on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+        steering: bool,
+    ) -> Result<ExternalAgentTurn, String> {
+        let cancel = self.cancel;
+        let events = self.events;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(CANCELLED.into()),
+            _ = async {
+                match events {
+                    Some(tx) => tx.closed().await,
+                    None => std::future::pending().await,
+                }
+            } => Err(CANCELLED.into()),
+            result = self.prompt(request, on_thread, steering) => result,
+        }
+    }
+
     async fn write(&mut self, frame: Value) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
         if bytes.len() > LINE_LIMIT {
@@ -231,105 +285,142 @@ impl Client<'_> {
         Ok(())
     }
 
+    async fn send_steer(
+        &mut self,
+        session: &str,
+        request: ExternalSteerRequest,
+    ) -> Result<Option<PendingSteer>, String> {
+        let Ok(text) = crate::ai_model_privacy::external::protect_answer(json!(request.text)).await else {
+            let _ = request.accepted.try_send(false);
+            return Ok(None);
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        self.write(json!({
+            "type": "user", "uuid": id, "session_id": session, "parent_tool_use_id": null,
+            "priority": "next", "origin": {"kind": "human"}, "client_composed": true,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}
+        })).await?;
+        Ok(Some(PendingSteer { id, request }))
+    }
+
+    async fn read_envelope(&mut self) -> Result<Value, String> {
+        let limit = (LINE_LIMIT + 1).saturating_sub(self.partial.len());
+        (&mut self.output)
+            .take(limit as u64)
+            .read_until(b'\n', &mut self.partial)
+            .await
+            .map_err(|e| e.to_string())?;
+        let n = self.partial.len();
+        if n == 0 {
+            return Err("Claude stream ended before result".into());
+        }
+        if n > LINE_LIMIT || n > self.remaining {
+            return Err("Claude response too large".into());
+        }
+        self.remaining -= n;
+        let frame = serde_json::from_slice(&self.partial).map_err(|_| "invalid Claude JSON")?;
+        self.partial.clear();
+        Ok(frame)
+    }
+
     async fn read(&mut self) -> Result<Value, String> {
         loop {
-            let mut line = Vec::new();
-            let n = (&mut self.output)
-                .take((LINE_LIMIT + 1) as u64)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("Claude stream ended before result".into());
-            }
-            if n > LINE_LIMIT || n > self.remaining {
-                return Err("Claude response too large".into());
-            }
-            self.remaining -= n;
-            let frame: Value = serde_json::from_slice(&line).map_err(|_| "invalid Claude JSON")?;
-            if frame["type"] != "control_request" {
+            let frame = self.read_envelope().await?;
+            if !self.handle_control(&frame).await? {
                 return Ok(frame);
             }
-            let id = frame["request_id"]
+        }
+    }
+
+    async fn handle_control(&mut self, frame: &Value) -> Result<bool, String> {
+        // A CLI redraw can precede even the initialize response. It carries no turn data.
+        if frame["type"] == "system" && frame["subtype"] == "ui_invalidate" {
+            return Ok(true);
+        }
+        if frame["type"] != "control_request" {
+            return Ok(false);
+        }
+        let id = frame["request_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing Claude control request id")?;
+        let request = &frame["request"];
+        let subtype = request["subtype"]
+            .as_str()
+            .ok_or("missing Claude control subtype")?;
+        let response = if subtype == "can_use_tool" {
+            let tool_name = request["tool_name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or("missing Claude control request id")?;
-            let request = &frame["request"];
-            let subtype = request["subtype"]
-                .as_str()
-                .ok_or("missing Claude control subtype")?;
-            let response = if subtype == "can_use_tool" {
-                let tool_name = request["tool_name"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("tool");
-                let tool_use_id = request["tool_use_id"].as_str();
-                let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
-                let approved = match self.permission_mode {
-                    AiPermissionMode::Auto => true,
-                    AiPermissionMode::Observer => false,
-                    AiPermissionMode::Confirm => {
-                        if let Some(tx) = self.events {
-                            let tool_call_id = tool_use_id
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("claude-approval-{id}"));
-                            let (resp_tx, resp_rx) = async_channel::bounded::<bool>(1);
-                            let _ = tx
-                                .send(AiStreamChunk::ToolApprovalRequired {
-                                    tool_call_id,
-                                    tool_name: tool_name.to_owned(),
-                                    arguments_json: input.to_string(),
-                                    respond: resp_tx,
-                                })
-                                .await;
-                            tokio::select! {
-                                biased;
-                                _ = self.cancel.cancelled() => false,
-                                res = resp_rx.recv() => res.unwrap_or(false),
-                            }
-                        } else {
-                            false
+                .unwrap_or("tool");
+            let tool_use_id = request["tool_use_id"].as_str();
+            let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+            let approved = match self.permission_mode {
+                AiPermissionMode::Auto => true,
+                AiPermissionMode::Observer => false,
+                AiPermissionMode::Confirm => {
+                    if let Some(tx) = self.events {
+                        let tool_call_id = tool_use_id
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("claude-approval-{id}"));
+                        let (resp_tx, resp_rx) = async_channel::bounded::<bool>(1);
+                        let _ = tx
+                            .send(AiStreamChunk::ToolApprovalRequired {
+                                tool_call_id,
+                                tool_name: tool_name.to_owned(),
+                                arguments_json: input.to_string(),
+                                respond: resp_tx,
+                            })
+                            .await;
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => false,
+                            res = resp_rx.recv() => res.unwrap_or(false),
                         }
+                    } else {
+                        false
                     }
-                };
-                if approved {
-                    json!({
-                        "subtype": "success",
-                        "request_id": id,
-                        "response": {
-                            "behavior": "allow",
-                            "updatedInput": input,
-                            "toolUseID": tool_use_id
-                        }
-                    })
-                } else {
-                    json!({
-                        "subtype": "success",
-                        "request_id": id,
-                        "response": {
-                            "behavior": "deny",
-                            "message": "Tool execution denied",
-                            "toolUseID": tool_use_id
-                        }
-                    })
                 }
+            };
+            if approved {
+                json!({
+                    "subtype": "success",
+                    "request_id": id,
+                    "response": {
+                        "behavior": "allow",
+                        "updatedInput": input,
+                        "toolUseID": tool_use_id
+                    }
+                })
             } else {
                 json!({
-                    "subtype": "error",
+                    "subtype": "success",
                     "request_id": id,
-                    "error": format!("Unsupported control request subtype: {subtype}")
+                    "response": {
+                        "behavior": "deny",
+                        "message": "Tool execution denied",
+                        "toolUseID": tool_use_id
+                    }
                 })
-            };
-            self.write(json!({"type":"control_response","response":response}))
-                .await?;
-        }
+            }
+        } else {
+            json!({
+                "subtype": "error",
+                "request_id": id,
+                "error": format!("Unsupported control request subtype: {subtype}")
+            })
+        };
+        self.write(json!({"type":"control_response","response":response}))
+            .await?;
+        Ok(true)
     }
 
     async fn prompt(
         &mut self,
         request: &ClaudeRequest<'_>,
         on_thread: Option<&(dyn Fn(&str) + Send + Sync)>,
+        steerable: bool,
     ) -> Result<ExternalAgentTurn, String> {
         let id = uuid::Uuid::new_v4().to_string();
         crate::ai_model_privacy::external::check_handoff().await?;
@@ -357,22 +448,59 @@ impl Client<'_> {
             return Err("Claude initialization failed".into());
         }
         crate::ai_model_privacy::external::check_handoff().await?;
-        self.write(json!({
+        let mut initial = steerable.then(|| uuid::Uuid::new_v4().to_string());
+        let mut message = json!({
             "type": "user",
             "session_id": request.resume_session_id.unwrap_or(""),
             "parent_tool_use_id": null,
             "message": { "role": "user", "content": [{ "type": "text", "text": request.prompt }] }
-        }))
-        .await?;
+        });
+        if let Some(id) = &initial {
+            message["uuid"] = json!(id);
+        }
+        self.write(message).await?;
         let mut session = None;
+        let mut steering: Option<mpsc::Receiver<ExternalSteerRequest>> = None;
+        let mut pending: Option<PendingSteer> = None;
+        let mut waiting_for_reply = false;
+        let mut reply_open = false;
+        let mut held_reply = VecDeque::new();
+        let mut replay = VecDeque::new();
+        let mut reply_text_start = 0;
         let mut turn = ExternalAgentTurn {
             text: String::new(),
             raw: vec![],
         };
         loop {
-            let frame = timeout(Duration::from_secs(120), self.read())
-                .await
-                .map_err(|_| "Claude stream timed out")??;
+            let frame = if let Some(frame) = replay.pop_front() { frame } else { tokio::select! {
+                biased;
+                frame = timeout(Duration::from_secs(120), self.read_envelope()) => {
+                    frame.map_err(|_| "Claude stream timed out")??
+                }
+                request = async { steering.as_mut().unwrap().recv().await },
+                    if pending.is_none() && steering.is_some() => {
+                    if let Some(request) = request {
+                        pending = self.send_steer(session.as_deref().unwrap(), request).await?;
+                    } else {
+                        steering = None;
+                    }
+                    continue;
+                }
+            }};
+            // An approval cannot wait for result attribution. Give it the next reply's
+            // card now, but do not acknowledge the draft or replay the control request.
+            if waiting_for_reply && !reply_open && self.permission_mode == AiPermissionMode::Confirm
+                && frame["type"] == "control_request" && frame["request"]["subtype"] == "can_use_tool"
+            {
+                self.emit(AiStreamChunk::NativeReplyStarted).await?;
+                reply_open = true;
+            }
+            // A tool approval must finish once read, including its response write.
+            if timeout(Duration::from_secs(120), self.handle_control(&frame))
+                .await.map_err(|_| "Claude stream timed out")??
+            {
+                continue;
+            }
             let kind = frame["type"].as_str().ok_or("missing Claude event type")?;
             let sid = frame["session_id"]
                 .as_str()
@@ -382,6 +510,12 @@ impl Client<'_> {
                 if current != sid {
                     continue;
                 }
+            } else if kind == "command_lifecycle"
+                && matches!(frame["state"].as_str(), Some("queued" | "started"))
+                && initial.as_deref().is_some_and(|id| frame["command_uuid"] == id)
+            {
+                // Claude can report the UUID-tagged prompt before init. Only init binds the session.
+                continue;
             } else if kind == "system" && frame["subtype"] == "init" {
                 session = Some(sid.to_owned());
                 if let Some(publish) = on_thread {
@@ -389,6 +523,58 @@ impl Client<'_> {
                 }
             } else {
                 return Err("missing Claude system init".into());
+            }
+            let is_reply = matches!(kind, "stream_event" | "assistant") && frame["error"].is_null();
+            let answered = kind == "result"
+                && frame["subtype"] == "success"
+                && frame["is_error"] == false
+                && frame["num_turns"].as_u64() != Some(0);
+            if is_reply && initial.as_deref().is_some_and(|id| answers(&frame, id)) {
+                let (tx, rx) = mpsc::channel(1);
+                self.emit(AiStreamChunk::NativeSteerReady(tx)).await?;
+                steering = Some(rx);
+                initial = None;
+            }
+            let matches_steer = pending.as_ref().is_some_and(|item| answers(&frame, &item.id));
+            let attributed_result = waiting_for_reply && kind == "result" && matches_steer;
+            if attributed_result && !held_reply.iter().any(has_reply_content) {
+                let _ = pending.take().unwrap().request.accepted.try_send(false);
+                if frame["subtype"] != "success" || frame["is_error"] != false {
+                    return Err("Claude turn failed".into());
+                }
+                return Ok(turn);
+            }
+            // Attribution confirms consumption, not success. Replay executed work
+            // before the normal result handler propagates a failure.
+            if (is_reply || answered || attributed_result) && matches_steer {
+                let item = pending.take().unwrap();
+                if waiting_for_reply && !reply_open {
+                    self.emit(AiStreamChunk::NativeReplyStarted).await?;
+                }
+                self.emit(AiStreamChunk::NativeSteerAccepted {
+                    text: item.request.text,
+                    delivery: item.request.accepted,
+                }).await?;
+                if waiting_for_reply {
+                    self.emitted_tool_calls.clear();
+                    reply_text_start = turn.text.len();
+                    waiting_for_reply = false;
+                    held_reply.push_back(frame);
+                    replay = std::mem::take(&mut held_reply);
+                    continue;
+                }
+            } else if kind == "result" && matches_steer {
+                let _ = pending.take().unwrap().request.accepted.try_send(false);
+            }
+            if waiting_for_reply {
+                // Keep this response off screen until Claude attributes it to our input.
+                // Earlier CLIs may attach the UUID only to the result.
+                if kind == "result" {
+                    held_reply.clear();
+                } else if matches!(kind, "stream_event" | "assistant" | "user") {
+                    held_reply.push_back(frame);
+                }
+                continue;
             }
             match kind {
                 "error" | "control_response" => {
@@ -529,7 +715,7 @@ impl Client<'_> {
                     if frame["subtype"] != "success" || frame["is_error"] != false {
                         return Err("Claude turn failed".into());
                     }
-                    if turn.text.is_empty() && self.emitted_tool_calls.is_empty() {
+                    if turn.text.len() == reply_text_start && self.emitted_tool_calls.is_empty() {
                         return Err("Claude returned an empty response".into());
                     }
                     // The final result covers all tool steps. Do not add partial
@@ -555,6 +741,13 @@ impl Client<'_> {
                         }).await?;
                     }
                     turn.raw.push(frame);
+                    if pending.is_some() {
+                        // The first result can win the race with a native follow-up.
+                        // Keep reading this same session until its UUID is answered.
+                        waiting_for_reply = true;
+                        reply_open = false;
+                        continue;
+                    }
                     return Ok(turn);
                 }
                 "system" if frame["subtype"] == "init" => {}
@@ -563,4 +756,20 @@ impl Client<'_> {
             turn.raw.push(frame);
         }
     }
+}
+
+fn answers(frame: &Value, id: &str) -> bool {
+    frame["user_message_uuid"] == id
+        || frame["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|item| item == id))
+}
+
+fn has_reply_content(frame: &Value) -> bool {
+    let event = &frame["event"];
+    if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta" {
+        return event["delta"]["text"].as_str().is_some_and(|text| !text.is_empty());
+    }
+    event["content_block"]["type"] == "tool_use"
+        || frame["message"]["content"].as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| matches!(block["type"].as_str(), Some("tool_use" | "tool_result")))
+        })
 }

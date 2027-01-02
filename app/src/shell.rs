@@ -17,6 +17,8 @@ pub(crate) mod chat_manager;
 mod command_history;
 mod browser_bookmarks;
 mod host_browser;
+#[cfg(target_os = "linux")]
+pub(crate) use host_browser::viewport as browser_viewport;
 mod script_dialog;
 mod recording_save;
 mod log_appearance;
@@ -234,7 +236,7 @@ use netcatty_terminal::{
     SplitDirection as TermSplitDirection, TerminalToolbarItem,
     TerminalViewCallbacks,
 };
-use netcatty_transport::host_browser::{HostBrowserTunnel, NativeHostBrowser};
+use netcatty_transport::host_browser::HostBrowserTunnel;
 use netcatty_transport::script_runner::{
     ScriptHostMetadata, ScriptLanguage, ScriptRecorder, ScriptRunHandle, ScriptRunRequest,
     ScriptRunStatus as TransportScriptRunStatus, ScriptRunner, ScriptTriggerEngine,

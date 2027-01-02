@@ -89,12 +89,12 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
                 "the last reply is far outside the viewport"
             );
             let viewport = ui.debug_bounds("ai-messages-scroll").unwrap();
-            let mut visible = 0;
+            let mut first_reply = None;
             macro_rules! check_replies {
                 ($($i:literal),*) => {
                     $(if let Some(row) = ui.debug_bounds(concat!("ai-message-row-", stringify!($i))) {
                         if row.bottom() > viewport.top() && row.top() < viewport.bottom() {
-                            visible += 1;
+                            first_reply.get_or_insert((concat!("ai-message-row-", stringify!($i)), row.top()));
                             assert!(ui.debug_bounds(concat!("sp-ai-reply-", stringify!($i))).is_some(),
                                 "missing visible reply {}", $i);
                         }
@@ -105,7 +105,19 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
                 111, 113, 115, 117, 119, 121, 123, 125, 127, 129, 131, 133, 135, 137, 139, 141,
                 143, 145, 147, 149, 151, 153, 155, 157, 159
             );
-            assert!(visible > 0);
+            let (reply, top) = first_reply.expect("a reply in the viewport");
+            for dx in [100., -100.] {
+                let edge = ui.debug_bounds("shell-side-panel-resize-right").unwrap().center();
+                crate::shell::ui_test_support::drag_points(&mut ui, edge, edge + point(px(dx), px(0.)));
+                ui.update(|w, cx| w.render_frame(cx));
+                assert!((ui.debug_bounds(reply).unwrap().top() - top).abs() < px(2.));
+                let height = position(&mut ui).2;
+                if dx > 0. {
+                    assert!(height > limit + px(100.), "offscreen replies did not rewrap");
+                } else {
+                    assert!((height - limit).abs() < px(2.));
+                }
+            }
         }
     }
     samples.sort_unstable();
@@ -117,6 +129,83 @@ fn transcript_long_scroll_keeps_the_same_extent_and_returns_to_the_last_reply() 
     );
     assert!((position(&mut ui).0 + limit).abs() < px(2.));
     assert!(ui.debug_bounds("sp-ai-reply-159").is_some());
+    click(&mut ui, "ai-jump-toggle");
+    click(&mut ui, "ai-jump-option-1");
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let top = ui.debug_bounds("ai-message-row-2")?.top();
+        ((top - ui.debug_bounds("ai-messages-scroll")?.top()).abs() < px(12.)).then_some(())
+    });
+    let decision = ui.update(|w, cx| {
+        let state = shell.read(cx).side_panel_state.ai.clone();
+        crate::chrome::side_panel::ai_chat::pending_terminal_review(
+            &state, w, cx, "scroll-review", "terminal_execute",
+            &json!({"sessionId":"scroll-tab","command":"printf QA5222"}),
+        )
+    });
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let viewport = ui.debug_bounds("ai-messages-scroll")?;
+        let row = ui.debug_bounds("ai-message-row-161")?;
+        let action = ui.debug_bounds("sp-ai-tc-161-0-approve-once")?;
+        (row.top() >= viewport.top() && row.bottom() <= viewport.bottom() + px(1.)
+            && action.bottom() <= row.bottom()).then_some(())
+    });
+    ui.simulate_event(ScrollEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.), px(360.))),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+        source: ScrollSource::Pointer,
+    });
+    ui.run_until_parked();
+    ui.cx.background_executor.advance_clock(Duration::from_millis(500));
+    ui.update(|w, cx| w.render_frame(cx));
+    let (offset, _, limit) = position(&mut ui);
+    assert!(offset + limit > px(300.), "pending review reclaimed scrolling");
+    assert!(decision.is_empty());
+    click(&mut ui, "ai-scroll-bottom");
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let (offset, _, limit) = position(ui);
+        ((offset + limit).abs() < px(2.)).then_some(())
+    });
+    click(&mut ui, "sp-ai-tc-161-0-reject");
+    assert!(!decision.try_recv().unwrap());
+
+    // Standalone Codex approvals are direct scroll children, outside the message rows.
+    click(&mut ui, "ai-input-body");
+    let focus = ui.update(|w, cx| w.focused(cx).unwrap());
+    let decision = ui.update(|w, cx| {
+        let state = shell.read(cx).side_panel_state.ai.clone();
+        crate::chrome::side_panel::ai_chat::pending_terminal_review(
+            &state, w, cx, "codex-approval-scroll", "codex.command",
+            &json!({"command":"printf QA", "cwd":"/work", "reason":"Review this change",
+                    "details": vec!["long invocation"; 40]}),
+        )
+    });
+    // The collapsed first frame can show the buttons before the details push them out.
+    await_window(&mut ui, |ui| ui.debug_bounds("sp-ai-codex-standalone-0-reject"));
+    ui.cx.background_executor.advance_clock(Duration::from_millis(500));
+    await_window(&mut ui, |ui| {
+        ui.cx.background_executor.advance_clock(Duration::from_millis(32));
+        let viewport = ui.debug_bounds("ai-messages-scroll")?;
+        for button in [
+            "sp-ai-codex-standalone-0-reject",
+            "sp-ai-codex-standalone-0-approve-once",
+            "sp-ai-codex-standalone-0-always-allow",
+        ] {
+            let action = ui.debug_bounds(button)?;
+            if action.top() < viewport.top() || action.bottom() > viewport.bottom() {
+                return None;
+            }
+        }
+        Some(())
+    });
+    assert!(ui.update(|w, _| focus.is_focused(w)));
+    assert!(decision.is_empty());
+    click(&mut ui, "sp-ai-codex-standalone-0-reject");
+    assert!(!decision.try_recv().unwrap());
     app.quit();
 }
 

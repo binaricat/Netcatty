@@ -54,6 +54,84 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn scp_list_and_stat_agree_without_stat() {
+        let home = tempfile::tempdir().unwrap();
+        let files = [("test.sh", 293), ("empty", 0), ("-my ' * [file]?.sh", 137)];
+        for (name, size) in files {
+            std::fs::write(home.path().join(name), vec![b'x'; size]).unwrap();
+        }
+        for prefix in [
+            "",
+            r#"ls() { [ "$1" != -ldn ] && command ls "$@"; }"#,
+            r#"awk() { return 127; }
+ls() {
+    if [ "$1" = -ld ]; then echo '-rw-r--r-- 1 Some User staff 42 Jan 1 00:00 file'
+    else command ls "$@"; fi
+}"#,
+        ] {
+            let run = |cmd: String| {
+                let output = std::process::Command::new("/bin/sh")
+                    .current_dir(home.path())
+                    .arg("-c")
+                    .arg(format!("stat() {{ return 127; }}\n{prefix}\n{cmd}"))
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            let listing = run(build_list_command(".", "utf-8").unwrap());
+            let records = parse_list_records(&listing, "utf-8");
+            assert_eq!(records.len(), files.len());
+            for (name, size) in files {
+                let entry = records.iter().find(|r| r.name == name).unwrap();
+                assert_eq!(entry.size, size as u64, "{name}: {prefix}");
+                let stat = run(build_stat_command(name, "utf-8").unwrap());
+                let record = parse_stat_record(&stat, "", Some(0)).unwrap();
+                assert_eq!(record.size, Some(size as u64), "{name}: {prefix}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scp_size_fallback_rejects_non_numeric_ls_size() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("device"), b"").unwrap();
+        let prefix = r#"stat() { return 127; }
+ls() { printf 'crw-rw-rw- 1 root root 1, 3 Jan 1 00:00 device\n'; }"#;
+        for (cmd, expected_size) in [
+            (build_list_command(".", "utf-8").unwrap(), "0"),
+            (build_stat_command("device", "utf-8").unwrap(), "?"),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .current_dir(home.path())
+                .arg("-c")
+                .arg(format!("{prefix}\n{cmd}"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(stdout.split('|').nth(2), Some(expected_size));
+            if expected_size == "0" {
+                let records = parse_list_records(&stdout, "utf-8");
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].name, "device");
+                assert_eq!(records[0].size, 0);
+            } else {
+                let record = parse_stat_record(
+                    &stdout,
+                    &String::from_utf8_lossy(&output.stderr),
+                    output.status.code(),
+                )
+                .unwrap();
+                assert_eq!(record.size, None);
+                assert!(record.path.ends_with("/device"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scp_chmod_changes_only_the_quoted_target() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();

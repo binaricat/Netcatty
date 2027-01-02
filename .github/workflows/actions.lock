@@ -16,9 +16,6 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/grokbot-issue-relay.yml': []
-    '.github/workflows/issue-format.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'actions/github-script@v9.0.0'
     '.github/workflows/nix-package.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
@@ -28,9 +25,6 @@ workflows:
         - 'getplumber/plumber@v0.7.40'
     '.github/workflows/sccache-cleanup.yml':
         - 'actions/checkout@v7.0.1'
-    '.github/workflows/spam-comments.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'actions/github-script@v9.0.0'
     '.github/workflows/star-history.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/test.yml':
@@ -54,11 +48,6 @@ dependencies:
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
         owner_id: 44036562
         repo_id: 192626254
-    'actions/github-script@v9.0.0':
-        ref: 'v9.0.0'
-        commit: 'sha1-3a2844b7e9c422d3c10d287c895573f7108da1b3'
-        owner_id: 44036562
-        repo_id: 205262760
     'actions/setup-node@v7.2.0':
         ref: 'v7.2.0'
         commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'

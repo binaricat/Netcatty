@@ -7,6 +7,8 @@ impl Render for Fixture {
         div().relative().size_full().bg(rgb(0)).child(CursorLayer {
             id: "test-vnc-cursor".into(),
             cursor: self.0.clone(),
+            mode: ScalingMode::Stretch,
+            viewport: MonitorVirtualRect { left: 0, top: 0, width: 256, height: 128 },
         })
     }
 }
@@ -58,12 +60,12 @@ fn vnc_cursor_hotspot_paints_at_the_local_pointer() {
         let image = app.capture_screenshot(handle).unwrap();
         let scale = image.width() / 128;
         let pixel = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0;
-        assert!(pixel(41 + offset, 45)[0] > 200, "inside cursor");
-        assert!(pixel(39 + offset, 45)[0] < 30, "left of cursor");
-        assert!(pixel(41 + offset, 43)[0] < 30, "above cursor");
-        assert!(pixel(56 + offset, 50)[0] < 30, "right of cursor");
+        assert!(pixel(45 + offset, 45)[0] > 200, "inside cursor");
+        assert!(pixel(43 + offset, 45)[0] < 30, "left of cursor");
+        assert!(pixel(45 + offset, 43)[0] < 30, "above cursor");
+        assert!(pixel(52 + offset, 50)[0] < 30, "right of cursor");
         if offset > 0 {
-            assert!(pixel(41, 45)[0] < 30, "old cursor must disappear");
+            assert!(pixel(45, 45)[0] < 30, "old cursor must disappear");
         }
     }
 }

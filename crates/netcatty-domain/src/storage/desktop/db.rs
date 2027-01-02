@@ -42,7 +42,7 @@ impl db_key::Key for Key {
     }
 }
 const META: &[u8] = b"META:app://netcatty";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 const KEY_REQUEST: &[u8] = b"NETCATTY:pending-safe-storage-key";
 const PREFIX: &[u8] = b"_app://netcatty\0";
 fn key(name: &str) -> Key {
@@ -159,18 +159,23 @@ impl Startup<'_> {
     }
 }
 
-pub(super) struct Db(Database<Key>, same_file::Handle, Mutex<SystemTime>);
+pub(super) struct Db {
+    database: Database<Key>,
+    directory: same_file::Handle,
+    settings_modified: Mutex<SystemTime>,
+    commit_lock: Mutex<()>,
+}
 impl Db {
-    pub(super) fn settings_modified(&self) -> SystemTime { *self.2.lock().unwrap() }
+    pub(super) fn settings_modified(&self) -> SystemTime { *self.settings_modified.lock().unwrap() }
     pub(super) fn same_directory(&self, root: &Path) -> Result<bool, DomainError> {
         let path = root.join("Local Storage/leveldb");
-        Ok(path.join("CURRENT").is_file() && self.1 == same_file::Handle::from_path(path).map_err(|_| invalid())?)
+        Ok(path.join("CURRENT").is_file() && self.directory == same_file::Handle::from_path(path).map_err(|_| invalid())?)
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, DomainError> {
-        #[cfg(all(target_os = "linux", not(test)))]
+        #[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
         let request_key = crate::profile_directory::profile_directory().as_deref() == Some(root);
-        #[cfg(any(not(target_os = "linux"), test))]
+        #[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
         let request_key = false;
         Self::open_profile(root, request_key)
     }
@@ -191,30 +196,39 @@ impl Db {
         options.error_if_exists = fresh;
         options.paranoid_checks = true;
         let directory = same_file::Handle::from_path(&path).map_err(|_| invalid())?;
-        let db = Self(Database::open(&path, options).map_err(|_| {
-            DomainError::Storage(
-                "Close the other Netcatty window and check the original profile.".into(),
-            )
-        })?, directory, Mutex::new(SystemTime::now()));
+        let db = Self {
+            database: Database::open(&path, options).map_err(|_| {
+                DomainError::Storage(
+                    "Close the other Netcatty window and check the original profile.".into(),
+                )
+            })?,
+            directory,
+            settings_modified: Mutex::new(SystemTime::now()),
+            commit_lock: Mutex::new(()),
+        };
         if fresh {
             let mut batch = Writebatch::new();
             batch.put(Key(b"VERSION".to_vec()), b"1");
             batch.put(Key(META.to_vec()), &[8, 1, 16, 0]);
             // Only the exclusive creator can request a first key. Keep the request
             // outside Chromium's origin so no preference or export can grant it.
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(any(target_os = "linux", target_os = "macos", test))]
             if _request_key && !root.join("Local State").try_exists().unwrap_or(true) {
                 batch.put(Key(KEY_REQUEST.to_vec()), b"pending");
             }
             let mut options = WriteOptions::new();
             options.sync = true;
-            db.0.write(options, &batch).map_err(|_| invalid())?;
+            db.database.write(options, &batch).map_err(|_| invalid())?;
         }
         Ok(db)
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    pub(super) fn key_request_pending(&self) -> Result<bool, DomainError> {
+        Ok(self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() == Some(b"pending"))
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(super) fn finish_key_request(&self, root: &Path, provision: impl FnOnce() -> Result<(), DomainError>) -> Result<(), DomainError> {
-        if self.raw(Key(KEY_REQUEST.to_vec()))?.as_deref() != Some(b"pending") {
+        if !self.key_request_pending()? {
             return Ok(());
         }
         // Electron may have taken ownership since the last unsuccessful attempt.
@@ -223,17 +237,17 @@ impl Db {
         }
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
+        self.database.delete(options, Key(KEY_REQUEST.to_vec())).map_err(|_| invalid())
     }
     pub(super) fn startup(&self) -> Result<Startup<'_>, DomainError> {
-        let reader = Startup(self.0.iter(read_options()));
+        let reader = Startup(self.database.iter(read_options()));
         if !reader.lookup(Key(b"VERSION".to_vec()))? || reader.0.value() != b"1" {
             return Err(invalid());
         }
         Ok(reader)
     }
     fn raw(&self, k: Key) -> Result<Option<Vec<u8>>, DomainError> {
-        self.0.get(read_options(), k).map_err(|_| invalid())
+        self.database.get(read_options(), k).map_err(|_| invalid())
     }
     pub(super) fn read_optional(&self, name: &str, malformed: impl FnOnce() -> Option<String>) -> Result<Option<String>, DomainError> {
         let Some(bytes) = self.raw(key(name))? else { return Ok(None) };
@@ -244,7 +258,7 @@ impl Db {
     }
     pub(super) fn commit(&self, updates: &[(&str, Option<String>)]) -> Result<(), DomainError> {
         // A batch alone does not serialize the read-modify-write of the origin byte count.
-        let mut modified = self.2.lock().map_err(|_| invalid())?;
+        let _commit = self.commit_lock.lock().map_err(|_| invalid())?;
         let mut batch = Writebatch::new();
         let mut delta = 0i64;
         let mut changed = false;
@@ -278,19 +292,128 @@ impl Db {
         batch.put(Key(META.to_vec()), &metadata(&meta, delta)?);
         let mut options = WriteOptions::new();
         options.sync = true;
-        self.0.write(options, &batch).map_err(|_| invalid())?;
+        self.database.write(options, &batch).map_err(|_| invalid())?;
         // This handle excludes Electron writers. Notify other GPUI windows only
         // after the settings batch or provider change is durable.
-        if updates.iter().any(|(key,_)| *key=="netcatty_settings_revision_v1" || key.starts_with("netcatty_provider_") || *key=="netcatty_convergent_sync_config_v2") {
-            *modified = SystemTime::now();
+        if updates.iter().any(|(key, _)| {
+            *key == "netcatty_settings_revision_v1"
+                || key.starts_with("netcatty_provider_")
+                || *key == "netcatty_convergent_sync_config_v2"
+                || electron::AI.iter().any(|(name, _)| name == key)
+        }) {
+            *self.settings_modified.lock().map_err(|_| invalid())? = SystemTime::now();
         }
         Ok(())
     }
 }
 
 #[cfg(test)]
+pub(super) fn fixture_temp_dir() -> std::path::PathBuf {
+    // LevelDB appends forward slashes, invalid with Windows verbatim paths.
+    let root = std::env::temp_dir();
+    #[cfg(not(windows))]
+    let root = root.canonicalize().unwrap();
+    root
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_profile_returns_storage_error_and_reopens_after_release() {
+        let root = fixture_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        install_fixture(&root, &[("hosts", "original")]);
+        let db = Db::open(&root).unwrap();
+        assert!(matches!(Db::open(&root), Err(DomainError::Storage(_))));
+        drop(db);
+        {
+            let db = Db::open(&root).unwrap();
+            assert_eq!(db.startup().unwrap().read("hosts").unwrap().as_deref(), Some("original"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires dbus-run-session and gnome-keyring-daemon"]
+    fn linux_refresh_leaves_first_key_for_the_first_write() {
+        const CHILD: &str = "NETCATTY_TEST_FRESH_KEYRING";
+        if std::env::var_os(CHILD).is_none() {
+            let home = std::env::temp_dir().canonicalize().unwrap().join(Uuid::new_v4().to_string());
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+            let status = std::process::Command::new("dbus-run-session")
+                .args(["--", "sh", "-ec", r#"
+                    umask 077
+                    printf fixture | gnome-keyring-daemon --unlock --components=secrets
+                    gnome-keyring-daemon --start --components=secrets
+                    exec "$1" linux_refresh_leaves_first_key --ignored
+                "#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .current_dir(&home).env_clear().env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home).env("XDG_RUNTIME_DIR", &home).env(CHILD, "1")
+                .status().unwrap();
+            fs::remove_dir_all(home).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = std::env::current_dir().unwrap().join("profile");
+        drop(Db::open_profile(&root, true).unwrap());
+        let store = Arc::new(MemorySecretStore::default());
+        let data = Desktop::mount(root.clone(), store.clone(), store).unwrap();
+        assert_eq!(data.protection_available(false), None);
+        assert_eq!(data.protection_available(true), Some(true));
+        let settings = json!({"ai":{"providers":[]}});
+        provider_fields::verify_local_restore(None, Some(&settings), &*data, |_| panic!()).unwrap();
+        assert!(data.db.key_request_pending().unwrap());
+        fs::write(root.join("Local State"), "{}").unwrap();
+        assert_eq!(data.protection_available(true), Some(false));
+        fs::remove_file(root.join("Local State")).unwrap();
+        let sealed = data.fields.seal("fixture").unwrap();
+        assert!(!data.db.key_request_pending().unwrap());
+        assert_eq!(data.protection_available(true), Some(true));
+        let payload = SyncPayload {
+            raw_settings_json: Some(json!({"ai":{"providers":[{"id":"lab","apiKey":sealed}]}})),
+            ..Default::default()
+        };
+        let path = data.write_backup(&payload, "before_restore", Default::default(), None).unwrap();
+        let vault = FileVaultStore { desktop: Some(data.clone()), device: None, root_dir: root };
+        vault.restore_with_settings(&path, None, None, || panic!(), 2, Default::default(), |_| Ok(()), |_, next| {
+            assert_eq!(next.payload.raw_settings_json, payload.raw_settings_json);
+            provider_fields::verify_local_restore(None, next.payload.raw_settings_json.as_ref(), &*data, |_| panic!())
+        }).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_write_can_create_a_key_but_reopening_never_replaces_it() {
+        use super::super::{Desktop, MemorySecretStore, SecretStore, ELECTRON_KEYCHAIN_ACCOUNT};
+        use std::sync::Arc;
+        for existing in [false, true] {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            drop(Db::open_profile(&root, true).unwrap());
+            let store = Arc::new(MemorySecretStore::default());
+            if existing { store.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap(); }
+            let mount = || Desktop::mount(root.clone(), store.clone(), Arc::new(MemorySecretStore::default())).unwrap();
+            let desktop = mount();
+            assert_eq!(desktop.fields.protection_available(true), existing.then_some(true));
+            assert!(desktop.db.key_request_pending().unwrap());
+            assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_some(), existing);
+            let sealed = desktop.fields.seal("fixture").unwrap();
+            assert!(sealed.starts_with("enc:v1:"));
+            drop(desktop);
+            assert_eq!(mount().fields.open(&sealed).unwrap(), "fixture");
+            if existing { assert_eq!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().unwrap(), "original"); }
+            store.delete_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap();
+            assert_eq!(mount().fields.protection_available(true), Some(false));
+            assert!(mount().fields.seal("replacement").is_err());
+            assert!(store.get_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap().is_none());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn only_an_unfinished_first_key_request_survives_reopening() {
         for electron in [false, true] {
@@ -315,7 +438,7 @@ mod tests {
     #[test]
     fn startup_skips_large_neighbors_and_rejects_corrupt_blocks() {
         use leveldb::compaction::Compaction;
-        let root = std::env::temp_dir().canonicalize().unwrap().join(uuid::Uuid::new_v4().to_string());
+        let root = fixture_temp_dir().join(uuid::Uuid::new_v4().to_string());
         let path = root.join("Local Storage/leveldb");
         fs::create_dir_all(&path).unwrap();
         let mut options = Options::new();

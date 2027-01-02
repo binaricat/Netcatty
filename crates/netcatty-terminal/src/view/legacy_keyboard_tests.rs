@@ -4,6 +4,30 @@ use crate::input::{encode_keystroke, KeyboardPreferences};
 use crate::TerminalConfig;
 use gpui_kit::{test::TestWindowExt, Keystroke};
 
+#[cfg(target_os = "macos")]
+#[::core::prelude::v1::test]
+fn legacy_keyboard_caps_lock_changes_text_without_changing_shortcuts() {
+    with_window(|ui, view, _, sink| {
+        ui.update(|w, cx| {
+            view.read(cx).focus_handle.clone().focus(w, cx);
+            w.render_frame(cx);
+        });
+        for on in [true, false] {
+            ui.simulate_event(gpui_kit::ModifiersChangedEvent {
+                modifiers: Default::default(),
+                capslock: gpui_kit::Capslock { on },
+            });
+            for (key, text) in [("r", "r"), ("shift-r", "R"), ("a", "a"), ("1", "1")] {
+                let mut keystroke = Keystroke::parse(key).unwrap();
+                keystroke.key_char = Some(text.into());
+                ui.simulate_event(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+            }
+            ui.simulate_keystrokes("ctrl-r");
+        }
+        assert_eq!(sink.written_utf8(), "RRA1\x12rRa1\x12");
+    });
+}
+
 // Expected bytes captured from the pinned xterm renderer in a hidden Electron window.
 #[::core::prelude::v1::test]
 fn legacy_keyboard_meta_chords_reach_the_terminal_as_xterm_bytes() {

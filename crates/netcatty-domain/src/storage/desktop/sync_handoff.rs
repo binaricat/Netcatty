@@ -37,6 +37,13 @@ fn slot(id: &str, raw: &str) -> String {
 }
 
 impl DesktopSync {
+    pub const WEBDAV_HTTP_RESTORE: &'static str =
+        "Saved WebDAV login cannot be restored over non-loopback HTTP.";
+
+    pub fn webdav_http_blocks_restore(url: &url::Url) -> bool {
+        url.scheme() == "http" && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+    }
+
     pub fn at(root: &Path) -> Option<Self> {
         active(root).map(Self)
     }
@@ -236,7 +243,7 @@ impl DesktopSync {
         match id {
             "s3" => login.s3 = s3::restore(&row, &login.drafts[id], |s| open_secret(data, s)),
             "webdav" => {
-                login.webdav_password = webdav_field(&row, &login.drafts[id])
+                login.webdav_password = webdav_field(&row, &login.drafts[id])?
                     .and_then(|s| open_secret(data, s))
                     .filter(|s| !s.is_empty() && !s.starts_with("enc:"));
                 // The exception belongs to the verified local login, never a draft.
@@ -246,6 +253,22 @@ impl DesktopSync {
             _ => login.oauth.extend(oauth(data, id, &row)),
         }
         Ok(login)
+    }
+
+    // An active transfer already has the secret. Verify it without restoring
+    // credentials to the caller (in particular, never restore over HTTP).
+    pub fn active_webdav_slot(&self, active: &Value) -> Option<String> {
+        let raw = self.0.db.read(Keys::PROVIDER_WEBDAV).ok()??;
+        let row: Value = serde_json::from_str(&raw).ok()?;
+        if !webdav_was_connected(&row) || !same_webdav_connection(&row, active) {
+            return None;
+        }
+        let field = if row["config"]["authType"] == "token" { "token" } else { "password" };
+        let encoded = row["config"][field].as_str()?.strip_prefix("enc:v1:")?;
+        let secret = open_secret(&self.0, encoded)?;
+        (!secret.is_empty() && !secret.starts_with("enc:")
+            && active["config"][field].as_str() == Some(secret.as_str()))
+            .then(|| slot("webdav", &raw))
     }
 
     pub fn save_connection(
@@ -270,6 +293,28 @@ impl DesktopSync {
             return self.0.db.commit(&[(key, None)]);
         };
         let mut row = self.object(key)?;
+        let mut retained_credentials = BTreeMap::new();
+        // A working server login does not prove this device can still open
+        // the original local credential. Preserve unreadable ciphertext.
+        if id == "webdav" {
+            // A cached Mac key can still decrypt this session after Keychain loss.
+            #[cfg(target_os = "macos")]
+            self.0.fields.verify_key(false)?;
+            // Recording a successful sync does not require sealing an unchanged login.
+            let same_connection = expected.is_some() && same_webdav_connection(&row, &next);
+            for field in ["password", "token"] {
+                if let Some(old) = row["config"][field].as_str().filter(|s| s.starts_with("enc:")) {
+                    let secret = Zeroizing::new(self.0.fields.open(old)?);
+                    if same_connection
+                        && !secret.is_empty()
+                        && !secret.starts_with("enc:")
+                        && next["config"][field].as_str() == Some(secret.as_str())
+                    {
+                        retained_credentials.insert(field, old.to_owned());
+                    }
+                }
+            }
+        }
         if expected.is_none() {
             row = json!({});
         }
@@ -285,7 +330,11 @@ impl DesktopSync {
             }
             for &field in fields {
                 if let Some(value) = next[kind][field].as_str().filter(|s| !s.is_empty()) {
-                    next[kind][field] = self.0.fields.seal(value)?.into();
+                    let sealed = match retained_credentials.remove(field) {
+                        Some(saved) => saved,
+                        None => self.0.fields.seal(value)?,
+                    };
+                    next[kind][field] = sealed.into();
                 } else {
                     next[kind].as_object_mut().unwrap().remove(field);
                 }
@@ -418,6 +467,20 @@ fn preferences(db: &Db) -> Value {
     result
 }
 
+fn same_webdav_connection(row: &Value, next: &Value) -> bool {
+    let old = &row["config"];
+    let new = &next["config"];
+    // Token connections may omit the empty username emitted by the form.
+    let unnamed = |v: &Value| v.is_null() || v == "";
+    row["account"] == next["account"]
+        && row["resourceId"] == next["resourceId"]
+        && (old["allowInsecure"] == true) == (new["allowInsecure"] == true)
+        && old["endpoint"] == new["endpoint"]
+        && old["authType"] == new["authType"]
+        && (old["username"] == new["username"]
+            || (old["authType"] == "token" && unnamed(&old["username"]) && unnamed(&new["username"])))
+}
+
 // Electron saves the row before resetting `syncing` to `connected`. Its
 // isProviderReadyForSync also keeps `error` with retained connection data.
 fn webdav_was_connected(row: &Value) -> bool {
@@ -477,15 +540,16 @@ fn drafts(db: &Db) -> Value {
 
 // Electron's password ciphertext does not contain the destination. Require the
 // original connection, including the account label produced by WebDAVAdapter.
-fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
+fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Result<Option<&'a str>, DomainError> {
     let cfg = &row["config"];
-    let endpoint = draft["endpoint"].as_str()?;
+    let endpoint = draft["endpoint"].as_str().unwrap_or_default();
     let user = draft["username"].as_str().unwrap_or_default();
     let token = cfg["authType"] == "token";
-    let url = url::Url::parse(endpoint).ok()?;
+    let Ok(url) = url::Url::parse(endpoint) else { return Ok(None) };
     let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
-    let secure = url.scheme() == "https"
-        || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")));
+    if DesktopSync::webdav_http_blocks_restore(&url) {
+        return Err(DomainError::SyncBlocked(DesktopSync::WEBDAV_HTTP_RESTORE.into()));
+    }
     if !webdav_was_connected(row)
         || row["resourceId"] != "/netcatty-vault.json"
         || row["account"]["id"] != host
@@ -495,7 +559,7 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
             } else {
                 format!("{user}@{host}")
             })
-        || !secure
+        || !matches!(url.scheme(), "https" | "http")
         || endpoint.contains('\\')
         || endpoint.trim() != endpoint
         || (!token && user.is_empty())
@@ -506,12 +570,12 @@ fn webdav_field<'a>(row: &'a Value, draft: &Value) -> Option<&'a str> {
         || cfg["authType"] != draft["authType"]
         || !matches!(cfg["authType"].as_str(), Some("basic" | "digest" | "token"))
     {
-        return None;
+        return Ok(None);
     }
-    cfg[if token { "token" } else { "password" }]
-        .as_str()?
-        .strip_prefix("enc:v1:")
-        .filter(|s| !s.is_empty() && s.len() <= 65536)
+    Ok(cfg[if token { "token" } else { "password" }]
+        .as_str()
+        .and_then(|s| s.strip_prefix("enc:v1:"))
+        .filter(|s| !s.is_empty() && s.len() <= 65536))
 }
 
 fn password(data: &Desktop) -> Option<Zeroizing<String>> {
@@ -542,7 +606,7 @@ mod tests {
         row["config"]["password"] = json!("enc:v1:YWJj");
         for status in ["connected", "error", "syncing"] {
             row["status"] = json!(status);
-            assert!(webdav_field(&row, &draft).is_some(), "{status}");
+            assert!(webdav_field(&row, &draft).unwrap().is_some(), "{status}");
         }
         for (path, value) in [
             ("/status", json!("disconnected")),
@@ -559,21 +623,34 @@ mod tests {
         ] {
             let mut changed = row.clone();
             *changed.pointer_mut(path).unwrap() = value;
-            assert!(webdav_field(&changed, &draft).is_none(), "{path}");
+            assert!(webdav_field(&changed, &draft).unwrap().is_none(), "{path}");
         }
         row["config"]["endpoint"] = json!("http://example.invalid:8443/a");
-        assert!(webdav_field(&row, &row["config"]).is_none());
+        row["config"]["allowInsecure"] = true.into();
+        assert!(matches!(webdav_field(&row, &row["config"]),
+            Err(DomainError::SyncBlocked(reason)) if reason == DesktopSync::WEBDAV_HTTP_RESTORE));
+        for host in ["127.0.0.1:8443", "[::1]:8443"] {
+            let mut local = row.clone();
+            local["config"]["endpoint"] = format!("http://{host}/a").into();
+            local["account"] = json!({"id":host,"name":format!("alice@{host}")});
+            assert_eq!(webdav_field(&local, &local["config"]).unwrap(), Some("YWJj"));
+        }
         row["config"]["endpoint"] = draft["endpoint"].clone();
         row["config"]["allowInsecure"] = true.into();
-        assert_eq!(webdav_field(&row, &draft), Some("YWJj"));
+        assert_eq!(webdav_field(&row, &draft).unwrap(), Some("YWJj"));
         row["account"]["name"] = json!("bob@example.invalid:8443");
-        assert!(webdav_field(&row, &draft).is_none());
+        assert!(webdav_field(&row, &draft).unwrap().is_none());
         row["config"] =
             json!({"endpoint":draft["endpoint"],"authType":"token","token":"enc:v1:YWJj"});
         row["account"]["name"] = json!("example.invalid:8443");
-        assert_eq!(webdav_field(&row, &row["config"]), Some("YWJj"));
+        assert_eq!(webdav_field(&row, &row["config"]).unwrap(), Some("YWJj"));
+        let mut active = row.clone();
+        active["config"]["username"] = "".into();
+        assert!(same_webdav_connection(&row, &active));
+        active["config"]["username"] = "alice".into();
+        assert!(!same_webdav_connection(&row, &active));
         row["config"]["token"] = json!("plaintext");
-        assert!(webdav_field(&row, &row["config"]).is_none());
+        assert!(webdav_field(&row, &row["config"]).unwrap().is_none());
     }
 
     #[test]

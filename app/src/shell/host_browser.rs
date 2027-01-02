@@ -5,17 +5,31 @@ mod vault;
 mod route;
 #[cfg(all(test, feature = "ui-tests"))]
 mod route_tests;
-#[cfg(all(test, feature = "ui-tests", target_os = "macos"))]
+#[cfg(all(test, feature = "ui-tests"))]
 mod route_live_tests;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as platform;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::viewport;
+#[cfg(target_os = "linux")]
+use self::linux as platform;
+#[cfg(target_os = "macos")]
+use netcatty_transport::host_browser as platform;
+pub(super) use platform::NativeHostBrowser;
 use presentation::Presentation;
 use crate::chrome::side_panel::state::{BrowserRouteStatus, HostBrowserPanelState};
-#[cfg(any(test, target_os = "macos"))]
 use netcatty_transport::host_browser::HostBrowserWebState;
 
 #[derive(Default)]
 pub(super) struct BrowserSessions {
     #[cfg(all(test, feature = "ui-tests"))]
     pub(super) simulate_local_webview: bool,
+    #[cfg(all(test, feature = "ui-tests"))]
+    routed_webview: Option<bool>,
     // The compact popup's Browser and file tools use this session in the home panel.
     pub(super) forwarded: Option<String>,
     current: Option<String>,
@@ -30,8 +44,7 @@ const FORWARDED_BROWSER_PANEL: &str = "terminal-popup-browser-panel";
 #[derive(Default)]
 pub(super) struct BrowserRuntime {
     pages: HashMap<String, BrowserPage>,
-    #[cfg(target_os = "macos")]
-    sites: netcatty_transport::host_browser::BrowserSiteSession,
+    sites: platform::BrowserSiteSession,
     shown: Option<String>,
     pub(super) focus_page: Option<String>,
     capture: Option<presentation::Capture>,
@@ -46,9 +59,7 @@ struct BrowserPage {
     icon_policy: Option<uuid::Uuid>,
     last_error: Option<String>,
     url: String,
-    #[cfg(target_os = "macos")]
     host_view: Option<usize>,
-    #[cfg(target_os = "macos")]
     bounds: Option<gpui_kit::Bounds<Pixels>>,
 }
 
@@ -70,6 +81,10 @@ impl BrowserPage {
 }
 
 impl BrowserRuntime {
+    pub(super) fn downloads(profile: &std::path::Path, host: &str) -> Vec<netcatty_transport::host_browser::BrowserDownload> {
+        platform::browser_download_rows(profile, host)
+    }
+
     pub(super) fn take_download_starts(&self) -> bool {
         let mut started = false;
         // Coalesce simultaneous downloads across the tabs of this browser.
@@ -222,9 +237,16 @@ impl NetcattyShell {
         let local_supported = NativeHostBrowser::is_native_supported();
         #[cfg(all(test, feature = "ui-tests"))]
         let local_supported = local_supported || self.host_browsers.simulate_local_webview;
+        let routed_supported = NativeHostBrowser::supports_routed_pages();
+        #[cfg(all(test, feature = "ui-tests"))]
+        let routed_supported = self.host_browsers.routed_webview.unwrap_or(routed_supported);
         self.side_panel_state.browser.route = match spec {
             Some(TerminalLaunchSpec::Local(_)) if local_supported => {
                 BrowserRouteStatus::Connected
+            }
+            Some(TerminalLaunchSpec::Local(_)) => BrowserRouteStatus::Unsupported,
+            Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_)) if !routed_supported => {
+                BrowserRouteStatus::Unsupported
             }
             Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_))
                 if live.tunnel.as_ref().is_some_and(|t| t.is_active()) =>
@@ -248,7 +270,7 @@ impl NetcattyShell {
             Some(TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_)) => {
                 BrowserRouteStatus::Disconnected
             }
-            _ => BrowserRouteStatus::Unsupported,
+            _ => BrowserRouteStatus::NeedsSession,
         };
     }
 
@@ -280,7 +302,9 @@ impl NetcattyShell {
             SidePanelAction::BrowserNavigateUrl(_) | SidePanelAction::BrowserOpenBookmark(_)
         ) && self.side_panel_state.browser.route != BrowserRouteStatus::Connected
         {
-            self.side_panel_state.browser.status_notice = Some("Reconnect to the host before opening a page".into());
+            if self.side_panel_state.browser.route == BrowserRouteStatus::Disconnected {
+                self.side_panel_state.browser.status_notice = Some("Reconnect to the host before opening a page".into());
+            }
             cx.notify();
             return true;
         }
@@ -392,7 +416,7 @@ impl NetcattyShell {
                 if let (Some(profile), Some(host)) =
                     (self.vault_runtime.as_ref(), panel.bookmark_owner.as_deref())
                 {
-                    netcatty_transport::host_browser::browser_download_command(
+                    platform::browser_download_command(
                         profile.root_dir(),
                         host,
                         command,
@@ -414,6 +438,7 @@ impl NetcattyShell {
         let remote = owner.and_then(|id| sessions.session_launch_spec(id))
             .is_some_and(|spec| matches!(spec, TerminalLaunchSpec::Ssh(_) | TerminalLaunchSpec::Mosh(_)));
         if self.side_panel_state.open && has_browser && remote && !self.app_locked
+            && self.side_panel_state.browser.route == BrowserRouteStatus::Connecting
             && !self.host_browsers.live.route_requested
             && owner.and_then(|id| sessions.get_session(id))
                 .is_some_and(|s| s.read(cx).status == netcatty_terminal::SessionStatus::Connected)
@@ -456,14 +481,13 @@ impl NetcattyShell {
             .bookmark_owner
             .as_deref()
             .zip(self.vault_runtime.as_ref());
-        #[cfg(target_os = "macos")]
         {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            let Ok(_handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
                 live.hide();
                 return;
             };
-            let RawWindowHandle::AppKit(host) = handle.as_raw() else {
+            #[cfg(target_os = "macos")]
+            let raw_window_handle::RawWindowHandle::AppKit(host) = _handle.as_raw() else {
                 live.hide();
                 return;
             };
@@ -485,6 +509,8 @@ impl NetcattyShell {
                         bounds: None,
                     });
                 page.sync_icon_policy(panel);
+                #[cfg(target_os = "linux")]
+                page.web.mount(panel, window, cx);
                 if let Some((host, profile)) = download_owner {
                     if let Some(dir) = dirs::download_dir() {
                         page.web.configure_downloads(
@@ -496,12 +522,24 @@ impl NetcattyShell {
                         );
                     }
                 }
-                // The live GPUI window owns the handle. The Objective-C side retains a weak reference.
+                #[cfg(target_os = "macos")]
                 let host_ptr = host.ns_view.as_ptr() as usize;
+                #[cfg(not(target_os = "macos"))]
+                let host_ptr = match page.web.bind_window(window) {
+                    Ok(host) => host,
+                    Err(error) => {
+                        if report_browser_error(panel, &mut page.last_error, Some(error)) {
+                            cx.notify();
+                        }
+                        live.hide();
+                        return;
+                    }
+                };
                 if page.host_view != Some(host_ptr) {
                     page.host_view = Some(host_ptr);
                     page.bounds = None;
                 }
+                #[cfg(target_os = "macos")]
                 unsafe {
                     page.web.bind_host_view(host.ns_view);
                 }
@@ -576,8 +614,6 @@ impl NetcattyShell {
             }
             self.poll_host_browser(cx);
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (cx, window, tab, bounds, download_owner, focus_page);
     }
     pub(super) fn refresh_tab_favicon(&mut self, id:&str) {
         if let Some(page) = self.host_browsers.live.pages.get_mut(id) {
@@ -604,7 +640,6 @@ impl NetcattyShell {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
 fn apply_snapshot(panel: &mut HostBrowserPanelState, state: HostBrowserWebState) -> bool {
     let Some(tab) = panel.active_tab_mut() else {
         return false;
@@ -625,7 +660,6 @@ fn apply_snapshot(panel: &mut HostBrowserPanelState, state: HostBrowserWebState)
 
 // WebKit retains its last error between polls. Closing the message should
 // not make it reappear, but a later failure with the same text must show.
-#[cfg(any(test, target_os = "macos"))]
 fn report_browser_error(
     panel: &mut HostBrowserPanelState,
     previous: &mut Option<String>,

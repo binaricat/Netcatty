@@ -4,6 +4,20 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Use the same executable and argv boundary for discovery, sign-in and turns.
+/// npm's JS entry points are not Windows executables. Never pass the prompt
+/// or ACP arguments through a shell, or search the project directory for Node.
+pub fn agent_command(program: impl AsRef<std::path::Path>) -> std::io::Result<tokio::process::Command> {
+    // Own the native Codex process, not the Node wrapper. Interrupt and
+    // kill-on-drop must not depend on the launcher's child cleanup policy.
+    let program = netcatty_domain::cli_runtime::paths::agent_program(program.as_ref())?;
+    let mut command = tokio::process::Command::new(program.executable);
+    if let Some(path) = program.script {
+        command.arg(path).env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+    }
+    Ok(command)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ManagedAgentKey {
@@ -125,6 +139,33 @@ pub fn matches_managed_agent_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn npm_codex_manages_the_native_child_even_when_node_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = dir.path().join("npm prefix/node_modules/@openai");
+        let entry = scope.join("codex/bin/codex.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, []).unwrap();
+        assert!(agent_command(&entry).is_err());
+        let vendor = if cfg!(target_arch = "aarch64") {
+            "codex-win32-arm64/vendor/aarch64-pc-windows-msvc"
+        } else {
+            "codex-win32-x64/vendor/x86_64-pc-windows-msvc"
+        };
+        let nested = scope.join("codex/node_modules/@openai").join(vendor);
+        for binary in [
+            scope.join(vendor).join("codex/codex.exe"),
+            nested.join("codex/codex.exe"),
+            nested.join("bin/codex.exe"),
+        ] {
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(&binary, []).unwrap();
+            let cmd = agent_command(&entry).unwrap();
+            assert_eq!(std::path::Path::new(cmd.as_std().get_program()), binary);
+        }
+    }
 
     #[test]
     fn recognizes_all_nine_managed_agents_and_matches_configs() {

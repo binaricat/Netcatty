@@ -28,7 +28,10 @@ pub(super) fn attach_system_tab_lower_sections(
     let path_error = view.state.temp_path_error.as_ref()
         .filter(|(failed, _)| *failed == draft)
         .map(|(_, error)| error.clone());
+    use crate::chrome::settings::Topic::*;
+    let topic = view.topic(SettingsTab::System);
     let root = root
+        .when(topic.shows(Storage), |page| page
         .child(section_block(
             &tokens,
             messages.text("settings.system.tempDirectory"),
@@ -275,6 +278,8 @@ pub(super) fn attach_system_tab_lower_sections(
             ),
         ).child(super::diagnostics::hint(&tokens, messages.text("settings.system.tempDirectoryHint")))
         .at_setting("system-temp-directory", view, cx))
+        )
+        .when(topic.shows(General), |page| page
         // Session Restore
         .child(section_block(
             &tokens,
@@ -337,8 +342,12 @@ pub(super) fn attach_system_tab_lower_sections(
                 ],
             ),
         ))
+        )
+        .when(topic.shows(Storage), |page| page
         .child(super::super::session_log_preferences::render(view, cx))
         .child(super::super::desktop_recording_preferences::render(view,cx))
+        )
+        .when(topic.shows(Security), |page| page
         // Protocol handlers
         .child(section_block(
             &tokens,
@@ -632,14 +641,14 @@ pub(super) fn attach_system_tab_lower_sections(
                         .at_setting("system-jms-rdp-launch-mode", view, cx),
                 ],
             ),
-        ));
+        )));
     #[cfg(any(windows, test))]
-    let explorer = crate::explorer::enabled(cx);
+    let explorer = topic.shows(Security).then(|| crate::explorer::enabled(cx)).flatten();
     #[cfg(not(any(windows, test)))]
     let explorer: Option<bool> = None;
     // SettingsSystemTab retains a search anchor when Explorer is unavailable.
     // Keep it out of the flex layout unless a search is navigating here.
-    let root = root.when(explorer.is_none() && view.settings_focus.active == Some("system-explorer-context-menu"), |root| {
+    let root = root.when(topic.shows(Security) && explorer.is_none() && view.settings_focus.active == Some("system-explorer-context-menu"), |root| {
         root.child(div().h(px(0.)).at_setting("system-explorer-context-menu", view, cx))
     });
     #[cfg(any(windows, test))]
@@ -660,7 +669,8 @@ pub(super) fn attach_system_tab_lower_sections(
             ]),
         ))
     });
-    let root = root.child(super::diagnostics::section(view, &tokens, &ui, cx))
+    let root = root.when(topic.shows(Storage), |page| page
+        .child(super::diagnostics::section(view, &tokens, &ui, cx))
         .child(setting_card(&tokens, vec![
                     setting_row(
                         &tokens,
@@ -706,6 +716,8 @@ pub(super) fn attach_system_tab_lower_sections(
                     ),
                 ],
         ))
+        )
+        .when(topic.shows(General), |page| page
         .child(section_block(
             &tokens,
             messages.text("settings.globalHotkey.title"),
@@ -811,6 +823,7 @@ pub(super) fn attach_system_tab_lower_sections(
                         .child(messages.text("settings.globalHotkey.showTrayIconHiddenHint"))
                 )).into_any_element()]),
         ))
-        .child(super::diagnostics::hint(&tokens, messages.text("settings.globalHotkey.hint")));
+        .child(super::diagnostics::hint(&tokens, messages.text("settings.globalHotkey.hint")))
+        );
     root
 }

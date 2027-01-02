@@ -2,14 +2,244 @@
 //! snippet, release, retention, and apply-marker seeding (macOS, Linux, Windows).
 use super::*;
 
+#[test]
+fn narrow_preference_reads_recover_fields_without_marking_the_vault_incomplete() {
+    let fixture = SeedFixture::new(&[
+        ("netcatty_term_settings_v1", r#"{"cursorBlink":"invalid","startupCommandDelayMs":25}"#),
+        ("netcatty_restore_previous_session_v1", "invalid"),
+    ]);
+    let store = fixture.store();
+    let data = store.desktop.as_ref().unwrap();
+
+    assert_eq!(data.terminal_settings().unwrap().startup_command_delay_ms, 25);
+    assert!(!data.restore_previous_session().unwrap());
+    assert!(!data.incomplete.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!data.incomplete_outside_hosts.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn completion_seed_respects_persisted_clear_and_keeps_new_commands() {
+    let fixture = SeedFixture::new(&[]);
+    let clearing_window = fixture.store();
+    let importing_window = clearing_window.clone();
+    let initial = importing_window
+        .seed_desktop_completions("local-shell".into(), vec!["echo imported".into()])
+        .unwrap();
+    assert_eq!(initial.completion_history.len(), 1);
+    let repeated = importing_window
+        .seed_desktop_completions("local-shell".into(), vec!["echo imported".into()])
+        .unwrap();
+    assert_eq!(repeated.completion_history[0].frequency, 1);
+
+    clearing_window.edit_desktop_commands(true, |rows, frequencies| {
+        rows.clear();
+        frequencies.clear();
+    }).unwrap();
+    clearing_window.edit_desktop_commands(false, |_, frequencies| {
+        crate::completion_history::record(frequencies, "echo current", "local-shell", "linux", 1);
+    }).unwrap();
+    let after = importing_window
+        .seed_desktop_completions("another-host".into(), vec!["echo stale".into()])
+        .unwrap();
+    assert!(after.completion_history_cleared);
+    assert_eq!(after.completion_history.len(), 1);
+    assert_eq!(after.completion_history[0].command, "echo current");
+    assert!(!after.completion_seeded_hosts.iter().any(|id| id == "another-host"));
+    let persisted = clearing_window.load_snapshot().unwrap();
+    assert_eq!(persisted.completion_history, after.completion_history);
+}
+
+#[test]
+fn closing_chat_scope_keeps_other_pointers_and_skips_redundant_writes() {
+    const POINTERS: &str = "netcatty_ai_active_session_map_v1";
+    const REVISION: &str = "netcatty_settings_revision_v1";
+    let fixture = SeedFixture::new(&[
+        (POINTERS, r#"{"terminal:closed":"chat-a","terminal:open":"chat-b","workspace:other":null}"#),
+        (REVISION, "7"),
+    ]);
+    let store = fixture.store();
+    let desktop = store.desktop.as_ref().unwrap();
+
+    for _ in 0..2 {
+        desktop.edit_chat_pointers(|pointers| {
+            pointers.remove("terminal:closed");
+        }).unwrap();
+    }
+
+    let raw = desktop.db.read(POINTERS).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), json!({
+        "terminal:open": "chat-b",
+        "workspace:other": null,
+    }));
+    assert_eq!(desktop.db.read(REVISION).unwrap().as_deref(), Some("8"));
+}
+
+#[test]
+fn connection_edits_preserve_other_windows_history_and_opaque_rows() {
+    let hosts = r#"[{"id":"h","label":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh"}]"#;
+    let logs = r#"[ {"id":"old","hostId":"h","hostLabel":"Lab","hostname":"lab.invalid","username":"u","protocol":"ssh","startTime":1,"localUsername":"u","localHostname":"local","saved":true,"terminalData":"inline","future":7}, {"opaque":1} ]"#;
+    let fixture = SeedFixture::new(&[
+        ("netcatty_hosts_v1", hosts),
+        ("netcatty_connection_logs_v1", logs),
+        ("netcatty_shell_history_v1", "[ {} ]"),
+    ]);
+    let store = fixture.store();
+    let db = &store.desktop.as_ref().unwrap().db;
+    store.edit_hosts(|rows| rows[0].last_connected_at = Some(42)).unwrap();
+    assert_eq!(db.read("netcatty_connection_logs_v1").unwrap().as_deref(), Some(logs));
+    let marked = db.read("netcatty_hosts_v1").unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&marked).unwrap()[0]["lastConnectedAt"], 42);
+    store.edit_connection_logs(|rows| {
+        let mut added = rows[0].clone();
+        added.id = "new".into();
+        added.terminal_data = None;
+        rows.insert(0, added);
+        Ok(())
+    }).unwrap();
+    assert_eq!(db.read("netcatty_hosts_v1").unwrap(), Some(marked));
+    assert_eq!(db.read("netcatty_shell_history_v1").unwrap().as_deref(), Some("[ {} ]"));
+    let raw = db.read("netcatty_connection_logs_v1").unwrap().unwrap();
+    let rows: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(rows[0]["id"], "new");
+    assert_eq!(rows[1]["terminalData"], "inline");
+    assert_eq!(rows[1]["future"], 7);
+    assert_eq!(rows[2], json!({"opaque":1}));
+    store.edit_desktop_commands(false, |commands, _| {
+        commands.push(serde_json::from_value(json!({"id":"cmd","hostId":"h","hostLabel":"Lab",
+            "sessionId":"session","command":"pwd","timestamp":3})).unwrap());
+    }).unwrap();
+    assert_eq!(db.read("netcatty_connection_logs_v1").unwrap(), Some(raw));
+    assert_eq!(store.load_snapshot().unwrap().shell_history[0].command, "pwd");
+}
+
+#[test]
+fn installed_agent_uses_only_matching_local_probe() {
+    let mut raw = json!({"id":"discovered_codex","sdkBackend":"codex","enabled":true,
+        "commandSource":"manual","available":true,"cliVersion":"untrusted"});
+    let root = std::env::temp_dir();
+    raw["command"] = json!(root.join("codex"));
+    let fixture = SeedFixture::new(&[(chat::AGENTS, &json!([raw]).to_string())]);
+    let store = fixture.store();
+    let data = store.desktop.as_ref().unwrap();
+    let read = || {
+        let mut env = SettingsDiskEnvelope::default();
+        let reader = SettingsReader { desktop: data, cursor: data.db.startup().unwrap() };
+        chat::seed(&reader, &mut env).unwrap();
+        env.settings.ai.extras["externalAgents"][0].clone()
+    };
+    assert_eq!(read()["available"], false);
+    raw["cliVersion"] = json!("1.2.3");
+    data.record_agent_probe(&raw);
+    assert_eq!(read()["available"], true);
+    assert_eq!(read()["command"], raw["command"]);
+    assert_eq!(read()["cliVersion"], "1.2.3");
+    for (field, value) in [("enabled", json!(false)), ("available", json!(false)), ("commandSource", json!("auto"))] {
+        let mut edited = raw.clone();
+        edited[field] = value;
+        data.db.commit(&[(chat::AGENTS, Some(json!([edited]).to_string()))]).unwrap();
+        assert!(!crate::models::settings::AiSettings::agent_available(&read()));
+    }
+    raw["command"] = json!(root.join("other"));
+    data.db.commit(&[(chat::AGENTS, Some(json!([raw]).to_string()))]).unwrap();
+    assert_eq!(read()["available"], false);
+}
+
+#[test]
+fn explicitly_checked_manual_agent_survives_reopen_on_its_device() {
+    let fixture = SeedFixture::new(&[]);
+    let executable = fixture.0.join("custom-agent.exe");
+    fs::write(&executable, b"checked agent").unwrap();
+    let row = json!({
+        "id": "discovered_claude",
+        "sdkBackend": "claude",
+        "enabled": true,
+        "command": executable,
+        "commandSource": "manual",
+        "available": true,
+        "cliVersion": "1.2.3",
+    });
+    fixture.db().commit(&[(chat::AGENTS, Some(json!([row]).to_string()))]).unwrap();
+
+    let device = Arc::new(MemorySecretStore::default());
+    let open = |secrets: Arc<MemorySecretStore>| {
+        Desktop::open(fixture.0.clone(), &fixture.0, secrets.clone(), secrets)
+            .unwrap()
+            .unwrap()
+    };
+    let read = |desktop: &Desktop| {
+        let mut env = SettingsDiskEnvelope::default();
+        chat::seed(desktop, &mut env).unwrap();
+        env
+    };
+    {
+        let desktop = open(device.clone());
+        assert_eq!(read(&desktop).local_ui["electronAgentPathDrafts"]["claude"], row["command"]);
+        desktop.record_agent_probe(&row);
+        assert!(read(&desktop).local_ui.get("electronAgentPathDrafts").is_none());
+    }
+    {
+        let desktop = open(device.clone());
+        assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
+        desktop.remember_manual_agent_check(&row).unwrap();
+    }
+    {
+        let desktop = open(Arc::new(MemorySecretStore::default()));
+        assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
+        desktop.other.set_secret("manual-agent-approval/discovered_claude", "{").unwrap();
+        assert!(matches!(chat::seed(desktop.as_ref(), &mut SettingsDiskEnvelope::default()),
+            Err(DomainError::SecretStore(_))));
+    }
+    let desktop = open(device.clone());
+    let preferences = read(&desktop);
+    let restored = &preferences.settings.ai.extras["externalAgents"][0];
+    assert!(crate::models::settings::AiSettings::agent_available(restored));
+    assert_eq!(restored["cliVersion"], "1.2.3");
+    assert!(preferences.local_ui.get("electronAgentPathDrafts").is_none());
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), Some("1.2.3".into()));
+    let mut changed_path = row.clone();
+    changed_path["command"] = json!(fixture.0.join("other.exe"));
+    assert_eq!(desktop.verified_agent_version(&changed_path).unwrap(), None);
+
+    fs::write(&executable, b"replacement agent binary").unwrap();
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
+    desktop.remember_manual_agent_check(&row).unwrap();
+    let mut reset = row.clone();
+    reset["commandSource"] = json!("auto");
+    desktop.record_agent_probe(&reset);
+    desktop.remember_manual_agent_check(&reset).unwrap();
+    drop(desktop);
+    assert_eq!(open(device).verified_agent_version(&row).unwrap(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn manual_codex_check_tracks_the_native_launcher_behind_the_script() {
+    let fixture = SeedFixture::new(&[]);
+    let package = fixture.0.join("node_modules/@openai/codex");
+    let script = package.join("bin/codex.js");
+    let target = if cfg!(target_arch = "aarch64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" };
+    let launcher = package.join("vendor").join(target).join("bin/codex.exe");
+    for path in [&script, &launcher] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"checked").unwrap();
+    }
+    let row = json!({
+        "id":"discovered_codex", "sdkBackend":"codex", "command":script,
+        "commandSource":"manual", "available":true, "enabled":true, "cliVersion":"1.2.3"
+    });
+    let store = fixture.store();
+    let desktop = store.desktop.as_ref().unwrap();
+    desktop.remember_manual_agent_check(&row).unwrap();
+    assert_eq!(desktop.verified_agent_version(&row).unwrap().as_deref(), Some("1.2.3"));
+    fs::write(launcher, b"replaced launcher").unwrap();
+    assert_eq!(desktop.verified_agent_version(&row).unwrap(), None);
+}
+
 pub(super) struct SeedFixture(pub(super) PathBuf);
 
 impl SeedFixture {
     pub(super) fn new(values: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("netcatty-seed-{}", Uuid::new_v4()));
+        let root = db::fixture_temp_dir().join(format!("netcatty-seed-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let fixture = Self(root);
         db::install_fixture(&fixture.0, values);
@@ -440,6 +670,90 @@ fn desktop_sftp_column_toolbar_and_bookmark_scopes() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn desktop_sync_rejects_cached_webdav_key_after_keychain_loss() {
+    let fixture = SeedFixture::new(&[]);
+    let memory = Arc::new(MemorySecretStore::default());
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap();
+    let sync = sync_handoff::DesktopSync(Desktop::mount(fixture.0.clone(), memory.clone(), memory.clone()).unwrap());
+    let row = |password| Some(json!({"config":{"password":password}}));
+    sync.save_connection("webdav", None, row("first")).unwrap();
+    let slot = sync.connections()[0].1.clone();
+    memory.delete_secret(ELECTRON_KEYCHAIN_ACCOUNT).unwrap();
+    for key in [None, Some("different")] {
+        if let Some(value) = key {
+            memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, value).unwrap();
+        }
+        assert_eq!(sync.0.fields.protection_available(true), Some(false));
+        assert!(sync.save_connection("webdav", Some(&slot), row("second")).is_err());
+        assert_eq!(sync.connections()[0].1, slot);
+    }
+    memory.set_secret(ELECTRON_KEYCHAIN_ACCOUNT, "original").unwrap();
+    sync.save_connection("webdav", Some(&slot), row("second")).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn desktop_sync_updates_webdav_metadata_without_resealing_a_working_password() {
+    use crate::models::SyncStorageKeys as Keys;
+    let password = "synthetic-webdav-password";
+    let sealed = windows_io::legacy_password_fixture(password);
+    let mut row = json!({
+        "provider": "webdav", "status": "connected", "resourceId": "/netcatty-vault.json",
+        "account": {"id": "example.invalid", "name": "alice@example.invalid"},
+        "config": {
+            "endpoint": "https://example.invalid/dav",
+            "authType": "basic",
+            "username": "alice",
+            "password": sealed
+        }
+    });
+    let fixture = SeedFixture::new(&[(Keys::PROVIDER_WEBDAV, &row.to_string())]);
+    fs::write(
+        fixture.0.join("Local State"),
+        br#"{"os_crypt":{"encrypted_key":"RFBBUEk="}}"#,
+    ).unwrap();
+    let store = fixture.store();
+    let sync = sync_handoff::DesktopSync(store.desktop.as_ref().unwrap().clone());
+    let slot = sync.connections()[0].1.clone();
+    assert_eq!(sync.login(&slot).unwrap().webdav_password.unwrap().as_str(), password);
+    assert!(sync.0.fields.seal(password).is_err());
+
+    row["config"]["password"] = password.into();
+    row["lastSyncVersion"] = 7.into();
+    assert_eq!(sync.active_webdav_slot(&row).as_ref(), Some(&slot));
+    sync.save_connection("webdav", Some(&slot), Some(row.clone())).unwrap();
+    let raw = sync.0.db.read(Keys::PROVIDER_WEBDAV).unwrap().unwrap();
+    let saved: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["lastSyncVersion"], 7);
+    assert_eq!(saved["config"]["password"], sealed);
+
+    let updated_slot = sync.connections()[0].1.clone();
+    for (field, value) in [
+        ("password", "changed-password"),
+        ("endpoint", "https://example.invalid/another-folder"),
+    ] {
+        let mut edited = row.clone();
+        edited["config"][field] = value.into();
+        assert!(sync.active_webdav_slot(&edited).is_none());
+        assert!(sync.save_connection("webdav", Some(&updated_slot), Some(edited)).is_err());
+        assert_eq!(sync.connections()[0].1, updated_slot);
+    }
+    assert_eq!(sync.login(&updated_slot).unwrap().webdav_password.unwrap().as_str(), password);
+
+    // An explicitly connected HTTP session can transfer, but cannot restore.
+    row["config"]["endpoint"] = "http://example.invalid/dav".into();
+    row["config"]["allowInsecure"] = true.into();
+    let mut http = row.clone();
+    http["config"]["password"] = sealed.into();
+    sync.0.db.commit(&[(Keys::PROVIDER_WEBDAV, Some(http.to_string()))]).unwrap();
+    let active = sync.active_webdav_slot(&row).unwrap();
+    assert!(sync.login(&active).is_err());
+    assert!(sync.save_connection("webdav", Some(&updated_slot), Some(row.clone())).is_err());
+    sync.save_connection("webdav", Some(&active), Some(row)).unwrap();
+}
+
+#[test]
 fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
     use crate::models::SyncStorageKeys as Keys;
     let fixture = SeedFixture::new(&[
@@ -460,6 +774,10 @@ fn desktop_sync_reopens_the_current_account_and_respects_disconnect() {
     assert_eq!(row["account"]["id"], "example.invalid");
     assert!(row.get("config").is_none());
     assert!(sync.login(slot).unwrap().webdav_password.is_none());
+    for expected in [Some(slot.as_str()), None] {
+        assert!(sync.save_connection(provider, expected, Some(json!({"config":{}}))).is_err());
+        assert_eq!(sync.connections()[0].1, *slot);
+    }
     sync.save_connection(provider, Some(slot), None).unwrap();
     drop(sync);
 

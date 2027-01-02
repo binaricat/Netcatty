@@ -32,6 +32,12 @@ pub(super) fn command_for_event(key: &Keystroke, cx: &App) -> Option<Command> {
     files.match_event(key)
 }
 
+pub(crate) fn matches_file_shortcut(key: &Keystroke, cx: &App) -> bool {
+    cx.try_global::<FileShortcuts>()
+        .and_then(|files| files.match_event(key))
+        .is_some()
+}
+
 pub(super) fn is_native_paste(key: &Keystroke) -> bool {
     key.key.eq_ignore_ascii_case("v")
         && (key.modifiers.platform ^ key.modifiers.control)

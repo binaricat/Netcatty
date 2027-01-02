@@ -146,6 +146,15 @@ pub(super) fn run() {
             TokioRuntime::init(cx);
             crate::assets::register_startup_fonts(cx);
             let appearance = crate::theme::init_appearance(cx);
+            // A packaged app can start with an AppKit-created, empty application submenu.
+            let mtm = MainThreadMarker::new().unwrap();
+            let app = NSApplication::sharedApplication(mtm);
+            let bar = NSMenu::new(mtm);
+            let root = NSMenuItem::new(mtm);
+            let application = NSMenu::new(mtm);
+            root.setSubmenu(Some(&application));
+            bar.addItem(&root);
+            app.setMainMenu(Some(&bar));
             let _ = gpui_kit::open_window(
                 WindowOptions {
                     show: false,
@@ -155,6 +164,12 @@ pub(super) fn run() {
                 |window, cx| cx.new(|cx| shell::NetcattyShell::new(appearance, window, cx)),
             )
             .unwrap();
+            shell::refresh_plugin_application_menu(cx);
+            assert_eq!(application.numberOfItems(), 2);
+            for (index, key) in [(0, "h"), (1, "q")] {
+                let item = application.itemAtIndex(index).unwrap();
+                assert_eq!(item.keyEquivalent().to_string(), key);
+            }
             let host = views::command_service(cx).unwrap();
             let rt = TokioRuntime::handle(cx);
             let plugin = rt.block_on(host.install_ncpkg(&package)).unwrap();

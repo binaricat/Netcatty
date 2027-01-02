@@ -181,6 +181,7 @@ impl NetcattyShell {
             }
         }));
         subscriptions.push(cx.on_app_quit(|shell, cx| {
+            shell.finish_command_history(cx);
             shell.flush_sidebar_note_draft(cx);
             if shell.window_role == ShellWindowRole::Primary {
                 global_hotkey::cleanup(cx);
@@ -188,6 +189,8 @@ impl NetcattyShell {
             }
             shell.persist_session_tabs(cx);
             shell.is_quitting = true;
+            #[cfg(windows)]
+            let web_cleanup = shell.host_browsers.shutdown_webviews(cx);
             #[cfg(target_os = "macos")]
             let et = shell.workspace_controller.sessions.et_quit_guard();
             shell.workspace_controller.close_all(cx);
@@ -203,10 +206,13 @@ impl NetcattyShell {
                 #[cfg(target_os = "macos")]
                 if let Some(task) = cleanup { let _ = task.await; }
                 if let Some(task) = bridge_stop { let _ = task.await; }
+                #[cfg(windows)]
+                web_cleanup.await;
             }
         }));
         let owner = cx.entity_id();
         subscriptions.push(cx.on_release(move |shell, cx| {
+            shell.finish_command_history(cx);
             shell.finish_desktop_logs_on_close();
             for id in shell.desktop_targets.keys() {
                 shell.release_desktop_session(id, cx);
@@ -258,13 +264,11 @@ impl NetcattyShell {
                 cx.notify();
             }
         }));
-        window.set_background_appearance(appearance.read(cx).window_background_appearance());
+        subscriptions.push(AppearanceStore::observe_window_opacity(&appearance, window, cx));
         subscriptions.push(cx.observe_in(
             &appearance,
             window,
-            |shell, appearance, window, cx| {
-                let bg_appearance = appearance.read(cx).window_background_appearance();
-                window.set_background_appearance(bg_appearance);
+            |shell, _, window, cx| {
                 let messages = crate::chrome::i18n::Messages::current(cx);
                 shell.browser_address_input.update(cx, |input, cx| {
                     input.set_placeholder(messages.text("terminal.browser.address"), window, cx);
@@ -272,8 +276,6 @@ impl NetcattyShell {
                 shell.vault_search_input.update(cx, |input, cx| {
                     input.set_placeholder(messages.text("vault.hosts.search.placeholder"), window, cx);
                 });
-                window.refresh();
-                cx.notify();
             },
         ));
         subscriptions.push(
@@ -477,7 +479,7 @@ impl NetcattyShell {
         let upload_tx = term_ui_tx.clone();
         let term_tx_close = term_ui_tx;
         let script_shell=cx.weak_entity();
-        let (command_history, on_history_command)=command_history::CommandHistory::install(cx);
+        let (command_history, on_history_command)=command_history::CommandHistory::install(vault_runtime.as_ref(), cx);
         if let Some(v)=vault_runtime.as_ref(){command_history.completions.borrow_mut().clone_from(&v.snapshot().completion_history);}
         if let Some(s)=settings_runtime.as_ref(){cx.set_global(netcatty_terminal::autocomplete::Preferences::from(&s.settings().terminal_settings));}
         if let Some(s)=settings_runtime.as_ref(){cx.set_global(netcatty_terminal::SelectionAiAction(s.settings().ai.show_terminal_selection_action));}

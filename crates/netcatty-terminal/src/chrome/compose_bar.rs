@@ -304,6 +304,12 @@ where
     top_bar = top_bar.child(strip).child(manage_btn);
 
     // Band 3: Composer Input Row (`TerminalComposeBar.tsx:985-1071`)
+    // Textarea keeps its internal editor padding even with p_0() on the frame.
+    let line_height = px(19.5);
+    let button_height = px(24.);
+    let button_top = gpui_kit::component::Size::default().input_py()
+        + (line_height - button_height) / 2.;
+
     // Left Radio broadcast send-target toggle (`amber-400` + pulse ONLY when broadcasting to all!)
     let radio_icon = if sending_to_all {
         let easing=gpui_kit::base::animation::cubic_bezier(0.4,0.,0.6,1.);
@@ -323,7 +329,8 @@ where
         .aria_toggled(sending_to_all.into())
         .aria_label(messages.text(if sending_to_all {"terminal.composeBar.sendToAll"} else {"terminal.composeBar.sendToActive"}))
         .tooltip(move |w,cx|netcatty_ui::controls::text_tooltip(messages.text(if sending_to_all {"terminal.composeBar.broadcasting"} else {"terminal.composeBar.sendToActive"})).build(w,cx))
-        .pt(px(2.0))
+        .mt(button_top)
+        .h(button_height)
         .flex_shrink_0()
         .rounded(px(6.4))
         .flex()
@@ -359,7 +366,7 @@ where
         .child(input_placeholder::before_input_paint(compose_input.clone(), surface_fg, input_placeholder::COMPOSE))
         .child(Textarea::new(compose_input).readonly(compose.branch_draft_status==Some(crate::engine::BranchDraftStatus::Sending)).appearance(false).bordered(false)
             .h_full().p_0().font_family("JetBrains Mono").text_size(px(12.0))
-            .line_height(px(19.5)).text_color(surface_fg));
+            .line_height(line_height).text_color(surface_fg));
 
     // Right X close button (`h-6 w-6 rounded-md`, 12px)
     let close_btn = div()
@@ -368,7 +375,8 @@ where
         .role(gpui_kit::Role::Button)
         .aria_label(messages.text("terminal.composeBar.close"))
         .tooltip(move |w,cx|netcatty_ui::controls::text_tooltip(messages.text("terminal.composeBar.close")).build(w,cx))
-        .h(px(24.0))
+        .mt(button_top)
+        .h(button_height)
         .w(px(24.0))
         .flex_shrink_0()
         .rounded(px(8.4))

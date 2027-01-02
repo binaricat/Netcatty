@@ -584,6 +584,8 @@ fn native_terminal_sidebar_tree_multiselect_context_and_external_drop() {
         ui.debug_bounds("file-opener-cancel-btn").is_some()
     });
     click(&mut ui, "file-opener-cancel-btn");
+    // The preceding transfers leave notices over the Rename row in the sidebar menu.
+    dismiss_notices(&mut ui);
     modified(
         &mut ui,
         "sp-sftp-entry-b (copy).txt",
@@ -591,6 +593,7 @@ fn native_terminal_sidebar_tree_multiselect_context_and_external_drop() {
         Modifiers::default(),
     );
     menu_click(&mut ui, "sp-sftp-ctx-rename");
+    assert!(ui.debug_bounds("sftp-rename-dialog").is_some());
     ui.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
     ui.simulate_input("b (copy).txt.bak");
     ui.run_until_parked();

@@ -19,16 +19,22 @@ impl SettingsRuntime {
     }
 
     pub fn refresh_lock_settings(&mut self) -> Result<(), DomainError> {
-        let latest = Self::open_in_dir(self.root_dir.clone())?;
-        self.envelope.settings.app_lock_enabled = latest.envelope.settings.app_lock_enabled;
-        self.envelope.app_lock_verifier = latest.envelope.app_lock_verifier.clone();
+        let latest = if let Some(path) = netcatty_domain::FileVaultStore::desktop_lock_path(&self.root_dir) {
+            let mut lock = SettingsDiskEnvelope::default();
+            desktop_lock::load(&path, &mut lock)?;
+            lock
+        } else {
+            Self::open_in_dir(self.root_dir.clone())?.envelope
+        };
+        self.envelope.settings.app_lock_enabled = latest.settings.app_lock_enabled;
+        self.envelope.app_lock_verifier = latest.app_lock_verifier;
         for name in [
             "appLockTimeoutMinutes",
             "appLockTimeout",
             "systemUnlockEnabled",
             "systemUnlockAutoPromptEnabled",
         ] {
-            if let Some(v) = latest.settings().extras.get(name) {
+            if let Some(v) = latest.settings.extras.get(name) {
                 self.envelope.settings.extras.insert(name.into(), v.clone());
             } else {
                 self.envelope.settings.extras.remove(name);

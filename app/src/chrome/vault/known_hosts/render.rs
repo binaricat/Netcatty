@@ -700,7 +700,7 @@ pub fn render_known_hosts_view<V: 'static>(input_owner: gpui_kit::WindowId,
                             .debug_selector(move || format!("rdc-item-{id_dbg}"));
                         if is_grid {
                             item
-                                .h(px(76.0)).rounded(px(RADIUS_XL)).shadow(ui.soft_card_shadow())
+                                .h(px(76.0)).rounded(px(RADIUS_XL))
                                 .child(
                                     NcSoftCard::vault_item(&ui)
                                         .grid_hover_lift(format!("rdc-item-lift-{}", cert.id))

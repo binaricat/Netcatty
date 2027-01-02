@@ -77,6 +77,7 @@ pub enum TopTabContextKind {
     },
     Session {
         is_active: bool,
+        can_add_session: bool,
     },
     FocusRow { session_id: String },
     Workspace { is_active: bool },

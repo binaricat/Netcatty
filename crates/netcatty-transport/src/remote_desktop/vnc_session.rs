@@ -340,19 +340,28 @@ impl VncSession {
             ssh_tunnel: matches!(route, DesktopRoute::Ssh(_)),
         };
         let stream = telemetry::wrap(stream, &events_tx, direct, latency, security, Some((fence.clone(),internal_tx.clone())));
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = tokio::io::BufReader::with_capacity(64 * 1024, reader);
         let mut view_only = config.view_only;
         let mut drag = None;
         let cancel_w = cancel.clone();
         let refresh_size=size.clone();
         let resize_screen = Arc::new(Mutex::new(None));
-        let paused = Arc::new(AtomicBool::new(false));
-        let paused_w = Arc::clone(&paused);
         let write_updates = async move {
+            let mut paused = false;
+            let mut continuous = false;
             loop {
                 tokio::select! {
                     biased;
                     Some(raw) = internal_rx.recv() => {
+                        // Decide at write time: a queued resize must not re-enable
+                        // updates after a pause. Fence replies still pass through.
+                        if raw.first() == Some(&150) {
+                            continuous = true;
+                        }
+                        if paused && matches!(raw.first(), Some(3 | 150)) {
+                            continue;
+                        }
                         if writer.write_all(&raw).await.is_err() || writer.flush().await.is_err() {
                             break;
                         }
@@ -415,20 +424,32 @@ impl VncSession {
                             }
                             VncCmd::Refresh => {
                                 let (width,height)=*refresh_size.lock();
-                                if writer.write_all(&encode_fb_update_request(false,0,0,width as u16,height as u16)).await.is_err(){break;}
+                                if writer.write_all(&encode_fb_update_request(false,0,0,width as u16,height as u16)).await.is_err()
+                                    || writer.flush().await.is_err()
+                                {
+                                    break;
+                                }
                             }
                             VncCmd::Resize { width, height, screen_id, flags } if !view_only => {
                                 let packet = vnc_tight::encode_set_desktop_size(width, height, screen_id, flags);
-                                if writer.write_all(&packet).await.is_err() {break;}
+                                if writer.write_all(&packet).await.is_err() || writer.flush().await.is_err() {
+                                    break;
+                                }
                             }
                             VncCmd::SetPaused(next_paused) => {
-                                let was_paused = paused_w.swap(next_paused, Ordering::Relaxed);
-                                if was_paused && !next_paused {
-                                    let (width, height) = *refresh_size.lock();
-                                    let req = encode_fb_update_request(true, 0, 0, width as u16, height as u16);
-                                    if writer.write_all(&req).await.is_err() || writer.flush().await.is_err() {
-                                        break;
-                                    }
+                                if paused == next_paused { continue; }
+                                paused = next_paused;
+                                if paused && !continuous { continue; }
+                                let (width, height) = *refresh_size.lock();
+                                let req = if paused {
+                                    encode_enable_continuous_updates(false, 0, 0, 0, 0).to_vec()
+                                } else if continuous {
+                                    encode_enable_continuous_updates(true, 0, 0, width as u16, height as u16).to_vec()
+                                } else {
+                                    encode_fb_update_request(true, 0, 0, width as u16, height as u16)
+                                };
+                                if writer.write_all(&req).await.is_err() || writer.flush().await.is_err() {
+                                    break;
                                 }
                             }
                             VncCmd::Xvp(action) if !view_only => {
@@ -455,10 +476,10 @@ impl VncSession {
         let events_tx_r = events_tx.clone();
         let size_r = Arc::clone(&size);
         let resize_screen_r = Arc::clone(&resize_screen);
-        let paused_r = Arc::clone(&paused);
         // A slow or truncated rectangle must not retain a framebuffer after close.
         let stop_reader = cancel.clone();
         let read_updates = async move {
+            let mut continuous_supported = false;
             let mut cur_w = fb_width;
             let mut cur_h = fb_height;
             let mut framebuffer = vec![0u8; (cur_w as usize) * (cur_h as usize) * 4];
@@ -634,6 +655,15 @@ impl VncSession {
                                     cur_h = rh;
                                     *size_r.lock() = (cur_w, cur_h);
                                     framebuffer = vec![0u8; (cur_w as usize) * (cur_h as usize) * 4];
+                                    if continuous_supported {
+                                        if internal_tx
+                                            .send(encode_enable_continuous_updates(true, 0, 0, cur_w as u16, cur_h as u16).to_vec())
+                                            .await
+                                            .is_err()
+                                        {
+                                            break 'messages;
+                                        }
+                                    }
                                     if events_tx_r.send(RemoteDesktopEvent::Resized {
                                         width: cur_w,
                                         height: cur_h,
@@ -659,8 +689,7 @@ impl VncSession {
                         if events_tx_r.send(RemoteDesktopEvent::FrameEnd).await.is_err() {
                             break 'messages;
                         }
-                        // Request next incremental framebuffer update unless paused in background
-                        if !paused_r.load(Ordering::Relaxed) {
+                        if !continuous_supported {
                             let req = encode_fb_update_request(true, 0, 0, cur_w as u16, cur_h as u16);
                             if internal_tx.send(req).await.is_err() { break 'messages; }
                         }
@@ -675,6 +704,21 @@ impl VncSession {
                         let mut skip = vec![0u8; num * 6];
                         if reader.read_exact(&mut skip).await.is_err() {
                             break;
+                        }
+                    }
+                    150 => {
+                        // EndOfContinuousUpdates: per RFB ContinuousUpdates (-313) spec,
+                        // servers send this once upon seeing -313 to advertise support and
+                        // again after disabling continuous updates.
+                        if !continuous_supported {
+                            continuous_supported = true;
+                            if internal_tx
+                                .send(encode_enable_continuous_updates(true, 0, 0, cur_w as u16, cur_h as u16).to_vec())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                     248 => {
@@ -870,12 +914,32 @@ fn tight_encodings(jpeg: Option<u8>, compression: u8) -> Vec<i32> {
         vnc_cursor::X_CURSOR,
         vnc_cursor::VMWARE,
         -312,
+        PSEUDO_CONTINUOUS_UPDATES,
     ];
     if let Some(quality) = jpeg {
         list.push(-32 + i32::from(quality.min(9)));
     }
     list.push(-256 + i32::from(compression.min(9)));
     list
+}
+
+pub const PSEUDO_CONTINUOUS_UPDATES: i32 = -313;
+
+pub(super) fn encode_enable_continuous_updates(
+    enable: bool,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+) -> [u8; 10] {
+    let mut pkt = [0u8; 10];
+    pkt[0] = 150;
+    pkt[1] = u8::from(enable);
+    pkt[2..4].copy_from_slice(&x.to_be_bytes());
+    pkt[4..6].copy_from_slice(&y.to_be_bytes());
+    pkt[6..8].copy_from_slice(&w.to_be_bytes());
+    pkt[8..10].copy_from_slice(&h.to_be_bytes());
+    pkt
 }
 
 pub fn build_vnc_set_encodings_packet(

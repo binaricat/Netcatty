@@ -1,18 +1,29 @@
-//! A per-user, per-profile primary window. Only the owner accepts requests. No TCP listener.
-//! Writers serialize with startup so a stale batch cannot replay after a crash.
+//! The per-profile lock publishes only a pipe address. Even Explorer arguments
+//! can be password operands, so no part of a launch is ever spooled to disk.
 use super::requests::Request;
+use netcatty_domain::launch_args::{collect_launch_intents, LaunchIntent};
+use netcatty_transport::windows_peer::same_user;
 use std::{
     fs::{self, File},
-    io,
-    path::{Path, PathBuf},
+    io::{self, Read, Write},
+    os::windows::io::AsRawHandle,
+    path::Path,
+    time::Duration,
 };
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
+    time::timeout,
+};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 
-pub(super) struct Inbox {
-    _lease: File,
-    directory: PathBuf,
+const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_BYTES: usize = 1024 * 1024;
+pub(super) struct Batch {
+    pub requests: Vec<Request>,
+    pub intents: Vec<LaunchIntent>,
 }
-const QUEUE: &str = "terminal-requests.json";
-const MAX_BYTES: u64 = 1024 * 1024;
+
 fn file(path: &Path) -> io::Result<File> {
     File::options()
         .read(true)
@@ -21,212 +32,218 @@ fn file(path: &Path) -> io::Result<File> {
         .truncate(false)
         .open(path)
 }
-fn guard(dir: &Path) -> io::Result<File> {
-    let guard = file(&dir.join("requests.lock"))?;
+
+fn address(id: uuid::Uuid) -> String {
+    format!(r"\\.\pipe\netcatty-launch-{id}")
+}
+
+/// Start accepting before profile authorization or GPUI startup. Cold links
+/// are already collected by boot_workspace, so enqueue only cold Explorer work.
+pub(super) fn start(
+    dir: &Path,
+    argv: &[String],
+    cwd: &Path,
+) -> io::Result<Option<async_channel::Receiver<Batch>>> {
+    // Resolve relative Explorer paths in the caller. A flag-shaped password
+    // must not also be interpreted as a request to open a local terminal.
+    let mut explorer = argv.to_vec();
+    netcatty_domain::launch_args::redact_launch_passwords(&mut explorer);
+    let requests = super::requests::parse(explorer.get(1..).unwrap_or_default(), cwd);
+    fs::create_dir_all(dir)?;
+    let mut guard = file(&dir.join("requests.lock"))?;
     guard.lock()?;
-    Ok(guard)
-}
-fn read(dir: &Path) -> io::Result<Vec<Vec<Request>>> {
-    let path = dir.join(QUEUE);
-    let data = match fs::symlink_metadata(&path) {
-        Ok(info) if info.is_file() && !info.is_symlink() && info.len() <= MAX_BYTES => {
-            fs::read(path)?
-        }
-        Ok(_) => return Err(io::Error::other("Invalid Explorer request queue")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e),
-    };
-    serde_json::from_slice(&data).map_err(io::Error::other)
-}
-
-impl Inbox {
-    /// None means an existing process accepted the batch (empty requests only raise the window).
-    pub(super) fn start(dir: &Path, requests: Vec<Request>) -> io::Result<Option<Self>> {
-        fs::create_dir_all(dir)?;
-        let _guard = guard(dir)?;
-        let lease = file(&dir.join("primary.lock"))?;
-        match lease.try_lock() {
-            Ok(()) => {
-                if let Err(e) = fs::remove_file(dir.join(QUEUE)) {
-                    if e.kind() != io::ErrorKind::NotFound {
-                        return Err(e);
-                    }
-                }
-                Ok(Some(Self {
-                    _lease: lease,
-                    directory: dir.into(),
-                }))
+    let lease = file(&dir.join("primary.lock"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    match lease.try_lock() {
+        Ok(()) => {
+            let id = uuid::Uuid::new_v4();
+            let name = address(id);
+            let pipe = {
+                let _entered = runtime.enter();
+                ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create(&name)?
+            };
+            guard.set_len(0)?;
+            guard.write_all(&std::process::id().to_le_bytes())?;
+            guard.write_all(id.as_bytes())?;
+            let (tx, rx) = async_channel::bounded(32);
+            if !requests.is_empty() {
+                let _ = tx.try_send(Batch {
+                    requests,
+                    intents: vec![],
+                });
             }
-            Err(fs::TryLockError::WouldBlock) => {
-                let mut queue = read(dir)?;
-                queue.push(requests);
-                let bytes = serde_json::to_vec(&queue).map_err(io::Error::other)?;
-                if bytes.len() as u64 > MAX_BYTES {
-                    return Err(io::Error::other("Too many pending Explorer requests"));
-                }
-                crate::runtime::settings_runtime::write_atomic(&dir.join(QUEUE), &bytes)
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-                Ok(None)
-            }
-            Err(fs::TryLockError::Error(e)) => Err(e),
-        }
-    }
-
-    #[cfg(windows)]
-    pub(super) fn listen(self, send: impl FnMut(Vec<Request>) -> bool) -> io::Result<()> {
-        // Register first, then drain the queue. A writer between startup and
-        // registration leaves a file that the first drain will pick up.
-        let changes = changes::Watch::new(&self.directory)?;
-        self.deliver(send, || changes.wait_and_rearm())
-    }
-
-    #[cfg(any(windows, test))]
-    fn deliver(
-        &self,
-        mut send: impl FnMut(Vec<Request>) -> bool,
-        mut wait_and_rearm: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<()> {
-        loop {
-            match self.take() {
-                Ok(batches) => {
-                    for batch in batches {
-                        if !send(batch) {
-                            return Ok(());
+            std::thread::Builder::new().spawn(move || {
+                let _lease = lease;
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = tx.closed() => (),
+                        _ = listen(pipe, &name, &tx) => {
+                            eprintln!("Launch listener stopped");
+                            // Keep the lease while this profile is still in use.
+                            tx.closed().await;
                         }
                     }
-                }
-                Err(e) => eprintln!("Read Explorer requests: {e}"),
-            }
-            // Rearm before reading. Events may coalesce and deleting the queue
-            // produces a notification too, so an empty drain is normal.
-            wait_and_rearm()?;
+                });
+            })?;
+            Ok(Some(rx))
         }
-    }
-
-    pub(super) fn take(&self) -> io::Result<Vec<Vec<Request>>> {
-        let path = self.directory.join(QUEUE);
-        if !path.try_exists()? {
-            return Ok(vec![]);
+        Err(fs::TryLockError::WouldBlock) => {
+            runtime.block_on(async {
+                timeout(TIMEOUT, forward(&mut guard, requests, argv)).await
+            })??;
+            Ok(None)
         }
-        let _guard = guard(&self.directory)?;
-        let items = read(&self.directory);
-        fs::remove_file(path)?;
-        items
+        Err(fs::TryLockError::Error(e)) => Err(e),
     }
 }
 
-#[cfg(windows)]
-mod changes {
-    use std::{io, os::windows::ffi::OsStrExt, path::Path};
-    use windows_sys::Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
-        Storage::FileSystem::{
-            FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
-            FILE_NOTIFY_CHANGE_FILE_NAME,
-        },
-        System::Threading::{WaitForSingleObject, INFINITE},
-    };
-
-    pub(super) struct Watch(HANDLE);
-
-    impl Watch {
-        pub(super) fn new(path: &Path) -> io::Result<Self> {
-            let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-            // SAFETY: path is NUL-terminated and lives through this call. Only this
-            // thread owns the notification handle, closed in Drop.
-            let handle = unsafe {
-                FindFirstChangeNotificationW(path.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME)
-            };
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(handle))
-        }
-
-        pub(super) fn wait_and_rearm(&self) -> io::Result<()> {
-            // SAFETY: both calls use the live change notification returned above.
-            unsafe {
-                if WaitForSingleObject(self.0, INFINITE) != WAIT_OBJECT_0
-                    || FindNextChangeNotification(self.0) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        }
+async fn forward(guard: &mut File, requests: Vec<Request>, argv: &[String]) -> io::Result<()> {
+    let mut pid = [0; 4];
+    let mut id = [0; 16];
+    guard.read_exact(&mut pid)?;
+    guard.read_exact(&mut id)?;
+    let mut pipe = ClientOptions::new().open(address(uuid::Uuid::from_bytes(id)))?;
+    let mut server = 0;
+    // SAFETY: pipe owns the handle and server is a live output slot.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) } == 0
+        || server != u32::from_le_bytes(pid)
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-
-    impl Drop for Watch {
-        fn drop(&mut self) {
-            // SAFETY: this is the unique owner of a valid notification handle.
-            unsafe {
-                FindCloseChangeNotification(self.0);
-            }
-        }
+    same_user(server)?;
+    let data = serde_json::to_vec(&(requests, argv)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if data.len() > MAX_BYTES {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    pipe.write_u32(data.len() as u32).await?;
+    pipe.write_all(&data).await?;
+    if pipe.read_u8().await? != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+async fn listen(
+    mut pipe: NamedPipeServer,
+    name: &str,
+    tx: &async_channel::Sender<Batch>,
+) -> io::Result<()> {
+    loop {
+        pipe.connect().await?;
+        // Make the next instance available before acknowledging this writer.
+        let next = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(name)?;
+        let _ = timeout(TIMEOUT, receive(&mut pipe, tx)).await;
+        pipe = next;
+    }
+}
+
+async fn receive(pipe: &mut NamedPipeServer, tx: &async_channel::Sender<Batch>) -> io::Result<()> {
+    let mut pid = 0;
+    // SAFETY: the connected pipe and output slot remain live for the call.
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    same_user(pid)?;
+    let len = pipe.read_u32().await? as usize;
+    if len > MAX_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut data = vec![0; len];
+    pipe.read_exact(&mut data).await?;
+    let (requests, argv): (Vec<Request>, Vec<String>) =
+        serde_json::from_slice(&data).map_err(|_| io::ErrorKind::InvalidData)?;
+    let intents = collect_launch_intents(&argv);
+    tx.try_send(Batch { requests, intents })
+        .map_err(|_| io::ErrorKind::WouldBlock)?;
+    pipe.write_u8(1).await?;
+    pipe.flush().await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn explorer_inbox_drains_before_wait_and_handles_coalesced_events() {
-        let root = tempfile::tempdir().unwrap();
-        let owner = Inbox::start(root.path(), vec![]).unwrap().unwrap();
-        let push = |shell: &str| {
-            assert!(Inbox::start(
-                root.path(),
-                vec![Request {
-                    shell: Some(shell.into()),
-                    path: None,
-                }]
-            )
-            .unwrap()
-            .is_none());
-        };
-        push("early");
-        let mut delivered = vec![];
-        let mut waits = 0;
-        owner
-            .deliver(
-                |batch| {
-                    delivered.push(batch[0].shell.clone().unwrap());
-                    delivered.len() < 3
-                },
-                || {
-                    waits += 1;
-                    match waits {
-                        1 => assert!(!root.path().join(QUEUE).exists()),
-                        2 => {
-                            push("one");
-                            push("two");
-                        }
-                        _ => panic!("unexpected idle poll"),
-                    }
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert_eq!(delivered, ["early", "one", "two"]);
-        assert_eq!(waits, 2);
-    }
 
     #[test]
-    fn explorer_inbox_forwards_in_order_once_and_discards_stale_batches() {
+    fn second_launch_preserves_order_and_policy_without_spooling_secrets() {
         let root = tempfile::tempdir().unwrap();
-        let start = |batch| Inbox::start(root.path(), batch).unwrap();
-        let first = start(vec![]).unwrap();
-        let batch = vec![Request {
-            path: Some(root.path().into()),
-            shell: None,
-        }];
-        assert!(start(batch.clone()).is_none());
-        assert!(start(vec![]).is_none());
-        assert_eq!(first.take().unwrap(), vec![batch.clone(), vec![]]);
-        assert!(first.take().unwrap().is_empty());
-        assert!(start(batch).is_none());
-        drop(first);
-        let next = start(vec![]).unwrap();
-        assert!(next.take().unwrap().is_empty());
+        let other = tempfile::tempdir().unwrap();
+        let open = |dir: &Path, args: &[&str]| {
+            let argv = std::iter::once("Netcatty.exe")
+                .chain(args.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            start(dir, &argv, dir).unwrap()
+        };
+        let rx = open(root.path(), &["ssh://cold"]).unwrap();
+        let isolated = open(other.path(), &[]).unwrap();
+        assert!(rx.is_empty()); // boot_workspace owns cold links
+        for args in [
+            &[
+                "ssh://user:sentinel@host:2222",
+                "telnet://second",
+                "jms://third",
+            ][..],
+            &[
+                "-newtab",
+                "gateway",
+                "-ssh",
+                "-pw",
+                "--open-terminal-shell=sentinel",
+                "user@host",
+                "-P",
+                "2222",
+            ],
+            &["-title", "ignored", "-ssh", "user@host"],
+            &[
+                "/SSH2",
+                "/L",
+                "user",
+                "/PASSWORD",
+                "sentinel",
+                "/N",
+                "CRT",
+                "host",
+            ],
+            &[
+                "--",
+                "--open-terminal-path=.",
+                "--open-terminal-shell",
+                "pwsh",
+            ],
+            &[],
+        ] {
+            assert!(open(root.path(), args).is_none());
+        }
+        let links = rx.try_recv().unwrap().intents;
+        assert_eq!(links.len(), 3);
+        assert!(links.iter().all(|i| !i.via_command_line));
+        assert!(links[0].raw_url.ends_with("@host:2222"));
+        assert!(links[1].raw_url.starts_with("telnet:"));
+        assert!(links[2].raw_url.starts_with("jms:"));
+        for title in [Some("gateway"), None, Some("CRT")] {
+            let batch = rx.try_recv().unwrap();
+            assert!(batch.requests.is_empty());
+            assert_eq!(batch.intents.len(), 1);
+            assert!(batch.intents[0].via_command_line);
+            assert_eq!(batch.intents[0].tab_name.as_deref(), title);
+        }
+        let explorer = rx.try_recv().unwrap();
+        assert!(explorer.intents.is_empty());
+        assert_eq!(explorer.requests.len(), 1);
+        assert_eq!(explorer.requests[0].path.as_deref(), Some(root.path()));
+        assert_eq!(explorer.requests[0].shell.as_deref(), Some("pwsh"));
+        let wake = rx.try_recv().unwrap();
+        assert!(wake.intents.is_empty() && wake.requests.is_empty());
+        assert!(rx.is_empty() && isolated.is_empty());
+        assert!(!root.path().join("terminal-requests.json").exists());
+        let bytes = fs::read(root.path().join("requests.lock")).unwrap();
+        assert!(!bytes.windows(8).any(|s| s == b"sentinel"));
     }
 }

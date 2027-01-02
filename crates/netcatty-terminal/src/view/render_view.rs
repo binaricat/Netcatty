@@ -50,7 +50,7 @@ impl Render for TerminalView {
         if self.keyboard_focus_subscriptions.is_empty(){
             self.keyboard_focus_subscriptions.push(cx.on_focus(&self.focus_handle, window, |view, window, cx| {
                 let pane_focused = window.is_window_active();
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+                view.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
             }));
             self.keyboard_focus_subscriptions.push(cx.on_blur(&self.focus_handle,window,|view,_,cx|{
                 view.password_assist=Default::default();
@@ -59,12 +59,12 @@ impl Render for TerminalView {
                 for image in view.painted_images.drain(..) {
                     cx.drop_image(image, None);
                 }
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = false);
+                view.session.update(cx, |s, _| s.set_pane_focus(false));
                 view.release_keyboard(cx);
             }));
             self.keyboard_focus_subscriptions.push(cx.observe_window_activation(window,|view,window,cx|{
                 let pane_focused = window.is_window_active() && view.focus_handle.is_focused(window);
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+                view.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
                 if !window.is_window_active(){
                     view.password_assist=Default::default();
                     view.hovered_link = None;
@@ -85,7 +85,7 @@ impl Render for TerminalView {
                 cx.notify();
             }));
             self.keyboard_focus_subscriptions.push(cx.on_release(|view,cx|{
-                view.session.update(cx, |s, _| s.pane_focused_in_active_window = false);
+                view.session.update(cx, |s, _| s.set_pane_focus(false));
                 view.release_keyboard(cx);
             }));
         }
@@ -100,7 +100,7 @@ impl Render for TerminalView {
         let focused = self.focus_handle.is_focused(window);
         let pane_focused = focused && window.is_window_active();
         if self.session.read(cx).pane_focused_in_active_window != pane_focused {
-            self.session.update(cx, |s, _| s.pane_focused_in_active_window = pane_focused);
+            self.session.update(cx, |s, _| s.set_pane_focus(pane_focused));
         }
 
         let waiting_for_auto_reconnect=self.session.read(cx).auto_reconnect_notice.is_some();
@@ -211,14 +211,21 @@ impl Render for TerminalView {
         }
 
         let pane_width = f32::from(self.metrics.lock().bounds.size.width);
+        let show_stats = !self.standalone_popup && config.show_host_info_bar
+            && crate::chrome::should_show_inline_server_stats(pane_width, config.show_server_stats);
+        // A removed chip cannot send a leave event. Don't reopen its card on the next sample.
+        if !show_stats || self.active_stats_hover.is_some_and(|card| {
+            !stats.as_ref().is_some_and(|st| crate::chrome::visible_server_stats_chips(st).contains(&card))
+        }) {
+            self.active_stats_hover = None;
+            self.stats_hover_task = None;
+        }
         if matches!(protocol.as_str(), "ssh" | "local") {
             let s = self.session.read(cx);
             let eligible = protocol == "local" || crate::engine::should_collect_terminal_server_stats(
                 s.is_network_device, s.distro.as_deref(), s.os_override.as_deref(),
             );
-            let visible = eligible && window.is_visible() && status == SessionStatus::Connected
-                && !self.standalone_popup && config.show_host_info_bar
-                && crate::chrome::should_show_inline_server_stats(pane_width, config.show_server_stats);
+            let visible = eligible && window.is_visible() && status == SessionStatus::Connected && show_stats;
             s.sink.set_server_stats_interval(visible.then_some(config.server_stats_refresh_interval));
         }
         let measured = *self.metrics.lock();
@@ -435,6 +442,7 @@ impl Render for TerminalView {
                 self.session.read(cx).system_sidebar_eligible,
                 status,
                 stats.as_ref(),
+                self.active_stats_hover,
                 config.show_host_info_bar,
                 config.host_info_bar_title_mode,
                 config.show_server_stats,
@@ -456,18 +464,6 @@ impl Render for TerminalView {
                 |bar| Self::header_pointer_surface(bar, cx),
                 dispatch_action.clone(),
             ));
-            if let (Some(card), Some(st)) = (self.active_stats_hover, stats.as_ref()) {
-                if crate::chrome::should_show_inline_server_stats(pane_width, config.show_server_stats) {
-                    root = root.child(crate::chrome::render_server_stats_hover_card(
-                        card,
-                        st,
-                        pane_width,
-                        netcatty_ui::i18n::Messages::current(cx),
-                        &chrome_colors,
-                        dispatch_action.clone(),
-                    ));
-                }
-            }
         }
 
         // Exact 1:1 inline slim full-width TerminalSearchBar docked directly under topbar (`TerminalSearchBar.tsx`)
@@ -723,6 +719,7 @@ impl Render for TerminalView {
                 self.session.read(cx).system_sidebar_eligible,
                 status,
                 stats.as_ref(),
+                None,
                 false,
                 config.host_info_bar_title_mode,
                 config.show_server_stats,
@@ -995,4 +992,3 @@ impl Render for TerminalView {
         root.child(file_drop::overlay(self.session.read(cx).file_drop_policy.mode, &chrome_colors, cx)).into_any_element()
     }
 }
-

@@ -1271,7 +1271,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     let root=tempfile::tempdir().unwrap();
     let mut config=SettingsRuntime::open_in_dir(root.path().into()).unwrap();
     config.update_local_ui::<Value>("netcatty_ai_external_agents_v1",|v|*v=json!([
-        {"id":"draft-codex","name":"Codex fixture","command":"C:\\tools\\codex.cmd","sdkBackend":"codex","cliVersion":"codex-cli 0.141.0","enabled":true},
+        {"id":"draft-codex","name":"Codex fixture","command":"C:\\tools\\codex.cmd","sdkBackend":"codex","cliVersion":"codex-cli 0.144.0","enabled":true},
         {"id":"draft-buddy","name":"Buddy fixture","command":"codebuddy","sdkBackend":"codebuddy","enabled":true}
     ])).unwrap();
     config.update_settings(|s|{
@@ -1298,20 +1298,20 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
         click(&mut ui,"ai-model");
         assert!(ui.debug_bounds("ai-model-providers").is_none());
         assert!(ui.debug_bounds("ai-model-source-presets").is_some());
-        ui.update(|w,cx|w.input("5.6 Sol",cx));
+        ui.update(|w,cx|w.input("6.3 Astra",cx));
         assert!(ui.debug_bounds("ai-model-all-0").is_none(),"old CLI should hide gated models");
-        ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("5.4 Mini",cx);});
+        ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("5.6 Luna",cx);});
         await_window(&mut ui,|u|u.debug_bounds("ai-model-all-0"));
         click(&mut ui,"ai-model-all-0");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/medium");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/medium");
         click(&mut ui,"ai-thinking");click(&mut ui,"ai-thinking-option-0");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
         choose(&mut ui,"sp-ai-agent-opt-draft-buddy");
         click(&mut ui,"ai-model");
         ui.update(|w,cx|w.input("fixture-dedicated-model",cx));
         click(&mut ui,"ai-model-custom");
         assert_eq!(read().extras["agentModelMap"]["draft-buddy"],"fixture-dedicated-model");
-        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+        assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
         assert!(read().extras.get("agentProviderMap").is_none());
     }
     let (_app,_shell,mut ui)=open();
@@ -1323,7 +1323,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     let prefs=SettingsRuntime::open_in_dir(root.path().into()).unwrap().local_ui::<Value>("netcatty_ai_composer_model_prefs_v1").unwrap();
     assert_eq!(prefs["draft-buddy"]["recent"][0]["custom"],true);
     assert!(prefs["draft-codex"]["recent"][0].get("custom").is_none());
-    assert_eq!(prefs["draft-codex"]["recent"][0]["modelId"],"gpt-5.4-mini");
+    assert_eq!(prefs["draft-codex"]["recent"][0]["modelId"],"gpt-5.6-luna");
     // The config probe reads only the model projection. A custom provider can
     // lock the picker even when no account is logged in or assistant is running.
     let home=root.path().join("isolated-codex-config");
@@ -1337,7 +1337,7 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     ui.update(|w,cx|{w.press(SELECT_ALL,cx);w.input("other-model",cx);});
     assert!(ui.debug_bounds("ai-model-custom").is_none());
     ui.update(|w,cx|w.press("enter",cx));
-    assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.4-mini/low");
+    assert_eq!(read().extras["agentModelMap"]["draft-codex"],"gpt-5.6-luna/low");
     click(&mut ui,"ai-model");
     std::fs::write(&path,"model = 'local#ignored'\nmodel_provider = 'openai'\n[model_providers.openai]\n").unwrap();
     click(&mut ui,"ai-model");
@@ -1348,6 +1348,61 @@ fn ai_external_preset_selection_is_scoped_to_its_assistant_across_reopening() {
     assert!(ui.debug_bounds("ai-model-providers").is_some());
     assert!(ui.debug_bounds("ai-model-source-presets").is_none());
     assert_eq!(read().active_model_id.as_deref(),Some("private-model"));
+}
+
+#[cfg(target_os = "macos")]
+#[::core::prelude::v1::test]
+fn installed_agent_requires_local_discovery_and_stays_writable_after_reloading_settings() {
+    use crate::shell::ui_test_support::{click, window};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("fixture-only"), "Netcatty").unwrap();
+    let bin = root.join("isolated-agent-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let cli = bin.join("claude");
+    std::fs::write(&cli, "#!/bin/sh\n[ \"$*\" = --version ] || exit 1\necho 'Claude Code 2.1.354'\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mount = || netcatty_domain::FileVaultStore::desktop_fixture(root, root.into(), true).unwrap();
+    let settings = || SettingsRuntime::open_in_dir(root.into()).unwrap();
+    {
+        let _store = mount();
+        settings().update_settings(|s| {
+            s.ai.extras.insert("externalAgents".into(), json!([
+                {"id":"discovered_claude","sdkBackend":"claude","commandSource":"auto","enabled":true,"available":true,"command":"/untrusted/claude"},
+                {"id":"discovered_codex","sdkBackend":"codex","commandSource":"auto","enabled":true,"available":true,"command":"/missing/codex"}
+            ]));
+        }).unwrap();
+    }
+    for _ in 0..2 {
+        let _store = mount();
+        assert_eq!(settings().settings().ai.extras["externalAgents"][0]["available"], false);
+        let (_app, shell, mut ui) = window(root);
+        let key = ui.update(|w, cx| {
+            let key = shell.update(cx, |s, cx| {
+                s.tabs.push(WorkTabItem{id:"local".into(),title:"Local".into(),kind:WorkTabKind::Local,distro:None,host_id:None,address:None,status:SessionStatus::Disconnected});
+                s.set_active_tab_id("local".into());
+                s.side_panel_state.open_tool(SidePanelTool::AiCatty);
+                cx.notify();
+                composer_input_key(&s.side_panel_state.ai, "local")
+            });
+            w.render_frame(cx);
+            key
+        });
+        click(&mut ui, "ai-agent-selector");
+        await_window(&mut ui, |u| u.debug_bounds("sp-ai-agent-opt-discovered_claude"));
+        assert!(ui.debug_bounds("sp-ai-agent-opt-discovered_codex").is_none());
+        click(&mut ui, "sp-ai-agent-opt-discovered_claude");
+        let loaded = settings();
+        let agent = &loaded.settings().ai.extras["externalAgents"][0];
+        assert_eq!(agent["command"], json!(cli));
+        assert_eq!(agent["cliVersion"], "Claude Code 2.1.354");
+        click(&mut ui, "ai-input-body");
+        ui.update(|w, cx| {
+            w.input("local draft", cx);
+            assert_eq!(UiInputRegistry::value(w.window_handle().window_id(), &key, cx), "local draft");
+        });
+    }
 }
 
 #[cfg(unix)]
@@ -1399,7 +1454,9 @@ fn detected_assistant_rescans_enables_and_preserves_settings_across_windows() {
     {
         let (app,shell,mut ui)=open();
         click(&mut ui,"ai-agent-selector");
-        await_window(&mut ui,|u|u.debug_bounds("ai-agent-enable-claude"));
+        // Probes finish independently. Rescan becomes actionable after the last one.
+        await_window(&mut ui,|u|u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-claude").is_some());
         assert!(ui.debug_bounds("ai-agent-enable-agy").is_some(),"agent in login-shell PATH");
         assert!(ui.debug_bounds("sp-ai-agent-opt-hand-picked").is_none());
         assert_eq!(read(), json!([manual.clone()]));
@@ -1410,7 +1467,8 @@ fn detected_assistant_rescans_enables_and_preserves_settings_across_windows() {
         put("mimo","MiMo 1.2.4",0);
         cursor_status(r#"synthetic log {"status":"authenticated","userInfo":{"email":"fixture@example.test"}}"#);
         super::composer_layout::focus_and_press(&mut ui,"ai-agent-rescan","space");
-        await_window(&mut ui,|u|u.debug_bounds("ai-agent-enable-mimo"));
+        await_window(&mut ui,|u|u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-mimo").is_some());
         assert!(ui.debug_bounds("ai-agent-enable-cursor").is_some());
         assert_eq!(std::fs::read_to_string(bin.join("claude.calls")).unwrap(),"--version\n--version\n");
         super::composer_layout::focus_and_press(&mut ui,"ai-agent-enable-claude","enter");
@@ -1473,8 +1531,8 @@ fn grok_discovery_requires_explicit_enable_and_respects_a_late_manual_disable() 
             w.render_frame(cx);
         });
         click(&mut ui, "ai-agent-selector");
-        await_window(&mut ui, |u| u.debug_bounds("ai-agent-enable-grok"));
-        assert!(ui.debug_bounds("ai-agent-rescan").is_some());
+        await_window(&mut ui, |u| u.debug_bounds("ai-agent-rescan"));
+        assert!(ui.debug_bounds("ai-agent-enable-grok").is_some());
         let open = || SettingsRuntime::open_in_dir(root.path().into()).unwrap();
         assert!(open().settings().ai.extras.get("externalAgents").is_none_or(|v| v == &json!([])));
         let manual = json!([{"id":"manual","command":"custom-grok","sdkBackend":"grok","enabled":false}]);

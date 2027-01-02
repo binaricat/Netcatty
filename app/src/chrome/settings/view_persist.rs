@@ -216,11 +216,6 @@ impl SettingsWindowView {
             .iter()
             .map(|a| json!({ "extension": a.extension, "opener": a.opener }))
             .collect();
-        let external_agents: Vec<Value> = state
-            .ai_external_agents
-            .iter()
-            .filter_map(ExternalAgentConfig::to_stored)
-            .collect();
         let mcp_servers: Vec<Value> = state
             .ai_mcp_servers
             .iter()
@@ -278,7 +273,6 @@ impl SettingsWindowView {
             "debugLogs": state.plugin_debug_logs,
             "logLevel": state.plugin_log_level,
             "thirdPartyUrls": state.plugin_sources,
-            "permissionModes": state.plugin_permission_modes,
         });
         let strategy_str = match state.sync_strategy {
             netcatty_domain::sync::CloudSyncStrategy::SmartMerge => "smartMerge",
@@ -437,10 +431,12 @@ impl SettingsWindowView {
             s.extras.insert("sftpExtras".to_string(), sftp_extras);
             s.extras
                 .insert("externalEditor".to_string(), external_editor);
-            s.extras.insert(
-                "fileAssociations".to_string(),
-                Value::Array(file_associations),
-            );
+            // Match the desktop reader so an empty form and its next disk snapshot agree.
+            if file_associations.is_empty() {
+                s.extras.remove("fileAssociations");
+            } else {
+                s.extras.insert("fileAssociations".into(), Value::Array(file_associations));
+            }
 
             // AI
             // Only the provider editor saves the full records.
@@ -453,10 +449,10 @@ impl SettingsWindowView {
                 .insert("toolOutputMaxChars".to_string(), json!(ai_output_cap));
             s.ai.extras
                 .insert("autoLlmTitle".to_string(), Value::Bool(ai_auto_title));
+            // Probes and agent editors save their own rows. The desktop read projection
+            // intentionally omits launch details and cannot round-trip those records.
             s.ai.extras
                 .insert("defaultAgentId".to_string(), Value::String(ai_default_agent));
-            s.ai.extras
-                .insert("externalAgents".to_string(), Value::Array(external_agents));
             s.ai.extras
                 .insert("mcpServers".to_string(), Value::Array(mcp_servers));
 
@@ -611,24 +607,24 @@ impl SettingsWindowView {
                                 account: Some(label.clone()),
                                 ..Default::default()
                             };
-                            saved = match (view.settings_runtime.as_mut(), view.vault_runtime.as_ref()) {
+                            let result = match (view.settings_runtime.as_mut(), view.vault_runtime.as_ref()) {
                                 (Some(settings), Some(vault)) => cloud_connections::save_connection(
                                     settings, vault, &target, &credentials, connection,
                                     previous.as_ref().map(|c| c.credential_slot.as_str()),
-                                ).is_ok(),
-                                _ => false,
+                                ).map_err(|e| sync_feedback::save_error(&e)),
+                                _ => Err("cloudSync.provider.vaultUnavailable"),
                             };
-                            if saved {
+                            if let Err(reason) = result {
+                                p.last_error = Some(labels.text(reason).into());
+                                view.state.sync_last_status = labels.text(reason).into();
+                            } else {
+                                saved = true;
                                 p.creds = credentials;
                                 p.connected = true;
                                 p.account = Some(label.clone());
                                 p.last_error = None;
                                 view.state.sync_last_status =
                                     format!("{} · {} ({label})", labels.text("sync.connected"), p.name);
-                            } else {
-                                let error = labels.text("cloudSync.provider.saveFailed");
-                                p.last_error = Some(error.into());
-                                view.state.sync_last_status = error.into();
                             }
                         }
                         Ok(Err(err)) => {
@@ -677,6 +673,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.migration.initialized {self.single_replica_sync(provider_idx,config,netcatty_domain::sync::CloudSyncStrategy::PreferLocal,cx);return;}
+        let Ok(checked) = self.checked_webdav_transfer(provider_idx, cx) else { return };
         let Ok(generation) = self.sync_runtime.try_lock().map(|rt| rt.security_generation()) else { return };
         let Some((master_key, password)) = self.sync_credentials() else {
             self.state.sync_last_status =
@@ -817,7 +814,7 @@ impl SettingsWindowView {
                         }
                     }
                 }
-                if succeeded {view.remember_provider(provider_idx,synced_version);}
+                if succeeded {view.remember_checked_provider(provider_idx, synced_version, checked);}
                 drop(guard);
                 view.publish_sync_overview(cx);
                 cx.notify();
@@ -833,6 +830,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         if self.migration.initialized {self.single_replica_sync(provider_idx,config,netcatty_domain::sync::CloudSyncStrategy::PreferCloud,cx);return;}
+        let Ok(checked) = self.checked_webdav_transfer(provider_idx, cx) else { return };
         let Ok(generation) = self.sync_runtime.try_lock().map(|rt| rt.security_generation()) else { return };
         let Some((master_key, master_password)) = self.sync_credentials() else {
             self.state.sync_last_status =
@@ -930,7 +928,7 @@ impl SettingsWindowView {
                         cx.set_global(sync_overview::VaultSyncApplied(vr.root_dir().into()));
                     }
                 }
-                if succeeded {view.remember_provider(provider_idx,synced_version);}
+                if succeeded {view.remember_checked_provider(provider_idx, synced_version, checked);}
                 view.publish_sync_overview(cx);
                 cx.notify();
             });
@@ -938,30 +936,9 @@ impl SettingsWindowView {
         self.bg_tasks.push(ui_task);
     }
 
-    /// Sync live-edited text fields (Network Proxy URL/Bypass) from
-    /// `UiInputRegistry` and persist automatically when changed, matching official
-    /// `DebouncedTextarea` / live-input behavior (`settings-982`, `settings-264`).
+    /// Only live fields belong here. Dialog drafts are committed by Save.
     pub(super) fn sync_live_inputs_and_persist(&mut self, cx: &App) {
-        let mut dirty = tab_sftp::editor_inputs::sync(self, cx);
-        if self.state.network_proxy_mode == "Custom proxy" {
-            if UiInputRegistry::contains(self.input_owner, "settings.system.proxy.url", cx) {
-                let raw_url = UiInputRegistry::value(self.input_owner, "settings.system.proxy.url", cx);
-                let sanitized = sanitize_proxy_url(&raw_url);
-                if sanitized != self.state.network_proxy_url {
-                    self.state.network_proxy_url = sanitized;
-                    dirty = true;
-                }
-            }
-            if UiInputRegistry::contains(self.input_owner, "settings.system.proxy.bypass", cx) {
-                let bypass = UiInputRegistry::value(self.input_owner, "settings.system.proxy.bypass", cx)
-                    .trim()
-                    .to_string();
-                if bypass != self.state.network_proxy_bypass {
-                    self.state.network_proxy_bypass = bypass;
-                    dirty = true;
-                }
-            }
-        }
+        let mut dirty = false;
         if UiInputRegistry::contains(self.input_owner, "settings.terminal.local_start_dir", cx) {
             let val = UiInputRegistry::value(self.input_owner, "settings.terminal.local_start_dir", cx);
             if val != self.state.terminal_local_start_dir {

@@ -1,5 +1,6 @@
 //! Write only edited fields, keeping the Chromium representation of untouched siblings.
 use super::*;
+use std::collections::HashMap;
 
 const SETTINGS: &[(&str, &str)] = &[
     ("netcatty_http_network_proxy_v1", "networkProxy"),
@@ -193,6 +194,26 @@ impl FileVaultStore {
         active(root).map(|data| data.db.settings_modified())
     }
 
+    pub fn desktop_restore_previous_session(root: &Path) -> Option<Result<bool, DomainError>> {
+        let data = active(root)?;
+        Some(data.restore_previous_session())
+    }
+
+    pub fn desktop_terminal_settings(
+        root: &Path,
+    ) -> Option<Result<crate::models::TerminalSettings, DomainError>> {
+        let data = active(root)?;
+        Some(data.terminal_settings())
+    }
+
+    /// The caller holds the same settings lock as a full preferences save.
+    pub fn edit_desktop_chat_pointers(
+        root: &Path,
+        edit: impl FnOnce(&mut HashMap<String, Option<String>>),
+    ) -> Result<(), DomainError> {
+        active(root).ok_or_else(invalid)?.edit_chat_pointers(edit)
+    }
+
     pub fn save_desktop_preferences(root: &Path, before: &SettingsDiskEnvelope, after: &SettingsDiskEnvelope) -> Result<bool, DomainError> {
         let Some(data) = active(root).filter(|d| d.root == root) else { return Ok(false) };
         let mut updates = data.preference_edits(before, after)?;
@@ -200,6 +221,11 @@ impl FileVaultStore {
         // restore transactions use preference_edits directly.
         if before.settings.external_mcp_enabled != after.settings.external_mcp_enabled {
             updates.insert(chat::MCP_ENABLED.into(), Some(after.settings.external_mcp_enabled.to_string()));
+        }
+        // Local launch commands must never be applied by sync or backup restore.
+        let servers = after.settings.ai.extras.get("mcpServers");
+        if servers != before.settings.ai.extras.get("mcpServers") {
+            updates.insert(chat::MCP_SERVERS.into(), servers.map(Value::to_string));
         }
         let sync = |env: &SettingsDiskEnvelope| env.settings.extras.get("syncPrefs").cloned().unwrap_or_default();
         sync_handoff::DesktopSync(data.clone()).edit_prefs(&sync(before), &sync(after), &mut updates)?;
@@ -210,6 +236,42 @@ impl FileVaultStore {
 }
 
 impl Desktop {
+    pub(super) fn restore_previous_session(&self) -> Result<bool, DomainError> {
+        let reader = seed::Preferences(self);
+        seed::Reader::read(&reader, "netcatty_restore_previous_session_v1")
+            .map(|raw| raw.is_none_or(|value| value == "true"))
+    }
+
+    pub(super) fn terminal_settings(&self) -> Result<crate::models::TerminalSettings, DomainError> {
+        let mut settings = crate::models::AppSettings::default();
+        terminal::seed(&seed::Preferences(self), &mut settings)?;
+        Ok(settings.terminal_settings)
+    }
+
+    pub(super) fn edit_chat_pointers(
+        &self,
+        edit: impl FnOnce(&mut HashMap<String, Option<String>>),
+    ) -> Result<(), DomainError> {
+        const KEY: &str = "netcatty_ai_active_session_map_v1";
+        const REVISION: &str = "netcatty_settings_revision_v1";
+        let before = seed::Reader::read(self, KEY)?
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Option<String>>>(&raw).ok())
+            .unwrap_or_default();
+        let mut after = before.clone();
+        edit(&mut after);
+        if after == before {
+            return Ok(());
+        }
+        let revision = self.db.read(REVISION)?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or_default();
+        let encoded = serde_json::to_string(&after).map_err(|_| invalid())?;
+        self.db.commit(&[
+            (KEY, Some(encoded)),
+            (REVISION, Some(revision.saturating_add(1).to_string())),
+        ])
+    }
+
     pub(super) fn incoming_preferences(&self, wire: &mut Value) -> Result<BTreeMap<String, Option<String>>, DomainError> {
         use crate::cloud_preferences::{apply_changes, normalize_preference_wire, read_fields};
         normalize_preference_wire(wire);
@@ -312,7 +374,7 @@ impl Desktop {
                 ] {
                     edit(name, &a[field], &b[field])?;
                 }
-            } else if key.starts_with("netcatty_") || key == preferences::LOG_APPLICATION || (cfg!(unix) && key == chat::CLIENT_PROFILE) {
+            } else if key.starts_with("netcatty_") || key == preferences::LOG_APPLICATION || key == chat::CLIENT_PROFILE {
                 edit(key, a, b)?;
             }
         }

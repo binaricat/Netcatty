@@ -124,7 +124,9 @@ pub(super) fn render_message_row(
             let target = rt_arc.lock().reply.approvals.get(&tc.id)?.1[key]
                 .as_str()?.to_owned();
             let key = SharedString::from(format!("terminal-approval:{session}:{}:{}", msg.id, tc.id));
-            Some((&tc.id, SharedString::from(target), terminal_approval_focus(key, window, cx)))
+            // Keep explicit keyboard focus across renders without redirecting an in-flight Enter.
+            let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+            Some((&tc.id, SharedString::from(target), focus.read(cx).clone()))
         });
         let mut previews = Vec::new();
         let visible_calls: Vec<(usize, usize, &LiveToolCall)> = msg
@@ -576,28 +578,6 @@ pub(super) enum ToolApprovalDecision {
     ApproveOnce,
     AlwaysAllow,
     Reject,
-}
-
-pub(super) fn terminal_approval_focus(key: SharedString, window: &mut Window, cx: &mut App) -> FocusHandle {
-    let state = window.use_keyed_state(key, cx, |window, cx| {
-        let handle = cx.focus_handle();
-        let weak = handle.downgrade();
-        let previous = window.focused(cx).map(|focus| focus.downgrade());
-        let delay = cx.background_executor().timer(std::time::Duration::from_millis(100));
-        window.spawn(cx, async move |cx| {
-            delay.await;
-            let _ = cx.update(|window, cx| {
-                let current = window.focused(cx).map(|focus| focus.downgrade());
-                if window.is_window_active() && (current.is_none() || current == previous) {
-                    if let Some(handle) = weak.upgrade() {
-                        handle.focus(window, cx);
-                    }
-                }
-            });
-        }).detach();
-        handle
-    });
-    state.read(cx).clone()
 }
 
 pub(super) fn resolve_tool_approval(

@@ -44,7 +44,7 @@ impl TerminalView {
         self.compose_input_subscription = None;
         self.compose_input = None;
         self.session.update(cx, |s, _| {
-            s.pane_focused_in_active_window = false;
+            s.set_pane_focus(false);
             s.attached_popup = moved;
         });
         cx.notify();

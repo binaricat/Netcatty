@@ -102,7 +102,7 @@ mod tests {
             assert_eq!(extract_line_trimmed(grid, 0), "prompt> text");
             assert_eq!(extract_line_trimmed(grid, 1), "");
             assert_eq!(inner.line_timestamps.get(inner.total_scrolled_lines), Some(prompt_stamp));
-            assert!(inner.line_timestamps.keys().all(|line| *line <= inner.total_scrolled_lines));
+            assert!(inner.line_timestamps.keys().all(|line| line <= inner.total_scrolled_lines));
             if wipe {
                 assert_eq!(grid.history_size(), 0);
                 assert_eq!(inner.line_timestamps.len(), 1);

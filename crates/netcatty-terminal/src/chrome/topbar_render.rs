@@ -12,6 +12,7 @@ pub fn render_terminal_topbar<F>(
     system_sidebar: bool,
     status: SessionStatus,
     stats: Option<&ServerStats>,
+    active_stats_hover: Option<ServerStatsHoverCard>,
     show_host_info_bar: bool,
     host_info_bar_title_mode: HostInfoBarTitleMode,
     show_server_stats: bool,
@@ -364,6 +365,8 @@ where
             bar = bar.child(render_server_stats_strip(
                 session_id,
                 st,
+                active_stats_hover,
+                messages,
                 colors,
                 on_action.clone(),
             ));
@@ -746,4 +749,3 @@ where
     div().flex().flex_shrink_0().items_center().gap(px(2.))
         .child(primary).child(actions).into_any_element()
 }
-

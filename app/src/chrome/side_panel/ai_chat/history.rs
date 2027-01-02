@@ -428,39 +428,43 @@ impl LiveChatSession {
             .flatten()
             .filter_map(|m| Some((m["id"].as_str()?, m)))
             .collect();
-        let mut projected: HashMap<_, _> = self
-            .messages
-            .iter()
-            .map(|m| {
-                (
-                    m.id.as_str(),
-                    m.record(originals.get(m.id.as_str()).copied(), time),
-                )
-            })
-            .collect();
+        let mut projected = HashMap::new();
+        let mut pending = Vec::new();
+        for message in &self.messages {
+            let id = message.id.as_str();
+            let original = originals.get(id).copied();
+            let row = message.record(original, time);
+            if original.is_some() {
+                // A live message can be inserted before an existing assistant reply.
+                projected.insert(id, (std::mem::take(&mut pending), row));
+            } else {
+                pending.push(row);
+            }
+        }
         let mut ordered = Vec::new();
+        let mut first_new_row = None;
         for source in prior
             .and_then(|r| r["messages"].as_array())
             .into_iter()
             .flatten()
         {
             let id = source["id"].as_str().unwrap_or("");
-            if let Some(updated) = projected.remove(id) {
-                ordered.push(updated)
+            if let Some((inserted, updated)) = projected.remove(id) {
+                if !inserted.is_empty() {
+                    first_new_row.get_or_insert(ordered.len() as u64);
+                    ordered.extend(inserted);
+                }
+                ordered.push(updated);
             } else if !matches!(source["role"].as_str(), Some("user" | "assistant")) {
-                ordered.push(source.clone())
+                ordered.push(source.clone());
             }
         }
-        // An oversized imported boundary must never consume newly appended turns.
+        // An oversized imported boundary must never consume new messages.
         if let Some(count) = record["contextCompaction"]["compactedMessageCount"].as_u64() {
-            record["contextCompaction"]["compactedMessageCount"] =
-                count.min(ordered.len() as u64).into();
+            let covered = first_new_row.unwrap_or(ordered.len() as u64);
+            record["contextCompaction"]["compactedMessageCount"] = count.min(covered).into();
         }
-        for m in &self.messages {
-            if let Some(row) = projected.remove(m.id.as_str()) {
-                ordered.push(row);
-            }
-        }
+        ordered.extend(pending);
         record["messages"] = Value::Array(ordered);
         if prior != Some(&record) {
             record["updatedAt"] = json!(time);
@@ -770,11 +774,33 @@ impl LiveAiPanelRuntime {
                         .filter_map(LiveChatSession::from_shared)
                         .map(|mut fresh| {
                             fresh.deferred = deferred.contains(&fresh.id);
-                            if let Some(cached) = previous.remove(&fresh.id).filter(|old| {
+                            if let Some(mut cached) = previous.remove(&fresh.id).filter(|old| {
                                 (old.deferred == fresh.deferred && old.stored == fresh.stored) || self.background_replies.contains_key(&fresh.id)
                                     || (self.active_session_id.as_ref() == Some(&fresh.id)
                                         && self.reply.cancel.is_some())
                             }) {
+                                // A rename during streaming changes the save baseline, not the live reply.
+                                // Leave any concurrent body edits for the normal conflict check.
+                                if let (Some(old), Some(row), Some(source)) = (
+                                    cached.stored.as_deref(), fresh.stored.as_deref(), cached.source.as_mut(),
+                                ) {
+                                    if row["titleSource"] != "manual" || old == row {
+                                        return cached;
+                                    }
+                                    let copy_title = |target: &mut Value| {
+                                        for field in ["title", "titleSource", "titleUpdatedAt", "userTitleUpdatedAt", "updatedAt"] {
+                                            target[field] = row[field].clone();
+                                        }
+                                    };
+                                    let mut renamed = old.clone();
+                                    copy_title(&mut renamed);
+                                    if renamed == *row {
+                                        copy_title(Arc::make_mut(source));
+                                        cached.title = fresh.title;
+                                        cached.updated_at = fresh.updated_at;
+                                        cached.stored = fresh.stored;
+                                    }
+                                }
                                 return cached;
                             }
                             if let Some(source) = fresh.source.take() {
@@ -1094,6 +1120,44 @@ mod retention_tests {
             }
             _ => panic!("invalid test mode"),
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn inserted_follow_up_keeps_its_position_after_save_and_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatSessionStore::new(dir.path().into());
+        let scope = ChatScope::from_tab("local");
+        let base = json!({
+            "id":"fixture", "agentId":"codex", "title":"Example", "updatedAt":1,
+            "scope":scope.record(), "messages":[
+                {"id":"initial","timestamp":1,"content":"first","role":"user"},
+                {"id":"opaque","timestamp":2,"content":"metadata","role":"system","custom":true},
+                {"id":"assistant","timestamp":3,"content":"answer","role":"assistant"},
+            ]
+        });
+        store.save(base.clone(), None).unwrap();
+        let mut session = LiveChatSession::from_record(base.clone()).unwrap();
+        session.messages = session.open_messages();
+        session.messages.insert(1, LiveChatMessage::new(
+            AiMessageRole::User, "steer".into(), "change direction".into(),
+        ));
+        let mut panel = LiveAiPanelRuntime {
+            active_session_id: Some(session.id.clone()),
+            history_store: Some(ChatSessionStore::new(dir.path().into())),
+            sessions: vec![session].into(),
+            ..Default::default()
+        };
+        panel.reply.cancel = Some(Default::default());
+        store.rename("fixture", "During reply").unwrap();
+        panel.hydrate();
+        Arc::make_mut(&mut panel.sessions)[0].save(&store, &scope, None, &Default::default()).unwrap();
+        let [saved]: [Value; 1] = store.read().unwrap().try_into().unwrap();
+        assert_eq!(saved["title"], "During reply");
+        assert_eq!(saved["messages"][1], base["messages"][1]);
+        let reopened = LiveChatSession::from_record(saved).unwrap().open_messages();
+        let order: Vec<_> = reopened.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(order, ["initial", "steer", "assistant"]);
+        assert_eq!(reopened[1].content, "change direction");
     }
 
     #[::core::prelude::v1::test]

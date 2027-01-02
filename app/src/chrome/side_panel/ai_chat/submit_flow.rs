@@ -186,7 +186,14 @@ pub(super) fn submit_prompt_or_command(
                 .collect();
             let bridged = netcatty_transport::external_agent::build_external_bridge_context(&prior_messages);
             let mut prefix_parts = Vec::new();
-            if tool_integration_mode=="skills" && read_tools.is_some(){
+            let codebuddy = launch.kind == ExternalAgentKind::CodeBuddy;
+            if codebuddy || tool_integration_mode != "skills" {
+                prefix_parts.push(if read_tools.is_some() {
+                    "This is the Netcatty terminal sidebar. For terminal questions, including the current directory, call Netcatty get_environment this turn. Use terminal_execute with the connected target's sessionId for shell commands. Ask which session if ambiguous. If tools are unavailable or permission is denied, stop and say so. Never substitute the agent's local workspace or another host."
+                } else {
+                    "Netcatty terminal tools are unavailable this turn. Tell the user if a request needs them. The agent's local workspace is not the user's terminal."
+                }.to_owned());
+            } else if tool_integration_mode=="skills" && read_tools.is_some(){
                 prefix_parts.push(netcatty_transport::external_mcp_loopback::skills::INSTRUCTIONS.to_string());
             }
             if let Some(skills_ctx) = user_skills_ctx.as_deref() {
@@ -293,10 +300,17 @@ pub(super) fn submit_prompt_or_command(
             rt.coordinator.lock().record_user_goal(&chat_id, &prompt);
             let cancel = CancellationToken::new();
             rt.reply.cancel = Some(cancel.clone());
+            let steering = (launch.kind == ExternalAgentKind::CodexAppServer).then(|| {
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                rt.reply.native_steer_tx = Some(tx);
+                rx
+            });
             let cli_cancel=cancel.child_token();
-            let cli=read_tools.as_ref().filter(|_|tool_integration_mode=="skills").map(|bridge|{
+            // The sidebar owns its session scope even when the public HTTP server is running.
+            let use_mcp = !codebuddy && tool_integration_mode == "mcp";
+            let dispatcher=read_tools.as_ref().map(|bridge|{
                 bridge.skills_dispatcher(terminal_scope,&chat_id,attachments::visible_files(&rt.reply.messages),
-                    perm,cli_cancel.clone(),cx).map(|handler|(chat_id.clone(),handler))
+                    perm,use_mcp,cli_cancel.clone(),cx).map(|handler|(chat_id.clone(),handler))
             }).transpose();
             drop(rt);
             cx.refresh_windows();
@@ -322,15 +336,6 @@ pub(super) fn submit_prompt_or_command(
                         std::env::temp_dir()
                     }
                 };
-                let use_mcp = tool_integration_mode == "mcp";
-                let mcp_loopback = netcatty_transport::external_mcp_loopback::shared();
-                let live_mcp = (use_mcp && mcp_loopback.is_running())
-                    .then(|| {
-                        mcp_loopback
-                            .endpoint_url()
-                            .map(|url| (url, mcp_loopback.bearer_token()))
-                    })
-                    .flatten();
                 let _revoke=cli_cancel.drop_guard();
                 if unsafe_resume {
                     let _ = tx.send(AiStreamChunk::Error(resume_error)).await;
@@ -342,11 +347,15 @@ pub(super) fn submit_prompt_or_command(
                     Err(error)=>{let _=tx.send(AiStreamChunk::Error(error)).await;return;}
                 };
                 let tx=external::display_sender(&privacy,tx);
-                let dispatcher=match cli{
+                let dispatcher=match dispatcher{
                     Ok(dispatcher)=>dispatcher,
                     Err(error)=>{let _=tx.send(AiStreamChunk::Error(error)).await;return;}
                 };
-                let result = external::guarded(privacy,netcatty_transport::external_mcp_loopback::skills::with_cli(dispatcher,cancel.clone(),async {
+                use netcatty_transport::external_mcp_loopback::skills;
+                let use_cli = !codebuddy && tool_integration_mode == "skills";
+                let result = external::guarded(privacy,skills::with_turn(dispatcher,use_cli,cancel.clone(),async {
+                // CodeBuddy installs its own ACP config from this same turn.
+                let live_mcp = if use_mcp { skills::turn_endpoint() } else { None };
                 let save_thread = |id: &str| {
                     let _ = thread_tx.try_send(id.to_owned());
                 };
@@ -372,24 +381,27 @@ pub(super) fn submit_prompt_or_command(
                         let mcp_servers = live_mcp.as_ref().map(|(url, token)| {
                             netcatty_transport::external_agent::build_codex_mcp_servers(url, token)
                         });
-                        netcatty_transport::external_agent::run_managed_codex_turn(
-                            launch.kind,
-                            netcatty_transport::external_agent::CodexRequest {
-                                command: &launch.command,
-                                cwd: &cwd,
-                                prompt: &prompt_owned,
-                                allow_native_questions: launch.allow_native_questions,
-                                permission_mode: perm,
-                                model: model_opt.as_deref(),
-                                thread_id: thread_id.as_deref(),
-                                system_context: bridge_prefix.as_deref(),
-                                mcp_servers,
-                            },
-                            &cancel,
-                            Some(&tx),
-                            Some(&save_thread),
-                        )
-                        .await
+                        use netcatty_transport::external_agent::{
+                            run_managed_codex_turn, run_steerable_codex_turn, CodexRequest,
+                        };
+                        let request = CodexRequest {
+                            command: &launch.command,
+                            cwd: &cwd,
+                            prompt: &prompt_owned,
+                            allow_native_questions: launch.allow_native_questions,
+                            permission_mode: perm,
+                            model: model_opt.as_deref(),
+                            thread_id: thread_id.as_deref(),
+                            system_context: bridge_prefix.as_deref(),
+                            mcp_servers,
+                        };
+                        if let Some(steering) = steering {
+                            run_steerable_codex_turn(request, &cancel, &tx, Some(&save_thread), steering)
+                                .await
+                        } else {
+                            run_managed_codex_turn(launch.kind, request, &cancel, Some(&tx), Some(&save_thread))
+                                .await
+                        }
                     }
                     netcatty_transport::external_agent::ExternalAgentKind::GrokStreaming => {
                         let full_prompt = match bridge_prefix.as_deref() {
@@ -416,8 +428,9 @@ pub(super) fn submit_prompt_or_command(
                                 url, token,
                             )
                         });
-                        netcatty_transport::external_agent::run_configured_claude_turn(
-                            netcatty_transport::external_agent::ClaudeRequest {
+                        use netcatty_transport::external_agent::{run_steerable_claude_turn, ClaudeRequest};
+                        run_steerable_claude_turn(
+                            ClaudeRequest {
                                 command: &launch.command,
                                 cwd: &cwd,
                                 prompt: &prompt_owned,
@@ -430,7 +443,7 @@ pub(super) fn submit_prompt_or_command(
                             },
                             &claude_options,
                             &cancel,
-                            Some(&tx),
+                            &tx,
                             Some(&save_thread),
                         )
                         .await
@@ -467,6 +480,7 @@ pub(super) fn submit_prompt_or_command(
                             Some(&tx),
                             Some(&save_thread),
                             fallback_history.as_deref(),
+                            launch.kind == ExternalAgentKind::OpenCode,
                         )
                         .await
                     }

@@ -436,7 +436,7 @@ mod tests {
         cuts.send(()).unwrap();
         until(&mut ui, "network-loss notice", |ui| notice(ui).is_some());
         assert!(ui.debug_bounds("terminal-disconnected-notice").is_some());
-        assert!(ui.debug_bounds("terminal-disconnected-enter-hint").is_none());
+        assert!(ui.debug_bounds("terminal-disconnected-enter-hint").is_some());
         assert!(ui.read(|cx|terminal.read(cx).screen_snapshot_text(100).contains("[session closed unexpectedly]")));
         click(&mut ui,"terminal-disconnected-notice");
         assert_eq!(calls.load(Ordering::SeqCst),1);

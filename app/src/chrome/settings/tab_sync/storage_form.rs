@@ -120,17 +120,22 @@ pub(super) fn fields(
             window,
             cx,
         );
-        if connected {
-            for key in ["settings.sync.webdav.url", "settings.sync.webdav.username"] {
-                let entity = owner.clone();
-                UiInputRegistry::on_input_change(key, window, cx, move |_, cx| {
-                    let _ = entity.update(cx, |v, cx| {
-                        v.state.storage_draft.webdav_insecure = Some(false);
-                        cx.notify();
-                    });
-                });
+        for key in ["settings.sync.webdav.url", "settings.sync.webdav.username"] {
+            if !connected && key == "settings.sync.webdav.username" {
+                continue;
             }
+            let entity = owner.clone();
+            UiInputRegistry::on_input_change(key, window, cx, move |_, cx| {
+                let _ = entity.update(cx, |v, cx| {
+                    if connected {
+                        v.state.storage_draft.webdav_insecure = Some(false);
+                    }
+                    cx.notify();
+                });
+            });
         }
+        let manual_only = url::Url::parse(url.read(cx).value().trim())
+            .is_ok_and(|url| netcatty_domain::storage::DesktopSync::webdav_http_blocks_restore(&url));
         let pass = UiInputRegistry::ensure_masked(
             "settings.sync.webdav.password",
             "",
@@ -178,11 +183,22 @@ pub(super) fn fields(
             cx,
         );
         let mut form = form
+            .when(manual_only, |form| form.gap(px(8.)))
             .child(gate_field(
                 labels.text("cloudSync.webdav.endpoint"),
                 ui,
                 NcInput::new(&url, ui),
             ))
+            .when(manual_only, |form| {
+                form.child(
+                    div()
+                        .debug_selector(|| "sync-webdav-http-notice".into())
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(tokens.foreground)
+                        .child(labels.text("cloudSync.webdav.restoreHttps")),
+                )
+            })
             .child(gate_field(
                 labels.text("cloudSync.webdav.authType"),
                 ui,

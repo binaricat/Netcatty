@@ -1277,6 +1277,12 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     bubble_bounds(&mut ui);
     wheel(&mut ui,400.);
     let button = await_window(&mut ui, |ui| ui.debug_bounds("ai-scroll-bottom"));
+    let row = ui.debug_bounds("ai-message-row-106").unwrap();
+    let viewport = ui.debug_bounds("ai-messages-scroll").unwrap();
+    for control in [button, ui.debug_bounds("ai-jump-toggle").unwrap()] {
+        assert!(control.left() >= row.right() && control.right() <= viewport.right(),
+            "transcript navigation overlaps the reading column: {control:?} vs {row:?}");
+    }
     let center = button.center();
     let drag = |ui: &mut VisualTestContext, start| {
         let end = center + point(px(70.), px(0.));
@@ -1525,6 +1531,7 @@ fn exercise_chat_layout_and_exports(offline: bool) {
     assert_eq!(before["title"], row_title);
     assert_eq!(saved["title"], "Renamed audit");
     assert_eq!(saved["messages"], before["messages"]);
+    ui.update(|_, cx| crate::shell::bind_global_keybindings(cx));
     super::ui_test_support::click(&mut ui, "ai-history-rename-0");
     ui.update(|w, cx| {
         w.input("discard", cx);
@@ -1544,6 +1551,10 @@ fn exercise_chat_layout_and_exports(offline: bool) {
         "Renamed audit"
     );
     let search_key = format!("{key}.history-search");
+    ui.update(|w, cx| {
+        let search = UiInputRegistry::ensure(&search_key, "", "Search", w, cx);
+        assert!(search.focus_handle(cx).is_focused(w));
+    });
     let search = |ui: &mut VisualTestContext, text: &str| {
         ui.update(|w, cx| {
             UiInputRegistry::set_value(&search_key, "", w, cx);
@@ -2215,6 +2226,9 @@ fn global_manager_filters_moves_exports_and_deletes_selected_chats() {
     search(&mut ui, "Other work");
     click(&mut ui, "ai-manager-menu-0");
     click(&mut ui, "ai-manager-rename");
+    let edit = ui.debug_bounds("ai-history-edit").unwrap();
+    let time = ui.debug_bounds("ai-manager-time-0").unwrap();
+    assert!((time.left() - edit.right() - px(12.)).abs() < px(1.), "{edit:?} {time:?}");
     ui.update(|w, cx| {
         let state = &shell.read(cx).side_panel_state.ai;
         let key = format!(
@@ -3513,7 +3527,7 @@ fn model_catalog_uses_the_configured_http_provider_cache_and_model_capabilities(
     let base=format!("http://{}/v1",listener.local_addr().unwrap());
     let (request_tx,request_rx)=mpsc::channel();let (release,wait)=mpsc::channel();
     let server=std::thread::spawn(move||{
-        {
+        for _ in 0..2 {
             let (mut denied, _) = listener.accept().unwrap();
             denied.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut http = BufReader::new(denied.try_clone().unwrap());
@@ -3541,7 +3555,7 @@ fn model_catalog_uses_the_configured_http_provider_cache_and_model_capabilities(
         s.ai.providers=vec![
             json!({"id":"live","providerId":"custom","style":"openai","name":"HTTP catalog","baseURL":base,"defaultModel":"local-seed","apiKey":"mock-catalog-key","customHeaders":{"X-Catalog-Probe":"test"},"enabled":true}),
             json!({"id":"other","providerId":"custom","name":"Other","defaultModel":"other-seed","enabled":true})];
-        s.ai.active_provider_id=Some("live".into());s.ai.active_model_id=Some("local-seed".into());
+        s.ai.active_provider_id=Some("other".into());s.ai.active_model_id=Some("other-seed".into());
     }).unwrap();
     let (_app,shell,mut ui)=super::ui_test_support::window(root.path());
     ui.update(|w,cx|{shell.update(cx,|s,cx|{
@@ -3549,14 +3563,24 @@ fn model_catalog_uses_the_configured_http_provider_cache_and_model_capabilities(
         s.set_active_tab_id("a".into());s.side_panel_state.open_tool(SidePanelTool::AiCatty);cx.notify();
     });w.render_frame(cx);});
     click(&mut ui,"ai-model");
-    await_window(&mut ui, |u| (u.debug_bounds("ai-model-all-0").is_some() && u.debug_bounds("ai-model-loading").is_none()).then_some(()));
-    click(&mut ui,"ai-model");
-    click(&mut ui,"ai-model");
+    for attempt in 0..2 {
+        click(&mut ui,"ai-model-providers");click(&mut ui,"ai-model-provider-live");
+        await_window(&mut ui, |u| u.debug_bounds("ai-model-catalog-retry"));
+        if attempt == 0 {
+            click(&mut ui,"ai-model");
+            click(&mut ui,"ai-model");
+        }
+    }
+    // Retrying the preview must not probe the bound provider or change the binding.
+    ui.simulate_keystrokes("escape");
+    click(&mut ui,"ai-model-catalog-retry");
 
     let headers=await_window(&mut ui,|_|request_rx.try_recv().ok());
     assert!(headers.starts_with("GET /v1/models HTTP/1.1"));
     assert!(headers.to_ascii_lowercase().contains("authorization: bearer mock-catalog-key"));
     assert!(headers.to_ascii_lowercase().contains("x-catalog-probe: test"));
+    click(&mut ui,"ai-model");
+    click(&mut ui,"ai-model-providers");click(&mut ui,"ai-model-provider-live");
     assert!(ui.debug_bounds("ai-model-loading").is_some());
     click(&mut ui,"ai-model-providers");click(&mut ui,"ai-model-provider-other");
     release.send(()).unwrap();server.join().unwrap();
@@ -3573,6 +3597,7 @@ fn model_catalog_uses_the_configured_http_provider_cache_and_model_capabilities(
     click(&mut ui,"ai-model");
     assert!(ui.debug_bounds("ai-model-listbox").is_none());
     click(&mut ui,"ai-model");
+    click(&mut ui,"ai-model-providers");click(&mut ui,"ai-model-provider-live");
     ui.update(|w,cx|w.input("Nebula",cx));
     await_window(&mut ui,|u|u.debug_bounds("ai-model-vision-all-0"));
     assert!(ui.debug_bounds("ai-model-all-1").is_some());
@@ -3580,7 +3605,7 @@ fn model_catalog_uses_the_configured_http_provider_cache_and_model_capabilities(
     click(&mut ui,"ai-model-all-0");
     let read=SettingsRuntime::open_in_dir(root.path().to_owned()).unwrap();
     assert_eq!(read.settings().ai.extras["agentModelMap"]["catty"],"gpt-4o-catalog");
-    assert_eq!(read.settings().ai.active_model_id.as_deref(),Some("local-seed"));
+    assert_eq!(read.settings().ai.active_model_id.as_deref(),Some("other-seed"));
     assert_eq!(read.settings().ai.providers[0]["modelContextWindows"]["gpt-4o-catalog"],32768);
 }
 

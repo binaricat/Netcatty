@@ -104,7 +104,8 @@ impl SettingsWindowView {
                 || before.active_model_id!=after.active_model_id {
                 tab_ai::invalidate_providers(cx.entity_id());
             }
-            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig") {
+            if before.extras.get("webSearchConfig")!=after.extras.get("webSearchConfig")
+                && !view.search_form.as_ref().is_some_and(|f| f.editing) {
                 view.search_form=None;
             }
             if latest.settings()!=current.settings(){
@@ -128,19 +129,7 @@ impl SettingsWindowView {
             }
         }));
 
-        window.set_background_appearance(appearance.read(cx).window_background_appearance());
-
-        subscriptions.push(cx.observe_in(
-            &appearance,
-            window,
-            |this, appearance, window, cx| {
-                this.theme_pack_picker.drop_stale_preview(appearance.read(cx));
-                let bg_appearance = appearance.read(cx).window_background_appearance();
-                window.set_background_appearance(bg_appearance);
-                window.refresh();
-                cx.notify();
-            },
-        ));
+        subscriptions.push(crate::theme::AppearanceStore::observe_window_opacity(&appearance, window, cx));
 
         if !cx.has_global::<NavigationBindings>() {
             cx.bind_keys(["tab", "shift-tab"].map(|key|
@@ -174,11 +163,14 @@ impl SettingsWindowView {
             .map(crate::runtime::cloud_connections::list)
             .unwrap_or_default();
         #[cfg(test)]
-        if !saved_cloud_connections.is_empty() {
-            sync_overview::restore(&mut state, settings_runtime.as_ref(), vault_runtime.as_ref());
+        if let Some(vault) = vault_runtime.as_ref().filter(|_| !saved_cloud_connections.is_empty()) {
+            let mut restored = SettingsState::default();
+            sync_overview::restore(&mut restored, &saved_cloud_connections, vault);
+            sync_overview::merge_restored(&mut state, restored.sync_providers,
+                &saved_cloud_connections, &saved_cloud_connections);
         }
         #[cfg(not(test))]
-        let pending_sync_restore: Option<(PathBuf, VaultRuntime)> =
+        let pending_sync_restore =
             if !saved_cloud_connections.is_empty() {
                 for (id, connection) in &saved_cloud_connections {
                     if netcatty_domain::models::is_plugin_cloud_provider_id(id)
@@ -329,6 +321,7 @@ impl SettingsWindowView {
             ai_privacy_opener_focus: cx.focus_handle(),
             appearance,
             active_tab: SettingsTab::Application,
+            selected_topics: HashMap::new(),
             search_results: Default::default(),
             search_opener: cx.focus_handle(),
             nav_focus: cx.focus_handle(),
@@ -363,7 +356,7 @@ impl SettingsWindowView {
             update_badge_timer: None,
             credential_check: false,
             credential_availability: None,
-            theme_pack_picker: Default::default(),
+            theme_pack_error: None,
             theme_transition: Default::default(),
             displayed_palette:None,
             recording_storage:Default::default(),
@@ -385,6 +378,8 @@ impl SettingsWindowView {
             local_backups_loaded: false,
             backup_controls: tab_sync::BackupControls::new(cx),
             ai_agent_probe_seen: 0,
+            agent_dialog: None,
+            agent_close: cx.focus_handle().tab_stop(true),
             pending_plugin_ids: Default::default(),
             titlebar_drag_pending: Rc::new(Cell::new(false)),
             system_auth_provider: crate::shell::app_lock_system_auth::default_system_auth_provider(),
@@ -494,33 +489,15 @@ impl SettingsWindowView {
         if let Some((settings_root, bg_vault)) = pending_sync_restore {
             let restore_bg = cx.background_executor().spawn(async move {
                 let mut restored = SettingsState::default();
-                if let Ok(bg_settings) = SettingsRuntime::open_in_dir(settings_root) {
-                    sync_overview::restore(&mut restored, Some(&bg_settings), Some(&bg_vault));
-                }
-                restored.sync_providers
+                sync_overview::restore(&mut restored, &saved_cloud_connections, &bg_vault);
+                (restored.sync_providers, saved_cloud_connections)
             });
             let restore_ui = cx.spawn(async move |this, cx| {
-                let providers = restore_bg.await;
+                let (providers, read) = restore_bg.await;
                 let _ = this.update(cx, |view, cx| {
-                    for restored in providers {
-                        if let Some(existing) = view
-                            .state
-                            .sync_providers
-                            .iter_mut()
-                            .find(|p| p.id == restored.id)
-                        {
-                            if !existing.connected && !existing.busy && existing.last_error.is_none()
-                            {
-                                existing.creds = restored.creds;
-                                existing.account = restored.account;
-                                existing.connected = restored.connected;
-                                existing.missing_slot = restored.missing_slot;
-                                existing.last_error = restored.last_error;
-                            }
-                        } else if restored.connected || restored.last_error.is_some() {
-                            view.state.sync_providers.push(restored);
-                        }
-                    }
+                    let Some(settings) = view.settings_runtime.as_ref().filter(|s| s.root_dir() == settings_root) else { return };
+                    let current = crate::runtime::cloud_connections::list(settings);
+                    sync_overview::merge_restored(&mut view.state, providers, &read, &current);
                     view.publish_sync_overview(cx);
                     cx.notify();
                 });
@@ -529,11 +506,10 @@ impl SettingsWindowView {
         }
         view.refresh_system_unlock_status();
         view.restore_sync_unlock();
-        view._subscriptions.push(cx.on_release(|view, cx| {
+        view._subscriptions.push(cx.on_release(|view, _| {
             SETTINGS_BG_HUBS.lock().remove(&view.input_owner);
             permission_grants::forget_sync_cooldown(view.input_owner);
             ai_privacy::forget_sync_cooldown(view.input_owner);
-            view.save_search_before_close(cx);
         }));
         view.refresh_installed_plugins(cx);
         view.credential_availability=view.vault_runtime.as_ref().and_then(|v|v.secrets().protection_available(false));
@@ -553,8 +529,7 @@ impl SettingsWindowView {
     }
 
     pub(super) fn target_tokens(&self,cx:&App)->NetcattyTokens{
-        let store=self.appearance.read(cx);
-        self.theme_pack_picker.preview(store).and_then(|r|store.plugin_pack_tokens(Some(r))).unwrap_or_else(||store.tokens())
+        self.appearance.read(cx).tokens()
     }
 
     pub(super) fn select_trigger(&self, id: &str, cx: &App) -> FocusHandle {
@@ -699,11 +674,6 @@ impl SettingsWindowView {
                         if let Some(form)=view.plugin_removal.as_mut() {form.error=Some(error);}
                     } else {
                         view.plugin_removal=None;
-                        if clear_private {
-                            let prefix = format!("{id}:");
-                            view.state.plugin_permission_modes.retain(|key, _| !key.starts_with(&prefix));
-                            view.persist_settings(&*cx);
-                        }
                         if view.state.plugin_market.selected_installed_plugin_id.as_deref() == Some(id.as_str()) {
                             view.state.plugin_market.selected_installed_plugin_id = None;
                         }

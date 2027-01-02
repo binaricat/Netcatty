@@ -28,6 +28,7 @@ pub(crate) fn render_terminal_chat(
 
     rt_arc.lock().refresh_providers_from_settings();
     codex_model::sync(&rt_arc,cx);
+    harness_catalog::sync(&rt_arc,cx);
     // The render snapshot reflects the selected chat and its own agent model.
     let (
         is_streaming,
@@ -290,7 +291,7 @@ pub(crate) fn render_terminal_chat(
                 },
                 show_scope_tabs: true,
                 global_content:state.history_scope_global.then(||global_manager::render(rt_arc.clone(),state,&composer_key,&sessions_snapshot,dispatch.clone(),&ui,window,cx)),
-                rename_editor: (!state.history_scope_global).then(||history_rename::editor(rt_arc.clone(), &composer_key, &ui, window, cx)).flatten(),
+                rename_editor: (!state.history_scope_global).then(||history_rename::editor(rt_arc.clone(), &composer_key, search_input.focus_handle(cx), &ui, window, cx)).flatten(),
                 labels,
                 status: if searching {
                     Some((labels.text("ai.chat.searchingSessions"), true))
@@ -547,7 +548,11 @@ pub(crate) fn render_terminal_chat(
     let (external_current, external_thinking, has_external_models) = {
         let panel=rt_arc.lock();
         let current=panel.external_presets.iter().find(|p|p.matches(&active_model_id));
-        (current.map(|p|p.name.clone()),current.filter(|p|!p.thinking_levels.is_empty()).map(|p|p.level(&active_model_id).unwrap_or_default().to_owned()), !panel.external_presets.is_empty())
+        // An old or unversioned CLI may have no compatible offline choices.
+        // Keep discovery reachable without bypassing a custom Codex catalog.
+        let can_discover = panel.harness_catalog.enabled()
+            && !panel.codex_model.restricts_picker(&panel.model_pref_scope);
+        (current.map(|p|p.name.clone()),current.filter(|p|!p.thinking_levels.is_empty()).map(|p|p.level(&active_model_id).unwrap_or_default().to_owned()), !panel.external_presets.is_empty() || can_discover)
     };
     let has_model_picker = if is_catty {has_enabled_providers} else {has_external_models};
     let model_label:SharedString=if is_catty{
@@ -566,8 +571,11 @@ pub(crate) fn render_terminal_chat(
         Rc::new(move |w: &mut Window, cx: &mut App| {
             if !rt.lock().owns_draft(&stamp) { return; }
             let raw = UiInputRegistry::value(w.window_handle().window_id(), &key, cx);
-            if !rt.lock().agent_eligible(state.agent) || !should_submit_prompt_input(&raw, allow_empty) ||
-                (rt.lock().is_streaming() && parse_system_slash_command(&raw).is_none()) {
+            if !rt.lock().agent_eligible(state.agent) || !should_submit_prompt_input(&raw, allow_empty) {
+                return;
+            }
+            if rt.lock().is_streaming() && parse_system_slash_command(&raw).is_none() {
+                send_native_steer(&rt, &key, &stamp, w, cx);
                 return;
             }
             if parse_system_slash_command(&raw).is_none()&&!rt.lock().can_send(state.agent,labels){cx.refresh_windows();return;}
@@ -653,9 +661,11 @@ pub(crate) fn render_terminal_chat(
             is_streaming,
             can_submit,
             can_steer: is_streaming
-                && is_catty
                 && !composer_text.trim().is_empty()
-                && rt_arc.lock().reply.steer_tx.is_some(),
+                && {
+                    let rt = rt_arc.lock();
+                    (is_catty && rt.reply.steer_tx.is_some()) || can_native_steer(&rt)
+                },
             disabled: !composer_enabled,
             on_attach: Some({
                 let rt = rt_arc.clone();
@@ -725,7 +735,14 @@ pub(crate) fn render_terminal_chat(
             on_steer: Some({
                 let rt = rt_arc.clone();
                 let key = composer_key.clone();
+                let submit = on_submit_composer.clone();
                 Box::new(move |_, window, cx| {
+                    if !is_catty {
+                        if rt.lock().is_streaming() {
+                            submit(window, cx);
+                        }
+                        return;
+                    }
                     let text = UiInputRegistry::value(window.window_handle().window_id(), &key, cx)
                         .trim()
                         .to_string();
@@ -743,9 +760,9 @@ pub(crate) fn render_terminal_chat(
                             guard.reply.steer_warning = None;
                         } else {
                             let warn_key = if guard.is_streaming() {
-                                "ai.codex.steer.failed"
+                                "ai.chat.steerFailed"
                             } else {
-                                "ai.codex.steer.inactive"
+                                "ai.chat.steerInactive"
                             };
                             guard.reply.steer_warning = Some(labels.text(warn_key).into());
                         }
@@ -878,7 +895,6 @@ pub(crate) fn render_terminal_chat(
         .when_some(
             model_catalog::render_pre_composer_banner(
                 is_catty,
-                active_provider_snapshot.clone(),
                 &rt_arc,
                 labels,
                 &ui,
@@ -939,7 +955,7 @@ pub(crate) fn render_terminal_chat(
         )
         .when_some(
             render_footer_popover(
-                on_submit_composer.clone(),active_popover,state.has_mentionable_notes,
+                on_submit_composer.clone(),active_popover,state,
                 model_picker_providers_view,
                 &providers_snapshot,
                 active_provider_snapshot.as_ref(),
@@ -973,3 +989,92 @@ pub(crate) fn render_terminal_chat(
 // Message Row (`ChatMessageList.tsx`, `ThinkingBlock.tsx`, `ToolCallGroup.tsx`)
 // ---------------------------------------------------------------------------
 
+fn can_native_steer(rt: &LiveAiPanelRuntime) -> bool {
+    rt.reply.native_steer_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+        && !rt.reply.native_steer_pending
+        && rt.reply.approvals.is_empty()
+        && rt.reply.pending_codex_inputs.is_empty()
+        && rt.reply.pending_elicitations.is_empty()
+        && rt.draft_files.is_empty()
+        && rt.selected_user_skills.is_empty()
+}
+
+fn send_native_steer(
+    runtime: &Arc<Mutex<LiveAiPanelRuntime>>,
+    key: &str,
+    stamp: &draft_scope::Stamp,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use netcatty_transport::external_agent::ExternalSteerRequest;
+
+    let handle = window.window_handle();
+    let raw = UiInputRegistry::value(handle.window_id(), key, cx);
+    let text = raw.trim();
+    if text.is_empty() {
+        return;
+    }
+    let (accepted_tx, accepted_rx) = async_channel::bounded(1);
+    let tx = {
+        let mut rt = runtime.lock();
+        if !rt.owns_draft(stamp) || !can_native_steer(&rt) {
+            return;
+        }
+        let tx = rt.reply.native_steer_tx.as_ref().unwrap().clone();
+        let request = ExternalSteerRequest { text: text.to_owned(), accepted: accepted_tx };
+        if tx.try_send(request).is_err() {
+            rt.reply.steer_warning = Some(
+                netcatty_ui::i18n::Messages::current(cx).text("ai.chat.steerFailed").into(),
+            );
+            cx.refresh_windows();
+            return;
+        }
+        rt.reply.native_steer_pending = true;
+        rt.reply.steer_warning = None;
+        tx
+    };
+    let runtime = runtime.clone();
+    let key = key.to_owned();
+    let stamp = stamp.clone();
+    cx.spawn(async move |cx| {
+        let accepted = accepted_rx.recv().await.unwrap_or(false);
+        let _ = handle.update(cx, |_, window, cx| {
+            let mut rt = runtime.lock();
+            let current = rt.owns_draft(&stamp);
+            let ((_, chat), generation) = &stamp;
+            let active = rt.active_session_id == *chat;
+            let reply = if active {
+                Some(&mut rt.reply)
+            } else {
+                chat.as_ref().and_then(|chat| rt.background_replies.get_mut(chat))
+            };
+            let same_turn = reply.is_some_and(|reply| {
+                let matches = reply.native_steer_tx.as_ref().is_some_and(|sender| sender.same_channel(&tx));
+                if matches {
+                    reply.native_steer_pending = false;
+                }
+                matches
+            });
+            if current && !accepted && (same_turn || !rt.is_streaming()) {
+                let warning = if rt.is_streaming() {
+                    "ai.chat.steerFailed"
+                } else {
+                    "ai.chat.steerInactive"
+                };
+                rt.reply.steer_warning = Some(netcatty_ui::i18n::Messages::current(cx).text(warning).into());
+            }
+            let draft_key = if current { key } else { format!("{key}.draft.{generation}") };
+            let clear = accepted && UiInputRegistry::value(handle.window_id(), &draft_key, cx) == raw;
+            if clear && current {
+                rt.mention.sync_text("");
+            }
+            drop(rt);
+            if clear {
+                UiInputRegistry::set_value(&draft_key, "", window, cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    cx.refresh_windows();
+}

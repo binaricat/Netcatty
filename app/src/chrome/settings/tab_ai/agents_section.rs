@@ -3,7 +3,107 @@ use super::*;
 use crate::chrome::side_panel::ai_chat::agent_discovery;
 use netcatty_domain::cli_runtime::{CodexRuntime,GrokRuntime};
 
-pub(super) const AGENT_CARD_ORDER: [&str; 9] = [
+const PROBE_TTL: Duration = Duration::from_secs(5 * 60);
+const INCONCLUSIVE_PROBE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct CachedAgentProbe {
+    custom: String,
+    command: String,
+    status: String,
+    codex_app_server: Option<bool>,
+    cursor_login: Option<bool>,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct SettingsAgentProbes(HashMap<(std::path::PathBuf, String), CachedAgentProbe>);
+impl Global for SettingsAgentProbes {}
+
+pub(super) fn restore_agent_probe(
+    view: &mut SettingsWindowView,
+    id: &str,
+    cx: &mut Context<SettingsWindowView>,
+) -> bool {
+    let Some(runtime) = view.settings_runtime.as_ref() else {
+        return false;
+    };
+    let Some(agent) = view.state.ai_external_agents.iter_mut().find(|agent| agent.id == id) else {
+        return false;
+    };
+    let key = agent.managed_key().to_owned();
+    let cache_key = (runtime.root_dir().to_path_buf(), key.clone());
+    let Some(cached) = cx
+        .try_global::<SettingsAgentProbes>()
+        .and_then(|cache| cache.0.get(&cache_key))
+        .cloned()
+    else {
+        return false;
+    };
+    let path = std::path::Path::new(&cached.command);
+    let manual_approval_stale = !agent.custom_path().is_empty()
+        && netcatty_domain::FileVaultStore::desktop_profile_attached(runtime.root_dir())
+        && agent.source.as_ref().is_none_or(|row| {
+            netcatty_domain::FileVaultStore::verified_desktop_agent_version(runtime.root_dir(), row).is_none()
+        });
+    if cached.custom != agent.custom_path()
+        || cached.command != agent.cli_path
+        || (cli_status_found(&cached.status) && (!path.is_absolute() || !path.is_file()))
+        || manual_approval_stale
+    {
+        cx.global_mut::<SettingsAgentProbes>().0.remove(&cache_key);
+        return false;
+    }
+    let fresh = cx.background_executor().now() < cached.expires_at;
+    let found = cli_status_found(&cached.status);
+    agent.detected_status = cached.status;
+    if key == "codex" {
+        view.state.cli_codex.found = found;
+        view.state.cli_codex.app_server_available = cached.codex_app_server.unwrap_or(false);
+        if fresh && cached.codex_app_server.is_some() {
+            super::codex_auth::detected(view, cached.command, cx);
+        }
+    } else if let Some(login) = cached.cursor_login {
+        super::cursor::restore_probe(view, found.then_some(cached.command), login);
+    }
+    fresh
+}
+
+fn cache_agent_probe(
+    view: &SettingsWindowView,
+    id: &str,
+    ttl: Duration,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let Some(runtime) = view.settings_runtime.as_ref() else {
+        return;
+    };
+    let Some(agent) = view.state.ai_external_agents.iter().find(|agent| agent.id == id) else {
+        return;
+    };
+    let key = agent.managed_key();
+    let cached = CachedAgentProbe {
+        custom: agent.custom_path().to_owned(),
+        command: agent.cli_path.clone(),
+        status: agent.detected_status.clone(),
+        codex_app_server: (key == "codex" && super::codex_auth::has_path(view, &agent.cli_path))
+            .then_some(view.state.cli_codex.app_server_available),
+        cursor_login: if key == "cursor" {
+            view.cursor_probe.as_ref().map(|(_, login)| *login)
+        } else {
+            None
+        },
+        expires_at: cx.background_executor().now() + ttl,
+    };
+    if !cx.has_global::<SettingsAgentProbes>() {
+        cx.set_global(SettingsAgentProbes::default());
+    }
+    cx.global_mut::<SettingsAgentProbes>()
+        .0
+        .insert((runtime.root_dir().to_path_buf(), key.to_owned()), cached);
+}
+
+pub(in crate::chrome::settings) const AGENT_CARD_ORDER: [&str; 9] = [
     "codex",
     "claude",
     "copilot",
@@ -64,22 +164,25 @@ pub(super) fn probe_agent_command(
     let Some(agent) = view.state.ai_external_agents.iter_mut().find(|a| a.id == id) else {
         return;
     };
-    agent.probe_request += 1;
-    let request = agent.probe_request;
     let key = agent.managed_key().to_owned();
     if delay_ms > 0 && view.settings_runtime.as_ref()
         .and_then(|sr| sr.local_ui::<Value>("electronAgentPathDrafts"))
         .is_some_and(|drafts| drafts.get(&key).is_some()) {
-        agent.detected_status = "Not found".into();
+        if agent.detected_status == "Not checked" {
+            agent.detected_status = "Check required".into();
+        }
         return;
     }
+    agent.probe_request += 1;
+    agent.probe_running = true;
+    let request = agent.probe_request;
     let id = id.to_owned();
     let paths = crate::chrome::side_panel::ai_chat::agent_discovery::SearchPaths::current(cx);
     if delay_ms == 0 {
         agent.detected_status = "Detecting...".into();
         cx.notify();
     }
-    if key == "codex" { super::codex_auth::reset(view); }
+    if key == "codex" && delay_ms == 0 { super::codex_auth::reset(view); }
     view.bg_tasks.push(cx.spawn(async move |this, cx| {
         if delay_ms > 0 {
             cx.background_executor().timer(Duration::from_millis(delay_ms)).await;
@@ -90,21 +193,36 @@ pub(super) fn probe_agent_command(
                 return None;
             }
             if delay_ms > 0 && (view.active_tab != crate::chrome::settings::SettingsTab::Ai || view.state.ai_sub_tab != AiSubTab::Agents) {
-                agent.detected_status = "Not found".into();
+                agent.probe_running = false;
                 return None;
             }
-            agent.detected_status = "Detecting...".into();
+            if !cli_status_found(&agent.detected_status) {
+                agent.detected_status = "Detecting...".into();
+            }
             cx.notify();
             let typed = custom.clone();
+            let manual_desktop = view.settings_runtime.as_ref()
+                .filter(|sr| delay_ms > 0 && !typed.is_empty()
+                    && netcatty_domain::FileVaultStore::desktop_profile_attached(sr.root_dir()))
+                .map(|sr| (sr.root_dir().to_path_buf(), agent.source.clone()));
             if key == "codex" {
                 view.state.cli_codex.app_server_checking = true;
             }
             Some(TokioRuntime::spawn(cx, async move {
                 if key == "cursor" {
                     let (result,login)=paths.cursor_status().await;
-                    return (result,login,false,None);
+                    return Some((result,login,false,None,false));
                 }
-                let (result,installed) = paths.inspect(&key, &typed).await;
+                let (result, installed) = if let Some((root, row)) = manual_desktop {
+                    let row = row.as_ref().filter(|row| row["command"] == typed)?;
+                    let version = netcatty_domain::FileVaultStore::verified_desktop_agent_version(&root, row)?;
+                    (Some((typed, version)), true)
+                } else {
+                    let Ok(result) = paths.inspect(&key, &typed).await else {
+                        return Some((None, false, true, None, true));
+                    };
+                    result
+                };
                 let login=if let Some((path,_))=&result {
                     agent_discovery::signed_in(&key,path).await
                 } else {None};
@@ -113,16 +231,42 @@ pub(super) fn probe_agent_command(
                         netcatty_transport::external_agent::probe_codex_app_server(path).await,
                     _ => false,
                 };
-                (result, supported,installed,login)
+                Some((result, supported,installed,login,false))
             }))
         }) else { return };
-        let (result, supported, installed, login) = task.await.unwrap_or_default();
+        let result = task.await.unwrap_or(Some((None, false, true, None, true)));
         let _ = this.update(cx, |view, cx| {
             let Some(agent) = view.state.ai_external_agents.iter_mut().find(|a| a.id == id) else { return };
             if agent.probe_request != request {
                 return;
             }
+            agent.probe_running = false;
             let key = agent.managed_key().to_owned();
+            let Some((result, supported, installed, login, timed_out)) = result else {
+                agent.detected_status = "Check required".into();
+                if key == "codex" {
+                    view.state.cli_codex.found = false;
+                    view.state.cli_codex.app_server_checking = false;
+                    view.state.cli_codex.app_server_available = false;
+                }
+                cx.notify();
+                return;
+            };
+            // A timeout or a miss in the search paths doesn't remove a known local executable.
+            if result.is_none() && delay_ms > 0 && (timed_out || !installed)
+                && cli_status_found(&agent.detected_status)
+                && std::path::Path::new(&agent.cli_path).is_absolute()
+                && std::path::Path::new(&agent.cli_path).is_file()
+                && key != "cursor"
+            {
+                if key == "codex" {
+                    view.state.cli_codex.found = true;
+                    view.state.cli_codex.app_server_checking = false;
+                }
+                cache_agent_probe(view, &id, INCONCLUSIVE_PROBE_TTL, cx);
+                cx.notify();
+                return;
+            }
             if key == "codex" {
                 view.state.cli_codex.found = result.is_some();
                 view.state.cli_codex.app_server_checking = false;
@@ -130,6 +274,7 @@ pub(super) fn probe_agent_command(
             }
             if key == "cursor" {
                 super::cursor::detected(view, result, supported, cx);
+                cache_agent_probe(view, &id, PROBE_TTL, cx);
                 return;
             }
             let manual = !custom.is_empty();
@@ -139,11 +284,16 @@ pub(super) fn probe_agent_command(
                     Some(false)=>format!("Detected signed-out · {path}"),
                     None=>format!("Detected · {path}"),
                 },
+                None if timed_out => "Timed out".into(),
                 None if installed => "Unavailable".into(),
                 None => "Not found".into(),
             };
             cx.notify();
-            if result.is_none() && ((manual && delay_ms == 0) || agent.source.is_none()) {
+            if timed_out || result.is_none() && ((manual && delay_ms == 0) || agent.source.is_none()) {
+                if delay_ms > 0 || custom == agent.custom_path() {
+                    let ttl = if timed_out { INCONCLUSIVE_PROBE_TTL } else { PROBE_TTL };
+                    cache_agent_probe(view, &id, ttl, cx);
+                }
                 return;
             }
             let env_key = match key.as_str() {
@@ -181,26 +331,36 @@ pub(super) fn probe_agent_command(
                 "enabled":result.is_some(), "sdkBackend":key,
             }));
             apply(&mut row);
-            if let Some(sr) = view.settings_runtime.as_mut().filter(|_| Some(&row) != agent.source.as_ref()) {
-                let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
-                    if delay_ms == 0 {
-                        if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
-                    } else if drafts.get(&key).is_some() {
+            if let Some(sr) = view.settings_runtime.as_mut() {
+                // Rechecking a replaced binary can renew approval without changing its version.
+                if Some(&row) != agent.source.as_ref() || (manual && delay_ms == 0) {
+                    let result = sr.update_local_ui_and_settings("electronAgentPathDrafts", |drafts: &mut Value, env| {
+                        if delay_ms == 0 {
+                            if let Some(map) = drafts.as_object_mut() { map.remove(&key); }
+                        } else if drafts.get(&key).is_some() {
+                            return;
+                        }
+                        let rows = env.settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
+                        if let Some(rows) = rows.as_array_mut() {
+                            if let Some(current) = rows.iter_mut().find(|item| item["id"] == row["id"]) {
+                                apply(current);
+                                row = current.clone();
+                            } else {
+                                rows.push(row.clone());
+                            }
+                        }
+                    });
+                    if let Err(error) = result {
+                        crate::chrome::overlays::toast_error(error.to_string(), None);
                         return;
                     }
-                    let rows = env.settings.ai.extras.entry("externalAgents".to_owned()).or_insert_with(|| json!([]));
-                    if let Some(rows) = rows.as_array_mut() {
-                        if let Some(current) = rows.iter_mut().find(|item| item["id"] == row["id"]) {
-                            apply(current);
-                            row = current.clone();
-                        } else {
-                            rows.push(row.clone());
-                        }
+                    netcatty_domain::FileVaultStore::record_agent_probe(sr.root_dir(), &row);
+                    cx.refresh_windows();
+                }
+                if delay_ms == 0 {
+                    if let Err(error) = netcatty_domain::FileVaultStore::remember_manual_agent_check(sr.root_dir(), &row) {
+                        crate::chrome::overlays::toast_error(error.to_string(), None);
                     }
-                });
-                if let Err(error) = result {
-                    crate::chrome::overlays::toast_error(error.to_string(), None);
-                    return;
                 }
             }
             if let Some(name)=row["name"].as_str(){agent.name=name.to_owned();}
@@ -211,6 +371,7 @@ pub(super) fn probe_agent_command(
             if key == "codex" {
                 if let Some((path, _)) = result { super::codex_auth::detected(view, path, cx); }
             }
+            cache_agent_probe(view, &id, PROBE_TTL, cx);
         });
     }));
 }
@@ -327,7 +488,24 @@ fn codex_runtime_persists_without_overwriting_agent_changes() {
     assert_eq!(persist_agent_runtime(&mut sr, &saved, "codexRuntime", "sdk").unwrap()["codexRuntime"], "sdk");
 }
 
-pub(super) fn render_agent_card(
+impl SettingsWindowView {
+    pub(in crate::chrome::settings) fn open_agent_dialog(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_select_id = None;
+        self.agent_dialog = Some(key);
+        window.focus(&self.agent_close, cx);
+        cx.notify();
+    }
+
+    pub(in crate::chrome::settings) fn close_agent_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.agent_dialog.take() {
+            self.open_select_id = None;
+            window.focus(&self.select_trigger(&format!("ai-agent-row-{key}"), cx), cx);
+            cx.notify();
+        }
+    }
+}
+
+fn render_agent_details(
     view: &SettingsWindowView,
     idx: usize,
     window: &mut Window,
@@ -339,12 +517,8 @@ pub(super) fn render_agent_card(
     let key = agent.managed_key();
     let labels = crate::chrome::i18n::Messages::current(cx);
     let copy = |suffix: &str| labels.lookup(&format!("ai.{key}.{suffix}")).unwrap_or("");
-    let title = if key == "codex" { labels.text("ai.codex") }
-        else if key=="codebuddy" && agent_discovery::workbuddy(&agent.cli_path) {"WorkBuddy (CodeBuddy CLI)"}
-        else if key=="codebuddy" {"CodeBuddy / WorkBuddy"}
-        else { copy("title") };
     if key == "cursor" {
-        return super::cursor::render(view, cx).at_setting("ai-cursor", view, cx);
+        return super::cursor::render(view, cx);
     }
     let path_key = format!("settings.ai.agent.{key}.path");
     let input_owner = window.window_handle().window_id();
@@ -380,6 +554,10 @@ pub(super) fn render_agent_card(
         (labels.text("ai.cursor.cliLoginOk"),rgb(0x10b981).into())
     } else if status.starts_with("Detected signed-out · ") {
         (labels.text("ai.cursor.cliLoginMissing"),rgb(0xf59e0b).into())
+    } else if status == "Check required" {
+        (labels.text("ai.agents.checkSave"), tokens.muted_foreground)
+    } else if status=="Timed out" {
+        (labels.text("ai.chat.titleFeedback.timedOut"),rgb(0xf59e0b).into())
     } else if status=="Unavailable" {
         (labels.text("ai.defaultAgent.unavailable"),rgb(0xf59e0b).into())
     } else if found {
@@ -398,11 +576,6 @@ pub(super) fn render_agent_card(
     let mut card = div()
         .w_full()
         .debug_selector(|| format!("ai-agent-card-{key}"))
-        .rounded(px(netcatty_ui::tokens::RADIUS_LG))
-        .border_1()
-        .border_color(tokens.border)
-        .bg(tokens.card)
-        .p(px(16.0))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -525,8 +698,9 @@ pub(super) fn render_agent_card(
                     .font_size(px(14.))
                     .gap_px(px(6.))
                     .icon(IconName::RefreshCw)
-                    .icon_size(px(14.)).label(copy("check"))
-                    .disabled(empty)
+                    .icon_size(px(14.))
+                    .label(if pending && !empty { labels.text("ai.agents.checkSave") } else { copy("check") })
+                    .disabled(empty && pending)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let typed = UiInputRegistry::value(input_owner, &key_check, &*cx)
                             .trim()
@@ -546,7 +720,7 @@ pub(super) fn render_agent_card(
                     .gap_px(px(6.))
                     .icon(IconName::RotateCcw)
                     .icon_size(px(14.)).label(copy("resetPath"))
-                    .disabled(empty)
+                    .disabled(empty && !pending)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         UiInputRegistry::set_value(&key_reset, "", window, &mut *cx);
                         probe_agent_command(this, &id_reset, String::new(), 0, cx);
@@ -596,38 +770,11 @@ pub(super) fn render_agent_card(
             "opencode" => netcatty_domain::cli_runtime::opencode_questions_visible(found, Some(&agent.cli_version)),
             _ => false,
         };
-    let section = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(netcatty_ui::agent_icon::plain(
-                            netcatty_domain::agent_icon::resolve(
-                                key,
-                                &agent.name,
-                                &agent.cli_path,
-                                "",
-                                false,
-                            ),
-                            20.,
-                            tokens.muted_foreground.alpha(0.9),
-                        ))
-                        .child(section_header(&tokens, title).min_h(px(32.))),
-                )
-        )
+        .gap(px(12.0))
         .child(card)
         .when(show_questions, |section| {
             let labels = crate::chrome::i18n::Messages::current(cx);
@@ -654,15 +801,7 @@ pub(super) fn render_agent_card(
                 &tokens, labels.text("ai.agentQuestions.title"),
                 Some(labels.text(if key == "codex" { "ai.agentQuestions.codexDescription" } else { "ai.agentQuestions.description" })), toggle,
             )]))
-        });
-    match key {
-        "codex" => section.at_setting("ai-codex", view, cx),
-        "claude" => section.at_setting("ai-claude", view, cx),
-        "copilot" => section.at_setting("ai-copilot", view, cx),
-        "agy" => section.at_setting("ai-agy", view, cx),
-        "codebuddy" => section.at_setting("ai-codebuddy", view, cx),
-        _ => section.into_any_element(),
-    }
+        }).into_any_element()
 }
 
 pub(super) fn render_agents_subtab(
@@ -693,50 +832,100 @@ pub(super) fn render_agents_subtab(
     let selected = options.iter().find(|option| option.value.as_ref() == view.state.ai_default_agent)
         .unwrap_or(&options[0]).clone();
 
-    let agent_sections: Vec<AnyElement> = AGENT_CARD_ORDER
-        .iter()
-        .filter_map(|id| {
-            view.state
-                .ai_external_agents
-                .iter()
-                .position(|agent| agent.managed_key() == *id)
-        })
-        .map(|idx| render_agent_card(view, idx, window, cx))
-        .collect();
+    let disabled = options.len() == 1;
+    let ui = to_ui_tokens(&tokens);
+    let mut rows = Vec::new();
+    let mut dialog = None;
+    for key in AGENT_CARD_ORDER {
+        let Some((idx, agent)) = view.state.ai_external_agents.iter().enumerate()
+            .find(|(_, agent)| agent.managed_key() == key) else { continue };
+        let title = match key {
+            "codex" => messages.text("ai.codex"),
+            "codebuddy" if agent_discovery::workbuddy(&agent.cli_path) => "WorkBuddy (CodeBuddy CLI)",
+            "codebuddy" => "CodeBuddy / WorkBuddy",
+            _ => messages.lookup(&format!("ai.{key}.title")).unwrap_or(key),
+        };
+        let icon = || netcatty_ui::agent_icon::plain(
+            netcatty_domain::agent_icon::resolve(key, &agent.name, &agent.cli_path, "", false),
+            18., tokens.muted_foreground,
+        );
+        let state = cli_card_status_state(&agent.detected_status);
+        let available = state == CliCardStatusState::Ready && agent.source.as_ref().is_some_and(AiSettings::agent_available);
+        let status = match state {
+            CliCardStatusState::Detecting => messages.text("ai.codex.detecting"),
+            CliCardStatusState::Ready if available => messages.text("ai.cursor.detected"),
+            CliCardStatusState::Missing if agent.detected_status == "Not found" => messages.text("ai.codex.notFound"),
+            CliCardStatusState::Missing if agent.detected_status == "Check required" => messages.text("ai.agents.checkSave"),
+            _ => messages.text("ai.defaultAgent.unavailable"),
+        };
+        let id = format!("ai-agent-row-{key}");
+        let focus = view.select_trigger(&id, cx);
+        let row = div().id(SharedString::from(id)).debug_selector(move || format!("ai-agent-row-{key}"))
+            .track_focus(&focus).role(Role::Button).aria_label(format!("{title}, {status}"))
+            .w_full().min_h(px(42.)).flex().items_center().gap(px(10.)).cursor_pointer()
+            .hover(move |s| s.bg(ui.subtle_hover())).focus_visible(move |s| s.bg(ui.muted))
+            .child(icon())
+            .child(div().flex_1().min_w_0().text_size(px(14.)).child(title))
+            .when(available, |row| row.child(div().size(px(6.)).rounded_full().bg(ui.green())))
+            .child(div().text_size(px(12.)).text_color(tokens.muted_foreground).child(status))
+            .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(tokens.muted_foreground))
+            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    v.open_agent_dialog(key, w, cx);
+                }
+            }))
+            .on_click(cx.listener(move |v, _, w, cx| v.open_agent_dialog(key, w, cx)));
+        rows.push(match view.settings_focus.active {
+            Some(anchor) if anchor.strip_prefix("ai-") == Some(key) => row.at_setting(anchor, view, cx),
+            _ => row.into_any_element(),
+        });
+        if view.agent_dialog == Some(key) {
+            let body = window.use_keyed_state("agent-dialog-body", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            // A non-tabbable boundary lets GPUI find the last enabled control even as sections expand.
+            let end = window.use_keyed_state("agent-dialog-end", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            dialog = Some(NcDialog::new(SharedString::from(format!("ai-agent-dialog-{key}")), title, &ui)
+                .width(640.).title_prefix(icon()).scroll_within_viewport(32.)
+                .content_padding(4., 20., 20., 20.)
+                .dismiss_on_escape(false)
+                .confirm_keyboard(&view.agent_close, cx.listener({
+                    let body = body.clone();
+                    let end = end.clone();
+                    move |v, e: &KeyDownEvent, w, cx| {
+                        if v.open_select_id.is_some() { return; }
+                        if e.keystroke.key == "tab" {
+                            if e.keystroke.modifiers.shift {
+                                if v.agent_close.is_focused(w) { w.focus(&end, cx); }
+                                w.focus_prev(cx);
+                            } else {
+                                w.focus_next(cx);
+                            }
+                            if !body.contains_focused(w, cx) { w.focus(&v.agent_close, cx); }
+                        } else if v.agent_close.is_focused(w) && matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held {
+                            v.close_agent_dialog(w, cx);
+                        } else { return; }
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_close(cx.listener(|v, _, w, cx| v.close_agent_dialog(w, cx)))
+                .child(div().debug_selector(|| "ai-agent-details".into()).track_focus(&body)
+                    .child(render_agent_details(view, idx, window, cx))
+                    .child(div().track_focus(&end).h(px(0.)))));
+        }
+    }
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(24.0))
-        .child(div().flex().justify_end().child(
-            NcButton::new("ai-agent-rescan-settings", &to_ui_tokens(&tokens))
-                .variant(NcButtonVariant::Outline)
-                .size(NcButtonSize::Sm)
-                .icon(IconName::RefreshCw)
-                .label(messages.text("ai.chat.rescan"))
-                .on_click(cx.listener(|view,_,_,cx| {
-                    let targets:Vec<_>=view.state.ai_external_agents.iter()
-                        .filter(|a| AGENT_CARD_ORDER.contains(&a.managed_key()))
-                        .map(|a|(a.id.clone(),a.custom_path().to_owned())).collect();
-                    for (id,custom) in targets {
-                        // Never run unsaved text or clear a pending Electron path draft.
-                        probe_agent_command(view,&id,custom,1,cx);
-                    }
-                }))
-        ))
-        .children(agent_sections)
-        .when(options.len() == 1, |el| el.child(
-            div().h(px(1.)).at_setting("ai-default-agent", view, cx)
-        ))
-        .when(options.len() > 1, |el| el.child(section_block(
-            &tokens,
-            messages.text("ai.defaultAgent"),
-            setting_card(
+        .gap(px(16.0))
+        .child(setting_card(
                 &tokens,
                 vec![setting_row(
                     &tokens,
-                    messages.text("ai.defaultAgent.description"),
+                    messages.text("ai.defaultAgent"),
                     None,
                     render_settings_select(
                         "ai-default-agent",
@@ -745,7 +934,7 @@ pub(super) fn render_agents_subtab(
                         selected.value,
                         selected.label,
                         options,
-                        SelectLayout::Fixed { width: 256., disabled: false },
+                        SelectLayout::Fixed { width: 224., disabled },
                         None,
                         |this, chosen, _, cx| {
                             this.state.ai_default_agent = chosen.to_string();
@@ -754,8 +943,9 @@ pub(super) fn render_agents_subtab(
                         cx,
                     ),
                 ).at_setting("ai-default-agent", view, cx)],
-            ),
-        )))
+            ))
+        .child(section_block(&tokens, messages.text("ai.agents.external"), setting_card(&tokens, rows)))
+        .children(dialog)
 }
 
 #[cfg(test)]
@@ -766,18 +956,30 @@ impl SettingsWindowView {
         for agent in &mut self.state.ai_external_agents {
             agent.probe_request = 1;
             agent.detected_status = "Not found".into();
+            agent.enabled = false;
+            agent.source = None;
+            agent.cli_path = agent.id.clone();
+            if page == "agents-list" && matches!(agent.managed_key(), "codex" | "claude") {
+                let key = agent.managed_key().to_owned();
+                agent.enabled = true;
+                agent.cli_path = format!("/opt/fixture/{key}");
+                agent.detected_status = format!("Detected · {}", agent.cli_path);
+                agent.source = Some(json!({"id":format!("discovered_{key}"), "enabled":true,
+                    "sdkBackend":key, "command":agent.cli_path, "commandSource":"auto"}));
+            }
             if agent.managed_key()=="cursor"{
                 agent.source=Some(json!({"id":"discovered_cursor","cursorAuthMode":if page=="agents-cli"{"cli-login"}else{"api-key"}}));
             }
         }
-        if page.starts_with("codex"){super::codex_auth::capture(self,page=="codex-questions");}
-        let offset = if page == "agents-claude" {
-            self.capture_claude();
-            -295.
-        } else if page=="agents-list" { -525. }
-        else if matches!(page,"agents-cursor"|"agents-cli") { -925. }
-        else { 0. };
-        self.settings_focus.scroll.set_offset(point(px(0.), px(offset)));
+        if page.starts_with("codex") {
+            super::codex_auth::capture(self, page == "codex-questions");
+        }
+        self.agent_dialog = match page {
+            "agents-claude" => { self.capture_claude(); Some("claude") }
+            "agents-cursor" | "agents-cli" => Some("cursor"),
+            "codex" | "codex-questions" => Some("codex"),
+            _ => None,
+        };
     }
 }
 

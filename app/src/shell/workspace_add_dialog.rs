@@ -39,7 +39,7 @@ impl NetcattyShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.app_locked || !self.is_workspace_add_target(workspace_id, cx) {
+        if self.app_locked || !self.can_append_session_target(workspace_id, cx) {
             return false;
         }
         self.show_workspace_picker(
@@ -77,7 +77,8 @@ impl NetcattyShell {
             .unwrap_or_default();
         let previous_focus = window.focused(cx);
         let is_create = mode == WorkspacePickerMode::Create;
-        let picker = cx.new(|cx| WorkspaceAddPicker::new(hosts, title, is_create, window, cx));
+        let shells = crate::runtime::local_shell::switcher_shells(self.settings_runtime.as_ref());
+        let picker = cx.new(|cx| WorkspaceAddPicker::new(hosts, shells, title, is_create, window, cx));
         let events = cx.subscribe_in(&picker, window, |s, entity, event, window, cx| {
             let Some(dialog) = &s.workspace_add_dialog else {
                 return;
@@ -90,24 +91,25 @@ impl NetcattyShell {
                 WorkspaceAddEvent::Close => s.close_workspace_add_picker(window, cx),
                 WorkspaceAddEvent::Add(targets) => {
                     let custom_name = entity.read(cx).workspace_name(cx);
+                    let shells = entity.read(cx).selected_shells(targets);
                     let local = targets.contains(&WorkspaceTarget::Local);
                     let hosts: Vec<_> = targets
                         .iter()
                         .filter_map(|target| match target {
-                            WorkspaceTarget::Local => None,
+                            WorkspaceTarget::Local | WorkspaceTarget::Shell(_) => None,
                             WorkspaceTarget::Host(id) => Some(id.clone()),
                         })
                         .collect();
                     let destination = match mode {
                         WorkspacePickerMode::Create => {
-                            s.create_workspace_targets(local, &hosts, cx)
+                            s.create_workspace_selection(local, &shells, &hosts, cx)
                         }
                         WorkspacePickerMode::Append(id) => {
-                            if !s.is_workspace_add_target(&id, cx) {
+                            if !s.can_append_session_target(&id, cx) {
                                 s.close_workspace_add_picker(window, cx);
                                 return;
                             }
-                            s.append_workspace_targets(&id, local, &hosts, cx)
+                            s.append_workspace_selection(&id, local, &shells, &hosts, false, cx)
                                 .map(|created| (!created.is_empty()).then_some(id))
                         }
                     };

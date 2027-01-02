@@ -5,6 +5,8 @@ use crate::runtime::rdp_vnc_runtime::DesktopCursor;
 pub(super) struct CursorLayer {
     pub id: SharedString,
     pub cursor: Arc<DesktopCursor>,
+    pub mode: ScalingMode,
+    pub viewport: MonitorVirtualRect,
 }
 
 fn retire(cursor: &DesktopCursor, window: &mut Window) {
@@ -41,11 +43,25 @@ impl RenderOnce for CursorLayer {
                 let Some(image) = cursor.image.as_ref() else {
                     return;
                 };
-                let origin = point(
-                    position.x - px(cursor.hotspot_x as f32),
-                    position.y - px(cursor.hotspot_y as f32),
+                let fw = self.viewport.width.max(1) as f32;
+                let fh = self.viewport.height.max(1) as f32;
+                let (_, _, rw, rh) = netcatty_rdp_core::desktop_bounds(
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                    fw,
+                    fh,
+                    self.mode,
                 );
-                let extent = size(px(cursor.width as f32), px(cursor.height as f32));
+                let sx = rw / fw;
+                let sy = rh / fh;
+                let origin = point(
+                    position.x - px(cursor.hotspot_x as f32 * sx),
+                    position.y - px(cursor.hotspot_y as f32 * sy),
+                );
+                let extent = size(
+                    px(cursor.width as f32 * sx),
+                    px(cursor.height as f32 * sy),
+                );
                 let rect = Bounds::new(origin, extent);
                 let _ = w.paint_image(rect, rect, Corners::default(), image.clone(), 0, false);
             },

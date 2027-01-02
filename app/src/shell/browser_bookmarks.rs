@@ -131,7 +131,7 @@ impl NetcattyShell {
         self.refresh_browser_bookmark_sites(owner.as_deref(), cx);
         let state = &mut self.side_panel_state.browser;
         if let (Some(profile), Some(host)) = (self.vault_runtime.as_ref(), owner.as_deref()) {
-            state.downloads = netcatty_transport::host_browser::browser_download_rows(profile.root_dir(),host);
+            state.downloads = host_browser::BrowserRuntime::downloads(profile.root_dir(), host);
         } else {
             state.downloads.clear();
         }
@@ -381,7 +381,7 @@ mod tests {
         if ui.debug_bounds("hb-bookmarks-toggle").is_none() {
             click(ui, "terminal-toolbar-Browser");
         }
-        if !NativeHostBrowser::is_native_supported() {
+        if !host_browser::NativeHostBrowser::is_native_supported() {
             use crate::chrome::side_panel::state::BrowserRouteStatus;
             assert!(ui.debug_bounds("hb-route-state").is_some());
             assert!(ui.debug_bounds("hb-add-app-toggle").is_none());
@@ -455,7 +455,10 @@ mod tests {
         assert!(ui.debug_bounds("hb-downloads-panel").is_none(),"Escape while the terminal is focused");
         click(&mut ui, "hb-downloads-toggle");
         let surface = ui.debug_bounds("hb-downloads-dismiss").unwrap();
-        let target = gpui_kit::point(surface.origin.x+px(2.), surface.origin.y+px(2.));
+        // The panel resize handle owns the left edge. Click the backdrop above the popup.
+        let popup = ui.debug_bounds("hb-downloads-panel").unwrap();
+        let target = gpui_kit::point(surface.center().x, (surface.top() + popup.top()) / 2.);
+        assert!(surface.contains(&target) && !popup.contains(&target));
         ui.simulate_click(target, gpui_kit::Modifiers::default());
         ui.run_until_parked();
         ui.update(|w,cx| w.render_frame(cx));

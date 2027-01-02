@@ -100,11 +100,16 @@ fn snippet_shortcut_uses_active_pane_and_workspace_unless_recipients_are_explici
     assert_eq!(other.written_utf8(), "");
     ui.update(|w, cx| {
         view.update(cx, |v, cx| {
+            v.send_focused_command(snippet.clone(), w, cx);
+            sessions[0].read(cx).engine.set_explicit_sensitive_input(true);
+            v.send_focused_command(snippet.clone(), w, cx);
+            // A one-pane workspace run is still a bulk operation.
+            v.send_library_command(snippet.clone(), vec![sessions[0].clone()], w, cx);
             v.send_library_command(snippet, vec![sessions[2].clone()], w, cx)
         });
     });
     assert_eq!(other.written_utf8(), "one\ntwo");
-    assert_eq!(local.written_utf8(), block.repeat(2));
+    assert_eq!(local.written_utf8(), block.repeat(4));
     assert_eq!(peer.written_utf8(), block);
 }
 
@@ -165,6 +170,21 @@ fn snippet_confirmation_uses_original_no_auto_run_after_catalog_refresh() {
     });
     ui.simulate_keystrokes("enter");
     ui.run_until_parked();
+    assert_eq!(sink.written_utf8(), "check value value {{.Name}}");
+    ui.update(|_, cx| assert_eq!(cx.global::<Library>().variables["demo"]["arg"], "value"));
+
+    // A delayed confirmation must not answer a replacement connection.
+    ui.update(|w, cx| {
+        let snippet = cx.global::<Library>().snippets[0].clone();
+        session.read(cx).engine.set_explicit_sensitive_input(true);
+        view.update(cx, |v, cx| v.send_focused_command(snippet, w, cx));
+        w.render_frame(cx);
+        session.update(cx, |s, _| s.connection_attempt += 1);
+    });
+    ui.simulate_input("private");
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("quick-variable-arg").is_none());
     assert_eq!(sink.written_utf8(), "check value value {{.Name}}");
     ui.update(|_, cx| assert_eq!(cx.global::<Library>().variables["demo"]["arg"], "value"));
 }

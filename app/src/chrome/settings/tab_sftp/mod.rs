@@ -14,7 +14,7 @@ use crate::chrome::settings::sections::{
     render_toggle, setting_card, setting_row,
 };
 use crate::chrome::settings::{
-    LocalSftpAssociation, SettingsWindowView, detect_installed_editor, normalize_extension,
+    LocalSftpAssociation, SettingsTab, SettingsWindowView, Topic, detect_installed_editor, normalize_extension,
 };
 use crate::ui_bridge::{UiInputRegistry, to_ui_tokens};
 
@@ -90,7 +90,7 @@ pub(super) fn render_sftp_tab(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
-    let input_owner = window.window_handle().window_id();
+    let topic = view.topic(SettingsTab::Sftp);
     let messages = crate::chrome::i18n::Messages::current(cx);
     let tokens = view.tokens(cx);
     let ui = to_ui_tokens(&tokens);
@@ -109,7 +109,6 @@ pub(super) fn render_sftp_tab(
         window,
         &mut *cx,
     );
-    editor_inputs::subscribe(&editor_bin_state, &editor_args_state, window, cx);
     let assoc_ext_state = UiInputRegistry::ensure(
         "settings.sftp.assoc.ext",
         "",
@@ -183,12 +182,23 @@ pub(super) fn render_sftp_tab(
 
 
     let root = div()
+        .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.is_held
+                && e.keystroke.modifiers == Default::default() {
+                let editor = v.select_trigger("sftp-editor-edit", cx).is_focused(w);
+                if editor || v.select_trigger("sftp-assoc-toggle", cx).is_focused(w) {
+                    v.open_sftp_dialog(editor, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            }
+        }))
         .w_full()
         .flex()
         .flex_col()
         .gap(px(24.0))
         // Double-click behavior
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.doubleClickBehavior"),
             setting_card(
@@ -225,9 +235,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-double-click", view.select_trigger("sftp-double-click", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Default View Mode
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.defaultViewMode"),
             setting_card(
@@ -261,9 +271,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-default-view-mode", view.select_trigger("sftp-view-mode", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Tree view folder double-click
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.treeFolderDoubleClick"),
             setting_card(
@@ -304,9 +314,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-tree-folder-double-click", view.select_trigger("sftp-tree-folder", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Show hidden files
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.showHiddenFiles"),
             setting_card(
@@ -327,9 +337,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-show-hidden-files", view, cx))
+        ).at_setting("sftp-show-hidden-files", view, cx)))
         // Auto-sync to remote
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.autoSync"),
             setting_card(
@@ -350,9 +360,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-auto-sync", view, cx))
+        ).at_setting("sftp-auto-sync", view, cx)))
         // Folder Compression Transfer
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.compressedUpload"),
             setting_card(
@@ -374,10 +384,10 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-compressed-upload", view, cx))
-        .child(download_location::section(view, messages, cx))
+        ).at_setting("sftp-compressed-upload", view, cx)))
+        .children(topic.shows(Topic::Transfers).then(|| download_location::section(view, messages, cx)))
         // Packed downloads
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.packedDownload"),
             setting_card(
@@ -398,9 +408,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-packed-download", view, cx)],
             ),
-        ))
+        )))
         // Follow terminal directory
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.followTerminalCwd"),
             setting_card(
@@ -421,9 +431,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-follow-terminal-cwd", view, cx)],
             ),
-        ))
+        )))
         // Auto-open sidebar on connect
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.autoOpenSidebar"),
             setting_card(
@@ -445,9 +455,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-auto-open-sidebar", view, cx)],
             ),
-        ))
+        )))
         // Transfer Concurrency
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.transferConcurrency"),
             setting_card(
@@ -522,9 +532,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ],
             ),
-        ))
+        )))
         // External Editor (`ExternalEditorSettingsSection.tsx`)
-        .child(section_block(
+        .children(topic.shows(Topic::Editor).then(|| section_block(
             &tokens,
             messages.text("settings.externalEditor.title"),
             div().w_full().flex().flex_col().gap(px(6.)).child(
@@ -551,7 +561,6 @@ pub(super) fn render_sftp_tab(
                             ],
                             192.0,
                             |this, val, w, cx| {
-                                editor_inputs::sync(this, cx);
                                 this.state.sftp_external_editor.switch_preset(val.as_ref());
                                 UiInputRegistry::set_value("settings.sftp.external_editor.bin", &this.state.sftp_external_editor.binary_path, w, cx);
                                 UiInputRegistry::set_value("settings.sftp.external_editor.args", &this.state.sftp_external_editor.args, w, cx);
@@ -574,8 +583,25 @@ pub(super) fn render_sftp_tab(
                                     .when(editor_found, |status| status
                                         .text_color(rgb(if tokens.card.l < 0.5 {0x34d399} else {0x059669}))
                                         .child(Icon::new(IconName::CircleCheck).size(px(13.))))
-                                    .child(editor_status_badge))))
-                        .child(
+                                    .child(editor_status_badge)))
+                            .child(NcButton::new("sftp-editor-edit", &ui)
+                                .track_focus(&view.select_trigger("sftp-editor-edit", cx))
+                                .variant(NcButtonVariant::Outline).size(NcButtonSize::Sm)
+                                .label(messages.text("common.edit"))
+                                .on_click(cx.listener(|v, _, w, cx| v.open_sftp_dialog(true, w, cx)))))
+                        .when(view.state.sftp_editor_open, |row| {
+                            let mut fields = vec![editor_bin_state.focus_handle(cx)];
+                            let has_path = !editor_bin_state.read(cx).value().is_empty();
+                            let reset = view.select_trigger("sftp-ext-editor-reset", cx);
+                            let refresh = view.select_trigger("sftp-ext-editor-refresh", cx);
+                            if !view.state.sftp_assoc_picking { fields.push(view.select_trigger("sftp-ext-editor-browse", cx)); }
+                            if has_path { fields.push(reset.clone()); }
+                            if !editor_probing { fields.push(refresh.clone()); }
+                            if editor_preset == "Custom" { fields.push(editor_args_state.focus_handle(cx)); }
+                            row.child(view.sftp_dialog(fields, &ui, cx)
+                                .child(div().flex().flex_col().gap(px(8.))
+                                .child(messages.text("settings.externalEditor.executablePath"))
+                                .child(
                             div()
                                 .w_full()
                                 .flex()
@@ -590,23 +616,22 @@ pub(super) fn render_sftp_tab(
                                     ),
                                 )
                                 .child(editor_inputs::browse(view, &ui, cx))
-                                .when(!custom_bin_trimmed.is_empty(), |row| row.child(
+                                .when(has_path, |row| row.child(
                                     div().id("sftp-reset-tip").debug_selector(|| "sftp-editor-reset".into())
                                         .tooltip(netcatty_ui::controls::nc_tooltip_builder(messages.text("settings.externalEditor.resetPath"), ui))
                                         .child(NcButton::new("sftp-ext-editor-reset", &ui)
+                                        .track_focus(&reset)
                                         .variant(NcButtonVariant::Ghost).size(NcButtonSize::IconSm)
                                         .icon(IconName::RotateCcw)
                                         .accessibility_label(messages.text("settings.externalEditor.resetPath"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.state.sftp_external_editor.binary_path.clear();
-
+                                        .on_click(cx.listener(|_, _, window, cx| {
                                             UiInputRegistry::set_value(
                                                 "settings.sftp.external_editor.bin",
                                                 "",
                                                 window,
                                                 &mut *cx,
                                             );
-                                            this.persist_settings(&*cx);
+                                            UiInputRegistry::focus("settings.sftp.external_editor.bin", window, cx);
                                             cx.notify();
                                         }))),
                                 ))
@@ -614,12 +639,14 @@ pub(super) fn render_sftp_tab(
                                             div().id("sftp-refresh-tip")
                                                 .tooltip(netcatty_ui::controls::nc_tooltip_builder(messages.text("settings.externalEditor.redetect"), ui))
                                                 .child(NcButton::new("sftp-ext-editor-refresh", &ui)
+                                                .track_focus(&refresh)
                                                 .variant(NcButtonVariant::Ghost)
                                                 .size(NcButtonSize::IconSm)
                                                 .icon(IconName::RefreshCw)
                                                 .disabled(editor_probing)
                                                 .accessibility_label(messages.text("settings.externalEditor.redetect"))
-                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                .on_click(cx.listener(move |view, _, window, cx| {
+                                                    UiInputRegistry::focus("settings.sftp.external_editor.bin", window, cx);
                                                     bridge::refresh(refresh_rule.clone(), view, cx);
                                                     refresh_editor_cache.update(cx, |cache, _| {
                                                         cache.results.clear();
@@ -643,7 +670,8 @@ pub(super) fn render_sftp_tab(
                                 .child(NcInput::new(&editor_args_state, &ui)
                                     .size(NcInputSize::Sm).height(px(32.)).font_size(px(12.)).monospace(true))
                                 .at_setting("external-editor-custom-args", view, cx),
-                        ))
+                        ))))
+                        })
                         .at_setting("external-editor-executable", view, cx),
                     setting_row(
                         &tokens,
@@ -755,15 +783,19 @@ pub(super) fn render_sftp_tab(
                     ).at_setting("external-editor-default-trust", view, cx),
                 ],
             )),
-        ).at_setting("external-editor-settings", view, cx))
-        .when_some(trust::table(view, cx), |root, table| root.child(table))
-        // Default Opener & File Associations (per-extension rule editor)
-    ;
-    lower_section::attach_sftp_lower_section(root, view, &tokens, &ui, messages, assoc_ext_state, assoc_opener_state, input_owner, cx)
+        ).at_setting("external-editor-settings", view, cx)))
+        .when(topic.shows(Topic::Editor), |root| root.children(trust::table(view, cx)));
+
+    // Default opener and per-extension file associations.
+    root.when(topic.shows(Topic::Associations), |root| {
+        lower_section::attach_sftp_lower_section(
+            root, view, &tokens, &ui, messages, assoc_ext_state, assoc_opener_state, cx,
+        )
+    })
 }
 
 mod bridge;
 mod trust;
-pub(super) mod editor_inputs;
+mod editor_inputs;
 mod download_location;
 mod lower_section;

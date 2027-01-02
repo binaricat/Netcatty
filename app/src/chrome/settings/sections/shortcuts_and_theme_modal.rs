@@ -41,7 +41,7 @@ pub(super) const OFFICIAL_SHORTCUTS: &[ShortcutRowSpec] = &[
     ShortcutRowSpec { id: "command-palette", label: "Open Command Palette", mac: "⌘ + K", pc: "Ctrl + K", category: "App" },
     ShortcutRowSpec { id: "quick-switch", label: "Quick Switch", mac: "⌘ + J", pc: "Ctrl + J", category: "App" },
     ShortcutRowSpec { id: "new-workspace", label: "New Workspace", mac: "⌘ + Shift + J", pc: "Ctrl + Shift + J", category: "App" },
-    ShortcutRowSpec { id: "add-session-to-workspace", label: "Add Session to Workspace", mac: "⌘ + N", pc: "Ctrl + N", category: "App" },
+    ShortcutRowSpec { id: "add-session-to-workspace", label: "Add Session to Workspace", mac: "⌘ + Shift + N", pc: "Ctrl + Shift + N", category: "App" },
     ShortcutRowSpec { id: "snippets", label: "Open Snippets", mac: "⌘ + Shift + S", pc: "Ctrl + Shift + S", category: "App" },
     ShortcutRowSpec { id: "broadcast", label: "Switch the Broadcast Mode", mac: "⌘ + B", pc: "Ctrl + B", category: "App" },
     ShortcutRowSpec { id: "toggle-side-panel", label: "Toggle Side Panel", mac: "⌘ + \\", pc: "Ctrl + \\", category: "App" },
@@ -116,14 +116,21 @@ pub(super) fn render_shortcuts_tab(
     let ui = to_ui_tokens(&tokens);
     let scheme = view.state.hotkey_scheme;
     let key_font = if cfg!(target_os = "macos") { "Menlo" } else { MONO_FONT_FAMILY };
-    let categories = ["Tabs", "Terminal", "Navigation", "App", "SFTP"];
+    let topic = view.topic(SettingsTab::Shortcuts);
+    let categories = [
+        ("Tabs", Topic::TabsAndPanes),
+        ("Terminal", Topic::TerminalBindings),
+        ("Navigation", Topic::TabsAndPanes),
+        ("App", Topic::AppBindings),
+        ("SFTP", Topic::SftpBindings),
+    ];
 
     let mut root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(24.0))
-        .child(section_block(
+        .children((topic.shows(Topic::General) || scheme == HotkeyScheme::Disabled).then(|| section_block(
             &tokens,
             messages.text("settings.shortcuts.section.scheme"),
             setting_card(
@@ -206,9 +213,9 @@ pub(super) fn render_shortcuts_tab(
                     ).at_setting("shortcuts-show-tab-number-badges", view, cx),
                 ],
             ),
-        ));
+        )));
 
-    if scheme != HotkeyScheme::Disabled {
+    if scheme != HotkeyScheme::Disabled && topic != Topic::General {
         root = root.child(
             div()
                 .flex()
@@ -273,7 +280,7 @@ pub(super) fn render_shortcuts_tab(
             .filter(|shortcut| shortcut.primary)
             .map(|shortcut| (shortcut.id, shortcut))
             .collect();
-        for cat in categories {
+        for (cat, _) in categories.into_iter().filter(|(_, section)| topic.shows(*section)) {
             let rows: Vec<AnyElement> = OFFICIAL_SHORTCUTS
                 .iter()
                 .filter(|s| s.category == cat)

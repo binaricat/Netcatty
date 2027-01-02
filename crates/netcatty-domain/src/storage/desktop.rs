@@ -123,6 +123,7 @@ pub(super) fn active(root: &Path) -> Option<Arc<Desktop>> {
         .map(|(_, d)| d.clone())
 }
 pub(super) struct Desktop {
+    agent_probes: Mutex<BTreeMap<String, chat::AgentProbe>>,
     db: Arc<Db>,
     root: PathBuf,
     fields: Fields,
@@ -138,30 +139,53 @@ pub(super) struct Desktop {
     incomplete_outside_hosts: std::sync::atomic::AtomicBool,
 }
 impl seed::Reader for Desktop {
+    fn verified_version(&self, row: &Value) -> Result<Option<String>, DomainError> {
+        self.verified_agent_version(row)
+    }
+
     fn malformed(&self) {
         self.incomplete_outside_hosts.store(true, std::sync::atomic::Ordering::Release);
         self.incomplete.store(true, std::sync::atomic::Ordering::Release);
     }
     fn recovering(&self) -> bool { true }
     fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
-        self.db.read_optional(key, || {
-            self.malformed();
-            // A broken privacy/clear marker must never enable a service or
-            // resurrect data from an older generation.
-            match key {
-                completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
-                "netcatty_restore_previous_session_v1" | "netcatty_ssh_deep_link_enabled_v1"
-                | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
-                "netcatty_connection_log_terminal_data_rev_v1" | "netcatty_ai_sessions_idb_recovery_v1"
-                | "netcatty_ai_privacy_v1"
-                | "netcatty_ai_command_blocklist_v1" | "netcatty_term_settings_v1"
-                | "netcatty_ai_active_session_map_v1" => Some(String::new()),
-                _ => None,
-            }
-        })
+        self.db.read_optional(key, || self.invalid_setting(key))
+    }
+}
+
+// Keep a single checked LevelDB cursor for one settings projection. Many
+// missing keys can otherwise decompress the same neighboring history block.
+struct SettingsReader<'a> {
+    desktop: &'a Desktop,
+    cursor: db::Startup<'a>,
+}
+impl seed::Reader for SettingsReader<'_> {
+    fn verified_version(&self, row: &Value) -> Result<Option<String>, DomainError> { self.desktop.verified_version(row) }
+    fn malformed(&self) { self.desktop.malformed(); }
+    fn recovering(&self) -> bool { true }
+    fn read(&self, key: &str) -> Result<Option<String>, DomainError> {
+        let mut malformed = false;
+        let value = self.cursor.projected(key, &mut malformed)?;
+        Ok(if malformed { self.desktop.invalid_setting(key) } else { value })
     }
 }
 impl Desktop {
+    fn invalid_setting(&self, key: &str) -> Option<String> {
+        seed::Reader::malformed(self);
+        // A broken privacy/clear marker must never enable a service or
+        // resurrect data from an older generation.
+        match key {
+            completions::CLEARED | completions::LOCAL_SEEDED => Some("true".into()),
+            "netcatty_restore_previous_session_v1" | "netcatty_ssh_deep_link_enabled_v1"
+            | "netcatty_jms_deep_link_enabled_v1" => Some("false".into()),
+            "netcatty_connection_log_terminal_data_rev_v1" | "netcatty_ai_sessions_idb_recovery_v1"
+            | "netcatty_ai_privacy_v1"
+            | "netcatty_ai_command_blocklist_v1" | "netcatty_term_settings_v1"
+            | "netcatty_ai_active_session_map_v1" => Some(String::new()),
+            _ => None,
+        }
+    }
+
     #[cfg(any(test, feature = "desktop-fixtures"))]
     fn open(
         root: PathBuf,
@@ -203,7 +227,11 @@ impl Desktop {
         partial |= unknown_proxy;
         drop(reader);
         #[cfg(target_os = "macos")]
-        let fields = Fields::new(keychain);
+        let fields = {
+            let mut fields = Fields::new(keychain);
+            fields.request = Mutex::new(Some((root.clone(), db.clone())));
+            fields
+        };
         #[cfg(windows)]
         let fields = Fields::new(&root, keychain);
         #[cfg(target_os = "linux")]
@@ -243,6 +271,7 @@ impl Desktop {
         view["ai"] = ai;
         browser::load_installed(&root, &mut view);
         let data = Self {
+            agent_probes: Mutex::default(),
             db,
             root,
             fields,
@@ -259,15 +288,18 @@ impl Desktop {
         };
         Ok(Arc::new(data))
     }
-    pub(super) fn installed_doc(&self) -> Result<Value, DomainError> {
-        let mut doc = serde_json::to_value(VaultSnapshot::default()).map_err(|_| invalid())?;
+    fn attach_vault(&self, doc: &mut Value) -> Result<(), DomainError> {
         for (name, field) in LOCAL_METADATA {
             if let Some(raw) = self.db.read(name)? {
                 doc[*field] = serde_json::from_str(&raw).map_err(|_| invalid())?;
             }
         }
+        self.attach(doc)
+    }
+    pub(super) fn installed_doc(&self) -> Result<Value, DomainError> {
+        let mut doc = serde_json::to_value(VaultSnapshot::default()).map_err(|_| invalid())?;
+        self.attach_vault(&mut doc)?;
         self.read_history(&mut doc)?;
-        self.attach(&mut doc)?;
         Ok(doc)
     }
     pub(super) fn attach(&self, doc: &mut Value) -> Result<(), DomainError> {
@@ -452,6 +484,25 @@ impl FileVaultStore {
         ACTIVE.set((local, data)).map_err(|_| invalid())
     }
 
+    /// Update the latest hosts under the writer lock without reading or
+    /// replacing another window's session, shell or completion history.
+    pub fn edit_hosts(&self, edit: impl FnOnce(&mut [crate::models::Host])) -> Result<(), DomainError> {
+        let Some(data) = &self.desktop else {
+            return self.edit_snapshot(|snapshot| {
+                edit(&mut snapshot.payload.hosts);
+                Ok(())
+            });
+        };
+        let _lock = self.write_lock()?;
+        let mut doc = json!({"payload": SyncPayload::default()});
+        data.attach_vault(&mut doc)?;
+        let mut payload: SyncPayload = serde_json::from_value(doc["payload"].take()).map_err(|_| invalid())?;
+        edit(&mut payload.hosts);
+        payload.record_populated_collections();
+        doc["payload"] = serde_json::to_value(payload).map_err(|_| invalid())?;
+        data.save(doc)
+    }
+
     /// Only identifiable host rows can be excluded from a cloud edit. Backups
     /// still require a complete view, including those rows.
     pub fn desktop_sync_incomplete(root: &Path) -> bool {
@@ -475,9 +526,10 @@ impl FileVaultStore {
         initial: &mut crate::models::SettingsDiskEnvelope,
     ) -> Result<(), DomainError> {
         if let Some(data) = active(root) {
-            initial.revision = data.db.read("netcatty_settings_revision_v1")?.and_then(|s| s.parse().ok()).unwrap_or(0);
-            if let Some(count) = Self::read_retention(data.as_ref())? { initial.local_ui.insert(RETENTION.into(), count.into()); }
-            return Self::seed_from_db(data.as_ref(), initial);
+            let reader = SettingsReader { desktop: &data, cursor: data.db.startup()? };
+            initial.revision = reader.cursor.read("netcatty_settings_revision_v1")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+            if let Some(count) = Self::read_retention(&reader)? { initial.local_ui.insert(RETENTION.into(), count.into()); }
+            return Self::seed_from_db(&reader, initial);
         }
         Ok(())
     }

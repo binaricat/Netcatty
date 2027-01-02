@@ -725,8 +725,9 @@ impl NetcattyShell {
         let Some(session) = self.workspace_controller.sessions.get_session(sid) else {
             return false;
         };
+        // A scheduled SSH retry displays as Reconnecting before any dial is in flight.
         if matches!(
-            session.read(cx).display_status(),
+            session.read(cx).status,
             netcatty_terminal::SessionStatus::Connecting | netcatty_terminal::SessionStatus::Reconnecting
         ) {
             return false;

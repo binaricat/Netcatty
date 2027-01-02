@@ -331,13 +331,15 @@ fn claude_tool_integration_mode_switches_tools_and_mcp_config() {
         cwd,
         prompt: "hi",
         permission_mode: AiPermissionMode::Confirm,
-        model: None,
+        model: Some("claude-sonnet-4-6/medium"),
         resume_session_id: None,
         mcp_config_json: Some(&mcp_cfg),
         system_context: None,
         tool_integration_mode: Some("mcp"),
     });
     assert!(mcp_args.windows(2).any(|w| w == ["--tools", ""]));
+    assert!(mcp_args.windows(2).any(|w| w == ["--model", "claude-sonnet-4-6"]));
+    assert!(mcp_args.windows(2).any(|w| w == ["--effort", "medium"]));
     assert!(mcp_args
         .windows(2)
         .any(|w| w == ["--mcp-config", mcp_cfg.as_str()]));

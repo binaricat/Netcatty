@@ -95,7 +95,6 @@ fn server_stats_thresholds_visibility_and_hover_cards() {
     // Strip + all 5 HoverCards construct cleanly
     let colors = crate::themes::default_dark_theme().chrome_colors();
     let messages = netcatty_ui::i18n::Messages::for_locale("en");
-    let _strip = render_server_stats_strip("s1", &full, &colors, |_, _, _| {});
     for card in [
         ServerStatsHoverCard::Cpu,
         ServerStatsHoverCard::Gpu,
@@ -103,7 +102,7 @@ fn server_stats_thresholds_visibility_and_hover_cards() {
         ServerStatsHoverCard::Disk,
         ServerStatsHoverCard::Network,
     ] {
-        let _el = render_server_stats_hover_card(card, &full, 960.0, messages, &colors, |_, _, _| {});
+        let _strip = render_server_stats_strip("s1", &full, Some(card), messages, &colors, |_, _, _| {});
     }
 }
 

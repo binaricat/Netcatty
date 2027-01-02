@@ -427,13 +427,20 @@ impl TerminalView {
 
         // A local Ctrl+C without a copyable selection bypasses the normal write
         // queue. A broadcast peer still encodes the chord in its own mode.
-        let stroke = crate::input::kitty::restore_shift(
+        let mut stroke = crate::input::kitty::restore_shift(
             &event.keystroke,
             win32_epoch.is_none() && window.modifiers().shift
                 && (mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
                     // macOS folds Shift into @, ^ and _ even in legacy mode.
                     || (enc_mode.is_macos && mods.control && mods.alt && !config.alt_as_meta)),
         );
+        // GPUI on macOS translates key_char with Shift and Option but omits Caps Lock.
+        // Correct printable text only, keeping the physical key and shortcuts intact.
+        if enc_mode.is_macos && window.capslock().on && !mods.control && !mods.platform && !mods.alt {
+            if let Some([letter @ b'a'..=b'z']) = stroke.key_char.as_deref().map(str::as_bytes) {
+                stroke.to_mut().key_char = Some(char::from(letter.to_ascii_uppercase()).to_string());
+            }
+        }
         // Linux XKB can provide the physical ASCII fallback and the
         // actual non-ASCII commit together. Avoid encoding both as a Kitty
         // physical key press with an unrelated associated character.

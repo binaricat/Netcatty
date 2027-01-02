@@ -30,10 +30,23 @@ fn http_code(message: &str) -> Option<u16> {
     .find(|v| (400..=599).contains(v))
 }
 
+pub(super) fn save_error(error: &netcatty_domain::DomainError) -> &'static str {
+    use netcatty_domain::DomainError;
+    match error {
+        DomainError::SecretStore(_) | DomainError::DecryptionFailed => "cloudSync.provider.localCredentials",
+        DomainError::Storage(_) => "cloudSync.localProfileError",
+        DomainError::SyncBlocked(_) => "cloudSync.task.connectionChanged",
+        _ => "cloudSync.provider.saveFailed",
+    }
+}
+
 pub(crate) fn failure(message: &str, m: Messages) -> String {
     use crate::runtime::cloud_connections::plugin::{FAILED, SAVE_FAILED, UNAVAILABLE};
     if message.contains("Cloud uploads paused to protect records not yet verified on this device.") {
         return m.text("profile.partialImport").into();
+    }
+    if message.starts_with("secret store error:") {
+        return m.text("cloudSync.provider.localCredentials").into();
     }
     if message == "storage error: Cannot safely read or update the Netcatty desktop profile." {
         return m.text("cloudSync.localProfileError").into();
@@ -41,6 +54,7 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     // Locally generated messages may have already gone through i18n.
     for key in [
         "cloudSync.localProfileError",
+        "cloudSync.provider.localCredentials",
         "cloudSync.conflict.decryptFailed",
         "cloudSync.revisionHistory.decryptFailed",
         "cloudSync.revisionHistory.revisionNotFound",
@@ -54,14 +68,16 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         "cloudSync.task.changed",
         "cloudSync.task.unverifiedDrive",
         "cloudSync.webdav.validation.conditionalPut",
+        "cloudSync.webdav.restoreHttps",
         "cloudSync.webdav.targetAppeared",
         "cloudSync.task.connectionChanged",
         "cloudSync.provider.vaultUnavailable",
         "cloudSync.unlock.empty",
         "cloudSync.task.busy",
+        "sync.autoSync.emptyVaultManual",
     ] {
-        if message == m.text(key) {
-            return message.to_owned();
+        if message == key || message == m.text(key) {
+            return m.text(key).to_owned();
         }
     }
     for name in ["Google Drive", "Microsoft OneDrive", "GitHub Gist"] {
@@ -73,6 +89,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
     let code = http_code(&text);
     let has = |patterns: &[&str]| patterns.iter().any(|needle| text.contains(needle));
     let key = match code {
+        _ if message.strip_prefix("sync blocked: ")
+            == Some(netcatty_domain::storage::DesktopSync::WEBDAV_HTTP_RESTORE) =>
+            "cloudSync.webdav.restoreHttps",
         Some(409 | 412) => "cloudSync.task.changed",
         Some(401) => "cloudSync.task.credentials",
         Some(403) => "cloudSync.task.forbidden",
@@ -80,6 +99,9 @@ pub(crate) fn failure(message: &str, m: Messages) -> String {
         Some(429) => "cloudSync.task.rateLimit",
         Some(507) => "cloudSync.task.quota",
         Some(500..=599) => "cloudSync.task.service",
+        _ if has(&["local vault is empty. use download to restore it."]) => {
+            "sync.autoSync.emptyVaultManual"
+        }
         _ if has(&["onedrive session expired"]) => "cloudSync.task.sessionExpired",
         _ if has(&["onedrive token refresh failed"]) => "cloudSync.task.refreshFailed",
         _ if message.contains(UNAVAILABLE) => "cloudSync.provider.pluginUnavailable",

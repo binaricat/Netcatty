@@ -420,11 +420,11 @@ impl RenderOnce for NcSelectPopover {
                         .gap(px(8.0))
                         .when(grouped, |row| row.h(px(32.)))
                         .when(wrap, |row| row.flex_shrink_0())
-                        .when(is_selected && !settings_style, |this| this.bg(t.accent.alpha(0.65)))
-                        .when(is_active && (!is_selected || settings_style), |this| this.bg(t.accent))
+                        .when(is_selected && !settings_style, |this| this.bg(t.list_item_active_bg()))
+                        .when(is_active && (!is_selected || settings_style), |this| this.bg(t.list_item_active_bg()))
                         .when(is_disabled, |this| this.opacity(0.5).cursor_default())
                         .when(!is_disabled, |this| {
-                            this.cursor_pointer().hover(move |s| s.bg(t.accent))
+                            this.cursor_pointer().hover(move |s| s.bg(t.list_item_hover_bg()))
                         })
                         .child(
                             div()
@@ -437,7 +437,7 @@ impl RenderOnce for NcSelectPopover {
                                     this.child(
                                         Icon::new(IconName::Check)
                                             .size(px(if settings_style { 16.0 } else { 13.0 }))
-                                            .text_color(match (settings_style, is_active) { (true, true) => t.accent_foreground, (true, false) => t.popover_foreground, _ => t.primary }),
+                                            .text_color(if settings_style { t.popover_foreground } else { t.primary }),
                                     )
                                 }),
                         )
@@ -450,7 +450,7 @@ impl RenderOnce for NcSelectPopover {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_color(if settings_style && is_active { t.accent_foreground } else { t.popover_foreground })
+                                        .text_color(t.popover_foreground)
                                         .when(settings_style, |label| {
                                             label.text_size(px(14.0)).line_height(px(19.25)).whitespace_normal()
                                         })
