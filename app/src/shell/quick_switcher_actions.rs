@@ -522,7 +522,9 @@ impl NetcattyShell {
         let enabled = if local { input.local_enabled } else { input.terminal_enabled };
         let fresh_id = || uuid::Uuid::new_v4().to_string();
         let mut layout = None;
-        if enabled && tool != Some(SidePanelTool::Sftp) {
+        // A default tool is a fallback. Only a dedicated transfer request bypasses the preset.
+        let explicit_sftp = tool == Some(SidePanelTool::Sftp) && input.explicitly_requests_sftp();
+        if enabled && !explicit_sftp {
             use crate::chrome::side_panel::state::should_auto_open_sftp_for_host;
             let transport = matches!(input.protocol.unwrap_or("ssh"), "local" | "ssh" | "mosh");
             let options = crate::chrome::side_panel::state::AutoOpenSftpHostOptions {

@@ -152,15 +152,20 @@ pub struct ResolveSessionAutoOpenInput<'a> {
     pub legacy_sftp_enabled: bool,
 }
 
+impl ResolveSessionAutoOpenInput<'_> {
+    pub(crate) fn explicitly_requests_sftp(&self) -> bool {
+        self.session_auto_open_side_panel == Some("sftp")
+            || self.host.is_some_and(|h| h.auto_open_sftp_panel == Some(true))
+    }
+}
+
 pub fn resolve_session_side_panel_auto_open(
     input: &ResolveSessionAutoOpenInput<'_>,
 ) -> Option<SidePanelTool> {
     let protocol = input.protocol.unwrap_or("ssh");
     let is_local = protocol == "local";
     let sftp_transport_available = is_local || protocol == "ssh" || protocol == "mosh";
-    let explicit_sftp = input.session_auto_open_side_panel == Some("sftp")
-        || input.host.is_some_and(|h| h.auto_open_sftp_panel == Some(true));
-    if explicit_sftp && sftp_transport_available {
+    if input.explicitly_requests_sftp() && sftp_transport_available {
         return Some(SidePanelTool::Sftp);
     }
     let opts = AutoOpenSftpHostOptions {
