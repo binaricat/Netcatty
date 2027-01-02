@@ -108,6 +108,7 @@ fn desktop_system_unlock_reads_policy_and_rechecks_the_lock_record() {
         super::DesktopSystemUnlockPolicy { enabled: true, auto_prompt_enabled: true },
     );
     let recheck = FileVaultStore::authorize_desktop_system_unlock().unwrap().unwrap();
+    recheck().unwrap();
     let mut changed = enabled.clone();
     changed["systemUnlockEnabled"] = json!(false);
     fs::write(&lock, changed.to_string()).unwrap();

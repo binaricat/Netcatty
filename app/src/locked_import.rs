@@ -115,7 +115,7 @@ impl Import {
     fn continue_boot(
         &mut self,
         unlock: StartupUnlock,
-        recheck: impl FnOnce() -> Result<(), netcatty_domain::DomainError> + Send + 'static,
+        recheck: impl Fn() -> Result<(), netcatty_domain::DomainError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if let Some(boot) = self.boot.take() {

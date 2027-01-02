@@ -16,7 +16,10 @@ enum Route {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn check(authorized: Option<Recheck>) -> Result<Route, netcatty_domain::DomainError> {
-    if authorized.is_none() && FileVaultStore::desktop_password_required()? {
+    // Reject a changed lock record before attaching LevelDB, even if Hello succeeded.
+    if let Some(recheck) = &authorized {
+        recheck()?;
+    } else if FileVaultStore::desktop_password_required()? {
         return Ok(Route::Locked);
     }
     FileVaultStore::connect_installed_desktop()?;
@@ -55,7 +58,7 @@ pub(super) fn start(boot: impl FnOnce(Option<crate::MainWindow>, Option<crate::S
     load(Box::new(boot), None, None, None, hidden, cx);
 }
 
-type Recheck = Box<dyn FnOnce() -> Result<(), netcatty_domain::DomainError> + Send>;
+type Recheck = Box<dyn Fn() -> Result<(), netcatty_domain::DomainError> + Send>;
 
 pub(super) fn load(boot: Boot, authorized: Option<(crate::StartupUnlock, Recheck)>, previous: Option<AnyWindowHandle>, mut fallback: Option<crate::MainWindow>, hidden: bool, cx: &mut App) {
     cx.spawn(async move |cx| {

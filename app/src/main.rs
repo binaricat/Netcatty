@@ -36,6 +36,7 @@ fn upgrade_pending() -> bool {
 }
 
 /// Authorization handed from the pre-profile lock screen into the mounted shell.
+#[cfg_attr(any(target_os = "macos", feature = "ui-tests"), allow(dead_code))] // No pre-profile lock screen.
 pub(crate) enum StartupUnlock {
     Password(zeroize::Zeroizing<String>),
     #[cfg(any(windows, target_os = "linux"))]

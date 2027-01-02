@@ -35,7 +35,7 @@ impl FileVaultStore {
     }
 
     pub fn authorize_desktop(password: &str)
-        -> Result<Option<impl FnOnce() -> Result<(), DomainError> + Send + 'static>, DomainError> {
+        -> Result<Option<impl Fn() -> Result<(), DomainError> + Send + 'static>, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         let verifier = Self::import_verifier(&record)?;
@@ -65,7 +65,7 @@ impl FileVaultStore {
     /// Capture the current lock record for a system-unlock attempt. The returned
     /// recheck fails if App Lock settings change before the prompt completes.
     pub fn authorize_desktop_system_unlock()
-        -> Result<Option<impl FnOnce() -> Result<(), DomainError> + Send + 'static>, DomainError> {
+        -> Result<Option<impl Fn() -> Result<(), DomainError> + Send + 'static>, DomainError> {
         let root = electron_root().ok_or_else(invalid)?;
         let record = browser::lock_record(&root)?;
         Self::import_verifier(&record)?;
