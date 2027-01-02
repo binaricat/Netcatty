@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::chrome::settings::{
     HotkeyScheme, PluginsSubView, SUPPORTED_UI_LOCALES, SettingsTab,
-    SettingsWindowView, ShortcutRecordingTarget, TerminalThemeFilter, build_github_issue_url,
+    SettingsWindowView, ShortcutRecordingTarget, TerminalThemeFilter, Topic, build_github_issue_url,
     parse_hex_or_hsl_to_token,
     resolve_shortcuts, resolve_supported_locale, special_suffix_for_binding,
     tab_ai, tab_sftp, tab_sync, tab_system,

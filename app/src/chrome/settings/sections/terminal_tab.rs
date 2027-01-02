@@ -46,7 +46,7 @@ pub(super) fn render_terminal_tab(
     proxy_profile_options.extend(view.proxy_choices.iter().cloned());
 
     use crate::chrome::settings::Topic::*;
-    let topic = view.terminal_topic;
+    let topic = view.topic(SettingsTab::Terminal);
     let root = div()
         .w_full()
         .flex()

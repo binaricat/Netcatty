@@ -13,6 +13,17 @@ pub(super) enum Topic {
     General,
     Security,
     Storage,
+    Interface,
+    Theme,
+    Vault,
+    Browsing,
+    Transfers,
+    Editor,
+    Associations,
+    TabsAndPanes,
+    TerminalBindings,
+    AppBindings,
+    SftpBindings,
 }
 
 impl Topic {
@@ -25,6 +36,9 @@ impl Topic {
         match tab {
             SettingsTab::Terminal => &[All, Display, Input, Connection, Performance],
             SettingsTab::System => &[All, General, Security, Storage],
+            SettingsTab::Appearance => &[All, Interface, Theme, Vault],
+            SettingsTab::Sftp => &[All, Browsing, Transfers, Editor, Associations],
+            SettingsTab::Shortcuts => &[All, General, TabsAndPanes, TerminalBindings, AppBindings, SftpBindings],
             _ => &[],
         }
     }
@@ -39,6 +53,17 @@ impl Topic {
             Self::General => "general",
             Self::Security => "security",
             Self::Storage => "storage",
+            Self::Interface => "interface",
+            Self::Theme => "theme",
+            Self::Vault => "vault",
+            Self::Browsing => "browsing",
+            Self::Transfers => "transfers",
+            Self::Editor => "editor",
+            Self::Associations => "associations",
+            Self::TabsAndPanes => "tabs-and-panes",
+            Self::TerminalBindings => "terminal-bindings",
+            Self::AppBindings => "app-bindings",
+            Self::SftpBindings => "sftp-bindings",
         }
     }
 
@@ -52,6 +77,17 @@ impl Topic {
             Self::General => "settings.topics.general",
             Self::Security => "settings.topics.security",
             Self::Storage => "settings.topics.storage",
+            Self::Interface => "settings.topics.interface",
+            Self::Theme => "settings.topics.themeAndIcon",
+            Self::Vault => "settings.vault.title",
+            Self::Browsing => "settings.topics.browsing",
+            Self::Transfers => "settings.topics.transfers",
+            Self::Editor => "settings.topics.editor",
+            Self::Associations => "settings.topics.associations",
+            Self::TabsAndPanes => "settings.topics.tabsAndPanes",
+            Self::TerminalBindings => "settings.shortcuts.category.terminal",
+            Self::AppBindings => "settings.shortcuts.category.app",
+            Self::SftpBindings => "settings.shortcuts.category.sftp",
         })
     }
 
@@ -89,22 +125,51 @@ impl Topic {
                     _ => All,
                 },
             },
+            SettingsTab::Appearance => match entry.section_key {
+                "settings.appearance.language" => Interface,
+                "settings.appearance.uiTheme" => Theme,
+                "settings.vault.title" => Vault,
+                _ => match entry.id {
+                    "appearance-window-opacity" | "appearance-window-background-blur" => Interface,
+                    "appearance-app-icon" => Theme,
+                    _ => All,
+                },
+            },
+            SettingsTab::Sftp => match entry.section_key {
+                "settings.sftp.showHiddenFiles" | "settings.sftp.followTerminalCwd"
+                | "settings.sftp.autoOpenSidebar" => Browsing,
+                "settings.sftp.autoSync" | "settings.sftp.compressedUpload"
+                | "settings.sftp.downloadLocation" | "settings.sftp.packedDownload"
+                | "settings.sftp.transferConcurrency" => Transfers,
+                "settings.externalEditor.title" => Editor,
+                _ => match entry.id {
+                    "sftp-double-click" | "sftp-default-view-mode" | "sftp-tree-folder-double-click" => Browsing,
+                    "sftp-transfer-concurrency" => Transfers,
+                    "external-editor-settings" => Editor,
+                    "sftp-default-opener" | "sftp-file-associations-list" => Associations,
+                    _ => All,
+                },
+            },
+            SettingsTab::Shortcuts => match entry.section_key {
+                "settings.shortcuts.section.scheme" => General,
+                // The aggregate customization result opens the complete binding list.
+                _ => All,
+            },
             _ => All,
         }
     }
 }
 
 impl SettingsWindowView {
+    pub(super) fn topic(&self, tab: SettingsTab) -> Topic {
+        self.selected_topics.get(&tab).copied().unwrap_or_default()
+    }
+
     pub(super) fn select_topic(&mut self, topic: Topic, cx: &mut Context<Self>) {
-        let current = match self.active_tab {
-            SettingsTab::Terminal => &mut self.terminal_topic,
-            SettingsTab::System => &mut self.system_topic,
-            _ => return,
-        };
-        if *current == topic {
+        if !Topic::choices(self.active_tab).contains(&topic) || self.topic(self.active_tab) == topic {
             return;
         }
-        *current = topic;
+        self.selected_topics.insert(self.active_tab, topic);
         self.open_select_id = None;
         self.highlighted_anchor_id = None;
         self.settings_focus.cancel();
@@ -114,12 +179,11 @@ impl SettingsWindowView {
     }
 
     pub(super) fn topic_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let selected = match self.active_tab {
-            SettingsTab::Terminal => self.terminal_topic,
-            SettingsTab::System => self.system_topic,
-            _ => return None,
-        };
         let choices = Topic::choices(self.active_tab);
+        if choices.is_empty() {
+            return None;
+        }
+        let selected = self.topic(self.active_tab);
         let m = crate::chrome::i18n::Messages::current(cx);
         let items = choices.iter().map(|topic| NcSegmentItem::new(topic.id(), topic.label(m))).collect();
         let ui = to_ui_tokens(&self.tokens(cx));
@@ -140,13 +204,17 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn every_terminal_and_system_anchor_has_a_topic_including_fallbacks() {
+    fn every_anchor_on_a_topic_tab_has_a_topic_including_fallbacks() {
         for entry in search_catalog::SETTINGS_SEARCH_CATALOG {
             let topics = Topic::choices(entry.tab);
             if topics.is_empty() {
                 continue;
             }
             let topic = Topic::for_entry(entry);
+            if entry.id == "shortcuts-section-custom" {
+                assert_eq!(topic, Topic::All, "custom shortcuts cover all binding categories");
+                continue;
+            }
             assert_ne!(topic, Topic::All, "missing topic for {}", entry.id);
             assert!(topics.contains(&topic));
             if let Some(id) = entry.fallback {

@@ -14,7 +14,7 @@ use crate::chrome::settings::sections::{
     render_toggle, setting_card, setting_row,
 };
 use crate::chrome::settings::{
-    LocalSftpAssociation, SettingsWindowView, detect_installed_editor, normalize_extension,
+    LocalSftpAssociation, SettingsTab, SettingsWindowView, Topic, detect_installed_editor, normalize_extension,
 };
 use crate::ui_bridge::{UiInputRegistry, to_ui_tokens};
 
@@ -90,6 +90,7 @@ pub(super) fn render_sftp_tab(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) -> impl IntoElement {
+    let topic = view.topic(SettingsTab::Sftp);
     let messages = crate::chrome::i18n::Messages::current(cx);
     let tokens = view.tokens(cx);
     let ui = to_ui_tokens(&tokens);
@@ -197,7 +198,7 @@ pub(super) fn render_sftp_tab(
         .flex_col()
         .gap(px(24.0))
         // Double-click behavior
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.doubleClickBehavior"),
             setting_card(
@@ -234,9 +235,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-double-click", view.select_trigger("sftp-double-click", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Default View Mode
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.defaultViewMode"),
             setting_card(
@@ -270,9 +271,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-default-view-mode", view.select_trigger("sftp-view-mode", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Tree view folder double-click
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.treeFolderDoubleClick"),
             setting_card(
@@ -313,9 +314,9 @@ pub(super) fn render_sftp_tab(
                     "sftp-tree-folder-double-click", view.select_trigger("sftp-tree-folder", cx), view, &tokens, cx,
                 )],
             ),
-        ))
+        )))
         // Show hidden files
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.showHiddenFiles"),
             setting_card(
@@ -336,9 +337,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-show-hidden-files", view, cx))
+        ).at_setting("sftp-show-hidden-files", view, cx)))
         // Auto-sync to remote
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.autoSync"),
             setting_card(
@@ -359,9 +360,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-auto-sync", view, cx))
+        ).at_setting("sftp-auto-sync", view, cx)))
         // Folder Compression Transfer
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.compressedUpload"),
             setting_card(
@@ -383,10 +384,10 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).into_any_element()],
             ),
-        ).at_setting("sftp-compressed-upload", view, cx))
-        .child(download_location::section(view, messages, cx))
+        ).at_setting("sftp-compressed-upload", view, cx)))
+        .children(topic.shows(Topic::Transfers).then(|| download_location::section(view, messages, cx)))
         // Packed downloads
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.packedDownload"),
             setting_card(
@@ -407,9 +408,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-packed-download", view, cx)],
             ),
-        ))
+        )))
         // Follow terminal directory
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.followTerminalCwd"),
             setting_card(
@@ -430,9 +431,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-follow-terminal-cwd", view, cx)],
             ),
-        ))
+        )))
         // Auto-open sidebar on connect
-        .child(section_block(
+        .children(topic.shows(Topic::Browsing).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.autoOpenSidebar"),
             setting_card(
@@ -454,9 +455,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ).at_setting("sftp-auto-open-sidebar", view, cx)],
             ),
-        ))
+        )))
         // Transfer Concurrency
-        .child(section_block(
+        .children(topic.shows(Topic::Transfers).then(|| section_block(
             &tokens,
             messages.text("settings.sftp.transferConcurrency"),
             setting_card(
@@ -531,9 +532,9 @@ pub(super) fn render_sftp_tab(
                     ),
                 ],
             ),
-        ))
+        )))
         // External Editor (`ExternalEditorSettingsSection.tsx`)
-        .child(section_block(
+        .children(topic.shows(Topic::Editor).then(|| section_block(
             &tokens,
             messages.text("settings.externalEditor.title"),
             div().w_full().flex().flex_col().gap(px(6.)).child(
@@ -782,11 +783,15 @@ pub(super) fn render_sftp_tab(
                     ).at_setting("external-editor-default-trust", view, cx),
                 ],
             )),
-        ).at_setting("external-editor-settings", view, cx))
-        .when_some(trust::table(view, cx), |root, table| root.child(table))
-        // Default Opener & File Associations (per-extension rule editor)
-    ;
-    lower_section::attach_sftp_lower_section(root, view, &tokens, &ui, messages, assoc_ext_state, assoc_opener_state, cx)
+        ).at_setting("external-editor-settings", view, cx)))
+        .when(topic.shows(Topic::Editor), |root| root.children(trust::table(view, cx)));
+
+    // Default opener and per-extension file associations.
+    root.when(topic.shows(Topic::Associations), |root| {
+        lower_section::attach_sftp_lower_section(
+            root, view, &tokens, &ui, messages, assoc_ext_state, assoc_opener_state, cx,
+        )
+    })
 }
 
 mod bridge;
