@@ -416,7 +416,7 @@ fn browser_local_auto_open_mounts_and_closing_panel_unmounts_it() {
 }
 
 #[::core::prelude::v1::test]
-fn panel_preset_connect_respects_local_toggle_and_explicit_sftp() {
+fn panel_preset_precedes_default_sftp_only_when_auto_open_is_enabled() {
     let root = tempfile::tempdir().unwrap();
     let (app, shell, mut ui) = super::ui_test_support::offline_window(root.path());
     app.background_executor.allow_parking();
@@ -435,23 +435,52 @@ fn panel_preset_connect_respects_local_toggle_and_explicit_sftp() {
 
             let prefs = s.settings_runtime.as_mut().unwrap().settings_mut();
             prefs.local_shell_side_panel_auto_open = true;
-            prefs.local_shell_side_panel_auto_open_tab = Some("scripts".into());
+            prefs.local_shell_side_panel_auto_open_tab = Some("sftp".into());
+            prefs.terminal_side_panel_auto_open = false;
+            prefs.terminal_side_panel_auto_open_tab = Some("sftp".into());
             // Preset writes reload preferences from disk, as in a separate settings window.
             s.settings_runtime.as_ref().unwrap().save().unwrap();
             s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
             assert_eq!(tool_on(s, &tab).as_deref(), Some("notes"));
             assert_ne!(original, s.side_panel_state.focused_pane_id);
 
+            s.side_panel_state.apply(SidePanelAction::ClosePanel);
+            let terminal = s.workspace_controller.sessions.get_session(&session).unwrap();
+            terminal.update(cx, |t, _| t.protocol = "ssh".into());
+            for (auto_open, sftp_auto_open, expected) in [
+                (false, false, None),
+                (false, true, Some("sftp")),
+                (true, true, Some("notes")),
+            ] {
+                let prefs = s.settings_runtime.as_mut().unwrap().settings_mut();
+                prefs.terminal_side_panel_auto_open = auto_open;
+                prefs.sftp_auto_open_sidebar = sftp_auto_open;
+                s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
+                assert_eq!(tool_on(s, &tab).as_deref(), expected);
+                s.side_panel_state.apply(SidePanelAction::ClosePanel);
+            }
+            let runtime = s.settings_runtime.as_mut().unwrap();
+            runtime.settings_mut().terminal_side_panel_auto_open = true;
+            runtime.settings_mut().sftp_auto_open_sidebar = false;
+            runtime.save().unwrap();
+            s.vault_runtime.as_mut().unwrap().upsert_host(netcatty_domain::models::Host {
+                id: "transfer".into(),
+                hostname: "localhost".into(),
+                auto_open_sftp_panel: Some(true),
+                ..Default::default()
+            }).unwrap();
+            s.maybe_auto_open_side_panel_on_connect(&session, Some("transfer"), cx);
+            assert_eq!(tool_on(s, &tab).as_deref(), Some("sftp"));
+            // Reconnecting with an existing layout must not replace it with the preset.
+            s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
+            assert_eq!(tool_on(s, &tab).as_deref(), Some("sftp"));
+            s.side_panel_state.apply(SidePanelAction::ClosePanel);
+            s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
+            assert_eq!(tool_on(s, &tab).as_deref(), Some("notes"));
+
             s.handle_side_panel_action(SidePanelAction::ClearDefaultLayout, window, cx);
             assert_eq!(tool_on(s, &tab).as_deref(), Some("notes"));
             s.side_panel_state.apply(SidePanelAction::ClosePanel);
-            s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
-            assert_eq!(tool_on(s, &tab).as_deref(), Some("scripts"));
-
-            s.handle_side_panel_action(SidePanelAction::SaveLayoutAsDefault, window, cx);
-            s.side_panel_state.apply(SidePanelAction::ClosePanel);
-            s.settings_runtime.as_mut().unwrap().settings_mut().local_shell_side_panel_auto_open_tab =
-                Some("sftp".into());
             s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
             assert_eq!(tool_on(s, &tab).as_deref(), Some("sftp"));
         });
