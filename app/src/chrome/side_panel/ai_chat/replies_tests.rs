@@ -29,21 +29,17 @@ fn running(ids: &[&str]) -> ChatReply {
 fn acknowledged_native_steer_keeps_the_active_reply_addressable() {
     let mut reply = running(&[]);
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let (delivery, delivered) = async_channel::bounded(1);
     reply.native_steer_tx = Some(tx);
     reply.native_steer_pending = true;
-    let (delivery, delivered) = async_channel::bounded(1);
     for chunk in [
         AiStreamChunk::TextDelta("before ".into()),
-        AiStreamChunk::NativeSteerAccepted {
-            text: "continue here".into(),
-            delivery,
-        },
+        AiStreamChunk::NativeSteerAccepted { text: "continue here".into(), starts_reply: false, delivery },
         AiStreamChunk::TextDelta("after".into()),
         AiStreamChunk::Done,
     ] {
         reply.apply(None, "step", chunk);
     }
-    assert_eq!(delivered.try_recv(), Ok(true));
     assert_eq!(reply.messages.len(), 2);
     let user = &reply.messages[0];
     assert_eq!(user.role, AiMessageRole::User);
@@ -54,6 +50,31 @@ fn acknowledged_native_steer_keeps_the_active_reply_addressable() {
     assert!(!assistant.streaming);
     assert!(!reply.native_steer_pending);
     assert!(reply.native_steer_tx.is_none());
+    assert_eq!(delivered.try_recv(), Ok(true));
+}
+
+#[::core::prelude::v1::test]
+fn native_follow_up_can_create_a_new_reply_under_the_original_stream() {
+    let mut reply = running(&[]);
+    let (delivery, delivered) = async_channel::bounded(1);
+    for chunk in [
+        AiStreamChunk::TextDelta("first answer".into()),
+        AiStreamChunk::NativeSteerAccepted { text: "queued instruction".into(), starts_reply: true, delivery },
+        AiStreamChunk::TextDelta("next answer".into()),
+        AiStreamChunk::Done,
+    ] {
+        reply.apply(None, "step", chunk);
+    }
+    assert_eq!(reply.messages.len(), 3);
+    assert_eq!(reply.messages[0].id, "step");
+    assert_eq!(reply.messages[0].content, "first answer");
+    assert_eq!(reply.messages[1].role, AiMessageRole::User);
+    assert_eq!(reply.messages[1].content, "queued instruction");
+    assert_eq!(reply.messages[2].content, "next answer");
+    assert!(reply.messages.iter().all(|message| !message.streaming));
+    assert!(reply.native_reply_target.is_none());
+    assert!(reply.cancel.is_none());
+    assert_eq!(delivered.try_recv(), Ok(true));
 }
 
 #[::core::prelude::v1::test]
@@ -65,6 +86,7 @@ fn undeliverable_native_steer_leaves_the_composer_unacknowledged() {
         "unmounted-assistant",
         AiStreamChunk::NativeSteerAccepted {
             text: "continue here".into(),
+            starts_reply: false,
             delivery,
         },
     );

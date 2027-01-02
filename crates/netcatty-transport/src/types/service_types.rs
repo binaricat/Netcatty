@@ -871,12 +871,13 @@ pub enum AiStreamChunk {
         respond: async_channel::Sender<HashMap<String, Vec<String>>>,
     },
     CodexUserInputExpired(String),
-    /// The ACP agent has advertised steering for the active turn.
+    /// The native agent has advertised steering for the active turn.
     NativeSteerReady(tokio::sync::mpsc::Sender<crate::external_agent::ExternalSteerRequest>),
     /// Local display text acknowledged by the agent for the active native turn.
     /// The chat acknowledges delivery after applying it to the reply.
     NativeSteerAccepted {
         text: String,
+        starts_reply: bool,
         delivery: async_channel::Sender<bool>,
     },
     CodebuddyElicitationCompleted(String),
