@@ -415,7 +415,6 @@ pub fn is_code_file_extension(file_name: &str) -> bool {
 /// Official `sessionStatusDot` geometry & ring (`TopTabItems.tsx:208-226`):
 /// `h-2 w-2 rounded-full ring-2` + `0 0 0 2px color-mix(in srgb, var(--top-tabs-active-bg) 60%, transparent)`.
 pub const SESSION_STATUS_DOT_SIZE: f32 = 8.0;
-pub const SESSION_STATUS_DOT_RADIUS: f32 = SESSION_STATUS_DOT_SIZE / 2.0;
 pub const SESSION_STATUS_DOT_RING_PX: f32 = 2.0;
 pub const SESSION_STATUS_DOT_RING_ALPHA: f32 = 0.60;
 
@@ -433,13 +432,17 @@ pub fn session_status_dot_color(status: SessionStatus) -> Hsla {
     rgb(session_status_dot_hex(status)).into()
 }
 
-pub fn session_status_dot_ring_shadow(tokens: &NetcattyTokens) -> BoxShadow {
-    BoxShadow::new(
-        px(0.0),
-        px(0.0),
-        tokens.top_tabs_active_bg.alpha(SESSION_STATUS_DOT_RING_ALPHA),
-    )
-    .spread_radius(px(SESSION_STATUS_DOT_RING_PX))
+pub(super) fn session_status_dot_layers(
+    bounds: Bounds<Pixels>,
+    status: SessionStatus,
+    active_bg: Hsla,
+) -> [PaintQuad; 2] {
+    // GPUI shadow spread enlarges the bounds but keeps the inner corner radius.
+    let ring = bounds.dilate(px(SESSION_STATUS_DOT_RING_PX));
+    [
+        fill(ring, active_bg.alpha(SESSION_STATUS_DOT_RING_ALPHA)).corner_radii(ring.size.width * 0.5),
+        fill(bounds, session_status_dot_color(status)).corner_radii(bounds.size.width * 0.5),
+    ]
 }
 
 pub(super) fn render_session_status_dot(
@@ -448,13 +451,21 @@ pub(super) fn render_session_status_dot(
     has_activity: bool,
     tokens: &NetcattyTokens,
 ) -> impl IntoElement {
+    let active_bg = tokens.top_tabs_active_bg;
     let dot = div()
-        .w(px(SESSION_STATUS_DOT_SIZE))
-        .h(px(SESSION_STATUS_DOT_SIZE))
+        .size(px(SESSION_STATUS_DOT_SIZE))
         .flex_shrink_0()
-        .rounded(px(SESSION_STATUS_DOT_RADIUS))
-        .bg(session_status_dot_color(status))
-        .shadow(vec![session_status_dot_ring_shadow(tokens)]);
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    for layer in session_status_dot_layers(bounds, status, active_bg) {
+                        window.paint_quad(layer);
+                    }
+                },
+            )
+            .size_full(),
+        );
     if !has_activity {
         return dot.into_any_element();
     }
@@ -466,10 +477,7 @@ pub(super) fn render_session_status_dot(
             |el, delta| {
                 let pulse = (1.0 - (delta * std::f32::consts::TAU).cos()) * 0.5;
                 let size = SESSION_STATUS_DOT_SIZE * (1.0 + 0.1 * pulse);
-                el.w(px(size))
-                    .h(px(size))
-                    .rounded(px(size * 0.5))
-                    .opacity(1.0 - 0.82 * pulse)
+                el.size(px(size)).opacity(1.0 - 0.82 * pulse)
             },
         );
     // The CSS transform scales only the inner dot. Keep the same 8px slot
