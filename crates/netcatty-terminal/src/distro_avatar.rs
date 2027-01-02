@@ -43,6 +43,8 @@ pub enum AvatarSize {
     /// `h-11 w-11` (`44x44`), `rounded-xl` (`12px`), icon `h-5 w-5` (`20px`)
     /// — used in vault grid cards and list rows (`VaultHostCard.tsx:277`).
     Lg,
+    /// Custom square edge size in logical pixels for dynamically sized chrome bars.
+    Custom(u16),
 }
 
 impl AvatarSize {
@@ -54,6 +56,7 @@ impl AvatarSize {
             Self::Md => 32.0,
             Self::Log => 36.0,
             Self::Lg => 44.0,
+            Self::Custom(px) => px as f32,
         }
     }
 
@@ -65,6 +68,7 @@ impl AvatarSize {
             Self::Md => 8.0,
             Self::Log => 10.0,
             Self::Lg => 12.0,
+            Self::Custom(px) => (px as f32) * 0.25,
         }
     }
 
@@ -76,6 +80,7 @@ impl AvatarSize {
             Self::Md => 16.0,
             Self::Log => 20.0,
             Self::Lg => 20.0,
+            Self::Custom(px) => (px as f32) * 0.625,
         }
     }
 }

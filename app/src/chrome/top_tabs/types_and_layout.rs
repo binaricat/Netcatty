@@ -123,14 +123,19 @@ pub(super) fn render_session_tab_icon(
     avatar: &TabAvatar,
     is_active: bool,
     tokens: &NetcattyTokens,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
 ) -> AnyElement {
     use crate::chrome::distro_avatar::lookup_distro;
     use crate::chrome::protocol_visuals::AMBER_500;
     use crate::model::HostProtocol;
 
+    let icon_px = sizing.top_tab_icon_size();
+    let avatar_px = sizing.top_tab_avatar_size();
+    let badge_icon_px = (icon_px - 4.0).max(10.0);
+
     if tab.kind == WorkTabKind::Log {
         return Icon::new(IconName::FileText)
-            .size(px(14.0))
+            .size(px(icon_px))
             .text_color(if is_active {
                 tokens.primary
             } else {
@@ -139,13 +144,13 @@ pub(super) fn render_session_tab_icon(
             .into_any_element();
     }
     if let Some((agent, phase)) = avatar.agent {
-        return coding_agent_icon(&tab.id, agent, phase, tokens);
+        return coding_agent_icon(&tab.id, agent, phase, tokens, avatar_px);
     }
     if avatar.protocol == Some(HostProtocol::Serial) {
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-serial-icon-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(Hsla::from(rgb(AMBER_500)).alpha(0.15))
@@ -154,7 +159,7 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::Usb)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(rgb(AMBER_500)),
             )
             .into_any_element();
@@ -164,12 +169,12 @@ pub(super) fn render_session_tab_icon(
             let id = tab.id.clone();
             return div()
                 .debug_selector(move || format!("tab-local-shell-svg-{id}"))
-                .size(px(16.0))
+                .size(px(avatar_px))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon.render_sized(tokens.resolved_mode.as_gpui_mode(), 16.))
+                .child(icon.render_sized(tokens.resolved_mode.as_gpui_mode(), avatar_px))
                 .into_any_element();
         }
         let local_os = local_os_distro(std::env::consts::OS);
@@ -178,14 +183,14 @@ pub(super) fn render_session_tab_icon(
                 Some(local_os),
                 Some("local"),
                 None,
-                AvatarSize::Xs,
+                AvatarSize::Custom(avatar_px.round() as u16),
             )
             .into_any_element();
         }
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-local-fallback-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(tokens.primary.alpha(0.15))
@@ -194,7 +199,7 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::SquareTerminal)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(tokens.primary),
             )
             .into_any_element();
@@ -219,7 +224,7 @@ pub(super) fn render_session_tab_icon(
             resolved_distro,
             avatar.protocol.map(|p| p.as_str()),
             avatar.appearance,
-            AvatarSize::Xs,
+            AvatarSize::Custom(avatar_px.round() as u16),
         )
         .into_any_element();
     }
@@ -227,7 +232,7 @@ pub(super) fn render_session_tab_icon(
         let id = tab.id.clone();
         return div()
             .debug_selector(move || format!("tab-remote-fallback-{id}"))
-            .size(px(16.0))
+            .size(px(avatar_px))
             .flex_shrink_0()
             .rounded(px(4.0))
             .bg(tokens.primary.alpha(0.15))
@@ -236,13 +241,13 @@ pub(super) fn render_session_tab_icon(
             .justify_center()
             .child(
                 Icon::new(IconName::Server)
-                    .size(px(10.0))
+                    .size(px(badge_icon_px))
                     .text_color(tokens.primary),
             )
             .into_any_element();
     }
     Icon::new(IconName::Terminal)
-        .size(px(10.0))
+        .size(px(badge_icon_px))
         .text_color(if is_active {
             tokens.primary
         } else {
@@ -490,6 +495,7 @@ pub(super) const COMPACT_ROOT_TAB_WIDTH: f32 = 30.0;
 /// Approximate width of expanded root tabs (`Vaults` + `SFTP`) when on Vault/SFTP root tab.
 pub(super) const EXPANDED_ROOT_TABS_WIDTH: f32 = 166.0;
 /// Official `top-tab-root-label` max-width (`4.5rem` = 72px) and transition duration (`220ms`).
+#[allow(dead_code)]
 pub(super) const ROOT_TAB_LABEL_MAX_W: f32 = 72.0;
 pub(super) const ROOT_TAB_COMPACT_ANIM_MS: u64 = 220;
 pub(super) const UTILITY_BUTTON_SIZE: f32 = 28.0;
@@ -502,7 +508,8 @@ pub const TOP_TABS_FADE_WIDTH_PX: f32 = 36.0;
 pub const TOP_TABS_MAC_RIGHT_SHIM_PX: f32 = 8.0;
 /// Width of the `TopTabOverflowMenu` trigger (`w-5` = 20px in `TopTabOverflowMenu.tsx:51`).
 pub(super) const OVERFLOW_TRIGGER_WIDTH_PX: f32 = 20.0;
-/// Right utility cluster width: 6 buttons × 28px + 5 × 2px gaps = 178px.
+/// Right utility cluster width at default sizing: 6 buttons × 28px + 5 × 2px gaps = 178px.
+#[allow(dead_code)]
 pub(super) const RIGHT_UTILITY_CLUSTER_WIDTH_PX: f32 = 178.0;
 /// Width of each Linux/Windows window caption button (`2.5rem` = 40px in `index.css`).
 pub(super) const WINDOW_CONTROL_WIDTH: f32 = 40.0;
@@ -517,7 +524,7 @@ pub struct TopTabsOverflowLayout {
 
 /// Pure layout computation determining whether open work tabs overflow the scroll viewport,
 /// always preserving the permanent `>= 20px` drag-handle gap before `#top-tabs-transfers`.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn compute_top_tabs_overflow(
     viewport_width: f32,
     left_padding: f32,
@@ -530,18 +537,51 @@ pub fn compute_top_tabs_overflow(
     scroll_offset_x: f32,
     scroll_max_x: f32,
 ) -> TopTabsOverflowLayout {
+    compute_top_tabs_overflow_for(
+        viewport_width,
+        left_padding,
+        root_tabs_compact,
+        show_sftp_tab,
+        show_host_tree_chrome,
+        gutter_w,
+        show_window_controls,
+        tab_count,
+        scroll_offset_x,
+        scroll_max_x,
+        netcatty_ui::chrome_sizing::UiChromeSizing::default(),
+    )
+}
+
+/// Pure layout computation with dynamic chrome sizing so enlarged tabs and utility
+/// buttons never oscillate around the Add/overflow threshold.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_top_tabs_overflow_for(
+    viewport_width: f32,
+    left_padding: f32,
+    root_tabs_compact: bool,
+    show_sftp_tab: bool,
+    show_host_tree_chrome: bool,
+    gutter_w: f32,
+    show_window_controls: bool,
+    tab_count: usize,
+    scroll_offset_x: f32,
+    scroll_max_x: f32,
+    sizing: netcatty_ui::chrome_sizing::UiChromeSizing,
+) -> TopTabsOverflowLayout {
+    let utility_btn_w = sizing.utility_button_size();
     let root_count = if show_sftp_tab { 2.0 } else { 1.0 };
     let root_w = root_count * if root_tabs_compact {
-        COMPACT_ROOT_TAB_WIDTH
+        COMPACT_ROOT_TAB_WIDTH.max(sizing.top_tab_icon_size() + 16.0)
     } else {
-        EXPANDED_ROOT_TABS_WIDTH / 2.0
+        (EXPANDED_ROOT_TABS_WIDTH / 2.0) + (sizing.root_tab_label_max_width() - 72.0).max(0.0)
     };
     let host_tree_btn_w = if show_host_tree_chrome {
-        UTILITY_BUTTON_SIZE
+        utility_btn_w
     } else {
         0.0
     };
-    let right_chrome_w = RIGHT_UTILITY_CLUSTER_WIDTH_PX
+    let right_utility_cluster_w = 6.0 * utility_btn_w + 5.0 * 2.0;
+    let right_chrome_w = right_utility_cluster_w
         + if show_window_controls {
             10.0 + WINDOW_CONTROL_WIDTH * 3.0
         } else {
@@ -557,7 +597,8 @@ pub fn compute_top_tabs_overflow(
         .max(0.0);
     // Estimate tabs + "+" button width at minimum tab width so overflow activates cleanly
     // even on frame 1 before `ScrollHandle::max_offset` settles.
-    let estimated_content_w = (tab_count as f32) * TOP_TAB_MIN_WIDTH + UTILITY_BUTTON_SIZE;
+    let tab_min_w = TOP_TAB_MIN_WIDTH + sizing.tab_extra_width();
+    let estimated_content_w = (tab_count as f32) * tab_min_w + utility_btn_w;
     let scrolled_left_px = (-scroll_offset_x).max(0.0);
     let max_x = scroll_max_x.max(0.0);
     let has_overflow = max_x > 1.0 || (tab_count > 0 && estimated_content_w > available);
@@ -734,13 +775,16 @@ impl Global for RemoveDragArea {}
 impl RemoveDragArea {
     // Electron only collapses the toolbar on Windows, where the caption
     // controls and tab hit targets move all the way to the screen edge.
+    #[allow(dead_code)]
     pub(super) fn height(&self, windows: bool) -> f32 {
         if self.0 && windows { TOP_TAB_HEIGHT } else { TOP_TABS_HEIGHT }
     }
 }
 
 pub(crate) fn titlebar_height(cx: &App) -> f32 {
-    cx.try_global::<RemoveDragArea>()
-        .unwrap_or(&RemoveDragArea(false))
-        .height(cfg!(target_os = "windows"))
+    let remove_drag = cx
+        .try_global::<RemoveDragArea>()
+        .is_some_and(|area| area.0);
+    netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx)
+        .top_bar_height(remove_drag, cfg!(target_os = "windows"))
 }

@@ -5403,5 +5403,19 @@
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
   "ai.providers.sponsor.marucode.description": "自營號池 API 服務，不搞儲值行銷套路，提供 Codex（GPT 6.3 Astra / GPT 6.2 Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支援 WebSocket 協定、明碼標價（Codex 0.045x、Claude 0.25x）、即時匯率與 Model 指紋檢測。",
-  "ai.providers.sponsor.marucode.cta": "立即註冊"
+  "ai.providers.sponsor.marucode.cta": "立即註冊",
+  "settings.appearance.chromeSizing.section": "介面元素大小",
+  "settings.appearance.chromeSizing.title": "分頁列與工具列尺寸",
+  "settings.appearance.chromeSizing.desc": "僅儲存於本機（不同步雲端）。單獨調整頂部分頁列、終端頂列與工作區工作階段清單，不影響終端正文與設定頁字體。",
+  "settings.appearance.chromeSizing.reset": "重設",
+  "settings.appearance.chromeSizing.topTabFont": "頂部分頁文字大小",
+  "settings.appearance.chromeSizing.topTabFontDesc": "調整工作區、工作階段、Vaults、SFTP 與編輯器分頁字號，分頁高度自動聯動。",
+  "settings.appearance.chromeSizing.topTabIcon": "頂部分頁圖示大小",
+  "settings.appearance.chromeSizing.topTabIconDesc": "調整頂部分頁與頂列快捷按鈕圖示尺寸。",
+  "settings.appearance.chromeSizing.syncSecondary": "同步終端頂列與工作區清單",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "讓終端窗格標題列與工作區 Focus 清單依頂部分頁比例自動同步縮放。",
+  "settings.appearance.chromeSizing.secondaryFont": "終端頂列與工作階段清單文字大小",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "調整終端窗格標題與工作區 Focus 模式工作階段列字號。",
+  "settings.appearance.chromeSizing.secondaryIcon": "終端頂列與工作階段清單圖示大小",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "調整終端窗格頂列操作按鈕與工作區工作階段圖示尺寸。"
 }

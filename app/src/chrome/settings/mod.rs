@@ -167,6 +167,7 @@ pub struct SettingsWindowView {
     pub(crate) nav_focus: FocusHandle,
     nav_scroll: ScrollHandle,
     pub(crate) search_expanded: bool,
+    pub(crate) chrome_sizing_expanded: bool,
     pub(crate) search_active_index: usize,
     pub(crate) highlighted_anchor_id: Option<&'static str>,
     pub(crate) mcp_focus: tab_ai::external_mcp::DialogFocus,

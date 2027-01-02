@@ -110,6 +110,12 @@ pub(super) fn seed_local_ui(
             local.insert(LOG_APPLICATION.into(), app);
         }
     }
+    let chrome_sizing_key = crate::chrome_sizing::UI_CHROME_SIZING_STORAGE_KEY;
+    if let Some(sizing) = db.json::<crate::chrome_sizing::UiChromeSizing>(chrome_sizing_key)? {
+        if let Ok(value) = serde_json::to_value(sizing.sanitized()) {
+            local.insert(chrome_sizing_key.into(), value);
+        }
+    }
     let dismissed = "netcatty_update_dismissed_version_v1";
     if let Some(version) = db.read(dismissed)?.filter(|v| numeric_version(v) == Some(v.as_str())) {
         local.insert(dismissed.into(), version.into());

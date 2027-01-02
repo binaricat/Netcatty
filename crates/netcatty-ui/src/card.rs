@@ -117,16 +117,17 @@ impl ParentElement for NcSectionCard {
     }
 }
 
-/// A 12px semibold title optically centered beside an icon.
+/// A semibold title optically centered beside an icon.
 #[derive(IntoElement)]
 pub struct NcIconTitle {
     pub title: SharedString,
+    pub font_size: Pixels,
     pub container: Div,
 }
 
 impl RenderOnce for NcIconTitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let title_size = px(12.);
+        let title_size = self.font_size;
         let mut font = window.text_style().font();
         font.weight = FontWeight::SEMIBOLD;
         let text = cx.text_system();
@@ -135,12 +136,12 @@ impl RenderOnce for NcIconTitle {
         // the cap center a full pixel above it. Leave subpixel differences alone.
         let baseline = (text.ascent(id, title_size) - text.descent(id, title_size).abs()) / 2.;
         let high_title = text.cap_height(id, title_size) / 2. - baseline >= px(1.);
-        // Descenders already pull the visible center down. Check only once per
-        // title and resolved face, ignoring the small overshoot of round letters.
+        // Classify descenders at one size so this result can be shared across
+        // title sizes. Ignore the small overshoot of round letters.
         let lower_title = high_title && *window
             .use_keyed_state((self.title.clone(), id.0), cx, |_, cx| {
                 !self.title.chars().any(|ch| {
-                    cx.text_system().typographic_bounds(id, title_size, ch)
+                    cx.text_system().typographic_bounds(id, px(12.), ch)
                         .is_ok_and(|bounds| bounds.origin.y <= px(-1.))
                 })
             })
@@ -182,6 +183,7 @@ impl RenderOnce for NcSectionCard {
                     })
                     .child(NcIconTitle {
                         title: self.title.clone(),
+                        font_size: px(12.0),
                         container: div().line_height(px(20.0)).text_color(t.foreground),
                     })
                     .when_some(self.help_text.filter(|text| !text.is_empty()), |this, text| {

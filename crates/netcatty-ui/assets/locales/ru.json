@@ -5403,5 +5403,19 @@
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
   "ai.providers.sponsor.marucode.description": "API-сервис с собственным пулом аккаунтов для Codex (GPT 6.3 Astra / GPT 6.2 Sol), Claude (Fable 5.2, Opus 5.5) и GPT Image 2.6. Поддержка WebSocket, прозрачные тарифы (Codex 0.045x, Claude 0.25x), актуальный курс и проверка отпечатка моделей.",
-  "ai.providers.sponsor.marucode.cta": "Регистрация"
+  "ai.providers.sponsor.marucode.cta": "Регистрация",
+  "settings.appearance.chromeSizing.section": "Размер элементов интерфейса",
+  "settings.appearance.chromeSizing.title": "Размер вкладок и панелей",
+  "settings.appearance.chromeSizing.desc": "Локально для устройства (не синхронизируется). Настраивает верхние вкладки, заголовок терминала и список сессий рабочего пространства.",
+  "settings.appearance.chromeSizing.reset": "Сбросить",
+  "settings.appearance.chromeSizing.topTabFont": "Размер шрифта верхних вкладок",
+  "settings.appearance.chromeSizing.topTabFontDesc": "Размер шрифта верхних вкладок; высота вкладок масштабируется автоматически.",
+  "settings.appearance.chromeSizing.topTabIcon": "Размер иконок верхних вкладок",
+  "settings.appearance.chromeSizing.topTabIconDesc": "Размер иконок на верхних вкладках и кнопках панели.",
+  "settings.appearance.chromeSizing.syncSecondary": "Синхронизировать заголовок терминала и список сессий",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "Масштабировать заголовок панели терминала и список сессий пропорционально верхним вкладкам.",
+  "settings.appearance.chromeSizing.secondaryFont": "Размер шрифта заголовка и списка сессий",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "Размер шрифта заголовков терминала и строк сессий в режиме Focus.",
+  "settings.appearance.chromeSizing.secondaryIcon": "Размер иконок заголовка и списка сессий",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "Размер иконок кнопок заголовка терминала и строк сессий."
 }

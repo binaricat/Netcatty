@@ -27,6 +27,9 @@ pub fn render_top_tabs<V: 'static>(
     window: &Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+    let tab_height = sizing.top_tab_height();
+    let utility_icon_px = sizing.utility_icon_size();
     let height = titlebar_height(cx);
     let show_sftp_tab = cx.try_global::<crate::chrome::vault::HostListPreferences>().is_none_or(|prefs| prefs.show_sftp_tab);
     let show_shortcut_badges = cx.try_global::<shortcuts::NumberShortcuts>().is_some_and(|prefs|prefs.show_badges(window.modifiers()));
@@ -82,11 +85,11 @@ pub fn render_top_tabs<V: 'static>(
     let scroll_max_x: f32 = tabs_scroll_handle.max_offset().x.into();
     let plugin_menu = crate::shell::application_menu_button(tokens, window, cx, |open, toggle, cx| {
         render_clickable_utility_icon_button(
-            "plugin-application-menu", IconName::Puzzle, 16., muted_fg, hover_bg, open, toggle, cx,
+            "plugin-application-menu", IconName::Puzzle, utility_icon_px, muted_fg, hover_bg, open, toggle, cx,
         )
     });
-    let plugin_width = if plugin_menu.is_some() { UTILITY_BUTTON_SIZE + 2. } else { 0. };
-    let overflow = compute_top_tabs_overflow(
+    let plugin_width = if plugin_menu.is_some() { sizing.utility_button_size() + 2. } else { 0. };
+    let overflow = compute_top_tabs_overflow_for(
         viewport_width - plugin_width - frame.width,
         left_padding,
         root_tabs_compact,
@@ -97,6 +100,7 @@ pub fn render_top_tabs<V: 'static>(
         order.len(),
         scroll_offset_x,
         scroll_max_x,
+        sizing,
     );
 
     let drag_out = drag_pending.clone();
@@ -268,7 +272,7 @@ pub fn render_top_tabs<V: 'static>(
                                 netcatty_ui::controls::text_tooltip(host_tree_tip.clone())
                                     .build(w, cx)
                             })
-                            .h(px(UTILITY_BUTTON_SIZE))
+                            .h(px(tab_height))
                             .w(px(frame.width.max(1.)))
                             .opacity(frame.opacity)
                             .overflow_hidden()
@@ -292,7 +296,7 @@ pub fn render_top_tabs<V: 'static>(
                                     on_toggle_sb(view, TopTabsAction::ToggleSidebar, window, cx);
                                 }
                             }))
-                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg })),
+                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg }, tab_height, sizing.top_tab_icon_size())),
                     )
                 })
                 // The slot keeps collapsing after the active surface has changed.
@@ -300,9 +304,9 @@ pub fn render_top_tabs<V: 'static>(
                 .when(!show_host_tree_chrome && frame.width > 0., |this| {
                     this.child(
                         div().debug_selector(|| "host-tree-toggle-exit".into())
-                            .h(px(UTILITY_BUTTON_SIZE)).w(px(frame.width)).flex_shrink_0()
+                            .h(px(tab_height)).w(px(frame.width)).flex_shrink_0()
                             .opacity(frame.opacity).overflow_hidden().flex()
-                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg })),
+                            .child(host_tree_icon(if sidebar_open { active_fg } else { muted_fg }, tab_height, sizing.top_tab_icon_size())),
                     )
                 })
                 // On exit, the panel is already gone. Keep its outgoing spacer.
@@ -417,7 +421,7 @@ pub fn render_top_tabs<V: 'static>(
                                         render_clickable_utility_icon_button(
                                             "top-tabs-add",
                                             IconName::Plus,
-                                            14.0,
+                                            sizing.top_tab_icon_size(),
                                             muted_fg,
                                             hover_bg,
                                             false,
@@ -450,7 +454,7 @@ pub fn render_top_tabs<V: 'static>(
                                     .absolute()
                                     .left_0()
                                     .bottom_0()
-                                    .h(px(TOP_TAB_HEIGHT))
+                                    .h(px(tab_height))
                                     .w(px(TOP_TABS_FADE_WIDTH_PX))
                                     .bg(linear_gradient(
                                         90.0,
@@ -466,7 +470,7 @@ pub fn render_top_tabs<V: 'static>(
                                     .absolute()
                                     .right_0()
                                     .bottom_0()
-                                    .h(px(TOP_TAB_HEIGHT))
+                                    .h(px(tab_height))
                                     .w(px(TOP_TABS_FADE_WIDTH_PX))
                                     .bg(linear_gradient(
                                         90.0,
@@ -488,7 +492,7 @@ pub fn render_top_tabs<V: 'static>(
                         .id("top-tabs-drag-spacer")
                         .w(px(TOP_TABS_MIN_DRAG_SPACER_PX))
                         .min_w(px(TOP_TABS_MIN_DRAG_SPACER_PX))
-                        .h(px(TOP_TAB_HEIGHT))
+                        .h(px(tab_height))
                         .flex_shrink_0()
                         .window_control_area(WindowControlArea::Drag),
                 ),
@@ -511,7 +515,7 @@ pub fn render_top_tabs<V: 'static>(
                             .build(w, cx)
                     })
                     .relative()
-                    .h(px(TOP_TAB_HEIGHT))
+                    .h(px(tab_height))
                     .w(px(OVERFLOW_TRIGGER_WIDTH_PX))
                     .flex_shrink_0()
                     .rounded(px(6.0))
@@ -547,11 +551,11 @@ pub fn render_top_tabs<V: 'static>(
                     .child(Icon::new(IconName::EllipsisVertical).size(px(14.0))),
             )
         })
-        // Right utility controls cluster (h-7, gap-0.5, rounded-md h-7 w-7 buttons, 16px icons)
+        // Right utility controls cluster (tracks dynamic tab_height and utility_icon_px)
         .child(
             div()
                 .id("top-tabs-utility-actions")
-                .h(px(TOP_TAB_HEIGHT))
+                .h(px(tab_height))
                 .flex_shrink_0()
                 .flex()
                 .flex_row()
@@ -572,8 +576,8 @@ pub fn render_top_tabs<V: 'static>(
                             .focusable()
                             .tab_index(0)
                             .relative()
-                            .h(px(UTILITY_BUTTON_SIZE))
-                            .w(px(UTILITY_BUTTON_SIZE))
+                            .h(px(tab_height))
+                            .w(px(tab_height))
                             .flex_shrink_0()
                             .rounded(px(6.0))
                             .flex()
@@ -595,7 +599,7 @@ pub fn render_top_tabs<V: 'static>(
                                 let previous=transfer_trigger_bounds.replace(Some(bounds));
                                 if transfers_open && previous!=Some(bounds) {w.request_animation_frame();}
                             },|_,_,_,_|{}).absolute().inset_0().size_full())
-                            .child(Icon::new(IconName::ArrowDownUp).size(px(15.0)))
+                            .child(Icon::new(IconName::ArrowDownUp).size(px((utility_icon_px - 1.0).max(12.0))))
                             .when(transfer_badge.count > 0, |el| el.child(
                                 div().debug_selector(|| "top-tabs-transfer-badge".into())
                                     .absolute().top(px(-2.)).right(px(-2.))
@@ -613,7 +617,7 @@ pub fn render_top_tabs<V: 'static>(
                 .child(render_clickable_utility_icon_button(
                     "top-tabs-ai",
                     IconName::Sparkles,
-                    16.0,
+                    utility_icon_px,
                     muted_fg,
                     hover_bg,
                     false,
@@ -677,7 +681,7 @@ pub fn render_top_tabs<V: 'static>(
                         render_clickable_utility_icon_button(
                             "top-tabs-lock",
                             IconName::Lock,
-                            16.0,
+                            utility_icon_px,
                             muted_fg,
                             hover_bg,
                             false,
@@ -703,7 +707,7 @@ pub fn render_top_tabs<V: 'static>(
                     render_clickable_utility_icon_button(
                         "top-tabs-quick-controls",
                         IconName::SlidersHorizontal,
-                        16.0,
+                        utility_icon_px,
                         muted_fg,
                         hover_bg,
                         quick_controls_open,
@@ -730,7 +734,7 @@ pub fn render_top_tabs<V: 'static>(
                 .child(render_clickable_utility_icon_button(
                     "top-tabs-settings",
                     IconName::Settings,
-                    16.0,
+                    utility_icon_px,
                     muted_fg,
                     hover_bg,
                     false,
@@ -756,13 +760,13 @@ pub fn render_top_tabs<V: 'static>(
         })
         // Linux/Windows frameless window controls (min / max / close), matching `WindowControls`
         .when(show_window_controls, |this| {
-            this.child(render_window_controls(tokens, is_maximized, height))
+            this.child(render_window_controls(tokens, is_maximized, height, tab_height))
         })
 }
 
 
-fn host_tree_icon(color: Hsla) -> impl IntoElement {
-    div().size(px(UTILITY_BUTTON_SIZE)).flex_shrink_0()
+fn host_tree_icon(color: Hsla, btn_size: f32, icon_size: f32) -> impl IntoElement {
+    div().size(px(btn_size)).flex_shrink_0()
         .flex().items_center().justify_center()
-        .child(Icon::new(IconName::Menu).size(px(14.)).text_color(color))
+        .child(Icon::new(IconName::Menu).size(px(icon_size)).text_color(color))
 }

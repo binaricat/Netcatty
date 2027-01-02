@@ -226,6 +226,10 @@ impl SplitWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let workspace_id = self.workspace_id.clone();
+        let chrome_sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+        let focus_title_px = chrome_sizing.focus_row_title_size();
+        let focus_subtitle_px = chrome_sizing.focus_row_subtitle_size();
+        let focus_icon_px = chrome_sizing.focus_row_icon_size();
         let muted = crate::themes::mix_srgb_hsla(colors.surface_fg, colors.surface_bg, 0.55);
         let separator = crate::themes::mix_srgb_hsla(colors.surface_fg, colors.surface_bg, 0.10);
         let unselected = crate::themes::mix_srgb_hsla(colors.surface_fg, colors.surface_bg, 0.75);
@@ -282,23 +286,24 @@ impl SplitWorkspaceView {
             };
             // Local sessions have a synthesized host in TerminalFocusSidebar.
             let avatar = if session.host_id.is_some() || session.protocol == "local" {
+                let avatar_px = chrome_sizing.focus_row_avatar_size().round() as u16;
                 crate::distro_avatar::render_host_distro_badge_with_override(
                     session.manual_distro.as_deref().or(session.distro.as_deref()),
                     Some(&session.protocol), session.avatar_override.clone(),
-                    crate::distro_avatar::AvatarSize::Tree,
+                    crate::distro_avatar::AvatarSize::Custom(avatar_px),
                 ).into_any_element()
             } else {
-                Icon::new(IconName::Server).size(px(14.)).text_color(muted).into_any_element()
+                Icon::new(IconName::Server).size(px(focus_icon_px)).text_color(muted).into_any_element()
             };
             let editing = self.row_rename.as_ref().filter(|edit| edit.session_id == sid);
             let rename_id = sid.clone();
             let details = if let Some(edit) = editing {
                 div().flex_1().min_w_0().child(Input::new(&edit.input)
-                    .appearance(false).bordered(false).p_0().h(px(20.)).w_full().text_size(px(12.)))
+                    .appearance(false).bordered(false).p_0().h(px((focus_title_px + 8.0).max(20.0))).w_full().text_size(px(focus_title_px)))
             } else {
                 div().min_w_0().flex_1().flex().flex_col()
                     .child(div().id(SharedString::from(format!("focus-row-title-{sid}")))
-                        .text_size(px(12.)).line_height(px(16.)).truncate()
+                        .text_size(px(focus_title_px)).line_height(px((focus_title_px + 4.0).round())).truncate()
                         .font_weight(if is_active { gpui_kit::FontWeight::SEMIBOLD } else { gpui_kit::FontWeight::MEDIUM })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if event.click_count == 2 {
@@ -307,7 +312,7 @@ impl SplitWorkspaceView {
                             }
                         }))
                         .child(label.clone()))
-                    .child(div().mt(px(2.)).text_size(px(10.)).line_height(px(16.)).text_color(muted)
+                    .child(div().mt(px(2.)).text_size(px(focus_subtitle_px)).line_height(px((focus_subtitle_px + 6.0).round())).text_color(muted)
                         .truncate().child(address))
             };
             let payload = FocusRowDrag {

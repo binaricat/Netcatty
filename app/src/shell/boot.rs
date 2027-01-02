@@ -334,6 +334,15 @@ impl NetcattyShell {
             Self::publish_tab_drag_area(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);
         }
         subscriptions.push(cx.observe_global::<RemoveDragArea>(|_, cx| cx.notify()));
+        use netcatty_ui::chrome_sizing::{GlobalUiChromeSizing, UiChromeSizing, UI_CHROME_SIZING_STORAGE_KEY};
+        if attaching || cx.try_global::<GlobalUiChromeSizing>().is_none() {
+            let saved = settings_runtime
+                .as_ref()
+                .and_then(|rt| rt.local_ui::<UiChromeSizing>(UI_CHROME_SIZING_STORAGE_KEY))
+                .unwrap_or_default();
+            GlobalUiChromeSizing::set(saved, cx);
+        }
+        subscriptions.push(cx.observe_global::<GlobalUiChromeSizing>(|_, cx| cx.notify()));
         use crate::chrome::vault::HostListPreferences;
         if attaching || cx.try_global::<HostListPreferences>().is_none() {
             Self::publish_host_navigation(settings_runtime.as_ref().map(SettingsRuntime::settings), cx);

@@ -65,6 +65,9 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
         wait(&mut ui, topic, |ui| {
             ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_none()
         });
+        if topic == "settings-topics-interface" {
+            assert!(ui.debug_bounds("appearance-chrome-sizing-toggle").is_some());
+        }
         click(&mut ui, "settings-search-open");
         ui.simulate_input(query);
         wait(&mut ui, hit, |ui| ui.debug_bounds(hit).is_some());
@@ -74,6 +77,9 @@ fn appearance_sftp_and_shortcuts_topics_filter_and_accept_search_navigation() {
                 ui.debug_bounds("settings-scroll-pane").unwrap().contains(&row.center())
             }) && ui.debug_bounds(shown).is_none()
         });
+        if topic == "settings-topics-interface" {
+            assert!(ui.debug_bounds("appearance-chrome-sizing-toggle").is_none());
+        }
         click(&mut ui, "settings-topics-all");
         wait(&mut ui, tab, |ui| {
             ui.debug_bounds(shown).is_some() && ui.debug_bounds(other).is_some()

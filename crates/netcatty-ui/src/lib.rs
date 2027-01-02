@@ -9,6 +9,7 @@ pub mod image_sampling;
 pub mod agent_icon;
 pub mod button;
 pub mod card;
+pub mod chrome_sizing;
 pub mod clipboard;
 pub mod controls;
 pub mod hover;

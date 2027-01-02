@@ -5403,5 +5403,19 @@
   "ai.providers.sponsor.marucode.badge": "Codex 0.045x",
   "ai.providers.sponsor.marucode.tagline": "Codex · Claude · WebSocket",
   "ai.providers.sponsor.marucode.description": "自营号池 API 服务，不搞充值营销套路，提供 Codex（GPT 6.3 Astra / GPT 6.2 Sol 等）、Claude（Fable 5.2、Opus 5.5 等）及 GPT Image 2.6，支持 WebSocket 协议、明码标价（Codex 0.045x、Claude 0.25x）、实时汇率与 Model 指纹检测。",
-  "ai.providers.sponsor.marucode.cta": "立即注册"
+  "ai.providers.sponsor.marucode.cta": "立即注册",
+  "settings.appearance.chromeSizing.section": "界面元素大小",
+  "settings.appearance.chromeSizing.title": "标签栏与工具栏尺寸",
+  "settings.appearance.chromeSizing.desc": "仅保存在本机（不同步云端）。单独调节顶部标签栏、终端顶栏与工作区会话列表，不影响终端正文与设置页字体。",
+  "settings.appearance.chromeSizing.reset": "重置",
+  "settings.appearance.chromeSizing.topTabFont": "顶部标签文字大小",
+  "settings.appearance.chromeSizing.topTabFontDesc": "调节工作区、会话、Vaults、SFTP 及编辑器标签字号，标签高度自动联动。",
+  "settings.appearance.chromeSizing.topTabIcon": "顶部标签图标大小",
+  "settings.appearance.chromeSizing.topTabIconDesc": "调节顶部标签及顶栏快捷按钮图标尺寸。",
+  "settings.appearance.chromeSizing.syncSecondary": "同步终端顶栏与工作区会话列表",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "让终端窗格标题栏与工作区 Focus 会话列表按顶部标签比例自动同步缩放。",
+  "settings.appearance.chromeSizing.secondaryFont": "终端顶栏与会话列表文字大小",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "调节终端窗格标题与工作区 Focus 模式会话行字号。",
+  "settings.appearance.chromeSizing.secondaryIcon": "终端顶栏与会话列表图标大小",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "调节终端窗格顶栏操作按钮与工作区会话图标尺寸。"
 }

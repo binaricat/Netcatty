@@ -485,6 +485,9 @@ pub(super) fn render_appearance_tab(
                 rows
             }),
         )))
+        .children(topic.shows(Topic::Interface).then(||
+            render_chrome_sizing_section(view, &tokens, messages, cx)
+        ))
         // UI Theme
         .children(topic.shows(Topic::Theme).then(|| section_block(
             &tokens,
@@ -864,6 +867,265 @@ pub(super) fn terminal_range(
         .into_any_element()
 }
 
+
+fn apply_chrome_sizing_change(
+    view: &mut SettingsWindowView,
+    mutate: impl FnOnce(&mut netcatty_ui::chrome_sizing::UiChromeSizing),
+    cx: &mut Context<SettingsWindowView>,
+) {
+    use netcatty_ui::chrome_sizing::{
+        GlobalUiChromeSizing, UiChromeSizing, UI_CHROME_SIZING_STORAGE_KEY,
+    };
+    let mut next = GlobalUiChromeSizing::current(cx);
+    mutate(&mut next);
+    let next = next.sanitized();
+    GlobalUiChromeSizing::set(next, cx);
+    if let Some(rt) = view.settings_runtime.as_mut() {
+        let _ = rt.update_local_ui::<UiChromeSizing>(UI_CHROME_SIZING_STORAGE_KEY, |slot| {
+            *slot = next;
+        });
+    }
+    cx.notify();
+}
+
+fn chrome_sizing_slider(
+    id: &'static str,
+    tokens: &NetcattyTokens,
+    value: f32,
+    min: f32,
+    max: f32,
+    update: fn(&mut netcatty_ui::chrome_sizing::UiChromeSizing, f32),
+    cx: &Context<SettingsWindowView>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div().debug_selector(move || id.into()).w(px(112.)).child(
+                NcSlider::new(id, value, min, max, &to_ui_tokens(tokens))
+                    .step(1.)
+                    .on_change(view_value_cb(cx, move |view, next: f32, _, cx| {
+                        apply_chrome_sizing_change(view, |s| update(s, next), cx);
+                    })),
+            ),
+        )
+        .child(
+            div()
+                .w(px(40.))
+                .text_right()
+                .text_size(px(14.))
+                .text_color(tokens.muted_foreground)
+                .child(format!("{}px", value.round() as u32)),
+        )
+        .into_any_element()
+}
+
+fn render_chrome_sizing_section(
+    view: &SettingsWindowView,
+    tokens: &NetcattyTokens,
+    messages: crate::chrome::i18n::Messages,
+    cx: &mut Context<SettingsWindowView>,
+) -> AnyElement {
+    use netcatty_ui::chrome_sizing::{
+        GlobalUiChromeSizing, UiChromeSizing, MAX_SECONDARY_FONT_SIZE, MAX_SECONDARY_ICON_SIZE,
+        MAX_TOP_TAB_FONT_SIZE, MAX_TOP_TAB_ICON_SIZE, MIN_SECONDARY_FONT_SIZE,
+        MIN_SECONDARY_ICON_SIZE, MIN_TOP_TAB_FONT_SIZE, MIN_TOP_TAB_ICON_SIZE,
+    };
+
+    let sizing = GlobalUiChromeSizing::current(cx);
+    let expanded = view.chrome_sizing_expanded;
+    let is_custom = !sizing.is_default();
+    let hover_bg = tokens.accent.alpha(0.4);
+
+    let header = div()
+        .id("appearance-chrome-sizing-toggle")
+        .debug_selector(|| "appearance-chrome-sizing-toggle".into())
+        .w_full()
+        .py(px(12.0))
+        .px(px(16.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.chrome_sizing_expanded = !this.chrome_sizing_expanded;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(14.0))
+                    .text_color(tokens.muted_foreground),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens.foreground)
+                                .child(messages.text("settings.appearance.chromeSizing.title")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(tokens.muted_foreground)
+                                .child(messages.text("settings.appearance.chromeSizing.desc")),
+                        ),
+                ),
+        )
+        .when(is_custom, |row| {
+            row.child(
+                div()
+                    .id("appearance-chrome-sizing-reset")
+                    .debug_selector(|| "appearance-chrome-sizing-reset".into())
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(tokens.border)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.foreground)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        apply_chrome_sizing_change(this, |s| *s = UiChromeSizing::default(), cx);
+                    }))
+                    .child(messages.text("settings.appearance.chromeSizing.reset")),
+            )
+        });
+
+    let mut card = div()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(tokens.border.alpha(0.6))
+        .bg(tokens.card)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(header);
+
+    if expanded {
+        let mut rows = vec![
+            setting_row(
+                tokens,
+                messages.text("settings.appearance.chromeSizing.topTabFont"),
+                Some(messages.text("settings.appearance.chromeSizing.topTabFontDesc")),
+                chrome_sizing_slider(
+                    "appearance-chrome-top-tab-font",
+                    tokens,
+                    sizing.top_tab_font_size(),
+                    MIN_TOP_TAB_FONT_SIZE,
+                    MAX_TOP_TAB_FONT_SIZE,
+                    |s, v| s.top_tab_font_size = v,
+                    cx,
+                ),
+            ),
+            setting_row(
+                tokens,
+                messages.text("settings.appearance.chromeSizing.topTabIcon"),
+                Some(messages.text("settings.appearance.chromeSizing.topTabIconDesc")),
+                chrome_sizing_slider(
+                    "appearance-chrome-top-tab-icon",
+                    tokens,
+                    sizing.top_tab_icon_size(),
+                    MIN_TOP_TAB_ICON_SIZE,
+                    MAX_TOP_TAB_ICON_SIZE,
+                    |s, v| s.top_tab_icon_size = v,
+                    cx,
+                ),
+            ),
+            setting_row(
+                tokens,
+                messages.text("settings.appearance.chromeSizing.syncSecondary"),
+                Some(messages.text("settings.appearance.chromeSizing.syncSecondaryDesc")),
+                render_toggle(
+                    "appearance-chrome-sync-secondary",
+                    tokens,
+                    sizing.sync_secondary_chrome,
+                    |this, _, cx| {
+                        apply_chrome_sizing_change(
+                            this,
+                            |s| s.sync_secondary_chrome = !s.sync_secondary_chrome,
+                            cx,
+                        );
+                    },
+                    cx,
+                ),
+            ),
+        ];
+        if !sizing.sync_secondary_chrome {
+            rows.push(setting_row(
+                tokens,
+                messages.text("settings.appearance.chromeSizing.secondaryFont"),
+                Some(messages.text("settings.appearance.chromeSizing.secondaryFontDesc")),
+                chrome_sizing_slider(
+                    "appearance-chrome-secondary-font",
+                    tokens,
+                    sizing.effective_secondary_font_size(),
+                    MIN_SECONDARY_FONT_SIZE,
+                    MAX_SECONDARY_FONT_SIZE,
+                    |s, v| s.secondary_font_size = v,
+                    cx,
+                ),
+            ));
+            rows.push(setting_row(
+                tokens,
+                messages.text("settings.appearance.chromeSizing.secondaryIcon"),
+                Some(messages.text("settings.appearance.chromeSizing.secondaryIconDesc")),
+                chrome_sizing_slider(
+                    "appearance-chrome-secondary-icon",
+                    tokens,
+                    sizing.effective_secondary_icon_size(),
+                    MIN_SECONDARY_ICON_SIZE,
+                    MAX_SECONDARY_ICON_SIZE,
+                    |s, v| s.secondary_icon_size = v,
+                    cx,
+                ),
+            ));
+        }
+        card = card.child(
+            div()
+                .w_full()
+                .border_t_1()
+                .border_color(tokens.border.alpha(0.6))
+                .px(px(16.0))
+                .flex()
+                .flex_col()
+                .children(rows),
+        );
+    }
+
+    section_block(
+        tokens,
+        messages.text("settings.appearance.chromeSizing.section"),
+        card,
+    )
+    .at_setting("appearance-chrome-sizing", view, cx)
+}
 
 fn notes_size(
     id: &'static str,

@@ -5421,5 +5421,19 @@
   "sftp.transfers.stageRetained": "اكتمل الرفع وبقيت الملفات في {{stage}}. تحقّق من ملكيتها وعدم استخدامها قبل حذفها.",
   "sftp.transfers.stageUnpublished": "اكتمل فك الضغط لكن أُلغي النشر. افحص {{stage}} وتحقّق من الملكية وعدم الاستخدام قبل التنظيف.",
   "systemManager.errors.fullRefresh": "تعذّر تحديث اللوحة بالكامل",
-  "systemManager.retryFullRefresh": "إعادة محاولة التحديث الكامل"
+  "systemManager.retryFullRefresh": "إعادة محاولة التحديث الكامل",
+  "settings.appearance.chromeSizing.section": "حجم عناصر الواجهة",
+  "settings.appearance.chromeSizing.title": "حجم الألسنة والشريط العلوي",
+  "settings.appearance.chromeSizing.desc": "محلي على هذا الجهاز (لا يُزامن). يضبط الألسنة العلوية ورأس الطرفية وقائمة جلسات مساحة العمل دون التأثير على خط الطرفية أو الإعدادات.",
+  "settings.appearance.chromeSizing.reset": "إعادة تعيين",
+  "settings.appearance.chromeSizing.topTabFont": "حجم نص الألسنة العلوية",
+  "settings.appearance.chromeSizing.topTabFontDesc": "حجم الخط للألسنة العلوية، ويتكيف ارتفاع اللسان تلقائياً.",
+  "settings.appearance.chromeSizing.topTabIcon": "حجم أيقونات الألسنة العلوية",
+  "settings.appearance.chromeSizing.topTabIconDesc": "حجم الأيقونات في الألسنة العلوية وأزرار شريط الأدوات.",
+  "settings.appearance.chromeSizing.syncSecondary": "مزامنة رأس الطرفية وقائمة الجلسات",
+  "settings.appearance.chromeSizing.syncSecondaryDesc": "تحجيم رأس الطرفية وقائمة جلسات مساحة العمل تناسبياً مع الألسنة العلوية.",
+  "settings.appearance.chromeSizing.secondaryFont": "حجم نص رأس الطرفية وقائمة الجلسات",
+  "settings.appearance.chromeSizing.secondaryFontDesc": "حجم الخط لعناوين ألواح الطرفية وصفوف الجلسات.",
+  "settings.appearance.chromeSizing.secondaryIcon": "حجم أيقونات رأس الطرفية وقائمة الجلسات",
+  "settings.appearance.chromeSizing.secondaryIconDesc": "حجم الأيقونات لأزرار رأس الطرفية وصفوف الجلسات."
 }

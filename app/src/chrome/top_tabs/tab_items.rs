@@ -14,6 +14,11 @@ pub(super) fn render_root_tab<V: 'static>(
     on_click: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+    let tab_height = sizing.top_tab_height();
+    let tab_font_size = sizing.top_tab_font_size();
+    let tab_icon_size = sizing.top_tab_icon_size();
+    let root_label_max_w = sizing.root_tab_label_max_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let muted_fg = tokens.top_tabs_muted;
@@ -24,14 +29,15 @@ pub(super) fn render_root_tab<V: 'static>(
             .whitespace_nowrap()
             .child(netcatty_ui::card::NcIconTitle {
                 title: label.into(),
-                container: div().line_height(px(20.)),
+                font_size: px(tab_font_size),
+                container: div().line_height(px((tab_font_size + 8.0).round())),
             });
         if anim_gen == 0 || cx.reduce_motion() {
             if compact {
                 base_label.w(px(0.0)).max_w(px(0.0)).opacity(0.0).into_any_element()
             } else {
                 base_label
-                    .max_w(px(ROOT_TAB_LABEL_MAX_W))
+                    .max_w(px(root_label_max_w))
                     .ml(px(8.0))
                     .opacity(1.0)
                     .into_any_element()
@@ -46,7 +52,7 @@ pub(super) fn render_root_tab<V: 'static>(
                         let width = gpui_kit::base::animation::cubic_bezier(0.4, 0., 0.2, 1.)(delta);
                         let fade = gpui_kit::base::animation::cubic_bezier(0.25, 0.1, 0.25, 1.)(delta);
                         let openness = if compact { 1.0 - width } else { width };
-                        let max_w = ROOT_TAB_LABEL_MAX_W * openness;
+                        let max_w = root_label_max_w * openness;
                         el.max_w(px(max_w))
                             .when(max_w <= 0.5, |this| this.w(px(0.0)))
                             .ml(px(8.0 * openness))
@@ -59,7 +65,7 @@ pub(super) fn render_root_tab<V: 'static>(
 
     div()
         .id(id).debug_selector(move || id.into())
-        .h(px(TOP_TAB_HEIGHT))
+        .h(px(tab_height))
         .flex_shrink_0()
         .when(suppress_active_bg, |this| this.rounded(px(6.0)))
         .when(!suppress_active_bg, |this| this.rounded_t(px(6.0)))
@@ -90,11 +96,11 @@ pub(super) fn render_root_tab<V: 'static>(
             cx.stop_propagation();
             on_click(view, window, cx);
         }))
-        .child(tab_icon(Icon::new(icon).size(px(14.0)),shortcut_number,tokens))
+        .child(tab_icon(Icon::new(icon).size(px(tab_icon_size)),shortcut_number,tokens))
         .child(label_el)
 }
 
-pub(super) fn render_window_controls(tokens: &NetcattyTokens, is_maximized: bool, height: f32) -> impl IntoElement {
+pub(super) fn render_window_controls(tokens: &NetcattyTokens, is_maximized: bool, height: f32, tab_height: f32) -> impl IntoElement {
     let muted_fg = tokens.top_tabs_muted;
     let active_fg = tokens.top_tabs_fg;
     // Matches `[data-section="top-tabs"] .window-control-btn:hover::before` in `index.css`
@@ -108,9 +114,9 @@ pub(super) fn render_window_controls(tokens: &NetcattyTokens, is_maximized: bool
         IconName::Square
     };
 
-    // Icons sit centered inside the bottom h-7 (28px) row while the button & hover fill
-    // span the full h-9 (36px) top bar (pt = 8px).
-    let top_inset = px(height - TOP_TAB_HEIGHT);
+    // Icons sit centered inside the bottom row while the button & hover fill
+    // span the full top bar.
+    let top_inset = px((height - tab_height).max(0.0));
 
     div()
         .id("top-tabs-window-controls")
@@ -235,10 +241,11 @@ pub(super) fn render_utility_button<V: 'static>(
     on_click: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
+    let btn_size = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx).utility_button_size();
     div()
         .id(id).debug_selector(move||id.into())
-        .h(px(UTILITY_BUTTON_SIZE))
-        .w(px(UTILITY_BUTTON_SIZE))
+        .h(px(btn_size))
+        .w(px(btn_size))
         .flex_shrink_0()
         .rounded(px(6.0))
         .flex()
@@ -264,7 +271,7 @@ pub(super) fn render_utility_button<V: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn coding_agent_icon(tab: &str, provider: &'static str, phase: netcatty_terminal::session_title::Activity, tokens: &NetcattyTokens) -> AnyElement {
+pub(super) fn coding_agent_icon(tab: &str, provider: &'static str, phase: netcatty_terminal::session_title::Activity, tokens: &NetcattyTokens, icon_px: f32) -> AnyElement {
     use netcatty_terminal::session_title::Activity;
     let inline = match provider {
         "claude" => Some("ai/terminal-agents/claude.svg"),
@@ -280,19 +287,19 @@ pub(super) fn coding_agent_icon(tab: &str, provider: &'static str, phase: netcat
         (false,_) if provider=="copilot" || tokens.resolved_mode==crate::theme::ResolvedThemeMode::Light => rgb(0x000000).into(),
         _ => rgb(0xffffff).into(),
     };
-    let icon = svg().path(inline.unwrap_or_else(||netcatty_ui::agent_icon::asset(provider))).size(px(16.)).text_color(color);
+    let icon = svg().path(inline.unwrap_or_else(||netcatty_ui::agent_icon::asset(provider))).size(px(icon_px)).text_color(color);
     let id = SharedString::from(format!("tab-agent-{tab}-{provider}-{phase:?}"));
     let image = match phase {
         Activity::Idle => icon.into_any_element(),
         _ => {
             let period = if phase == Activity::Busy { 1100 } else { 1600 };
-            icon.with_animation(id.clone(), Animation::new(Duration::from_millis(period)).repeat(), |icon,delta| {
+            icon.with_animation(id.clone(), Animation::new(Duration::from_millis(period)).repeat(), move |icon,delta| {
                 let pulse = (1.0 - (delta * std::f32::consts::TAU).cos()) * 0.5;
-                icon.size(px(16. * (1. + 0.08 * pulse))).opacity(0.72 + 0.28 * pulse)
+                icon.size(px(icon_px * (1. + 0.08 * pulse))).opacity(0.72 + 0.28 * pulse)
             }).into_any_element()
         }
     };
-    div().id(id).debug_selector(move||format!("tab-agent-{provider}-{phase:?}")).size(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(image).into_any_element()
+    div().id(id).debug_selector(move||format!("tab-agent-{provider}-{phase:?}")).size(px(icon_px)).flex_shrink_0().flex().items_center().justify_center().child(image).into_any_element()
 }
 
 pub(super) fn sortable_tab<V: 'static>(
@@ -495,6 +502,7 @@ pub(super) fn sortable_tab<V: 'static>(
 pub(super) fn tab_close_button(
     button: Stateful<Div>,
     destructive: Hsla,
+    icon_px: f32,
     close: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let close = Rc::new(close);
@@ -503,7 +511,7 @@ pub(super) fn tab_close_button(
         .focusable()
         .tab_stop(true)
         .role(Role::Button)
-        .size(px(20.))
+        .size(px((icon_px + 8.0).max(20.0)))
         .flex_shrink_0()
         .rounded_full()
         .flex()
@@ -525,7 +533,7 @@ pub(super) fn tab_close_button(
             cx.stop_propagation();
             close(&(), window, cx);
         })
-        .child(Icon::new(IconName::X).size(px(12.)))
+        .child(Icon::new(IconName::X).size(px(icon_px)))
 }
 
 pub(super) fn render_work_tab<V: 'static>(
@@ -542,6 +550,12 @@ pub(super) fn render_work_tab<V: 'static>(
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     const SESSION_TAB_MAX_WIDTH: f32 = TOP_TAB_MAX_WIDTH.max(240.0);
+    let sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+    let tab_height = sizing.top_tab_height();
+    let tab_font_size = sizing.top_tab_font_size();
+    let tab_icon_size = sizing.top_tab_icon_size();
+    let close_icon_size = sizing.top_tab_close_icon_size();
+    let extra_w = sizing.tab_extra_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let muted_fg = tokens.top_tabs_muted;
@@ -572,9 +586,9 @@ pub(super) fn render_work_tab<V: 'static>(
                 move || format!("workspace-tab-{id}")
             })
             .id(SharedString::from(tab.id.clone()))
-            .h(px(TOP_TAB_HEIGHT))
-            .min_w(px(150.0))
-            .max_w(px(260.0))
+            .h(px(tab_height))
+            .min_w(px(150.0 + extra_w))
+            .max_w(px(260.0 + extra_w * 1.5))
             .flex_shrink_0()
             .rounded_t(px(6.0))
             .pl(px(12.0))
@@ -647,7 +661,7 @@ pub(super) fn render_work_tab<V: 'static>(
                     .flex_1()
                     .child(tab_icon(
                         Icon::new(IconName::LayoutGrid)
-                            .size(px(14.0))
+                            .size(px(tab_icon_size))
                             .text_color(if is_active {
                                 tokens.primary
                             } else {
@@ -696,7 +710,7 @@ pub(super) fn render_work_tab<V: 'static>(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(12.0))
+                            .text_size(px(tab_font_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tab.title.clone())
                             .into_any_element()
@@ -737,13 +751,13 @@ pub(super) fn render_work_tab<V: 'static>(
             .into_any_element();
     }
 
-    let icon_el = render_session_tab_icon(tab, &avatar, is_active, tokens);
+    let icon_el = render_session_tab_icon(tab, &avatar, is_active, tokens, sizing);
 
     div()
         .debug_selector({let id=tab.id.clone();move||format!("work-tab-{id}")}).id(SharedString::from(tab.id.clone()))
-        .h(px(TOP_TAB_HEIGHT))
-        .min_w(px(TOP_TAB_MIN_WIDTH))
-        .max_w(px(SESSION_TAB_MAX_WIDTH))
+        .h(px(tab_height))
+        .min_w(px(TOP_TAB_MIN_WIDTH + extra_w))
+        .max_w(px(SESSION_TAB_MAX_WIDTH + extra_w * 1.5))
         .flex_shrink_0()
         .rounded_t(px(6.0))
         .pl(px(12.0))
@@ -850,6 +864,7 @@ pub(super) fn render_work_tab<V: 'static>(
                 } else {
                     netcatty_ui::card::NcIconTitle {
                         title: tab.title.clone().into(),
+                        font_size: px(tab_font_size),
                         container: div()
                             .min_w_0()
                             .flex_shrink(1.0)
@@ -872,6 +887,7 @@ pub(super) fn render_work_tab<V: 'static>(
                 ))
                 .text_color(muted_fg),
             tokens.destructive,
+            close_icon_size,
             cx.listener(move |view, _, window, cx| {
                 on_cls(view, TopTabsAction::CloseTab(id_cls.clone()), window, cx);
             }),
@@ -898,6 +914,12 @@ pub(super) fn render_document_top_tab<V: 'static>(
     on_action: impl Fn(&mut V, TopTabsAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    let sizing = netcatty_ui::chrome_sizing::GlobalUiChromeSizing::current(cx);
+    let tab_height = sizing.top_tab_height();
+    let tab_font_size = sizing.top_tab_font_size();
+    let tab_icon_size = sizing.top_tab_icon_size();
+    let close_icon_size = sizing.top_tab_close_icon_size();
+    let extra_w = sizing.tab_extra_width();
     let hover_bg = tokens.top_tabs_hover_bg;
     let active_fg = tokens.top_tabs_fg;
     let color=if is_active {tokens.primary}else{tokens.top_tabs_muted};
@@ -905,13 +927,13 @@ pub(super) fn render_document_top_tab<V: 'static>(
         DocumentTab::Editor(ed)=>{
             let icon=if is_code_file_extension(&ed.file_name){ IconName::FileCode } else { IconName::FileText };
             (format!("{EDITOR_TAB_ID_PREFIX}{}",ed.id),ed.file_name.clone(),ed.tooltip.clone(),ed.path.as_str(),ed.dirty,ed.detached,
-             Icon::new(icon).size(px(14.)).text_color(color).into_any_element(),
+             Icon::new(icon).size(px(tab_icon_size)).text_color(color).into_any_element(),
              TopTabsAction::SelectEditorTab(ed.id.clone()),TopTabsAction::CloseEditorTab(ed.id.clone()),
              format!("editor-top-tab-{}",ed.id),format!("editor-top-tab-close-{}",ed.id),"Close editor tab")
         }
         DocumentTab::Plugin(key,v)=>(
             key.to_owned(),v.title.clone(),format!("{} — {}",v.title,v.plugin_name),"",false,false,
-            crate::chrome::plugins::render_plugin_contribution_icon(Some(&v.icon),14.,color).into_any_element(),
+            crate::chrome::plugins::render_plugin_contribution_icon(Some(&v.icon),tab_icon_size,color).into_any_element(),
             TopTabsAction::SelectTab(key.into()),TopTabsAction::CloseTab(key.into()),
             format!("plugin-tab-{}",v.view_id),format!("plugin-tab-close-{}",v.view_id),"Close plugin tab")
     };
@@ -927,9 +949,9 @@ pub(super) fn render_document_top_tab<V: 'static>(
             w.prevent_default(); cx.stop_propagation();
             on_context(view, TopTabsAction::OpenTabContextMenu {anchor:ev.position, tab_id:context_id.clone(), tab_index, total_tabs},w,cx);
         }))
-        .h(px(TOP_TAB_HEIGHT))
-        .min_w(px(TOP_TAB_MIN_WIDTH))
-        .max_w(px(240.0))
+        .h(px(tab_height))
+        .min_w(px(TOP_TAB_MIN_WIDTH + extra_w))
+        .max_w(px(240.0 + extra_w * 1.5))
         .flex_shrink_0()
         .rounded_t(px(6.0))
         .pl(px(12.0))
@@ -967,10 +989,10 @@ pub(super) fn render_document_top_tab<V: 'static>(
                 .child(tab_icon(icon,shortcut_number,tokens))
                 .child(div().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden().whitespace_nowrap()
                     .when(dirty, |el| el.child(div().mr(px(2.)).text_color(tokens.primary).child("●")))
-                    .child(div().min_w_0().text_ellipsis().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                    .child(div().min_w_0().text_ellipsis().text_size(px(tab_font_size)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                     .when(duplicate_name, |el| {
                         let parent = path.rsplit('/').nth(1).filter(|name| !name.is_empty()).unwrap_or("/");
-                        el.child(div().ml(px(4.)).text_size(px(12.)).text_color(tokens.top_tabs_muted).child(format!(" · {parent}")))
+                        el.child(div().ml(px(4.)).text_size(px(tab_font_size)).text_color(tokens.top_tabs_muted).child(format!(" · {parent}")))
                     }))
                 .when(detached,|el|el.child(Icon::new(IconName::ExternalLink).size(px(11.)).text_color(tokens.top_tabs_muted))),
         )
@@ -981,6 +1003,7 @@ pub(super) fn render_document_top_tab<V: 'static>(
                 .aria_label(close_label)
                 .cursor_pointer(),
             tokens.destructive,
+            close_icon_size,
             cx.listener(move |view, _, window, cx| {
                 on_cls(view, close.clone(), window, cx);
             }),
