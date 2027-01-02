@@ -848,16 +848,16 @@ pub(super) fn render_work_tab<V: 'static>(
                         )
                         .into_any_element()
                 } else {
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1.0)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tab.title.clone())
-                        .into_any_element()
+                    netcatty_ui::card::NcIconTitle {
+                        title: tab.title.clone().into(),
+                        container: div()
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    }
+                    .into_any_element()
                 })
                 .when(tab.kind != WorkTabKind::Log, |r| {
                     r.child(render_session_status_dot(&tab.id, tab.status, avatar.has_activity, tokens))
