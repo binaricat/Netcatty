@@ -104,6 +104,11 @@ fn number_binding_respects_live_scheme_and_only_shows_hints_while_held() {
     let root=tempfile::tempdir().unwrap();
     let (app,shell,mut ui)=window(root.path());
     let settings=ui.update(|w,cx|shell.update(cx,|s,cx|{
+        s.tabs.push(WorkTabItem {
+            id: "badge-session".into(), title: "Lab".into(), kind: WorkTabKind::Ssh,
+            distro: Some("debian".into()), host_id: None, address: None,
+            status: SessionStatus::Disconnected,
+        });
         s.select_tab(VAULT_TAB_ID.into(),w,cx);s.open_settings(w,cx);s.settings_window(cx).unwrap()
     }));
     let mut panel=VisualTestContext::from_window(settings,&app);
@@ -118,7 +123,10 @@ fn number_binding_respects_live_scheme_and_only_shows_hints_while_held() {
     let modifiers=Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
     ui.simulate_event(ModifiersChangedEvent{modifiers,capslock:Default::default()});
     ui.update(|w,cx|w.render_frame(cx));
-    assert!(ui.debug_bounds("tab-shortcut-2").is_some());
+    // The 14px folder and 16px distro icon must share a badge center.
+    let folder = ui.debug_bounds("tab-shortcut-2").unwrap();
+    let session = ui.debug_bounds("tab-shortcut-3").unwrap();
+    assert_eq!(folder.center().y, session.center().y);
     ui.simulate_event(ModifiersChangedEvent{modifiers:Default::default(),capslock:Default::default()});
     ui.update(|w,cx|w.render_frame(cx));
     assert!(ui.debug_bounds("tab-shortcut-2").is_none());

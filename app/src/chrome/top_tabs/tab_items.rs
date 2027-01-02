@@ -22,10 +22,10 @@ pub(super) fn render_root_tab<V: 'static>(
         let base_label = div()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .line_height(px(20.))
-            .child(label);
+            .child(netcatty_ui::card::NcIconTitle {
+                title: label.into(),
+                container: div().line_height(px(20.)),
+            });
         if anim_gen == 0 || cx.reduce_motion() {
             if compact {
                 base_label.w(px(0.0)).max_w(px(0.0)).opacity(0.0).into_any_element()
