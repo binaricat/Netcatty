@@ -670,6 +670,9 @@ mod ai_interaction_tests {
             AiAgentKind::Codex,
         );
         assert_eq!(rt.reply.pending_codex_inputs.len(), 1);
+        rt.apply_reply_chunk(
+            &chat_id, "a-1", AiStreamChunk::CodexUserInputExpired("other".into()), AiAgentKind::Codex,
+        );
         // Incomplete before selecting an option
         assert!(!rt.submit_codex_user_input("ux-42"));
         rt.select_codex_user_input_option("ux-42", "env", "staging".into());
@@ -677,6 +680,16 @@ mod ai_interaction_tests {
         assert!(rt.reply.pending_codex_inputs.is_empty());
         let answers = rx.try_recv().expect("codex answers sent");
         assert_eq!(answers.get("env"), Some(&vec!["staging".to_owned()]));
+
+        let (tx, _rx) = async_channel::bounded(1);
+        rt.apply_reply_chunk(&chat_id, "a-1", AiStreamChunk::CodexUserInputRequired {
+            interaction_id: "expired".into(), questions: vec![], auto_resolution_ms: Some(1), respond: tx,
+        }, AiAgentKind::Codex);
+        assert_eq!(rt.reply.pending_codex_inputs.len(), 1);
+        rt.apply_reply_chunk(
+            &chat_id, "a-1", AiStreamChunk::CodexUserInputExpired("expired".into()), AiAgentKind::Codex,
+        );
+        assert!(rt.reply.pending_codex_inputs.is_empty());
 
         // 2. CodebuddyElicitationRequired -> toggle multi-option -> accept -> channel receives map
         let (etx, erx) = async_channel::bounded(1);

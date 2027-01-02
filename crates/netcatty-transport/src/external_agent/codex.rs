@@ -411,7 +411,7 @@ impl Client<'_> {
                     let (resp_tx, resp_rx) = async_channel::bounded(1);
                     let _ = tx
                         .send(AiStreamChunk::CodexUserInputRequired {
-                            interaction_id,
+                            interaction_id: interaction_id.clone(),
                             questions,
                             auto_resolution_ms,
                             respond: resp_tx,
@@ -424,7 +424,10 @@ impl Client<'_> {
                             biased;
                             _ = self.cancel.cancelled() => HashMap::new(),
                             res = resp_rx.recv() => res.unwrap_or_default(),
-                            _ = tokio::time::sleep(Duration::from_millis(ms)) => HashMap::new(),
+                            _ = tokio::time::sleep(Duration::from_millis(ms)) => {
+                                let _ = tx.send(AiStreamChunk::CodexUserInputExpired(interaction_id)).await;
+                                HashMap::new()
+                            }
                         }
                     } else {
                         tokio::select! {

@@ -213,6 +213,7 @@ impl ChatReply {
         }
         if matches!(chunk, AiStreamChunk::Done | AiStreamChunk::Error(_)) {
             self.clear_native_steering();
+            self.pending_codex_inputs.clear();
         }
         let Some(msg) = self.messages[start..].iter_mut().rev().find(|m| {
             m.role == AiMessageRole::Assistant && m.iteration_limit.is_none() && m.error.is_none()
@@ -426,6 +427,9 @@ impl ChatReply {
                     values: HashMap::new(),
                     respond,
                 });
+            }
+            AiStreamChunk::CodexUserInputExpired(id) => {
+                self.pending_codex_inputs.retain(|p| p.interaction_id != id);
             }
             AiStreamChunk::CodebuddyElicitationCompleted(id) => {
                 self.pending_elicitations.retain(|p|p.elicitation_id != id);

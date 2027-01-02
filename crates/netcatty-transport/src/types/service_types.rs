@@ -870,6 +870,7 @@ pub enum AiStreamChunk {
         auto_resolution_ms: Option<u64>,
         respond: async_channel::Sender<HashMap<String, Vec<String>>>,
     },
+    CodexUserInputExpired(String),
     /// The ACP agent has advertised steering for the active turn.
     NativeSteerReady(tokio::sync::mpsc::Sender<crate::external_agent::ExternalSteerRequest>),
     /// Local display text acknowledged by the agent for the active native turn.
