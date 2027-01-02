@@ -2,6 +2,8 @@ use super::*;
 
 mod icons;
 
+const TREE_CHEVRON_WIDTH: f32 = 16.;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_file_row<V: 'static>(
     tokens: &NetcattyTokens,
@@ -209,9 +211,8 @@ pub(super) fn render_file_row<V: 'static>(
             }
         }))
         // Name column (with optional tree chevron + indent + icon + symlink target badge)
-        .child(
-            column_track(div(), side, widths, SftpColumnKey::Name)
-                .pl(px(indent_px))
+        .child({
+            let contents = div()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -234,7 +235,7 @@ pub(super) fn render_file_row<V: 'static>(
                         el.child(
                             div()
                                 .id(SharedString::from(format!("sftp-tree-exp-{p}-{row_idx}"))).debug_selector(move||format!("sftp-tree-exp-{p}-{row_idx}"))
-                                .w(px(16.0))
+                                .w(px(TREE_CHEVRON_WIDTH))
                                 .h(px(16.0))
                                 .flex_shrink_0()
                                 .rounded(px(3.0))
@@ -271,7 +272,7 @@ pub(super) fn render_file_row<V: 'static>(
                                 }),
                         )
                     } else {
-                        el.child(div().w(px(16.0)).flex_shrink_0())
+                        el.child(div().w(px(TREE_CHEVRON_WIDTH)).flex_shrink_0())
                     }
                 })
                 .when(list || !parent_entry, |el| {
@@ -312,6 +313,7 @@ pub(super) fn render_file_row<V: 'static>(
                         .when(list && column_visibility.modified, |el| el.mr(px(8.)))
                         .truncate()
                         .id("sftp-file-name")
+                        .debug_selector(|| format!("sftp-row-name-{p}-{full_path}"))
                         .text_size(px(font))
                         .when(list && highlighted, |el| el.font_weight(FontWeight::MEDIUM))
                         .when(list_symlink, |el| el.italic().pr(px(4.)))
@@ -320,8 +322,26 @@ pub(super) fn render_file_row<V: 'static>(
                         )))
                         .text_color(fg)
                         .child(entry.name.clone()),
-                ),
-        )
+                );
+            if is_tree && side == SftpPaneSide::Sidebar {
+                // Shrink the indentation inside the track once it would leave
+                // fewer than 32px for the filename after the chevron and icon.
+                let min_content_width = TREE_CHEVRON_WIDTH + icon_size + 2. * gap + 32.;
+                column_track(div(), side, widths, SftpColumnKey::Name)
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(div().w(px(indent_px)).flex_shrink(1.).min_w_0())
+                    .child(
+                        contents
+                            .flex_basis(px(min_content_width))
+                            .flex_grow(1.)
+                            .flex_shrink_0(),
+                    )
+            } else {
+                column_track(contents.pl(px(indent_px)), side, widths, SftpColumnKey::Name)
+            }
+        })
         // Modified column
         .when(column_visibility.modified, |el| el.child(
             column_track(div(), side, widths, SftpColumnKey::Modified)

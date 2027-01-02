@@ -739,21 +739,24 @@ fn resize_handle<V: 'static>(
 
 /// Places a list cell on its column track. The file list uses Electron's grid tracks
 /// (`buildSftpColumnTemplate`): `minmax(min, fr)` becomes a zero-basis flex item that grows by
-/// `fr`. Sidebar tracks shrink together when the preferred widths do not fit.
+/// `fr`. In the sidebar, the metadata tracks shrink before the name track.
 pub(super) fn column_track<E: Styled>(el: E, side: SftpPaneSide, widths: ColumnWidths, column: SftpColumnKey) -> E {
     if side == SftpPaneSide::Sidebar {
         let basis = match column {
-            SftpColumnKey::Name => 120.,
+            SftpColumnKey::Name => {
+                return el
+                    .flex_basis(px(144.))
+                    .flex_grow(1.)
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .max_w_full();
+            }
             SftpColumnKey::Modified => 122.,
             SftpColumnKey::Size => 76.,
             SftpColumnKey::Type => 88.,
             SftpColumnKey::Owner => 66.,
         };
-        return el
-            .flex_basis(px(basis))
-            .flex_grow(if column == SftpColumnKey::Name { 1. } else { 0. })
-            .flex_shrink(1.)
-            .min_w_0();
+        return el.flex_basis(px(basis)).flex_shrink(1.).min_w_0();
     }
     el.flex_grow(column.track_fr(&widths))
         .flex_basis(px(0.0))

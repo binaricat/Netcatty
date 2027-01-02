@@ -27,7 +27,7 @@ impl Render for Sidebar {
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_header_and_file_size_share_a_track_at_all_widths() {
+fn sidebar_header_and_file_rows_align_at_all_widths_and_tree_depths() {
     let app = TestAppContext::single();
     let (handle, sidebar) = app.update(|cx| {
         gpui_kit::init(cx);
@@ -35,7 +35,33 @@ fn sidebar_header_and_file_size_share_a_track_at_all_widths() {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| {
                 let mut state = SftpWorkspaceState::seeded_for_test();
-                let tab = state.left.active_tab().unwrap().clone();
+                let mut tab = state.left.active_tab().unwrap().clone();
+                let entries = state.raw_entries(&tab.fs_key, &tab.current_path);
+                let configs = entries
+                    .iter()
+                    .find(|row| row.name == "configs")
+                    .unwrap()
+                    .clone();
+                let file = entries
+                    .iter()
+                    .find(|row| row.name == "README.md")
+                    .unwrap()
+                    .clone();
+                let mut nested = configs.clone();
+                nested.name = "nested".into();
+                state.set_directory_entries(
+                    &tab.fs_key,
+                    &tab.current_path,
+                    vec![configs, file.clone()],
+                );
+                let mut directory = join_posix_path(&tab.current_path, "configs");
+                for _ in 0..5 {
+                    tab.expanded_tree_paths.insert(directory.clone());
+                    state.set_directory_entries(&tab.fs_key, &directory, vec![nested.clone()]);
+                    directory = join_posix_path(&directory, "nested");
+                }
+                tab.expanded_tree_paths.insert(directory.clone());
+                state.set_directory_entries(&tab.fs_key, &directory, vec![file]);
                 state.sidebar.active_tab_id.clone_from(&tab.id);
                 state.sidebar.tabs.push(tab);
                 Sidebar { state, width: 540. }
@@ -80,6 +106,23 @@ fn sidebar_header_and_file_size_share_a_track_at_all_widths() {
                 .unwrap();
             assert_eq!(size.left(), headers[2].left(), "width {width}");
             assert_eq!(size.right(), headers[2].right(), "width {width}");
+
+            if view_mode == SftpViewMode::Tree {
+                let nested_size = ui.debug_bounds(
+                    "sftp-row-size-sidebar-/Users/ops/workspace/configs/nested/nested/nested/nested/nested/README.md",
+                ).unwrap();
+                assert_eq!(nested_size.left(), size.left(), "width {width}");
+                assert_eq!(nested_size.right(), size.right(), "width {width}");
+
+                let name = ui.debug_bounds(
+                    "sftp-row-name-sidebar-/Users/ops/workspace/configs/nested/nested/nested/nested/nested/README.md",
+                ).unwrap();
+                assert!(name.size.width >= px(32.), "width {width}, name {name:?}");
+                assert!(
+                    name.right() <= headers[0].right() + px(0.5),
+                    "width {width}, name {name:?}",
+                );
+            }
         }
     }
 }
