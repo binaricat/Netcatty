@@ -76,6 +76,7 @@ pub(super) struct PendingDrop {
     pub(super) directory: String,
     pub(super) paths: Vec<String>,
     pub(super) options: netcatty_transport::sftp::SftpOpenOptions,
+    confirmed: bool,
     revealed: bool,
 }
 
@@ -125,6 +126,10 @@ impl PendingDrop {
         }
         let Some(live) = attempt else { return false };
         let same_attempt = Weak::ptr_eq(live, &self.attempt);
+        // Approval belongs to this login only, even on an identical reconnect.
+        if self.confirmed && (!same_attempt || session.status != SessionStatus::Connected) {
+            return false;
+        }
         let Some(origin) = &self.ssh_origin else {
             return same_attempt
                 && matches!(session.status, SessionStatus::Connecting | SessionStatus::Reconnecting | SessionStatus::Connected)
@@ -174,6 +179,7 @@ impl NetcattyShell {
         directory: String,
         paths: Vec<String>,
         options: netcatty_transport::sftp::SftpOpenOptions,
+        confirmed: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(owner) = self.workspace_controller.workspace_for_session(id, cx) else {
@@ -206,6 +212,7 @@ impl NetcattyShell {
             directory,
             paths,
             options,
+            confirmed,
             revealed: false,
         });
         self.sync_sidebar_files(cx);

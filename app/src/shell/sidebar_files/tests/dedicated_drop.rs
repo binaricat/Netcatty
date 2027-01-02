@@ -23,7 +23,7 @@ pub(super) fn reject_changed_route(
         assert_ne!(connection.peer_endpoint().1, changed.port.unwrap());
         assert!(s.queue_terminal_drop(
             sid, &entry, &attempt, Some(std::sync::Arc::downgrade(&connection)),
-            "/home".into(), vec![path.to_string_lossy().into_owned()], Default::default(), cx,
+            "/home".into(), vec![path.to_string_lossy().into_owned()], Default::default(), false, cx,
         ));
     }));
     until(ui, "changed dedicated SSH route rejected before upload", |ui| ui.read(|cx| {

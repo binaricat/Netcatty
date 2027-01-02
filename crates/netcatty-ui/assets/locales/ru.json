@@ -4830,6 +4830,7 @@
   "terminal.directory.unknown": "Каталог неизвестен",
   "terminal.directory.unsupportedPath": "Это имя каталога нельзя безопасно передать в терминал.",
   "terminal.directory.wslIntegrationUnavailable": "Ожидание готовности Bash в выбранном дистрибутиве WSL.",
+  "terminal.dragDrop.confirmFallback": "Загрузить на исходный хост? Терминал может быть подключён к другому хосту.",
   "terminal.dragDrop.destinationUnknown": "Не удалось определить текущую папку терминала. Включите отслеживание каталогов или сначала откройте SFTP и выберите папку загрузки.",
   "terminal.dragDrop.errorMessage": "Не удалось обработать перетащенные файлы",
   "terminal.dragDrop.errorTitle": "Ошибка перетаскивания",

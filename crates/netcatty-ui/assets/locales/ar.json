@@ -3074,6 +3074,7 @@
   "terminal.dragDrop.notConnected": "يتعذّر إفلات الملفات - الطرفية غير متصلة",
   "terminal.dragDrop.errorTitle": "خطأ في الإفلات",
   "terminal.dragDrop.errorMessage": "تعذّرت معالجة الملفات المُفلتة",
+  "terminal.dragDrop.confirmFallback": "هل تريد الرفع إلى المضيف الأصلي؟ قد تكون الطرفية الحالية متصلة بمضيف آخر.",
   "terminal.dragDrop.destinationUnknown": "تعذّر تحديد مجلد الطرفية الحالي. فعّل تتبع المجلد، أو افتح SFTP واختر مجلد الرفع أولًا.",
   "terminal.dragDrop.uploadCancelled": "تم إلغاء الرفع لأن اتصال الطرفية تغيّر أو تعذّرت إعادة استخدامه. أفلت الملفات مرة أخرى بعد إعادة الاتصال.",
   "terminal.dragDrop.needsSudoElevation": "هذا المجلد غير قابل للكتابة بصلاحيات مستخدم تسجيل الدخول. فعّل رفع الصلاحيات عبر Sudo في إعدادات المضيف، أو ارجع إلى مجلد المستخدم وأفلت الملفات مجددًا.",

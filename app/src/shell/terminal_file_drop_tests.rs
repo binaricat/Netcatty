@@ -861,6 +861,51 @@ fn ssh_remote_rz_partial_zskip_restores_accepted_modes_and_reports_error() {
 }
 
 #[::core::prelude::v1::test]
+fn unverified_fallback_names_original_peer_and_cancel_keeps_sftp_closed() {
+    let profile = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let (app, shell, mut ui) = window(profile.path());
+    disable_host_key_verification(&mut ui, &shell);
+    let server = spawn_ssh_rz_server(&ui.read(TokioRuntime::handle), remote.path().into(), None);
+    let session = activate_host(&mut ui, &shell, Host {
+        id: "outer".into(),
+        label: "Saved label".into(),
+        hostname: "127.0.0.1".into(),
+        port: Some(server.port),
+        protocol: Some(Stored::BuiltIn(BuiltInHostProtocol::Ssh)),
+        username: "tester".into(),
+        auth_method: Some(HostAuthMethod::Password),
+        save_password: Some(true),
+        ..Default::default()
+    }, Some("fixture-password"));
+    wait_until(&mut ui, "SSH host connects", |ui| {
+        ui.read(|cx| session.read(cx).status == SessionStatus::Connected)
+    });
+    // An inner shell can emit OSC 7; this server cannot verify a foreground shell.
+    send_command(&mut ui, &session, r"printf '\033]7;file://localhost/drop\007'");
+    wait_until(&mut ui, "inner directory", |ui| {
+        ui.read(|cx| session.read(cx).renderer_cwd_for_files() == Some("/drop"))
+    });
+    let source = profile.path().join("local.txt");
+    std::fs::write(&source, "private").unwrap();
+    let sid = ui.read(|cx| session.read(cx).session_id.clone());
+    ui.update(|w, cx| shell.update(cx, |s, cx| {
+        s.route_terminal_files(&sid, &[source], None, true, w, cx);
+    }));
+    wait_until(&mut ui, "fallback destination", |_| app.has_pending_prompt());
+    let (_, detail) = app.pending_prompt().unwrap();
+    assert!(detail.contains(&format!("tester@127.0.0.1:{}\n/drop", server.port)));
+    app.simulate_prompt_answer(ui.read(Messages::current).text("common.cancel"));
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = shell.read(cx);
+        assert!(!s.sidebar_files.tabs.contains_key(&sid));
+        assert!(s.sftp_state.transfers.is_empty());
+    });
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
 fn drag_drop_upload_skips_conflict_probe_and_overwrite_dialog() {
     let profile = tempfile::tempdir().unwrap();
     let src = tempfile::tempdir().unwrap();

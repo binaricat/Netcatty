@@ -680,14 +680,30 @@ impl NetcattyShell {
         let sid = id.to_owned();
         let probe_id = sid.clone();
         let connection = ssh.as_ref().map(Arc::downgrade);
+        let endpoint = ssh.as_ref().map(|conn| {
+            let (host, port, user) = conn.peer_endpoint();
+            (host.to_owned(), port, user.to_owned())
+        }).or_else(|| {
+            let spec = self.workspace_controller.sessions.session_launch_spec(id)?;
+            if let Some(config) = spec.ssh_config() {
+                return Some((config.hostname.clone(), config.port, config.username.clone()));
+            }
+            let target = spec.network_target()?;
+            Some((target.hostname, target.port?, target.username))
+        });
         let job = TokioRuntime::handle(cx).spawn(async move {
+            // OSC 7 can be forwarded by a nested SSH client. Only a fresh foreground
+            // shell lookup on this connection can establish a direct destination.
             let from_pty = if let Some(conn) = ssh.as_ref().filter(|conn| {
-                probe_directory && conn.allows_directory_probe() && reported_cwd.is_none()
+                probe_directory && conn.allows_directory_probe() && !conn.is_single_channel()
+                    && (force_sftp || reported_cwd.is_none())
             }) {
                 conn.terminal_cwd_for_session(&probe_id).await
             } else {
                 None
             };
+            let confirm = force_sftp && (from_pty.is_none()
+                || reported_cwd.is_some() && from_pty != reported_cwd);
             // Compose and previous probes can describe a different foreground
             // shell. A drop needs a live shell report or this request's probe.
             let path = reported_cwd
@@ -710,10 +726,43 @@ impl NetcattyShell {
                 single_channel_ssh,
                 ..SftpOpenOptions::default()
             };
-            Ok::<_, anyhow::Error>((path, options))
+            Ok::<_, anyhow::Error>((path, options, confirm))
         });
         cx.spawn_in(window, async move |weak, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let (dir, options, confirm) = match result {
+                Ok(value) => value,
+                Err(e) => {
+                    let _ = weak.update_in(cx, |_, _, cx| drop_error(&e.to_string(), cx));
+                    return;
+                }
+            };
+            if confirm {
+                use gpui_kit::{PromptButton, PromptLevel};
+                let Ok(Some(answer)) = weak.update_in(cx, |s, window, cx| {
+                    let (host, port, user) = endpoint?;
+                    if s.app_locked || s.sidebar_terminal_id(cx).as_deref() != Some(&sid)
+                        || !s.workspace_controller.sessions.get_script_output_buffer(&sid)
+                            .is_some_and(|live| Arc::ptr_eq(&live, &attempt))
+                    {
+                        return None;
+                    }
+                    let protocol = match options.protocol {
+                        FileProtocolPreference::Auto => "SFTP/SCP",
+                        FileProtocolPreference::Sftp => "SFTP",
+                        FileProtocolPreference::Scp => "SCP",
+                    };
+                    let host = if host.contains(':') { format!("[{host}]") } else { host };
+                    let detail = format!("{protocol}: {user}@{host}:{port}\n{dir}");
+                    let labels = Messages::current(cx);
+                    Some(window.prompt(PromptLevel::Warning,
+                        labels.text("terminal.dragDrop.confirmFallback"), Some(&detail), &[
+                            PromptButton::cancel(labels.text("common.cancel")),
+                            PromptButton::ok(labels.text("sftp.upload")),
+                        ], cx))
+                }) else { return };
+                if !matches!(answer.await, Ok(1)) { return; }
+            }
             let _ = weak.update_in(cx, |s, _, cx| {
                 let live = s
                     .workspace_controller
@@ -721,17 +770,11 @@ impl NetcattyShell {
                     .get_script_output_buffer(&sid);
                 if !live.is_some_and(|live| Arc::ptr_eq(&live, &attempt))
                     || terminal.read(cx).status != netcatty_terminal::SessionStatus::Connected
+                    || (confirm && (s.app_locked || s.sidebar_terminal_id(cx).as_deref() != Some(&sid)))
                 {
                     return report("terminal.dragDrop.uploadCancelled", cx);
                 }
-                let (dir, options) = match result {
-                    Ok(value) => value,
-                    Err(e) => {
-                        drop_error(&e.to_string(), cx);
-                        return;
-                    }
-                };
-                if !s.queue_terminal_drop(&sid, &entry, &attempt, connection, dir, paths, options, cx) {
+                if !s.queue_terminal_drop(&sid, &entry, &attempt, connection, dir, paths, options, confirm, cx) {
                     report("terminal.dragDrop.uploadCancelled", cx);
                 }
             });
