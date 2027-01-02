@@ -84,9 +84,12 @@ pub(super) fn tab_icon(icon: impl IntoElement, number: Option<usize>, tokens: &N
     div().relative().flex_none().flex().items_center().justify_center()
         .child(div().invisible().flex().child(icon))
         .child(div().absolute().inset_0().flex().items_center().justify_center()
-            .debug_selector(move||format!("tab-shortcut-{number}"))
-            .h(px(14.)).min_w(px(14.)).px(px(2.)).rounded(px(4.)).bg(tokens.top_tabs_fg.alpha(0.12)).text_color(tokens.top_tabs_muted)
-            .font_family("monospace").text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).child(number.to_string()))
+            .child(div()
+                .debug_selector(move || format!("tab-shortcut-{number}"))
+                .size(px(14.)).flex_none().flex().items_center().justify_center()
+                .rounded(px(4.)).bg(tokens.top_tabs_fg.alpha(0.12)).text_color(tokens.top_tabs_muted)
+                .font_family(crate::theme::MONO_FONT_FAMILY).text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD).child(number.to_string())))
         .into_any_element()
 }
 
