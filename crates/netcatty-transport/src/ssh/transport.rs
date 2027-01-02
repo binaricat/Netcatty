@@ -1,10 +1,5 @@
 use super::*;
 
-pub(super) enum SshShellCmd {
-    Data(Bytes),
-    Resize(u16, u16),
-}
-
 /// Interactive SSH2 shell implementing `TerminalTransport` with out-of-band priority
 /// Ctrl+C (`0x03`), keepalive disconnect propagation, isolated aux exec, distro detection,
 /// and live `ServerStats` collection.
@@ -15,7 +10,8 @@ pub struct SshTransport {
     pub(super) connection: Arc<SshClientConnection>,
     pub(super) events_rx: async_channel::Receiver<TransportEvent>,
     pub(super) events_tx: async_channel::Sender<TransportEvent>,
-    pub(super) cmd_tx: mpsc::Sender<SshShellCmd>,
+    input_tx: mpsc::Sender<Bytes>,
+    channel: std::sync::Weak<russh::ChannelWriteHalf<russh::client::Msg>>,
     pub(super) urgent_tx: mpsc::UnboundedSender<Bytes>,
     pub(super) cancel: CancellationToken,
     pub(super) closed: Arc<AtomicBool>,
@@ -302,7 +298,9 @@ impl SshTransport {
             lease.pool.mark_shell_open(&lease.id, login_pid);
         }
         drop(opening);
-        let (cmd_tx, mut cmd_rx) = mpsc::channel::<SshShellCmd>(256);
+        let (input_tx, mut input_rx) = mpsc::channel::<Bytes>(256);
+        let ch_write = Arc::new(ch_write);
+        let channel = Arc::downgrade(&ch_write);
         let (urgent_tx, mut urgent_rx) = mpsc::unbounded_channel::<Bytes>();
         let cancel = CancellationToken::new();
         let closed = Arc::new(AtomicBool::new(false));
@@ -330,7 +328,7 @@ impl SshTransport {
                 if !payload.ends_with('\n') && !payload.ends_with('\r') {
                     payload.push('\n');
                 }
-                let _ = cmd_tx.send(SshShellCmd::Data(Bytes::from(payload))).await;
+                let _ = input_tx.send(Bytes::from(payload)).await;
             }
         }
 
@@ -355,18 +353,10 @@ impl SshTransport {
                         // Drain queued normal writes so Ctrl+C bypasses any backlog.
                         // Write only raw 0x03 to the PTY stream so the remote TTY line discipline
                         // delivers SIGINT without sending an unsolicited SSH signal("INT") packet (11b3-169).
-                        while cmd_rx.try_recv().is_ok() {}
+                        while input_rx.try_recv().is_ok() {}
                         urgent
                     }
-                    Some(cmd) = cmd_rx.recv() => {
-                        match cmd {
-                            SshShellCmd::Data(bytes) => bytes,
-                            SshShellCmd::Resize(cols, rows) => {
-                                let _ = ch_write.window_change(u32::from(cols.max(1)), u32::from(rows.max(1)), 0, 0).await;
-                                continue;
-                            }
-                        }
-                    }
+                    Some(bytes) = input_rx.recv() => bytes,
                     msg = ch_read.wait() => {
                         match msg {
                             Some(ChannelMsg::Data { data }) => {
@@ -440,7 +430,8 @@ impl SshTransport {
             connection,
             events_rx,
             events_tx,
-            cmd_tx,
+            input_tx,
+            channel,
             urgent_tx,
             cancel,
             closed,
@@ -607,15 +598,19 @@ impl TerminalTransport for SshTransport {
         if self.closed.load(Ordering::Relaxed) || self.connection.is_disconnected() {
             return Err(TransportError::Io("SSH session closed".into()));
         }
-        self.cmd_tx
-            .send(SshShellCmd::Data(data))
+        self.input_tx
+            .send(data)
             .await
             .map_err(|_| TransportError::Io("SSH channel closed".into()))
     }
 
     async fn resize(&self, cols: u16, rows: u16) -> Result<(), TransportError> {
-        self.cmd_tx
-            .send(SshShellCmd::Resize(cols, rows))
+        // Channel requests do not consume SSH window credit. Don't queue them
+        // behind a paste waiting for the peer to read more data.
+        self.channel
+            .upgrade()
+            .ok_or_else(|| TransportError::Io("SSH channel closed".into()))?
+            .window_change(u32::from(cols.max(1)), u32::from(rows.max(1)), 0, 0)
             .await
             .map_err(|_| TransportError::Io("SSH channel closed".into()))
     }
